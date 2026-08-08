@@ -58,6 +58,7 @@ use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
 pub(crate) use flags_remat::writes_flags as flags_writer;
+mod indvar;
 mod licm;
 pub(crate) mod lower;
 mod lsr;
