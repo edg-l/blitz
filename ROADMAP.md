@@ -151,11 +151,15 @@ rather than restating it. Take them top to bottom.
     reduction carries its accumulator across the back edge, so this is due before
     the reductions, not before the copy. `terminator.rs` returns a compile error
     naming it.
-  - **Nothing recognizes an idiom.** The recognition is a loop whose body is one
-    byte load feeding one byte store at the same index, with a constant trip
-    count and non-overlapping bases -- `alias.rs` answers the last from
-    `AddrBase::StackSlot`, and `cfg::detect_loops` plus the induction-variable
-    analysis in `compile::lsr` answer the rest. `byte_copy` is `x13.44` and `gcc` emits 171 packed instructions in
+  - **The byte copy and the byte fill are recognized** (`compile::idiom`,
+    `BLITZ_PASSES=-idiom`), worth `-9.8%` cycles on `byte_copy` measured
+    min-of-N interleaved, which is `x13.5 -> x12.2`. Static instruction count
+    goes **up** 15.6% there and that is the shape of the transform rather than a
+    cost: the vector loop is spliced in front of the scalar one, which stays as
+    the tail. What is **not** recognized: the backward copy (step `-1`, a third
+    of `byte_copy`'s loops), and the reductions and the compare loop, which need
+    real SIMD and a `V128` block parameter for the accumulator. `byte_copy` is
+    `x12.2` and `gcc` emits 171 packed instructions in
   its `main`; `struct_fields` is 57% packed and `mixed_width` 36%. **Do not open
   with a general loop vectorizer.** The shapes that carry most of it are a
   unit-stride byte copy, a fill, and a unit-stride reduction -- memcpy/memset

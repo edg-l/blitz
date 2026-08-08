@@ -9,7 +9,7 @@ bitscan.c	O1	115	513	1	12	13
 branchy_filter.c	O0	502	3355	180	204	55
 branchy_filter.c	O1	94	411	2	12	12
 byte_copy.c	O0	876	6107	317	374	64
-byte_copy.c	O1	237	1168	35	64	19
+byte_copy.c	O1	274	1368	36	67	23
 call_hot.c	O0	198	1024	56	68	37
 call_hot.c	O1	65	284	4	12	10
 call_inlinable.c	O0	198	1024	56	68	37

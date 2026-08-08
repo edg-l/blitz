@@ -406,6 +406,12 @@ globals/multi_fn.c	O0	20	92	5	5	0
 globals/multi_fn.c	O1	9	43	0	0	0
 globals/multiple_globals.c	O0	46	201	13	15	5
 globals/multiple_globals.c	O1	9	43	0	0	0
+idiom/byte_copy.c	O0	147	823	38	55	15
+idiom/byte_copy.c	O1	53	244	0	0	6
+idiom/byte_copy_tail.c	O0	353	2177	90	139	29
+idiom/byte_copy_tail.c	O1	127	528	0	0	21
+idiom/byte_fill.c	O0	136	742	36	48	15
+idiom/byte_fill.c	O1	73	292	0	0	11
 inline/chain_three_deep.c	O0	71	313	15	17	10
 inline/chain_three_deep.c	O1	16	46	0	0	0
 inline/constfold_chain_block_param.c	O0	31	122	7	8	8

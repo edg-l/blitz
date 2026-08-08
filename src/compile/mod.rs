@@ -58,6 +58,7 @@ use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
 pub(crate) use flags_remat::writes_flags as flags_writer;
+mod idiom;
 mod indvar;
 mod licm;
 pub(crate) mod lower;
@@ -139,6 +140,8 @@ pub struct CompileOptions {
     /// instruction has no use for -- worth 1.41x on a 6048-line input.
     ///
     /// `BLITZ_PASSES=-fast-regalloc` puts `-O0` back on the colouring path.
+    /// Recognize a byte copy or fill loop and do it sixteen bytes at a time.
+    pub enable_idiom: bool,
     pub enable_fast_regalloc: bool,
     /// Enable intra-block store-to-load and load-to-load forwarding.
     pub enable_store_forwarding: bool,
@@ -255,6 +258,7 @@ impl CompileOptions {
                 "tail-calls" => self.enable_tail_calls = on,
                 "dead-insts" => self.enable_dead_insts = on,
                 "peephole" => self.enable_peephole = on,
+                "idiom" => self.enable_idiom = on,
                 "fast-regalloc" => self.enable_fast_regalloc = on,
                 "loop-align" => self.enable_nop_alignment = on,
                 "loop-rotation" => self.enable_loop_rotation = on,
@@ -263,7 +267,7 @@ impl CompileOptions {
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
                          lsr, store-forwarding, dse, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
-                         loop-rotation"
+                         loop-rotation, idiom"
                     ));
                 }
             }
@@ -284,6 +288,7 @@ impl CompileOptions {
             enable_licm: false,
             enable_lsr: false,
             enable_dce: false,
+            enable_idiom: false,
             enable_fast_regalloc: true,
             enable_store_forwarding: false,
             enable_dse: false,
@@ -312,6 +317,7 @@ impl CompileOptions {
             enable_licm: true,
             enable_lsr: false,
             enable_dce: true,
+            enable_idiom: true,
             enable_fast_regalloc: false,
             enable_store_forwarding: true,
             enable_dse: true,
@@ -574,6 +580,17 @@ pub(super) fn run_ir_passes(
         let alias = AliasInfo::new();
         dse::run_dse(func, egraph, &alias);
         crate::verify::verify_stage("dse", func, egraph);
+    }
+
+    // Memory idioms: a byte loop that copies or fills becomes a sixteen-byte
+    // one. Before LICM, so the broadcast a fill needs is hoisted out of the
+    // vector loop like any other invariant, and before saturation for the same
+    // reason LICM is -- what it leaves behind is plain address arithmetic the
+    // rules then fold into the addressing modes around it.
+    if opts.enable_idiom {
+        idiom::run_idiom(func, egraph);
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("idiom", func, egraph);
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.
