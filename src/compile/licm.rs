@@ -7,6 +7,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
+use crate::x86::RegClass;
 
 use super::cfg::{
     collect_loop_body, compute_idom, compute_rpo, detect_back_edges, predecessor_indices,
@@ -446,7 +447,7 @@ fn within_budget(
 
     let mut kept = Vec::new();
     for (size, cid) in ranked {
-        let room = if egraph.class(cid).ty.is_float() {
+        let room = if egraph.class(cid).ty.reg_class() == RegClass::XMM {
             &mut xmm_room
         } else {
             &mut gpr_room

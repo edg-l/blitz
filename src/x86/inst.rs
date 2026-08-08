@@ -411,6 +411,19 @@ pub enum MachInst {
         addr: Addr,
         src: Operand,
     },
+    /// `movdqu` -- a whole XMM register to or from memory or another register.
+    MovdquRR {
+        dst: Operand,
+        src: Operand,
+    },
+    MovdquRM {
+        dst: Operand,
+        addr: Addr,
+    },
+    MovdquMR {
+        addr: Addr,
+        src: Operand,
+    },
     MovssRR {
         dst: Operand,
         src: Operand,
@@ -565,6 +578,7 @@ impl MachInst {
             | MachInst::MovzxBRM { addr, .. }
             | MachInst::MovzxWRM { addr, .. }
             | MachInst::MovsdRM { addr, .. }
+            | MachInst::MovdquRM { addr, .. }
             | MachInst::MovssRM { addr, .. } => Some(addr),
             _ => None,
         }
@@ -576,6 +590,7 @@ impl MachInst {
             MachInst::MovMR { addr, .. }
             | MachInst::MovMI { addr, .. }
             | MachInst::MovsdMR { addr, .. }
+            | MachInst::MovdquMR { addr, .. }
             | MachInst::MovssMR { addr, .. } => Some(addr),
             _ => None,
         }
@@ -605,6 +620,7 @@ impl MachInst {
             MachInst::MovsxWR { dst, .. } => collect(&[dst]),
             MachInst::MovsxDR { dst, .. } => collect(&[dst]),
             MachInst::MovsdRR { dst, .. } => collect(&[dst]),
+            MachInst::MovdquRR { dst, .. } => collect(&[dst]),
             MachInst::MovssRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtsdRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtssRR { dst, .. } => collect(&[dst]),
@@ -655,11 +671,13 @@ impl MachInst {
             MachInst::MovzxBRM { dst, .. } => collect(&[dst]),
             MachInst::MovzxWRM { dst, .. } => collect(&[dst]),
             MachInst::MovsdRM { dst, .. } => collect(&[dst]),
+            MachInst::MovdquRM { dst, .. } => collect(&[dst]),
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
             MachInst::AddRM { dst, .. } => collect(&[dst]),
             MachInst::MovMR { .. } => Vec::new(),
             MachInst::MovMI { .. } => Vec::new(),
             MachInst::MovsdMR { .. } => Vec::new(),
+            MachInst::MovdquMR { .. } => Vec::new(),
             MachInst::MovssMR { .. } => Vec::new(),
             MachInst::Push { src: _ } => Vec::new(),
             MachInst::Pop { dst } => collect(&[dst]),
@@ -715,6 +733,7 @@ impl MachInst {
             MachInst::MovsxWR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovsxDR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovsdRR { dst: _, src, .. } => collect(&[src]),
+            MachInst::MovdquRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovssRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtssRR { dst: _, src, .. } => collect(&[src]),
@@ -776,6 +795,7 @@ impl MachInst {
             MachInst::MovzxBRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovzxWRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovsdRM { dst: _, addr, .. } => addr_regs(addr),
+            MachInst::MovdquRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovssRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::AddRM { dst, addr, .. } => {
                 let mut v = addr_regs(addr);
@@ -788,7 +808,7 @@ impl MachInst {
                 v
             }
             MachInst::MovMI { addr, .. } => addr_regs(addr),
-            MachInst::MovsdMR { addr, src, .. } => {
+            MachInst::MovsdMR { addr, src, .. } | MachInst::MovdquMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));
                 v

@@ -20,6 +20,7 @@ use crate::egraph::EGraph;
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
+use crate::x86::RegClass;
 
 /// `(gpr, xmm)` values live at once across `blocks`.
 ///
@@ -36,7 +37,7 @@ pub(crate) fn concurrent_demand(
     let mut gpr = 0;
     let mut xmm = 0;
     for ty in carried {
-        if ty.is_float() {
+        if ty.reg_class() == RegClass::XMM {
             xmm += 1;
         } else {
             gpr += 1;
@@ -55,7 +56,7 @@ pub(crate) fn concurrent_demand(
             });
             let (mut g, mut x) = (0, 0);
             for cid in named {
-                if egraph.class(cid).ty.is_float() {
+                if egraph.class(cid).ty.reg_class() == RegClass::XMM {
                     x += 1;
                 } else {
                     g += 1;

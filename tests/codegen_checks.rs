@@ -602,6 +602,29 @@ fn asm_i32_uses_32bit_regs() {
     );
 }
 
+/// A `V128` load and store move sixteen bytes through one XMM register.
+#[test]
+fn asm_v128_moves_sixteen_bytes() {
+    let mut b = FunctionBuilder::new("copy16", &[], &[]);
+    let src = b.create_stack_slot(16, 16);
+    let dst = b.create_stack_slot(16, 16);
+    let src_addr = b.stack_addr(src);
+    let dst_addr = b.stack_addr(dst);
+    let v = b.load(src_addr, Type::V128);
+    b.store(dst_addr, v);
+    b.ret(None);
+
+    check_asm(
+        b.finalize().unwrap(),
+        "
+        // Sixteen bytes each way, unaligned, through one XMM register.
+        // CHECK: movdqu xmm{{[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}]
+        // CHECK: movdqu XMMWORD PTR [{{[a-z0-9]+}}],xmm{{[0-9]+}}
+        // CHECK-NEXT: ret
+        ",
+    );
+}
+
 /// Unused mul is dead-code-eliminated; only lea for the add survives
 #[test]
 fn asm_dce_eliminates_unused() {

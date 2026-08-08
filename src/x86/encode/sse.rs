@@ -52,6 +52,23 @@ impl Encoder {
         self.encode_sse_mr(0xF2, 0x11, addr, src);
     }
 
+    /// `movdqu` -- 16 bytes to or from an XMM register, no alignment required.
+    ///
+    /// The aligned form (`movdqa`) is the same speed on every core this backend
+    /// targets and faults on a misaligned address, which a C frontend cannot
+    /// rule out for a stack array.
+    pub fn encode_movdqu_rr(&mut self, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0xF3, 0x6F, dst, src);
+    }
+
+    pub fn encode_movdqu_rm(&mut self, dst: Reg, addr: &Addr) {
+        self.encode_sse_rm(0xF3, 0x6F, dst, addr);
+    }
+
+    pub fn encode_movdqu_mr(&mut self, addr: &Addr, src: Reg) {
+        self.encode_sse_mr(0xF3, 0x7F, addr, src);
+    }
+
     pub fn encode_movss_rr(&mut self, dst: Reg, src: Reg) {
         self.encode_sse_rr(0xF3, 0x10, dst, src);
     }

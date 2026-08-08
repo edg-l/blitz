@@ -1444,7 +1444,7 @@ fn detect_blockparam_slot_routing(
             ) else {
                 continue;
             };
-            let reg_class = if block.param_types[pidx as usize].is_float() {
+            let reg_class = if block.param_types[pidx as usize].reg_class() == RegClass::XMM {
                 RegClass::XMM
             } else {
                 RegClass::GPR

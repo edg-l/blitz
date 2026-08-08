@@ -1,3 +1,5 @@
+use crate::x86::reg::RegClass;
+
 /// IR type system for the Blitz compiler backend.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
@@ -8,6 +10,16 @@ pub enum Type {
     F32,
     F64,
     Flags,
+    /// 128 bits in an XMM register, read and written whole.
+    ///
+    /// The element type is not part of it: every operation that cares carries
+    /// its own lane width (`movdqu` moves bytes and `paddd` adds dwords, and
+    /// the register holds the same bits either way), so a single vector type is
+    /// what x86-64's SSE registers actually are. Loads and stores of it are
+    /// unaligned by default -- `movdqu` costs nothing extra on any core this
+    /// backend targets, and a 16-byte-aligned stack array is not something a C
+    /// frontend can promise.
+    V128,
     Pair(Box<Type>, Box<Type>),
 }
 
@@ -21,6 +33,7 @@ impl Type {
             Type::I64 => 64,
             Type::F32 => 32,
             Type::F64 => 64,
+            Type::V128 => 128,
             Type::Flags => panic!("bit_width() called on Flags type"),
             Type::Pair(_, _) => panic!("bit_width() called on Pair type"),
         }
@@ -32,6 +45,25 @@ impl Type {
 
     pub fn is_float(&self) -> bool {
         matches!(self, Type::F32 | Type::F64)
+    }
+
+    /// Which register file a value of this type lives in.
+    ///
+    /// **This is the question the allocator, the splitter and the ABI ask**, and
+    /// they used to ask `is_float` instead -- true of every XMM type there was.
+    /// A vector is not a float and lives in the same registers, so the two
+    /// questions had to come apart.
+    ///
+    /// `Flags` answers `GPR` because EFLAGS is in neither file and the callers
+    /// that reach it with one are counting pressure, where a flags value takes
+    /// no register at all; `Pair` answers for its first element, which is the
+    /// value half of every pair this backend builds.
+    pub fn reg_class(&self) -> RegClass {
+        match self {
+            Type::F32 | Type::F64 | Type::V128 => RegClass::XMM,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Flags => RegClass::GPR,
+            Type::Pair(first, _) => first.reg_class(),
+        }
     }
 
     /// Byte size of the type, or `None` for `Flags` and `Pair`.
@@ -47,6 +79,7 @@ impl Type {
             Type::I64 => Some(8),
             Type::F32 => Some(4),
             Type::F64 => Some(8),
+            Type::V128 => Some(16),
             Type::Flags | Type::Pair(_, _) => None,
         }
     }

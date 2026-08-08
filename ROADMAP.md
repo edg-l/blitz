@@ -140,7 +140,18 @@ rather than restating it. Take them top to bottom.
 
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
-  document. `byte_copy` is `x13.44` and `gcc` emits 171 packed instructions in
+  document. **`Type::V128` exists and a load or store of one lowers to
+  `movdqu`**; nothing produces one yet, and the two pieces below are what stand
+  between that and a kernel getting faster.
+  - **Spilling a `V128` is unimplemented and asserts.** `SlotAllocator` hands out
+    one eight-byte slot at a time and the XMM spill path emits `movsd`, so a
+    16-byte value needs two consecutive slots and `movdqu`. `lower.rs` panics
+    rather than storing half of one.
+  - **Nothing recognizes an idiom.** The recognition is a loop whose body is one
+    byte load feeding one byte store at the same index, with a constant trip
+    count and non-overlapping bases -- `alias.rs` answers the last from
+    `AddrBase::StackSlot`, and `cfg::detect_loops` plus the induction-variable
+    analysis in `compile::lsr` answer the rest. `byte_copy` is `x13.44` and `gcc` emits 171 packed instructions in
   its `main`; `struct_fields` is 57% packed and `mixed_width` 36%. **Do not open
   with a general loop vectorizer.** The shapes that carry most of it are a
   unit-stride byte copy, a fill, and a unit-stride reduction -- memcpy/memset

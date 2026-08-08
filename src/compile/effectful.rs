@@ -6,6 +6,7 @@ use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::allocator::RegAllocResult;
+use crate::x86::RegClass;
 use crate::x86::abi::{
     ArgLoc, ArgSrc, FP_RETURN_REG, GPR_RETURN_REG, assign_args, setup_call_args, stack_arg_bytes,
 };
@@ -272,7 +273,7 @@ pub(super) fn lower_effectful_op(
 
     match op {
         EffectfulOp::Load { addr, ty, .. } => {
-            let is_float = matches!(ty, Type::F32 | Type::F64);
+            let in_xmm = ty.reg_class() == RegClass::XMM;
             let canon_addr = uf.find_immutable(addr.class());
             let addr_reg = role_reg(0).ok_or_else(|| CompileError {
                 phase: "lowering".into(),
@@ -318,9 +319,13 @@ pub(super) fn lower_effectful_op(
                 None,
                 schedule,
             );
-            let inst = if is_float {
+            let inst = if in_xmm {
                 match ty {
                     Type::F64 => MachInst::MovsdRM {
+                        dst: Operand::Reg(result_reg),
+                        addr,
+                    },
+                    Type::V128 => MachInst::MovdquRM {
                         dst: Operand::Reg(result_reg),
                         addr,
                     },
@@ -352,7 +357,7 @@ pub(super) fn lower_effectful_op(
             Ok(vec![inst])
         }
         EffectfulOp::Store { addr, val, ty } => {
-            let is_float = matches!(ty, Type::F32 | Type::F64);
+            let in_xmm = ty.reg_class() == RegClass::XMM;
             let canon_addr = uf.find_immutable(addr.class());
             let addr_reg = role_reg(0).ok_or_else(|| CompileError {
                 phase: "lowering".into(),
@@ -393,9 +398,13 @@ pub(super) fn lower_effectful_op(
                 Some(val_reg),
                 schedule,
             );
-            let inst = if is_float {
+            let inst = if in_xmm {
                 match ty {
                     Type::F64 => MachInst::MovsdMR {
+                        addr,
+                        src: Operand::Reg(val_reg),
+                    },
+                    Type::V128 => MachInst::MovdquMR {
                         addr,
                         src: Operand::Reg(val_reg),
                     },

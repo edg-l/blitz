@@ -1414,9 +1414,20 @@ pub(super) fn lower_block_pure_ops(
         }
 
         // Handle XMM spill sentinels.
+        //
+        // `movsd` writes eight bytes, which is every XMM value this backend can
+        // spill: a `V128` needs `movdqu` and two consecutive slots, and
+        // `SlotAllocator` hands out one eight-byte slot at a time. Nothing
+        // produces a `V128` yet, so the two panics below are the contract rather
+        // than a live path -- turning them into a silent half-store is what the
+        // next pass to produce one must not be allowed to do.
         if is_xmm_spill_store(inst) {
             let slot = spill_slot_of(inst) as i32;
             if let Some(src_reg) = inst.operands.first().and_then(|&v| get_reg(v)) {
+                assert!(
+                    vreg_types.get(&inst.operands[0]) != Some(&Type::V128),
+                    "spilling a V128 needs movdqu and two slots; neither exists yet"
+                );
                 result.push(MachInst::MovsdMR {
                     addr: spill_addr(frame_layout, slot),
                     src: Operand::Reg(src_reg),
@@ -1427,6 +1438,10 @@ pub(super) fn lower_block_pure_ops(
         if is_xmm_spill_load(inst) {
             let slot = spill_slot_of(inst) as i32;
             if let Some(dst_reg) = get_reg(inst.dst) {
+                assert!(
+                    vreg_types.get(&inst.dst) != Some(&Type::V128),
+                    "reloading a V128 needs movdqu and two slots; neither exists yet"
+                );
                 result.push(MachInst::MovsdRM {
                     dst: Operand::Reg(dst_reg),
                     addr: spill_addr(frame_layout, slot),

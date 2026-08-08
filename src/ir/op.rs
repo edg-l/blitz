@@ -1298,7 +1298,10 @@ impl Op {
         )
     }
 
-    /// Returns true if this op produces a value that lives in an XMM (FP) register.
+    /// Returns true if this op produces a value that lives in an XMM register.
+    ///
+    /// The type-carrying arms ask [`Type::reg_class`] rather than
+    /// `Type::is_float`: a vector is not a float and lives in the same file.
     pub fn is_fp_op(&self) -> bool {
         match self {
             // F64 arithmetic
@@ -1323,14 +1326,14 @@ impl Op {
             // XMM spill reloads produce XMM values
             | Op::Pseudo(PseudoOp::XmmSpillLoad(_)) => true,
             // Block parameters (phi destinations) with float types
-            Op::Pure(PureOp::BlockParam(_, _, ty)) => ty.is_float(),
+            Op::Pure(PureOp::BlockParam(_, _, ty)) => ty.reg_class() == RegClass::XMM,
             // Call results with float return types
-            Op::Pseudo(PseudoOp::CallResult(_, ty)) => ty.is_float(),
+            Op::Pseudo(PseudoOp::CallResult(_, ty)) => ty.reg_class() == RegClass::XMM,
             // Load results with float types
-            Op::Pseudo(PseudoOp::LoadResult(_, ty)) => ty.is_float(),
+            Op::Pseudo(PseudoOp::LoadResult(_, ty)) => ty.reg_class() == RegClass::XMM,
             // Function parameters with float types
-            Op::Pure(PureOp::Param(_, ty)) => ty.is_float(),
-            Op::Mach(MachOp::X86Bitcast { to, .. }) => matches!(to, Type::F32 | Type::F64),
+            Op::Pure(PureOp::Param(_, ty)) => ty.reg_class() == RegClass::XMM,
+            Op::Mach(MachOp::X86Bitcast { to, .. }) => to.reg_class() == RegClass::XMM,
             // X86Cvttsd2si / X86Cvttss2si produce GPR (not XMM)
             // X86Ucomisd / X86Ucomiss produce flags (not XMM)
             _ => false,

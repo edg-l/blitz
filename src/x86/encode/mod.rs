@@ -611,6 +611,15 @@ impl Encoder {
             MachInst::MovsxDR { dst, src } => {
                 self.encode_movsx_dr(Self::expect_reg(dst), Self::expect_reg(src));
             }
+            MachInst::MovdquRR { dst, src } => {
+                self.encode_movdqu_rr(Self::expect_reg(dst), Self::expect_reg(src));
+            }
+            MachInst::MovdquRM { dst, addr } => {
+                self.encode_movdqu_rm(Self::expect_reg(dst), addr);
+            }
+            MachInst::MovdquMR { addr, src } => {
+                self.encode_movdqu_mr(addr, Self::expect_reg(src));
+            }
             MachInst::MovsdRR { dst, src } => {
                 self.encode_movsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
             }
