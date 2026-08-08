@@ -620,6 +620,9 @@ impl Encoder {
             MachInst::MovdquMR { addr, src } => {
                 self.encode_movdqu_mr(addr, Self::expect_reg(src));
             }
+            MachInst::PunpcklqdqRR { dst, src } => {
+                self.encode_punpcklqdq_rr(Self::expect_reg(dst), Self::expect_reg(src));
+            }
             MachInst::MovsdRR { dst, src } => {
                 self.encode_movsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
             }

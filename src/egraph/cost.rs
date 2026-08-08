@@ -340,6 +340,14 @@ impl CostModel {
             }
             .weighted(self.goal),
 
+            // A lane shuffle: one port, one cycle, four bytes.
+            Op::Mach(MachOp::X86Punpcklqdq) => CostTuple {
+                latency: 1.0,
+                throughput: 1.0,
+                size: 4.0,
+            }
+            .weighted(self.goal),
+
             // ── x86 FP ops SSE single (ss) ────────────────────────────────────────
             Op::Mach(MachOp::X86Addss) | Op::Mach(MachOp::X86Subss) => CostTuple {
                 latency: 3.0,

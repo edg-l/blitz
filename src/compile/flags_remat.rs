@@ -86,6 +86,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | MachOp::X86Cvttss2si(..)
                 | MachOp::X86Cvtsd2ss
                 | MachOp::X86Cvtss2sd
+                | MachOp::X86Punpcklqdq
         )
     )
 }

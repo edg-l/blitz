@@ -287,6 +287,14 @@ pub enum MachOp {
     /// `sqrtsd dst, src` — sqrt(f64) → f64.
     X86Sqrtsd,
 
+    /// `punpcklqdq dst, dst` — the operand's low quadword in both lanes.
+    ///
+    /// One operand rather than two, because the only use this backend has for
+    /// the instruction names one register twice. That is the last step of
+    /// filling a vector from a scalar: the eight bytes arrive in the low half
+    /// through `movq` and this puts them in the high half too.
+    X86Punpcklqdq,
+
     /// `addss dst, src` — f32 + f32 → f32.
     X86Addss,
     /// `subss dst, src` — f32 - f32 → f32.
@@ -937,6 +945,16 @@ impl Op {
                 );
                 Type::F64
             }
+            Op::Mach(MachOp::X86Punpcklqdq) => {
+                assert_eq!(child_types.len(), 1, "X86Punpcklqdq requires 1 child");
+                assert_eq!(
+                    child_types[0],
+                    Type::V128,
+                    "X86Punpcklqdq requires a V128 operand, got {:?}",
+                    child_types[0]
+                );
+                Type::V128
+            }
             Op::Mach(MachOp::X86Sqrtsd) => {
                 assert_eq!(child_types.len(), 1, "X86Sqrtsd requires 1 child");
                 assert_eq!(
@@ -1310,6 +1328,7 @@ impl Op {
             | Op::Mach(MachOp::X86Mulsd)
             | Op::Mach(MachOp::X86Divsd)
             | Op::Mach(MachOp::X86Sqrtsd)
+            | Op::Mach(MachOp::X86Punpcklqdq)
             // F32 arithmetic
             | Op::Mach(MachOp::X86Addss)
             | Op::Mach(MachOp::X86Subss)
@@ -1382,13 +1401,7 @@ impl Op {
             | Op::Mach(MachOp::X86UcomisdCc(_))
             | Op::Mach(MachOp::X86UcomissCc(_)) => RegClass::XMM,
             // movq between the classes: the source is whichever side `from` is.
-            Op::Mach(MachOp::X86Bitcast { from, .. }) => {
-                if from.is_float() {
-                    RegClass::XMM
-                } else {
-                    RegClass::GPR
-                }
-            }
+            Op::Mach(MachOp::X86Bitcast { from, .. }) => from.reg_class(),
             // A load's operands are its address -- the folded `Addr`, and the
             // base and index the barrier repeats for liveness -- so they are
             // GPR however the loaded value is classed. This is the one op whose

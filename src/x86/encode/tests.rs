@@ -441,6 +441,23 @@ fn movsd_rr_xmm8_xmm15() {
 }
 
 #[test]
+fn punpcklqdq_rr() {
+    // punpcklqdq xmm0, xmm0  ->  66 0F 6C ModRM(C0). One register named twice
+    // is the broadcast: both lanes end up holding the low quadword.
+    let mut e = enc();
+    e.encode_punpcklqdq_rr(Reg::XMM0, Reg::XMM0);
+    check(&e.buf, &[0x66, 0x0F, 0x6C, 0xC0]);
+}
+
+#[test]
+fn punpcklqdq_rr_xmm8_xmm15() {
+    // REX: R=1 (xmm8 hw=8), B=1 (xmm15 hw=15) => 0x45, after the 66 prefix.
+    let mut e = enc();
+    e.encode_punpcklqdq_rr(Reg::XMM8, Reg::XMM15);
+    check(&e.buf, &[0x66, 0x45, 0x0F, 0x6C, 0xC7]);
+}
+
+#[test]
 fn addsd_rr() {
     // addsd xmm0, xmm1  →  F2 0F 58 ModRM(C1)
     let mut e = enc();

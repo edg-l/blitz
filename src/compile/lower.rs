@@ -14,7 +14,7 @@ use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, FrameLayout};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
-use crate::x86::reg::Reg;
+use crate::x86::reg::{Reg, RegClass};
 
 use super::{CompileError, IrLocation};
 
@@ -949,6 +949,25 @@ fn lower_op(
             |dst, src| MachInst::DivsdRR { dst, src },
             FpWidth::F64,
         ),
+        Op::Mach(MachOp::X86Punpcklqdq) => {
+            let dst = get_dst("X86Punpcklqdq", dst_reg)?;
+            let src = get_op("X86Punpcklqdq", operand_regs, 0)?;
+            // Two-address at the machine level and one-address in the IR, so
+            // the value moves into the destination first where the allocator
+            // did not put it there.
+            let mut insts = Vec::new();
+            if dst != src {
+                insts.push(MachInst::MovdquRR {
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                });
+            }
+            insts.push(MachInst::PunpcklqdqRR {
+                dst: Operand::Reg(dst),
+                src: Operand::Reg(dst),
+            });
+            Ok(insts)
+        }
         Op::Mach(MachOp::X86Sqrtsd) => {
             let dst = get_dst("X86Sqrtsd", dst_reg)?;
             let src = get_op("X86Sqrtsd", operand_regs, 0)?;
@@ -1107,8 +1126,12 @@ fn lower_op(
                 .first()
                 .and_then(|r| *r)
                 .ok_or_else(|| "X86Bitcast: no register for src".to_string())?;
-            let int_to_float = from.is_integer() && matches!(to, Type::F32 | Type::F64);
-            let float_to_int = matches!(from, Type::F32 | Type::F64) && to.is_integer();
+            // Which register file each side is in, not whether either is a
+            // float: `movq` is how a value crosses, and a vector crosses the
+            // same way -- it is what puts the low eight bytes of a broadcast
+            // in place.
+            let int_to_float = from.is_integer() && to.reg_class() == RegClass::XMM;
+            let float_to_int = from.reg_class() == RegClass::XMM && to.is_integer();
             if int_to_float {
                 // MOVQ xmm, gpr
                 Ok(vec![MachInst::MovqToXmm {

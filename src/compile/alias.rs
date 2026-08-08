@@ -269,7 +269,8 @@ impl AliasInfo {
             | Op::Mach(MachOp::X86Subss)
             | Op::Mach(MachOp::X86Mulss)
             | Op::Mach(MachOp::X86Divss)
-            | Op::Mach(MachOp::X86Sqrtss) => AddrBase::Unknown,
+            | Op::Mach(MachOp::X86Sqrtss)
+            | Op::Mach(MachOp::X86Punpcklqdq) => AddrBase::Unknown,
 
             // x86 FP conversion
             Op::Mach(MachOp::X86Cvtsi2sd(_))

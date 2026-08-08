@@ -69,6 +69,11 @@ impl Encoder {
         self.encode_sse_mr(0xF3, 0x7F, addr, src);
     }
 
+    /// `punpcklqdq` -- `dst`'s low quadword, then `src`'s.
+    pub fn encode_punpcklqdq_rr(&mut self, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0x66, 0x6C, dst, src);
+    }
+
     pub fn encode_movss_rr(&mut self, dst: Reg, src: Reg) {
         self.encode_sse_rr(0xF3, 0x10, dst, src);
     }
