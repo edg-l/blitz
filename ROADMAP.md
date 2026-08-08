@@ -95,8 +95,11 @@ rather than restating it. Take them top to bottom.
   strength-reducible, against `gcc`'s 7 with pointer induction variables.
   **It is not a perfect predictor and the exceptions matter**: `histogram` is
   21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
-  spill traffic instead. **Do not reach for LICM's budget to collect this** --
-  see the closed entry below, which measured that.
+  spill traffic instead. **Do not reach for a hoist to collect this** -- three
+  routes that move the computation have been measured and all three lose, and the
+  two closed entries below say why LSR is the one that can win: it replaces the
+  recomputation with a recurrence on a value that is already loop-carried, so no
+  new value becomes live.
 - **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
   `spill::insert_spills` is spill-everywhere by construction: a reload before
   each use, each with a VReg of its own, deduplicated only across the operands
@@ -187,8 +190,54 @@ of an `Iconst` -- neither reads a register, so the allocator recomputes either
 for free and the spill never happens. `invariant_subtree_size` sorts both last
 for being leaves, so today they are the candidates that never get room, and the
 frame-address `lea` is 72 of the 204 recomputed instructions in `live`'s inner
-loops. This is narrower than what was measured here and narrower than the two
-routes the `lea [rsp+disp]` entries below closed.
+loops. **That hypothesis was then built, and the entry below is what it
+measured.** It is wrong, and its error is the interesting part.
+
+### ~~Exempting the rematerializable classes from the placement threshold~~
+
+**Measured and reverted, and it settles the whole hoisting family.**
+
+LICM is not even the pass that decides this. `linearize::class_placement`
+re-emits any class whose extracted node costs at most `PLACEMENT_MIN_COST` in
+every block that names it, and `lea r, [rsp+disp]` costs about 1 -- so a LICM
+hoist of a frame address is undone downstream and the entry above could not have
+collected it whatever the budget said. Read that before building anything here.
+
+Exempting the rematerializable classes from that threshold does reach it: the
+frame-address `lea` in `live`'s innermost loop bodies goes **72 to 25**. All the
+correctness gates stay green except one, and the exception is the tell --
+`linearize::tests::a_cheap_class_named_by_both_arms_is_re_emitted_in_each` pins
+this exact policy, and the repo had already written the argument down in
+`invariant_subtree_size`: hoisting a value the allocator remats for free "spends
+a register to save nothing".
+
+```
+live   38 of 48 rows changed, 15 regressed    fuzz  130 changed, 57 regressed
+cycles vs gcc -O2   x2.104 -> x2.302   (+9.4%)
+```
+
+`state_machine` `x3.48 -> x5.52`, `byte_copy` `x13.44 -> x17.36`, `matmul_rt`
+`x3.70 -> x4.46`. Worse than the entry above, which was already a loss.
+
+**Rematerialization-freedom bounds the cost of spilling the hoisted value, not
+the cost of the colour it occupies while it is not spilled.** That is the whole
+error, and the "bounded downside" argument is wrong for that one reason: the
+placed value holds a register, the value it displaces is *not* the one that gets
+rematerialized back, and the allocator's victim choice is not obliged to undo the
+trade. Total instructions in `live`'s innermost loop bodies went **up**, 1784 to
+1948, while the `lea`s came down -- the displaced traffic, visible before any
+cycle count was taken.
+
+**Three routes to the recomputed address arithmetic have now been measured and
+all three lose**: this one, the loop-depth weighting of the same threshold, and
+folding the `lea` into the addressing mode. The `204 of 1784` is real; what is
+ruled out is collecting it by *moving the computation*, because every such route
+lengthens a live range and the allocator charges more than the instruction was
+worth. **Loop strength reduction is the one remaining route and the only one that
+is structurally different**: it replaces `base + i*4` with a pointer that is
+already loop-carried, so nothing new becomes live and there is no register to
+lose. That is the argument for ranking it first, and it is now an argument from
+three measurements rather than from its name.
 
 ### ~~Finish the `-O0` allocator~~
 
