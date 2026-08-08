@@ -139,13 +139,41 @@ try, not the expected result.
 section is the queue: what to pick up next, in order, each entry naming its tier
 rather than restating it. Take them top to bottom.
 
-- **Spill and reload quality** -- `P3`, and ranked first for the two sections
-  above: it is the only entry that is both a direct win and a multiplier on every
-  other pass. Two halves, and the first is much smaller than the second.
-  **Reload reuse**, below, is a contained change to `spill.rs`. **Spill-then-
-  colour** is the architectural one: decide evictions by furthest next use before
-  colouring rather than spilling what a failed colouring could not place.
-  Measure on cycles; the instruction count will move first and means less.
+- **Reload reuse within a block** -- `P3`, stage 1 of spill quality and the
+  smaller half. `spill.rs` is spill-everywhere by construction: "a store after
+  each def, a reload before each use, each reload with a VReg of its own", and
+  `reloaded_here` dedups only across the operands of *one* instruction. Extending
+  that to block scope -- reuse a live reload where no store to the slot and no
+  clobber of its register intervenes -- is **118 reloads across the 24 `live`
+  kernels, in 17 of them**, led by `sort_search` and `accum_pair` at 17 each. An
+  upper bound: the scan behind it does not track clobbers.
+  **The honest risk is that this is the same trade that lost five times**: a
+  reused reload has a longer live range than two short ones. It should still win,
+  because it removes a load rather than adding a value, but that is an argument
+  and the five losses were all arguments. If it loses, the trade is unfavourable
+  even in its most favourable form, which is worth knowing before stage 2.
+
+- **Spill-then-colour by furthest next use** -- `P3`, stage 2, and the
+  architectural one. `allocate_global` colours and *then* spills what it could not
+  place, retrying until a round stops reducing the overshoot; the victim rule is
+  `split::score_victim`, `live_range_length / loop_penalty`, which this document
+  already records as bad -- on `regalloc/array_spill_frame_corruption.c` it picks
+  a value stored once and reloaded 23 times, most of that program's `+55%`.
+  Invert it: bring pressure to `k` everywhere first, evicting the value whose
+  **next use is furthest away**, then colour once. Furthest-next-use is optimal
+  for the straight-line case and Braun-Hack's contribution is carrying it across
+  control flow.
+  **Scope, deliberately narrow**: replace the victim choice and the ordering,
+  keep Chaitin-Briggs colouring and the existing splitter. `regalloc2` is >10K
+  lines of dense Rust that needed fuzzing to be correct, so a from-scratch
+  rewrite is not what this entry is. Needs a `BLITZ_PASSES` toggle, so both orders
+  stay comparable and a regression stays bisectable -- the same control
+  `+fast-regalloc` gives.
+  **Two questions to settle before writing it, not during**: whether the next-use
+  distances are computed on the pre-split or post-split schedules, since the
+  splitter runs first and owns `class_to_vreg`; and whether block parameters stay
+  non-candidates, as they are today because a phi copy on the edge writes them.
+  Measure on cycles. The instruction count will move first and means less.
 
 - **Vectorization, starting at the memcpy shapes** -- **unranked and previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
