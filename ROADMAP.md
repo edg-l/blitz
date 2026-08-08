@@ -84,9 +84,30 @@ rather than restating it. Take them top to bottom.
 - **`P2`'s `subsume` marker** -- no measurement, but its payoff is structural
   rather than guessed: it makes `saturate_isel` a property of the rules instead
   of a pass and shrinks every class isel touches.
-- **Loop strength reduction** -- `P1`, the largest *claimed* payoff and no
-  measurement at all. Count what the `live` kernels recompute before writing the
-  pass.
+- **Loop strength reduction** -- `P1`, and **it now has its measurement**. Over
+  the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
+  (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
+  96 index sign-extensions, 36 invariant multiplies. It concentrates on the
+  kernels the cycle ranking cannot otherwise explain -- `state_machine` 32%
+  (`x3.48`), `matmul_rt` 25% (`x3.70`), `nested_carried` 20%, `transpose` 17%.
+  `matmul_rt`'s `k` loop is the worked example: 19 instructions of which `i*n`,
+  `&a` and `&b` are invariant and two `movslq` and one `imul` are
+  strength-reducible, against `gcc`'s 7 with pointer induction variables.
+  **It is not a perfect predictor and the exceptions matter**: `histogram` is
+  21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
+  spill traffic instead. **Do not reach for LICM's budget to collect this** --
+  see the closed entry below, which measured that.
+- **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
+  `spill::insert_spills` is spill-everywhere by construction: a reload before
+  each use, each with a VReg of its own, deduplicated only across the operands
+  of one instruction. Scanned off the emitted code -- same slot, same block, no
+  store and no branch between -- that is **118 reloads across the 24 `live`
+  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
+  upper bound: the scan does not track clobbers, so some sites are real. The
+  two kernels with the heaviest traffic relative to their size are
+  `sort_search`, **59% of whose 377 instructions are spill or reload** at
+  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
+  gap vectorization does not explain.
 - **What is left of the copies** -- `P1`, and much smaller than it was. blitz
   emits 385 register-to-register moves in 2138 `bench` instructions against
   `gcc -O2`'s 429 in 2388, so the headline gap is closed; `BLITZ_DEBUG=stats`
@@ -117,6 +138,57 @@ repeating them.
 
 These stay because what they measured is the reason the next attempt should not
 start where they did.
+
+### ~~Correcting LICM's pressure estimate~~
+
+**The overcount is load-bearing. Written, correct, measured, and reverted.**
+
+`compile::pressure::concurrent_demand` is a loop's carried values plus the
+widest single point in its body, and it takes the carried set as `&[Type]` --
+a count, with no identity. So the widest-point scan cannot tell that the values
+an op names are the carried ones, and **a loop's back edge names all of them at
+once**: a `Jump` forwarding every one of the header's parameters is the widest op
+in most loop bodies. `matmul_rt`'s `k` loop carries 7 values and reads
+`demand gpr=16`.
+
+That is a 2x overcount against a 14-colour file, so `room` is 0 and the pass
+refuses everything. Measured over the 24 `live` kernels: **`room gpr=0` on 98 of
+118 loops, 32 of 927 proven invariants hoisted (3.5%), and 16 of 24 kernels hoist
+nothing at all.**
+
+Passing the header's parameter *classes* and excluding them from the widest point
+fixes the estimate. All four gates stay green -- 1036 unit, 594 lit, 357
+differential with the `cc` oracle, 152 `abi` and 3x400 generated -- and hoists go
+to **175 of 927, with 1 kernel of 24 left at zero**. Then:
+
+```
+live   17 of 20 changed rows regressed   fuzz  30 of 31 changed rows regressed
+cycles vs gcc -O2   x2.104 -> x2.209   (+5.0%)
+```
+
+`mixed_width` `x3.99 -> x6.10`, `matmul_rt` `x3.70 -> x4.15`, `state_machine`
+`x3.48 -> x3.89`, `early_exit` `x4.19 -> x4.66`; `transpose` and `array_stride`
+were the only gains. Spills rise with the hoists, which is the mechanism
+`within_budget` already documents: hoisting turns a short in-block range into one
+live from the preheader to the last use, and the allocator pays.
+
+**So the budget is a tuned throttle, not a pressure model, and the overcount is
+where the tuning lives.** Correcting the arithmetic without re-tuning the
+throttle moves the pass to the behaviour its own docstring calls "what makes this
+pass a net loss". Anything that touches `concurrent_demand` has to re-derive the
+threshold in the same change, and be measured on cycles rather than on hoist
+count -- 5.5x more hoists is what losing 5% looks like here.
+
+**What this does not rule out**, and is the one hypothesis left: exempting only
+the **rematerialization-free** invariants from the budget. `within_budget`'s
+docstring prices a hoist as "a spill and one reload per use", which is true of a
+value whose recomputation needs live inputs and false of `lea r, [rsp+disp]` and
+of an `Iconst` -- neither reads a register, so the allocator recomputes either
+for free and the spill never happens. `invariant_subtree_size` sorts both last
+for being leaves, so today they are the candidates that never get room, and the
+frame-address `lea` is 72 of the 204 recomputed instructions in `live`'s inner
+loops. This is narrower than what was measured here and narrower than the two
+routes the `lea [rsp+disp]` entries below closed.
 
 ### ~~Finish the `-O0` allocator~~
 
