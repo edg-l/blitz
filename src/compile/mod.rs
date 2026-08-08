@@ -60,6 +60,7 @@ mod flags_remat;
 pub(crate) use flags_remat::writes_flags as flags_writer;
 mod licm;
 pub(crate) mod lower;
+mod lsr;
 use lower::lower_block_pure_ops;
 mod precolor;
 pub(crate) mod pressure;
@@ -115,6 +116,13 @@ pub struct CompileOptions {
     pub force_frame_pointer: bool,
     /// Enable Loop-Invariant Code Motion (LICM) before e-graph optimization.
     pub enable_licm: bool,
+    /// Turn an address recomputed from the induction variable into a pointer the
+    /// loop carries, before e-graph optimization.
+    ///
+    /// **Off at every level**: correct, and a measured loss until the loop's
+    /// bound is tested against the pointer instead of the index. See
+    /// [`lsr`] for the numbers and the two things that have to land first.
+    pub enable_lsr: bool,
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.
     pub enable_dce: bool,
@@ -236,6 +244,7 @@ impl CompileOptions {
             };
             match name {
                 "licm" => self.enable_licm = on,
+                "lsr" => self.enable_lsr = on,
                 "dce" => self.enable_dce = on,
                 "store-forwarding" => self.enable_store_forwarding = on,
                 "dse" => self.enable_dse = on,
@@ -251,7 +260,7 @@ impl CompileOptions {
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
-                         store-forwarding, dse, phi-removal, sccp, inlining, \
+                         lsr, store-forwarding, dse, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
                          loop-rotation"
                     ));
@@ -272,6 +281,7 @@ impl CompileOptions {
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
             enable_licm: false,
+            enable_lsr: false,
             enable_dce: false,
             enable_fast_regalloc: true,
             enable_store_forwarding: false,
@@ -299,6 +309,7 @@ impl CompileOptions {
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
             enable_licm: true,
+            enable_lsr: false,
             enable_dce: true,
             enable_fast_regalloc: false,
             enable_store_forwarding: true,
@@ -573,6 +584,16 @@ pub(super) fn run_ir_passes(
     } else {
         Default::default()
     };
+
+    // Loop strength reduction: an address recomputed from the induction
+    // variable becomes a pointer the loop carries. Before saturation for the
+    // same reason LICM is -- what it leaves behind is a plain `add` on the back
+    // edge, which the rules then fold into the addressing modes around it.
+    if opts.enable_lsr {
+        lsr::run_lsr(func, egraph);
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("lsr", func, egraph);
+    }
 
     // Phases 1-2: E-graph rewrites and cost-based extraction.
     // Extraction only reads `func`; DCE2 below needs it mutable again.

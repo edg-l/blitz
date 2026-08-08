@@ -164,10 +164,19 @@ rather than restating it. Take them top to bottom.
   **It is not a perfect predictor and the exceptions matter**: `histogram` is
   21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
   spill traffic instead. **Do not reach for a hoist to collect this** -- three
-  routes that move the computation have been measured and all three lose, and the
-  two closed entries below say why LSR is the one that can win: it replaces the
-  recomputation with a recurrence on a value that is already loop-carried, so no
-  new value becomes live.
+  routes that move the computation have been measured and all three lose.
+  **The pass is written** (`compile::lsr`, `BLITZ_PASSES=+lsr`) and it loses
+  too; what is left to do is the two things below it that make its argument
+  true, in this order:
+  - **Linear function test replacement.** The pointer replaces nothing while
+    the loop's bound is still tested against the index, so both are carried and
+    the register the claim above says is free is not. Compare the pointer
+    against a limit computed in the preheader and the index dies.
+  - **A two-address cost.** `p + 4` extracts as `lea` and a copy where `add r,4`
+    would do, because `PureOp::Addr` is priced at 0 -- true where a load folds
+    it, false for a value carried in a register. Pricing it honestly makes
+    extraction prefer the two-address `add` everywhere else, where *it* costs the
+    copy, so the fix is a model of the constraint rather than a different number.
 - **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
   `spill::insert_spills` is spill-everywhere by construction: a reload before
   each use, each with a VReg of its own, deduplicated only across the operands
@@ -209,6 +218,39 @@ repeating them.
 
 These stay because what they measured is the reason the next attempt should not
 start where they did.
+
+### Loop strength reduction, written and off
+
+`compile::lsr` turns an address recomputed from the induction variable into a
+pointer the loop carries. It is correct -- 357 differential comparisons, the
+`cc` oracle, the saved corpus and 602 generated programs all pass under
+`BLITZ_VERIFY=strict` with `BLITZ_PASSES=+lsr` -- and it is **off at every
+level**, because it loses on every row it changes:
+
+```
++8.1% instructions, +10.6% bytes over the 5 programs it touches
+struct_walk  +26.1% insts, reloads 2 -> 9      matmul  +2.4%
+```
+
+**This is the eighth transform reverted for what the allocator charges rather
+than for being wrong**, and it is the one whose entry in this document predicted
+otherwise: "it replaces the recomputation with a recurrence on a value that is
+already loop-carried, so no new value becomes live". That is false as stated.
+The index is still what the loop's bound is tested against, so the pointer is
+carried *beside* it and the loop's live set grows by one. The queue entry above
+now names the two pieces that make the sentence true.
+
+**Two findings worth keeping even if the pass is never turned on.** A
+loop-invariant value threaded through an inner header as a block parameter --
+`n` and `i` in `a[i*n + k]` -- is not invariant to
+`licm::is_class_loop_invariant`, whose rule is that every parameter of a
+loop-body block is loop-defined. That rule is right for the recurrence and wrong
+for everything riding beside it, and taking the delegated answer left the pass
+with nothing to reduce anywhere. And **a scaled index is part of every load and
+store's encoding**, so the textbook win is much narrower here than on a
+load/store architecture: `a[i]` costs one `movsxd` and reducing it trades a free
+expression for a live register. What is left is the subscript the addressing
+mode cannot hold.
 
 ### ~~Where the trace goes when it runs out~~
 
@@ -1551,17 +1593,16 @@ is what turned the copies item around, what showed the elaboration item was
 resting on a false premise, and what made SCCP three times the win its own entry
 predicted.
 
-- [ ] **Loop strength reduction + induction variable recognition.** Every array
-      loop recomputes `base + i*scale`. Worth 2-5x on loop-heavy code and is
-      table stakes for calling the backend "optimizing".
+- [ ] **Loop strength reduction + induction variable recognition.** Written
+      (`compile::lsr`), correct, off at every level, and a measured loss. See
+      the Start-here entry for the two pieces it is missing and the closed entry
+      for its numbers.
 
-      **Ranked on argument, not evidence: nothing here has been measured.** The
-      2-5x is the literature's, on other compilers. Before
-      writing the pass, count what the `live` kernels actually recompute -- how
-      many address computations in a loop body are an induction variable times a
-      constant plus a base -- the way `classify_copies` and the re-emission probe
-      were built first. Two items above were reordered by that count and one of
-      them turned out not to exist.
+      **The 2-5x this used to claim is the literature's, on other compilers, and
+      it does not transfer.** `base + i*scale` is an addressing mode on x86-64,
+      so the recomputation the literature charges for is free here except for the
+      sign extension. Counting first is what would have said so -- the count
+      exists now and puts the real figure at 204 of 1784 instructions.
 
 - [ ] **Memory SSA / memory versioning.** Makes forwarding, DSE and dead-load
       elimination work cross-block on shared machinery instead of three
