@@ -123,15 +123,14 @@ way -- register allocation and instruction scheduling are standardly described a
 contradicting optimizations, and blitz runs a pressure-blind DAG scheduler into a
 Chaitin-Briggs colourer whose spill pass is spill-everywhere.
 
-**The order is also backwards.** `allocate_global` colours and *then* spills what
-it could not place, retrying until a round stops reducing the overshoot.
-Braun-Hack (CC 2009, *Register Spilling and Live-Range Splitting for SSA-Form
-Programs*) does the reverse: bring pressure to `k` everywhere first, choosing
-evictions by furthest next use -- Belady generalized to a CFG -- and then colour,
-which an SSA program's chordal interference graph makes reliable. They report
-`54.5%`/`61.5%` fewer executed loads and stores. **That number is against linear
-scan, not against Chaitin-Briggs, so it does not transfer** -- it is the reason to
-try, not the expected result.
+**The order is *not* backwards, and an earlier draft of this section said it
+was.** `split.rs` is already the spill-before-colour pass Braun-Hack (CC 2009,
+*Register Spilling and Live-Range Splitting for SSA-Form Programs*) describes:
+pressure-driven, run ahead of allocation, and gated on a real colouring probe
+(`spill_rounds` of 0). `allocate_global`'s colour-then-spill loop is the
+*fallback* for what the splitter could not relieve, not the primary path. So the
+Braun-Hack import that looked available here is the eviction **rule**, not the
+ordering -- and the entry below is what happened when that rule was tried.
 
 ## Start here
 
@@ -139,43 +138,7 @@ try, not the expected result.
 section is the queue: what to pick up next, in order, each entry naming its tier
 rather than restating it. Take them top to bottom.
 
-- **Reload reuse within a block** -- `P3`, stage 1 of spill quality and the
-  smaller half. `spill.rs` is spill-everywhere by construction: "a store after
-  each def, a reload before each use, each reload with a VReg of its own", and
-  `reloaded_here` dedups only across the operands of *one* instruction. Extending
-  that to block scope -- reuse a live reload where no store to the slot and no
-  clobber of its register intervenes -- is **118 reloads across the 24 `live`
-  kernels, in 17 of them**, led by `sort_search` and `accum_pair` at 17 each. An
-  upper bound: the scan behind it does not track clobbers.
-  **The honest risk is that this is the same trade that lost five times**: a
-  reused reload has a longer live range than two short ones. It should still win,
-  because it removes a load rather than adding a value, but that is an argument
-  and the five losses were all arguments. If it loses, the trade is unfavourable
-  even in its most favourable form, which is worth knowing before stage 2.
-
-- **Spill-then-colour by furthest next use** -- `P3`, stage 2, and the
-  architectural one. `allocate_global` colours and *then* spills what it could not
-  place, retrying until a round stops reducing the overshoot; the victim rule is
-  `split::score_victim`, `live_range_length / loop_penalty`, which this document
-  already records as bad -- on `regalloc/array_spill_frame_corruption.c` it picks
-  a value stored once and reloaded 23 times, most of that program's `+55%`.
-  Invert it: bring pressure to `k` everywhere first, evicting the value whose
-  **next use is furthest away**, then colour once. Furthest-next-use is optimal
-  for the straight-line case and Braun-Hack's contribution is carrying it across
-  control flow.
-  **Scope, deliberately narrow**: replace the victim choice and the ordering,
-  keep Chaitin-Briggs colouring and the existing splitter. `regalloc2` is >10K
-  lines of dense Rust that needed fuzzing to be correct, so a from-scratch
-  rewrite is not what this entry is. Needs a `BLITZ_PASSES` toggle, so both orders
-  stay comparable and a regression stays bisectable -- the same control
-  `+fast-regalloc` gives.
-  **Two questions to settle before writing it, not during**: whether the next-use
-  distances are computed on the pre-split or post-split schedules, since the
-  splitter runs first and owns `class_to_vreg`; and whether block parameters stay
-  non-candidates, as they are today because a phi copy on the edge writes them.
-  Measure on cycles. The instruction count will move first and means less.
-
-- **Vectorization, starting at the memcpy shapes** -- **unranked and previously
+- **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
   document. `byte_copy` is `x13.44` and `gcc` emits 171 packed instructions in
   its `main`; `struct_fields` is 57% packed and `mixed_width` 36%. **Do not open
@@ -255,6 +218,88 @@ repeating them.
 
 These stay because what they measured is the reason the next attempt should not
 start where they did.
+
+### ~~Reload reuse~~
+
+**Landed** (`721c58e`). Both spill paths reloaded before every use with a VReg
+each, deduplicated only across the operands of a single instruction, so a
+slot-routed block parameter read at three consecutive instructions was loaded
+three times into three registers -- one slot on `live/early_exit.c` had one store
+and nine reloads.
+
+Reuse is bounded to a **run of contiguous uses**, and that bound is the safety
+argument rather than a tuning knob: three point-segments covering three
+consecutive points hold one register at each of them, and one segment spanning
+those points holds one register at each of them, so the pressure is identical and
+the loads are gone. A call ends a run, because surviving one costs a callee-saved
+register or a second spill.
+
+```
+66 rows change:  insts -468   reloads -497   spills +0
+cycles vs gcc -O2  x2.104 -> x2.103   (inside the band)
+```
+
+Cost: one extra copy on 16 rows and one extra instruction on one program whose
+bytes fall anyway -- a longer reload range leaves coalescing slightly less room.
+
+**Unbounded reuse is a different change and it fails outright**: it cost
+`regalloc/verify_register_sharing_xmm12.c` its compile, `xmm_overshoot=1` after
+ten spill rounds. That is worth understanding rather than working around --
+**spill-everywhere is the textbook baseline precisely because short ranges are
+always colourable**, so lengthening them re-creates the problem the spill was
+solving, and the value being lengthened is already spilled, leaving the allocator
+no remedy but to spill it again.
+`spill::tests::a_gap_between_uses_reloads_again` pins the bound.
+
+**Note where the sites were.** All 118 are the splitter's, not
+`insert_spills_global`'s: applying the same reuse in `spill.rs` alone changed **0
+of 1010 rows**, because contiguous uses do not occur in that pass's domain.
+`BLITZ_DEBUG=slots` names the owning pass per slot and is what settles this in one
+run -- every slot in `early_exit` reads `splitter`.
+
+### ~~Belady's rule for the spill victim~~
+
+**Measured four ways, all worse, reverted.** `split::score_victim` is
+`live_range_length / 10^loop_depth`, and this document records its failure: on
+`regalloc/array_spill_frame_corruption.c` it picks a value stored once and
+reloaded 23 times. Furthest-next-use is the textbook answer and it loses here.
+
+| metric | composition | insts | spills | reloads |
+| --- | --- | --- | --- | --- |
+| *baseline*: whole-block range length | `/ 10^depth` | — | — | — |
+| Belady next-use distance | `/ 10^depth` | `+240` | `+113` | `+327` |
+| Belady next-use distance | lexicographic `(depth, dist)` | `+168` | `+139` | `+227` |
+| relief from the overshoot point | lexicographic | `+208` | `+153` | `+239` |
+| whole-block range length | lexicographic | `+92` | `+90` | `+140` |
+
+**The last row is the isolation and it is the point**: holding the metric at the
+baseline and changing only the composition still costs `+92`/`+90`/`+140`, so most
+of the damage is the *composition*, and Belady's metric costs a further `+76`
+instructions on top of it. Both halves lose independently, which no single-variant
+attempt would have shown.
+
+Two things this establishes:
+
+- **The divisor is load-bearing and is a graded tradeoff, not a tiebreak.**
+  `range / 10^depth` lets a value with a very long range outrank a shallower one;
+  ordering depth first makes depth absolutely dominant, and that is worse. It also
+  cannot be replaced naively: a live range is 50 to 500 instructions and a next-use
+  distance is 1 to 20, so the same division sends every in-loop candidate to zero
+  and the choice falls through to the tiebreak.
+- **Belady is the wrong objective for this allocator.** It evicts what costs least,
+  which is optimal for a cache where every eviction costs the same. The splitter's
+  constraint is *pressure* -- it has to make a point colourable -- so the value
+  occupying a register over the longest stretch is the one whose removal relieves
+  the most interference. Cost is secondary here, and `live_range_length` is a
+  relief metric. The point-relative version of relief was tried too (fourth row)
+  and is also worse, so even localizing relief to the overshoot loses.
+
+**What is left**: the recorded `array_spill_frame_corruption.c` failure is real and
+none of this fixes it. A replacement has to beat the baseline's numbers on `fuzz`,
+which is where the splitter actually fires -- `live` barely moves in any variant.
+Three directions are now closed by measurement rather than one: the Chaitin ratio
+(use count, three attempts, 35 regressed rows against 12), Belady's distance, and
+depth-first ordering.
 
 ### ~~Correcting LICM's pressure estimate~~
 
