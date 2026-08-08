@@ -1,6 +1,6 @@
 use crate::ast::{
     BinOp, CType, Expr, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, Program, SpannedExpr, Stmt,
-    UnaryOp,
+    StructDef, UnaryOp,
 };
 use crate::error::TinyErr;
 use crate::lexer::{Span, SpannedToken, Token};
@@ -46,7 +46,7 @@ impl Parser {
                 let save_pos = p.pos;
                 let ty = p.parse_type()?;
 
-                let name_span = p.span().clone();
+                let name_span = *p.span();
                 let name = p.expect_ident("identifier")?;
 
                 if p.at(Token::LParen) {
@@ -144,7 +144,7 @@ impl Parser {
         if self.peek() == &tok {
             Ok(self.advance())
         } else {
-            let span = self.span().clone();
+            let span = *self.span();
             Err(TinyErr {
                 line: span.line,
                 col: span.col,
@@ -266,7 +266,7 @@ impl Parser {
                 }
             }
             other => {
-                let span = self.span().clone();
+                let span = *self.span();
                 return Err(TinyErr {
                     line: span.line,
                     col: span.col,
@@ -286,7 +286,7 @@ impl Parser {
         Ok(ty)
     }
 
-    fn parse_struct_def(&mut self) -> Result<(String, Vec<(String, CType)>, Span), TinyErr> {
+    fn parse_struct_def(&mut self) -> Result<StructDef, TinyErr> {
         let struct_span = *self.span();
         self.expect(Token::Struct)?;
         let name = self.expect_ident("struct name")?;
@@ -631,7 +631,7 @@ impl Parser {
                     span: lhs_span,
                 }),
                 _ => {
-                    let span = self.span().clone();
+                    let span = *self.span();
                     Err(TinyErr {
                         line: span.line,
                         col: span.col,
@@ -658,7 +658,7 @@ impl Parser {
             // Parse array dimensions: e.g. `int arr[3][4]`
             let ty = self.parse_array_dims(ty)?;
             if ty.is_array() && self.at(Token::Assign) {
-                let span = self.span().clone();
+                let span = *self.span();
                 return Err(TinyErr {
                     line: span.line,
                     col: span.col,
@@ -969,12 +969,12 @@ impl Parser {
             Token::Increment => {
                 self.advance();
                 let expr = self.parse_expr_bp(21)?;
-                return Ok(SpannedExpr::new(Expr::PreIncrement(Box::new(expr)), span));
+                Ok(SpannedExpr::new(Expr::PreIncrement(Box::new(expr)), span))
             }
             Token::Decrement => {
                 self.advance();
                 let expr = self.parse_expr_bp(21)?;
-                return Ok(SpannedExpr::new(Expr::PreDecrement(Box::new(expr)), span));
+                Ok(SpannedExpr::new(Expr::PreDecrement(Box::new(expr)), span))
             }
             Token::Minus => {
                 self.advance();
@@ -1113,7 +1113,7 @@ impl Parser {
                 }
             }
             other => {
-                let span = self.span().clone();
+                let span = *self.span();
                 Err(TinyErr {
                     line: span.line,
                     col: span.col,

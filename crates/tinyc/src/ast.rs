@@ -239,11 +239,15 @@ pub struct ExternGlobalVar {
     pub span: Span,
 }
 
+/// A struct definition as the parser produces it: name, fields in declaration
+/// order, and the span the diagnostics point at.
+pub type StructDef = (String, Vec<(String, CType)>, Span);
+
 pub struct Program {
     pub functions: Vec<FnDef>,
     pub extern_decls: Vec<ExternDecl>,
     pub extern_globals: Vec<ExternGlobalVar>,
-    pub struct_defs: Vec<(String, Vec<(String, CType)>, Span)>,
+    pub struct_defs: Vec<StructDef>,
     pub global_vars: Vec<GlobalVar>,
 }
 

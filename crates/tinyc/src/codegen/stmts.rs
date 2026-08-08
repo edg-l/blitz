@@ -18,9 +18,7 @@ pub(super) fn compile_fn(
     fn_sigs: &HashMap<String, super::FnSig>,
     struct_registry: &StructRegistry,
     global_types: &HashMap<String, CType>,
-    rodata: &mut Vec<blitzgen::emit::object::GlobalInfo>,
-    string_counter: &mut usize,
-    string_dedup: &mut HashMap<Vec<u8>, String>,
+    strings: &mut super::StringPool,
 ) -> Result<Function, TinyErr> {
     let param_ir_types: Vec<Type> = fn_def
         .params
@@ -50,9 +48,7 @@ pub(super) fn compile_fn(
         addressed_vars,
         struct_registry,
         global_types,
-        rodata,
-        string_counter,
-        string_dedup,
+        strings,
     );
 
     for ((ty, name), val) in fn_def.params.iter().zip(param_vals.iter()) {

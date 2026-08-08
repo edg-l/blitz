@@ -31,6 +31,18 @@ pub struct Codegen {
     pub extern_globals: Vec<String>,
 }
 
+/// The string literals emitted so far, and the numbering that names the next.
+///
+/// One value rather than three because the three only mean anything together:
+/// `labels` answers whether a literal already has storage, and `next` names the
+/// `.rodata` entry that is created when it does not.
+#[derive(Default)]
+pub(super) struct StringPool {
+    pub(super) rodata: Vec<blitzgen::emit::object::GlobalInfo>,
+    pub(super) labels: HashMap<Vec<u8>, String>,
+    pub(super) next: usize,
+}
+
 /// A callee's declared interface, as the call site needs to see it.
 ///
 /// A named struct rather than a tuple because the third field changes what the
@@ -95,10 +107,7 @@ impl Codegen {
 
         let mut functions = Vec::new();
         let mut globals = Vec::new();
-        let mut rodata = Vec::new();
-        let mut string_counter: usize = 0;
-        // Deduplicate strings by their null-terminated content
-        let mut string_dedup: HashMap<Vec<u8>, String> = HashMap::new();
+        let mut strings = StringPool::default();
         let mut global_types: HashMap<String, CType> = HashMap::new();
 
         // Process global variable declarations.
@@ -159,15 +168,13 @@ impl Codegen {
                 &fn_signatures,
                 &struct_registry,
                 &global_types,
-                &mut rodata,
-                &mut string_counter,
-                &mut string_dedup,
+                &mut strings,
             )?);
         }
         Ok(Codegen {
             functions,
             globals,
-            rodata,
+            rodata: strings.rodata,
             extern_globals: extern_global_names,
         })
     }
@@ -189,9 +196,7 @@ pub(super) struct FnCtx<'b> {
     pub(super) struct_registry: &'b StructRegistry,
     pub(super) global_types: &'b HashMap<String, CType>,
     pub(super) loop_stack: Vec<LoopContext>,
-    pub(super) rodata: &'b mut Vec<blitzgen::emit::object::GlobalInfo>,
-    pub(super) string_counter: &'b mut usize,
-    pub(super) string_dedup: &'b mut HashMap<Vec<u8>, String>,
+    pub(super) strings: &'b mut StringPool,
 }
 
 impl<'b> FnCtx<'b> {
@@ -202,9 +207,7 @@ impl<'b> FnCtx<'b> {
         addressed_vars: HashSet<String>,
         struct_registry: &'b StructRegistry,
         global_types: &'b HashMap<String, CType>,
-        rodata: &'b mut Vec<blitzgen::emit::object::GlobalInfo>,
-        string_counter: &'b mut usize,
-        string_dedup: &'b mut HashMap<Vec<u8>, String>,
+        strings: &'b mut StringPool,
     ) -> Self {
         FnCtx {
             builder,
@@ -217,9 +220,7 @@ impl<'b> FnCtx<'b> {
             struct_registry,
             global_types,
             loop_stack: Vec::new(),
-            rodata,
-            string_counter,
-            string_dedup,
+            strings,
         }
     }
 

@@ -219,21 +219,23 @@ impl<'b> FnCtx<'b> {
                 data.push(0u8);
 
                 // Check if we've already emitted this string
-                let label = if let Some(existing) = self.string_dedup.get(&data) {
+                let label = if let Some(existing) = self.strings.labels.get(&data) {
                     existing.clone()
                 } else {
                     // New string, emit it
-                    let label = format!(".L.str.{}", self.string_counter);
-                    *self.string_counter += 1;
+                    let label = format!(".L.str.{}", self.strings.next);
+                    self.strings.next += 1;
 
-                    self.rodata.push(blitzgen::emit::object::GlobalInfo {
-                        name: label.clone(),
-                        size: data.len(),
-                        align: 1,
-                        init: Some(data.clone()),
-                    });
+                    self.strings
+                        .rodata
+                        .push(blitzgen::emit::object::GlobalInfo {
+                            name: label.clone(),
+                            size: data.len(),
+                            align: 1,
+                            init: Some(data.clone()),
+                        });
 
-                    self.string_dedup.insert(data, label.clone());
+                    self.strings.labels.insert(data, label.clone());
                     label
                 };
 

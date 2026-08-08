@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use blitzgen::ir::builder::Value;
 use blitzgen::ir::types::Type;
 
-use crate::ast::CType;
+use crate::ast::{CType, StructDef};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
@@ -73,9 +73,7 @@ pub(super) fn compute_global_size_align(
     }
 }
 
-pub(super) fn build_struct_registry(
-    struct_defs: &[(String, Vec<(String, CType)>, Span)],
-) -> Result<StructRegistry, TinyErr> {
+pub(super) fn build_struct_registry(struct_defs: &[StructDef]) -> Result<StructRegistry, TinyErr> {
     let mut registry = StructRegistry::new();
     for (name, fields, span) in struct_defs {
         let span = *span;
