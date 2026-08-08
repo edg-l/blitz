@@ -149,15 +149,6 @@ rather than restating it. Take them top to bottom.
   architectural on x86-64**, so this is the single-target thesis rather than an
   exception to it. It unblocks nothing else, which is why it is second.
 
-- **Where the trace goes when it runs out** -- `P1`. `block_layout_order` seeds
-  each new trace from the first unvisited block in RPO, which is depth-blind: on
-  a nested loop it picks up the function's exit before the outer latch, so both
-  loops end on a branch *out* to a block laid before them. Two `jmp`s in
-  `tests/lit/control/loop_rotation.c` are exactly this, and they are all that is
-  left of the unconditional jumps there. Seeding by depth, or continuing from
-  the deepest unvisited block rather than the earliest, is the obvious try; it
-  wants the same measurement the depth fix got.
-
 - **`P2`'s `subsume` marker** -- no measurement, but its payoff is structural
   rather than guessed: it makes `saturate_isel` a property of the rules instead
   of a pass and shrinks every class isel touches.
@@ -218,6 +209,34 @@ repeating them.
 
 These stay because what they measured is the reason the next attempt should not
 start where they did.
+
+### ~~Where the trace goes when it runs out~~
+
+**Landed.** `block_layout_order` resumed a dead trace from the first unvisited
+block in RPO, which is depth-blind: on a nested loop RPO offers the function's
+exit before the outer latch, so the return was laid between the inner loop and
+the outer latch and both loops ended on a branch *out* over it. A trace now
+keeps the successors it passes over and resumes from the deepest of them when
+that is strictly deeper than what RPO offers, most recently passed over breaking
+the tie.
+
+**The gate is `strictly deeper`, and equal depth must go back to RPO.** Resuming
+from the most recent block unconditionally reverses the arms of an `if`/`else`
+chain against the order their branches were laid out to expect -- they are all
+one depth, so nothing distinguishes them but RPO.
+
+```
+177 -> 98 unconditional jumps over live+bench   bytes -0.18%   insts +0.02%
+cycles vs gcc -O2: -0.32% geomean over 24 live kernels (-0.76% ex state_machine)
+```
+
+**`state_machine` alone reads `+10.5%`, and it is placement luck rather than the
+ordering.** Instructions, retired branches, taken branches, mispredictions, BTB
+levels and fetch stalls are all equal between the two layouts; only the
+addresses differ. Shifting `main` by one cold block flips the sign
+(`+10.9%, -16.1%, +4.4%, +10.5%, +8.9%` over five shifts), so a single reading
+of that kernel measures where its loop landed. **Any layout change needs the
+perturbation before a per-kernel number is believed.**
 
 ### ~~Reload reuse~~
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::EGraph;
@@ -132,20 +132,26 @@ pub(super) fn compute_rpo(func: &Function) -> Vec<usize> {
 ///
 /// The order is a greedy trace. From each block it continues to the unvisited
 /// successor with the greatest [`block_loop_depths`] depth, breaking ties by
-/// RPO position, and starts a new trace from the first unvisited block in RPO
-/// when it runs out. A loop body is deeper than the loop's exit, so the body
-/// follows the header and the exit is picked up after the trace ends at the
-/// back edge. **The depth has to be the dominator-tree answer for that to
-/// hold** -- a preference is all this needs, but a preference that is wrong on
-/// a nested loop puts the header's conditional back on the taken side, which is
-/// the whole of what this ordering exists to avoid.
+/// RPO position. A loop body is deeper than the loop's exit, so the body
+/// follows the header and the exit is picked up once the trace ends at the back
+/// edge. **The depth has to be the dominator-tree answer for that to hold** --
+/// a preference is all this needs, but a preference that is wrong on a nested
+/// loop puts the header's conditional back on the taken side, which is the
+/// whole of what this ordering exists to avoid.
 ///
-/// The seeding is still depth-blind: a trace that ends at a back edge resumes
-/// from the first unvisited block in RPO, which on a nested loop is the
-/// function's exit before the outer latch.
+/// A trace that dies resumes from the first unvisited block in RPO **unless a
+/// successor it passed over is strictly deeper**, in which case the deepest
+/// such block goes first, most recently passed over breaking the tie. Depth is
+/// the whole of the reason to leave RPO: on a nested loop the function's exit
+/// is earlier in RPO than the outer latch, so RPO resumption lays the return
+/// between the inner loop and the outer latch and turns both the inner loop's
+/// exit branch and the outer back edge into jumps over it. At equal depth RPO
+/// is the better answer and keeps it -- the arms of an `if`/`else` chain in one
+/// loop body are all the same depth, and resuming from the most recent one
+/// reverses them against the order their branches were laid out to expect.
 ///
-/// The entry block stays first, since it is first in RPO and every trace seed
-/// is taken in RPO order. Blocks no path reaches are last, for the same reason.
+/// The entry block stays first, since it seeds the first trace and is first in
+/// RPO. Blocks no path reaches are last, for the same reason.
 pub(super) fn block_layout_order(func: &Function) -> Vec<usize> {
     let n = func.blocks.len();
     if n == 0 {
@@ -161,21 +167,46 @@ pub(super) fn block_layout_order(func: &Function) -> Vec<usize> {
 
     let mut visited = vec![false; n];
     let mut order = Vec::with_capacity(n);
-    for &seed in &rpo {
-        if visited[seed] {
-            continue;
+    // Successors a trace passed over, ordered by depth and then by how recently
+    // the trace reached them. Entries are stale once their block is placed.
+    let mut passed_over: BinaryHeap<(u32, usize, usize)> = BinaryHeap::new();
+    let mut reached = 0;
+    let mut rpo_cursor = 0;
+
+    while order.len() < n {
+        while visited[rpo[rpo_cursor]] {
+            rpo_cursor += 1;
         }
-        let mut block = seed;
+        let in_rpo = rpo[rpo_cursor];
+
+        while passed_over.peek().is_some_and(|&(_, _, b)| visited[b]) {
+            passed_over.pop();
+        }
+        let mut block = match passed_over.peek() {
+            Some(&(depth, _, b)) if depth > depths[in_rpo] => {
+                passed_over.pop();
+                b
+            }
+            _ => in_rpo,
+        };
+
         loop {
             visited[block] = true;
             order.push(block);
-            let next = succ[block]
+            let mut candidates: Vec<usize> = succ[block]
                 .iter()
                 .copied()
                 .filter(|&s| !visited[s])
-                .max_by_key(|&s| (depths[s], std::cmp::Reverse(rpo_pos[s])));
-            match next {
-                Some(s) => block = s,
+                .collect();
+            candidates.sort_by_key(|&s| (depths[s], std::cmp::Reverse(rpo_pos[s])));
+            match candidates.pop() {
+                Some(next) => {
+                    for s in candidates {
+                        reached += 1;
+                        passed_over.push((depths[s], reached, s));
+                    }
+                    block = next;
+                }
                 None => break,
             }
         }
