@@ -1,7 +1,7 @@
 # program	level	insts	bytes	spills	reloads	copies
 # corpus: live -- written by tests/run_codesize.sh --update
 accum_pair.c	O0	681	4474	230	272	87
-accum_pair.c	O1	223	1184	40	64	19
+accum_pair.c	O1	222	1179	40	63	19
 array_stride.c	O0	362	2348	122	143	42
 array_stride.c	O1	86	356	0	0	22
 bitscan.c	O0	600	4030	213	244	64

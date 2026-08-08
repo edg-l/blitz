@@ -1836,29 +1836,74 @@ fn detect_blockparam_slot_routing(
                 })
                 .collect();
 
+            // One reload per *run* of contiguous uses, not one per use.
+            //
+            // A routed parameter read at three consecutive instructions was
+            // loaded three times into three registers, each reload reading a slot
+            // nothing had written since the first: nine loads against one store
+            // on `live/early_exit.c`'s widest slot. Reloading once and reading
+            // the register three times is free, and "free" is exact rather than
+            // approximate -- three point-segments covering three consecutive
+            // points hold one register at each of them, and one segment spanning
+            // those points holds one register at each of them.
+            //
+            // **The contiguity bound is the safety argument, not a heuristic.**
+            // Let a gap in and the reload is live across instructions that never
+            // needed it, which is pressure with no model behind it, and the value
+            // being lengthened is already spilled -- so the allocator's only
+            // remedy is to spill it again, which cannot help. Measured
+            // unbounded, that costs `regalloc/verify_register_sharing_xmm12.c`
+            // its compile at `xmm_overshoot=1` after ten spill rounds. A call
+            // breaks a run for a different reason: surviving one costs a
+            // callee-saved register or a second spill.
+            let ends_run = |idx: usize| {
+                matches!(
+                    block_schedules[other_block_idx][idx].op,
+                    Op::Pseudo(PseudoOp::CallResult(..)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
+                )
+            };
+            let mut run: Option<(VReg, usize)> = None;
             for (inst_idx, op_idx) in &use_positions {
-                let reload_vreg = VReg(*next_vreg);
-                *next_vreg += 1;
-
-                let load_inst = ScheduledInst {
-                    op: match group.reg_class {
-                        RegClass::XMM => Op::Pseudo(PseudoOp::XmmSpillLoad(slot)),
-                        RegClass::GPR => Op::Pseudo(PseudoOp::SpillLoad(slot)),
-                        // Routing moves a value out of the register file into a
-                        // frame slot. There is no instruction that puts EFLAGS
-                        // in one, and nothing needs it: a flags value is
-                        // consumed in the block that computes it.
-                        RegClass::Flags => unreachable!("flags cannot be slot-routed"),
-                    },
-                    dst: reload_vreg,
-                    operands: vec![],
+                let reload_vreg = match run {
+                    // Contiguous with the last use, and nothing between them can
+                    // take the register away.
+                    Some((vreg, last)) if *inst_idx <= last + 1 && !ends_run(last) => {
+                        run = Some((vreg, *inst_idx));
+                        vreg
+                    }
+                    _ => {
+                        let reload_vreg = VReg(*next_vreg);
+                        *next_vreg += 1;
+                        let load_inst = ScheduledInst {
+                            op: match group.reg_class {
+                                RegClass::XMM => Op::Pseudo(PseudoOp::XmmSpillLoad(slot)),
+                                RegClass::GPR => Op::Pseudo(PseudoOp::SpillLoad(slot)),
+                                // Routing moves a value out of the register file
+                                // into a frame slot. There is no instruction that
+                                // puts EFLAGS in one, and nothing needs it: a
+                                // flags value is consumed in the block that
+                                // computes it.
+                                RegClass::Flags => {
+                                    unreachable!("flags cannot be slot-routed")
+                                }
+                            },
+                            dst: reload_vreg,
+                            operands: vec![],
+                        };
+                        per_block_insertions[other_block_idx].push((*inst_idx, load_inst));
+                        run = Some((reload_vreg, *inst_idx));
+                        reload_vreg
+                    }
                 };
-                per_block_insertions[other_block_idx].push((*inst_idx, load_inst));
                 operand_rewrites.push((other_block_idx, *inst_idx, *op_idx, reload_vreg));
 
-                // Register the reload VReg's segment.
+                // The reload's segment covers every use it serves. A run of one
+                // is the point segment this used to register unconditionally.
                 let point = ProgramPoint::inst_point(other_block_idx, inst_idx + 1);
-                new_segments.push((group.class_id, reload_vreg, point, point));
+                match new_segments.last_mut() {
+                    Some((_, v, _, end)) if *v == reload_vreg => *end = point,
+                    _ => new_segments.push((group.class_id, reload_vreg, point, point)),
+                }
             }
         }
 

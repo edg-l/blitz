@@ -340,7 +340,40 @@ impl SpillPlacement<'_> {
         let old_insts = std::mem::take(insts);
         let mut new_insts: Vec<ScheduledInst> = Vec::with_capacity(old_insts.len() * 2);
 
-        for mut inst in old_insts {
+        // The reload each spilled VReg is being held in, and the instruction that
+        // last read it -- for as long as reusing it is free.
+        //
+        // Spill-everywhere reloads before every use, so a value read at three
+        // consecutive instructions is loaded three times into three registers,
+        // and the second and third loads read a slot nothing has written since
+        // the first.
+        //
+        // **Reuse only across contiguous uses, and that bound is the whole
+        // safety argument.** Three reloads covering three consecutive points hold
+        // one register at each of those points; one reload spanning them holds
+        // one register at each of those points too. The pressure is identical and
+        // two loads are gone, so the trade is not a trade. Let a gap in and it
+        // becomes one: the reload is then live over instructions that did not
+        // need it, which is pressure this pass has no model of, and the value
+        // being lengthened is *already* a spilled one -- the allocator's only
+        // remedy is to spill it again, which cannot help. Unbounded reuse cost
+        // `regalloc/verify_register_sharing_xmm12.c` its compile, at
+        // `xmm_overshoot=1` after ten spill rounds.
+        //
+        // A store to the same slot ends that slot's run for the ordinary reason,
+        // and a call ends every run: surviving one costs a callee-saved register
+        // or a second spill.
+        let mut held: BTreeMap<usize, (VReg, usize)> = BTreeMap::new();
+
+        for (inst_idx, mut inst) in old_insts.into_iter().enumerate() {
+            // Read before the operands are rewritten, acted on after the
+            // instruction is emitted: a call's *own* argument reloads land ahead
+            // of it and are live at it rather than across it, so they may still
+            // reuse. What may not is anything held on the far side.
+            let ends_runs = matches!(
+                inst.op,
+                Op::Pseudo(PseudoOp::CallResult(..)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
+            );
             // Before this instruction, insert reloads for any spilled operands.
             //
             // One per (instruction, spilled VReg), not one per occurrence: every
@@ -375,9 +408,14 @@ impl SpillPlacement<'_> {
                         };
                         new_insts.push(remat_inst);
                         new_vreg
+                    } else if let Some(&(held_vreg, last_use)) = held.get(&op_idx)
+                        && inst_idx <= last_use + 1
+                    {
+                        // Contiguous with the last read, so extending the reload
+                        // to cover this one adds no pressure at any point.
+                        held.insert(op_idx, (held_vreg, inst_idx));
+                        held_vreg
                     } else if let Some(&slot) = vreg_to_slot.get(&op_idx) {
-                        // Check if we already inserted a reload for this use.
-                        // Each use gets its own reload VReg (short-lived).
                         let new_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
                         let is_xmm = super::is_xmm_vreg(op, vreg_classes);
@@ -393,6 +431,7 @@ impl SpillPlacement<'_> {
                         };
                         new_insts.push(load_inst);
                         reload_map.entry(op).or_default().push(new_vreg);
+                        held.insert(op_idx, (new_vreg, inst_idx));
                         new_vreg
                     } else {
                         // Should not happen: spilled but no slot and not remat.
@@ -438,6 +477,13 @@ impl SpillPlacement<'_> {
                     operands: vec![spilled_vreg],
                 };
                 new_insts.push(store_inst);
+                // The slot has a new value and the register holding the old one
+                // is no longer it.
+                held.remove(&dst_idx);
+            }
+
+            if ends_runs {
+                held.clear();
             }
         }
 
@@ -513,9 +559,52 @@ mod tests {
             "SpillStore must come after def: store={store_pos} def={def_pos}"
         );
 
-        // There should be two SpillLoads (one per use).
+        // One SpillLoad, not one per use: the two uses are at consecutive
+        // instructions, so one reload spanning them holds a register at exactly
+        // the points two reloads would have.
         let load_count = insts.iter().filter(|i| is_spill_load(i)).count();
-        assert_eq!(load_count, 2, "two SpillLoads expected (one per use)");
+        assert_eq!(load_count, 1, "contiguous uses share one SpillLoad");
+    }
+
+    /// The contiguity bound, from the other side: a use separated from the last
+    /// one reloads again rather than holding a register over the gap.
+    ///
+    /// This is the half that keeps the reuse pressure-neutral. Without it the
+    /// reload is live across instructions that never needed it, and the value
+    /// being lengthened is already spilled -- so the allocator's only remedy is
+    /// to spill it again. Measured, that cost
+    /// `regalloc/verify_register_sharing_xmm12.c` its compile.
+    #[test]
+    fn a_gap_between_uses_reloads_again() {
+        let mut insts = vec![
+            ScheduledInst {
+                op: Op::Pure(PureOp::Proj0),
+                dst: VReg(0),
+                operands: vec![VReg(99)],
+            },
+            use_inst(1, 0),
+            // Names something else entirely, so the run ends here.
+            use_inst(2, 99),
+            use_inst(3, 0),
+        ];
+        let mut spilled = BTreeSet::new();
+        spilled.insert(0usize);
+        let mut slots = SlotAllocator::new();
+        let mut next_vreg = 100u32;
+
+        insert_spills(
+            &mut insts,
+            &spilled,
+            &mut slots,
+            &mut next_vreg,
+            &BTreeMap::new(),
+        );
+
+        let load_count = insts.iter().filter(|i| is_spill_load(i)).count();
+        assert_eq!(
+            load_count, 2,
+            "a gap ends the run, so the second use reloads"
+        );
     }
 
     // loop-depth penalty — VReg inside a loop is preferred to NOT be spilled.
@@ -605,12 +694,10 @@ mod tests {
             "XMM VReg spill must NOT produce GPR SPILL_STORE_TYPE marker"
         );
 
-        // There should be XMM SpillLoads before each use.
+        // One XMM SpillLoad: the uses are contiguous, so they share the reload.
+        // What this test is for is the marker being the XMM one, not the count.
         let xmm_load_count = insts.iter().filter(|i| is_xmm_spill_load(i)).count();
-        assert_eq!(
-            xmm_load_count, 2,
-            "two XMM SpillLoads expected (one per use)"
-        );
+        assert_eq!(xmm_load_count, 1, "contiguous uses share one XMM SpillLoad");
         assert!(
             !insts.iter().any(is_spill_load),
             "XMM VReg spill must NOT produce GPR SPILL_LOAD_TYPE marker"
