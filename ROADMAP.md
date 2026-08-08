@@ -66,11 +66,97 @@ inspect does not belong there. That is the line the DCE split is drawn on, and
 it is the line a fast `-O0` allocator sits on the right side of -- locals in
 frame slots at fixed offsets is what debug info describes.
 
+## Where the 2x actually is
+
+**Read this before the queue.** `x2.104` against `gcc -O2` is the number the Goal
+is written against, and it is not spread evenly. The sensitivity of the geomean,
+each kernel brought to the corpus median of `x1.74`:
+
+| action | geomean |
+| --- | --- |
+| a uniform `-3%` on every kernel | `-3.0%` |
+| `byte_copy` alone (`x13.44`) | **`-8.2%`** |
+| the top three outliers | **`-14.6%`** |
+| every above-median kernel | `-29.0%` |
+
+**A uniform `-3%` is the shape of every entry the queue below used to open
+with.** One kernel is worth more than all of them, so the queue is ordered by
+this table now and not by tier.
+
+Splitting the outliers by cause, using `gcc`'s packed-SIMD share of `main` beside
+blitz's spill-and-reload share of its own instructions:
+
+- **`gcc` vectorizes, worth about `-13%`**: `byte_copy` (58% packed, 171 packed
+  instructions), `struct_fields` (57%), `mixed_width` (36%).
+- **Spill traffic, worth about `-7%`**: `sort_search`, **59% of whose 377
+  instructions are a spill or a reload**, at `x4.12`; `early_exit` at 42% and
+  `x4.19`. These two are the worst kernels vectorization does *not* explain.
+- **Recomputed address arithmetic**, `204 of 1784` instructions in the innermost
+  loop bodies -- real, and four routes to it are now measured as losses. Only
+  loop strength reduction is left.
+
+Neither of the first two was in this document before 2026-08-08 and
+vectorization was in it nowhere at all, as a goal or a non-goal. Two caveats the
+table cannot show: the packed share is measured over all of `main` rather than
+localized to the inner loop, and a heavy spill share does not always mean slow --
+`accum_pair` is 47% spill traffic at only `x1.99`, which is the static-count
+lesson from the other side.
+
+## Register allocation is the binding constraint, not a third-tier concern
+
+**`P3` is mis-tiered and five measurements say so.** Each of these is a transform
+that provably removes work from a loop body, and each was reverted because of
+what the allocator charged for the live range it created -- never because the
+transform was wrong:
+
+| what was tried | what it cost |
+| --- | --- |
+| LICM hoisting every invariant it can prove | net loss |
+| LICM's pressure budget, arithmetic corrected | `+5.0%` cycles |
+| `class_placement` unrestricted | `+6.5%` spills, `+10.1%` reloads, `+13.8%` cycles |
+| `class_placement` exempting the remat-free classes | `+9.4%` cycles |
+| inlining refusing where the loop already overflows | 15 of 18 `fuzz` rows worse, to `+30.7%` |
+
+So `P1` is not reachable while `P3` costs this much: the optimizer gaps are real
+and the price of collecting them is set here. The literature frames it the same
+way -- register allocation and instruction scheduling are standardly described as
+contradicting optimizations, and blitz runs a pressure-blind DAG scheduler into a
+Chaitin-Briggs colourer whose spill pass is spill-everywhere.
+
+**The order is also backwards.** `allocate_global` colours and *then* spills what
+it could not place, retrying until a round stops reducing the overshoot.
+Braun-Hack (CC 2009, *Register Spilling and Live-Range Splitting for SSA-Form
+Programs*) does the reverse: bring pressure to `k` everywhere first, choosing
+evictions by furthest next use -- Belady generalized to a CFG -- and then colour,
+which an SSA program's chordal interference graph makes reliable. They report
+`54.5%`/`61.5%` fewer executed loads and stores. **That number is against linear
+scan, not against Chaitin-Briggs, so it does not transfer** -- it is the reason to
+try, not the expected result.
+
 ## Start here
 
 **`P0`..`P4` under Priorities is the only numbering in this document.** This
 section is the queue: what to pick up next, in order, each entry naming its tier
 rather than restating it. Take them top to bottom.
+
+- **Spill and reload quality** -- `P3`, and ranked first for the two sections
+  above: it is the only entry that is both a direct win and a multiplier on every
+  other pass. Two halves, and the first is much smaller than the second.
+  **Reload reuse**, below, is a contained change to `spill.rs`. **Spill-then-
+  colour** is the architectural one: decide evictions by furthest next use before
+  colouring rather than spilling what a failed colouring could not place.
+  Measure on cycles; the instruction count will move first and means less.
+
+- **Vectorization, starting at the memcpy shapes** -- **unranked and previously
+  absent**, worth about `-13%` of the geomean, the largest single item in this
+  document. `byte_copy` is `x13.44` and `gcc` emits 171 packed instructions in
+  its `main`; `struct_fields` is 57% packed and `mixed_width` 36%. **Do not open
+  with a general loop vectorizer.** The shapes that carry most of it are a
+  unit-stride byte copy, a fill, and a unit-stride reduction -- memcpy/memset
+  idiom recognition plus one reduction form, against a general dependence
+  analysis. Needs a vector type in the IR and SSE2 isel, and **SSE2 is
+  architectural on x86-64**, so this is the single-target thesis rather than an
+  exception to it. It unblocks nothing else, which is why it is second.
 
 - **Where the trace goes when it runs out** -- `P1`. `block_layout_order` seeds
   each new trace from the first unvisited block in RPO, which is depth-blind: on
@@ -1466,6 +1552,19 @@ without taking it is picking up work that cannot land.
       because extraction fails outright on a class with no machine op. Subsume
       makes that a property of the rules instead of a pass, and shrinks every
       class isel touches.
+- [ ] **The cost model is per-node and decomposable, and instruction selection is
+      not.** Extraction minimizes a sum over nodes, so a pattern spanning several
+      nodes cannot be priced as one thing -- which is what the materialization
+      credit below, `saturate_isel`, and the `inf`-priced generic ops are all
+      working around from different sides. *Exact Pattern-Aware Extraction for
+      Equality Saturation via Bounded-Depth Tree Covering* (**Algorithms**, May
+      2026) states the problem in exactly these terms and formalizes it as a
+      weighted pattern cover on the AND-OR DAG, corresponding to tree covering in
+      isel; *E-Graphs as a Persistent Compiler Abstraction* (arXiv 2602.16707) is
+      the adjacent one. **Unranked on purpose**: no measurement says isel is where
+      blitz is losing, and the two sections at the top of this document say where
+      it is. This is here so the next person reaching for the cost model starts
+      from the literature rather than from the workarounds.
 - [ ] **A parents map, so the materialization credit can be exact.** The credit
       itself is charged -- see the closed entry -- but once per parent, where a
       shared constant is materialized once and read from its register. What is
