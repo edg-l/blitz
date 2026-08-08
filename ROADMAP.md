@@ -172,11 +172,11 @@ rather than restating it. Take them top to bottom.
     the loop's bound is still tested against the index, so both are carried and
     the register the claim above says is free is not. Compare the pointer
     against a limit computed in the preheader and the index dies.
-  - **A two-address cost.** `p + 4` extracts as `lea` and a copy where `add r,4`
-    would do, because `PureOp::Addr` is priced at 0 -- true where a load folds
-    it, false for a value carried in a register. Pricing it honestly makes
-    extraction prefer the two-address `add` everywhere else, where *it* costs the
-    copy, so the fix is a model of the constraint rather than a different number.
+  - **A register for the pointer's update.** `p + 4` emits `lea` and a copy
+    where `add r, 4` would do. **Do not fix this in the cost model** -- that was
+    tried and reverted at `+3.68%` cycles; see the closed entry. The update and
+    the parameter it feeds are the same storage, so the fix is that they share a
+    register, which is coalescing's question and not extraction's.
 - **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
   `spill::insert_spills` is spill-everywhere by construction: a reload before
   each use, each with a VReg of its own, deduplicated only across the operands
@@ -188,11 +188,14 @@ rather than restating it. Take them top to bottom.
   `sort_search`, **59% of whose 377 instructions are spill or reload** at
   `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
   gap vectorization does not explain.
-- **What is left of the copies** -- `P1`, and much smaller than it was. blitz
-  emits 385 register-to-register moves in 2138 `bench` instructions against
+- **What is left of the copies** -- `P1`, much smaller than it was, and **the
+  two-address share of it is now measured and is not worth having**. blitz emits
+  385 register-to-register moves in 2138 `bench` instructions against
   `gcc -O2`'s 429 in 2388, so the headline gap is closed; `BLITZ_DEBUG=stats`
-  still puts 150 of 371 in `cp_other`, which is no longer one shape. Measure
-  before choosing a fix -- doing that is what found both of the last two.
+  still puts 150 of 371 in `cp_other`, which is no longer one shape. What is
+  left is `cp_edge` and `cp_other`, and both are the allocator's rather than
+  instruction selection's -- see the closed entry below before pricing a copy
+  at anything.
 
 Below the first, **no open entry has a measurement**, which is the state to
 read this document in. `P1` is ordered by argument, and **`P2` is where the
@@ -218,6 +221,46 @@ repeating them.
 
 These stay because what they measured is the reason the next attempt should not
 start where they did.
+
+### ~~A two-address cost model~~
+
+**Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
+two-address, so `lower.rs` emits `mov dst, src` whenever the result did not get
+its first operand's register: **239 of the 4953 instructions over `bench` and
+`live`, 4.8%**. Extraction cannot see that copy, so it prices `add` below `lea`
+and prices `PureOp::Addr` at 0 even where nothing folds it. Teaching it to see
+the copy -- the operand's use count from a first extraction pass, the ABI's pin
+on a returned value, an `Addr` charged as the `lea` it becomes -- does remove
+them:
+
+```
+copies -5.60%   instructions -0.51%   bytes -0.16%   (279 rows down, 200 up)
+cycles vs the same tree:  +3.68% geomean over the 24 live kernels
+array_stride +24.7%   call_inlinable +18.8%   float_convert +18.1%   matmul_rt +14.5%
+```
+
+**A register-to-register `mov` is not an instruction in the cost sense.** Every
+core with move elimination retires it at rename: no execution port, no latency,
+only a slot in the front end. A `lea` is a real µop on the address unit, and the
+three-operand forms with an index and a displacement are the slow ones. Trading
+the first for the second loses, and the instruction count says the opposite --
+which is the same inversion `run_perf.sh` exists for, arriving from a new
+direction.
+
+**Two mechanisms behind the worst rows, both worth knowing on their own.**
+`i = i + 1` on a loop-carried counter is one instruction *because* the
+destructive form lets coalescing fold the phi copy into it; choosing the
+three-address form there emits `lea eax,[r8+1]` and then a `mov r8d,eax` to put
+it back, so the rule that exists to remove a copy adds one. And `x * 7` went
+from `shl; sub` to `imul`, because `imul r, r, imm` is the non-destructive form
+-- undoing a choice this document already records as worth 1.1% of cycles.
+
+**What is left, if anything.** The `Addr`-priced-at-0 half is real and separate:
+an address that is a block argument is a `lea` and nothing says so. Alone it
+measured `-0.04%` instructions, so it is a correctness-of-model fix with no
+payoff, and the case that wants it -- `p + 4` on a strength-reduced pointer --
+is better fixed by making the update and the parameter share a register than by
+pricing.
 
 ### Loop strength reduction, written and off
 
