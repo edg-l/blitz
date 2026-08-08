@@ -6,6 +6,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::allocator::RegAllocResult;
+use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
 use crate::regalloc::spill::{
     is_spill_load, is_spill_store, is_xmm_spill_load, is_xmm_spill_store, spill_slot_of,
 };
@@ -28,6 +29,87 @@ pub(super) fn spill_addr(frame_layout: &FrameLayout, slot: i32) -> Addr {
         index: None,
         scale: 1,
         disp: frame_layout.spill_offset + slot * 8,
+    }
+}
+
+/// The move that writes `src` into frame slot `slot`, and the one that reads it
+/// back.
+///
+/// The register file is the register's and the width is the slot's. Eight bytes
+/// is what every value narrower than a cell is stored as -- the upper half of
+/// the cell belongs to nobody and the consumer masks what it needs -- and a
+/// sixteen-byte slot moves whole, through `movdqu`.
+///
+/// Both ends of a slot come from here so they cannot disagree. A `movsd` filling
+/// a slot a `movdqu` empties reads eight bytes of whatever the frame held before
+/// the function ran, and nothing downstream can see that: the displacement is
+/// well-formed and the load is an ordinary load.
+pub(super) fn slot_store(
+    frame_layout: &FrameLayout,
+    slots: &SlotAllocator,
+    slot: u32,
+    src: Reg,
+) -> MachInst {
+    let addr = spill_addr(frame_layout, slot as i32);
+    match slot_move_kind(slots, slot, src) {
+        SlotMove::Vector => MachInst::MovdquMR {
+            addr,
+            src: Operand::Reg(src),
+        },
+        SlotMove::Xmm => MachInst::MovsdMR {
+            addr,
+            src: Operand::Reg(src),
+        },
+        SlotMove::Gpr => MachInst::MovMR {
+            size: OpSize::S64,
+            addr,
+            src: Operand::Reg(src),
+        },
+    }
+}
+
+pub(super) fn slot_load(
+    frame_layout: &FrameLayout,
+    slots: &SlotAllocator,
+    slot: u32,
+    dst: Reg,
+) -> MachInst {
+    let addr = spill_addr(frame_layout, slot as i32);
+    match slot_move_kind(slots, slot, dst) {
+        SlotMove::Vector => MachInst::MovdquRM {
+            dst: Operand::Reg(dst),
+            addr,
+        },
+        SlotMove::Xmm => MachInst::MovsdRM {
+            dst: Operand::Reg(dst),
+            addr,
+        },
+        SlotMove::Gpr => MachInst::MovRM {
+            size: OpSize::S64,
+            dst: Operand::Reg(dst),
+            addr,
+        },
+    }
+}
+
+enum SlotMove {
+    Gpr,
+    Xmm,
+    Vector,
+}
+
+fn slot_move_kind(slots: &SlotAllocator, slot: u32, reg: Reg) -> SlotMove {
+    let wide = slots.bytes(slot).is_some_and(|b| b > CELL_BYTES);
+    debug_assert!(
+        !wide || reg.is_xmm(),
+        "slot {slot} is {:?} bytes wide and {reg:?} is not an XMM register, so a move \
+         through it carries half the value",
+        slots.bytes(slot),
+    );
+    match (reg.is_xmm(), wide) {
+        (true, true) => SlotMove::Vector,
+        (true, false) => SlotMove::Xmm,
+        (false, _) => SlotMove::Gpr,
     }
 }
 
@@ -1229,6 +1311,7 @@ pub(super) fn lower_block_pure_ops(
     func: &Function,
     param_vreg_set: &BTreeSet<VReg>,
     frame_layout: &FrameLayout,
+    slots: &SlotAllocator,
     vreg_types: &BTreeMap<VReg, Type>,
     arg_locs: &[ArgLoc],
     div_dst_vregs: &BTreeSet<VReg>,
@@ -1386,66 +1469,19 @@ pub(super) fn lower_block_pure_ops(
             continue;
         }
 
-        // Handle GPR spill sentinels.
-        // S64 is used intentionally for all spill widths: spill slots are 8 bytes,
-        // so the full 64-bit register state is saved and restored. Consumers use
-        // the correct OpSize for subsequent operations, masking upper bits as needed.
-        if is_spill_store(inst) {
-            let slot = spill_slot_of(inst) as i32;
+        // Handle the spill sentinels, GPR and XMM alike. Both ends of every slot
+        // are sized by `slot_store`/`slot_load` from what the slot holds.
+        if is_spill_store(inst) || is_xmm_spill_store(inst) {
+            let slot = spill_slot_of(inst);
             if let Some(src_reg) = inst.operands.first().and_then(|&v| get_reg(v)) {
-                result.push(MachInst::MovMR {
-                    size: OpSize::S64,
-                    addr: spill_addr(frame_layout, slot),
-                    src: Operand::Reg(src_reg),
-                });
+                result.push(slot_store(frame_layout, slots, slot, src_reg));
             }
             continue;
         }
-        if is_spill_load(inst) {
-            let slot = spill_slot_of(inst) as i32;
+        if is_spill_load(inst) || is_xmm_spill_load(inst) {
+            let slot = spill_slot_of(inst);
             if let Some(dst_reg) = get_reg(inst.dst) {
-                result.push(MachInst::MovRM {
-                    size: OpSize::S64,
-                    dst: Operand::Reg(dst_reg),
-                    addr: spill_addr(frame_layout, slot),
-                });
-            }
-            continue;
-        }
-
-        // Handle XMM spill sentinels.
-        //
-        // `movsd` writes eight bytes, which is every XMM value this backend can
-        // spill: a `V128` needs `movdqu` and two consecutive slots, and
-        // `SlotAllocator` hands out one eight-byte slot at a time. Nothing
-        // produces a `V128` yet, so the two panics below are the contract rather
-        // than a live path -- turning them into a silent half-store is what the
-        // next pass to produce one must not be allowed to do.
-        if is_xmm_spill_store(inst) {
-            let slot = spill_slot_of(inst) as i32;
-            if let Some(src_reg) = inst.operands.first().and_then(|&v| get_reg(v)) {
-                assert!(
-                    vreg_types.get(&inst.operands[0]) != Some(&Type::V128),
-                    "spilling a V128 needs movdqu and two slots; neither exists yet"
-                );
-                result.push(MachInst::MovsdMR {
-                    addr: spill_addr(frame_layout, slot),
-                    src: Operand::Reg(src_reg),
-                });
-            }
-            continue;
-        }
-        if is_xmm_spill_load(inst) {
-            let slot = spill_slot_of(inst) as i32;
-            if let Some(dst_reg) = get_reg(inst.dst) {
-                assert!(
-                    vreg_types.get(&inst.dst) != Some(&Type::V128),
-                    "reloading a V128 needs movdqu and two slots; neither exists yet"
-                );
-                result.push(MachInst::MovsdRM {
-                    dst: Operand::Reg(dst_reg),
-                    addr: spill_addr(frame_layout, slot),
-                });
+                result.push(slot_load(frame_layout, slots, slot, dst_reg));
             }
             continue;
         }

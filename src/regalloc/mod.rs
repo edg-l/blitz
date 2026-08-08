@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use crate::egraph::extract::VReg;
 use crate::ir::op::PseudoOp;
+use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::{Reg, RegClass};
 
@@ -97,6 +98,36 @@ pub struct GlobalRegAllocResult {
 /// Check whether a VReg is in the XMM register class.
 pub fn is_xmm_vreg(vreg: VReg, vreg_classes: &BTreeMap<VReg, RegClass>) -> bool {
     vreg_classes.get(&vreg).copied() == Some(RegClass::XMM)
+}
+
+/// How many bytes a VReg needs in a frame slot.
+///
+/// One cell for everything a general-purpose register or the low half of an XMM
+/// register holds, two for a `V128`. A VReg with no type gets one cell, which is
+/// what every spill that predates a vector value needs; a sixteen-byte one is
+/// always stated, because [`crate::compile::linearize`] types the load that
+/// produced it and each pass that mints a reload of one carries that type over.
+pub fn slot_bytes(vreg: VReg, vreg_types: &BTreeMap<VReg, Type>) -> u32 {
+    vreg_types
+        .get(&vreg)
+        .and_then(|ty| ty.byte_size())
+        .unwrap_or(slots::CELL_BYTES as usize)
+        .max(slots::CELL_BYTES as usize) as u32
+}
+
+/// Give `mint` whatever type `like` has, so a value that is spilled twice is
+/// stored at the same width both times.
+///
+/// An assignment rather than an insertion, `like` having no type included. The
+/// allocator discards a whole colouring attempt and retries with fewer merges,
+/// and the retry mints the same VReg indices for different values -- an entry
+/// left behind by the attempt before would otherwise decide the second one's
+/// slot width.
+pub fn carry_vreg_type(vreg_types: &mut BTreeMap<VReg, Type>, like: VReg, mint: VReg) {
+    match vreg_types.get(&like).cloned() {
+        Some(ty) => vreg_types.insert(mint, ty),
+        None => vreg_types.remove(&mint),
+    };
 }
 
 /// Build a function-wide VReg class map by scanning all blocks' schedules.

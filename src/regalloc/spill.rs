@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PseudoOp};
+use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 
 use super::slots::{SlotAllocator, SlotOwner};
+use super::{carry_vreg_type, slot_bytes};
 
 pub(crate) const LOOP_DEPTH_PENALTY_BASE: u64 = 10;
 
@@ -16,7 +18,11 @@ pub(crate) const LOOP_DEPTH_PENALTY_BASE: u64 = 10;
 //   Op::Pseudo(PseudoOp::XmmSpillStore(slot)) - XMM spill store; operands = [vreg_being_spilled]
 //   Op::Pseudo(PseudoOp::XmmSpillLoad(slot))  - XMM spill load;  dst = reload VReg
 //
-// These are lowered to real MovMR/MovRM (GPR) or MovsdMR/MovsdRM (XMM) by the backend.
+// These are lowered to real MovMR/MovRM (GPR) or MovsdMR/MovsdRM (XMM) by the
+// backend, or to MovdquMR/MovdquRM where the slot is sixteen bytes wide. The
+// width is the slot's, recorded by `SlotAllocator` where the slot was minted --
+// so every reload VReg minted here carries the type of the value it stands for,
+// and a value spilled again in a later round is stored at the width it needs.
 
 pub fn is_spill_store(inst: &ScheduledInst) -> bool {
     matches!(&inst.op, Op::Pseudo(PseudoOp::SpillStore(_)))
@@ -125,13 +131,14 @@ pub fn insert_spills(
     slots: &mut SlotAllocator,
     next_vreg: &mut u32,
     vreg_classes: &BTreeMap<VReg, crate::x86::reg::RegClass>,
+    vreg_types: &mut BTreeMap<VReg, Type>,
 ) -> BTreeMap<VReg, Vec<VReg>> {
     if spilled.is_empty() {
         return BTreeMap::new();
     }
-    let plan = SpillPlacement::plan(std::slice::from_ref(&*insts), spilled, slots);
+    let plan = SpillPlacement::plan(std::slice::from_ref(&*insts), spilled, slots, vreg_types);
     let mut reload_map = BTreeMap::new();
-    plan.apply_to(insts, next_vreg, vreg_classes, &mut reload_map);
+    plan.apply_to(insts, next_vreg, vreg_classes, vreg_types, &mut reload_map);
     reload_map
 }
 
@@ -153,14 +160,15 @@ pub fn insert_spills_global(
     slots: &mut SlotAllocator,
     next_vreg: &mut u32,
     vreg_classes: &BTreeMap<VReg, crate::x86::reg::RegClass>,
+    vreg_types: &mut BTreeMap<VReg, Type>,
 ) {
     if spilled.is_empty() {
         return;
     }
-    let plan = SpillPlacement::plan(block_schedules, spilled, slots);
+    let plan = SpillPlacement::plan(block_schedules, spilled, slots, vreg_types);
     let mut reload_map = BTreeMap::new();
     for insts in block_schedules.iter_mut() {
-        plan.apply_to(insts, next_vreg, vreg_classes, &mut reload_map);
+        plan.apply_to(insts, next_vreg, vreg_classes, vreg_types, &mut reload_map);
     }
 }
 
@@ -192,6 +200,7 @@ pub fn route_call_args_to_slots(
     slots: &mut SlotAllocator,
     next_vreg: &mut u32,
     vreg_classes: &BTreeMap<VReg, crate::x86::reg::RegClass>,
+    vreg_types: &mut BTreeMap<VReg, Type>,
 ) -> BTreeMap<VReg, u32> {
     let mut slot_of: BTreeMap<VReg, u32> = BTreeMap::new();
     let mut routed: BTreeMap<VReg, u32> = BTreeMap::new();
@@ -204,7 +213,8 @@ pub fn route_call_args_to_slots(
         .collect();
     for &v in targets {
         if defined.contains(&v) {
-            slot_of.insert(v, slots.alloc(SlotOwner::Allocator));
+            let bytes = slot_bytes(v, vreg_types);
+            slot_of.insert(v, slots.alloc_bytes(SlotOwner::Allocator, bytes));
         }
     }
     if slot_of.is_empty() {
@@ -227,6 +237,7 @@ pub fn route_call_args_to_slots(
                     if let Some(&slot) = slot_of.get(op) {
                         let stand_in = VReg(*next_vreg);
                         *next_vreg += 1;
+                        carry_vreg_type(vreg_types, *op, stand_in);
                         routed.insert(stand_in, slot);
                         *op = stand_in;
                     }
@@ -270,6 +281,7 @@ impl<'a> SpillPlacement<'a> {
         block_schedules: &[Vec<ScheduledInst>],
         spilled: &'a BTreeSet<usize>,
         slots: &mut SlotAllocator,
+        vreg_types: &BTreeMap<VReg, Type>,
     ) -> Self {
         // VReg -> defining instruction, for rematerialization.
         let def_ops: BTreeMap<usize, ScheduledInst> = block_schedules
@@ -306,7 +318,8 @@ impl<'a> SpillPlacement<'a> {
                 false
             };
             if needs_slot {
-                let slot = slots.alloc(SlotOwner::Allocator);
+                let bytes = slot_bytes(VReg(idx as u32), vreg_types);
+                let slot = slots.alloc_bytes(SlotOwner::Allocator, bytes);
                 vreg_to_slot.insert(idx, slot);
             }
         }
@@ -328,6 +341,7 @@ impl SpillPlacement<'_> {
         insts: &mut Vec<ScheduledInst>,
         next_vreg: &mut u32,
         vreg_classes: &BTreeMap<VReg, crate::x86::reg::RegClass>,
+        vreg_types: &mut BTreeMap<VReg, Type>,
         reload_map: &mut BTreeMap<VReg, Vec<VReg>>,
     ) {
         let spilled = self.spilled;
@@ -401,6 +415,7 @@ impl SpillPlacement<'_> {
                         // Rematerialization: re-emit the defining instruction.
                         let new_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
+                        carry_vreg_type(vreg_types, op, new_vreg);
                         let remat_inst = ScheduledInst {
                             op: def.op.clone(),
                             dst: new_vreg,
@@ -418,6 +433,7 @@ impl SpillPlacement<'_> {
                     } else if let Some(&slot) = vreg_to_slot.get(&op_idx) {
                         let new_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
+                        carry_vreg_type(vreg_types, op, new_vreg);
                         let is_xmm = super::is_xmm_vreg(op, vreg_classes);
                         let load_op = if is_xmm {
                             Op::Pseudo(PseudoOp::XmmSpillLoad(slot as i64))
@@ -541,6 +557,7 @@ mod tests {
             &mut slots,
             &mut next_vreg,
             &BTreeMap::new(),
+            &mut BTreeMap::new(),
         );
 
         assert_eq!(slots.count(), 1);
@@ -598,6 +615,7 @@ mod tests {
             &mut slots,
             &mut next_vreg,
             &BTreeMap::new(),
+            &mut BTreeMap::new(),
         );
 
         let load_count = insts.iter().filter(|i| is_spill_load(i)).count();
@@ -631,6 +649,7 @@ mod tests {
             &mut slots,
             &mut next_vreg,
             &BTreeMap::new(),
+            &mut BTreeMap::new(),
         );
 
         // No SpillStore: constants are rematerializable.
@@ -682,6 +701,7 @@ mod tests {
             &mut slots,
             &mut next_vreg,
             &vreg_classes,
+            &mut BTreeMap::new(),
         );
 
         // There should be an XMM SpillStore (not a GPR SpillStore).

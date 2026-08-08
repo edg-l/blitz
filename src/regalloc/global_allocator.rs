@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::ArgLoc;
 use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
@@ -1649,6 +1650,7 @@ pub fn allocate_global(
     arg_locs: &[ArgLoc],
     stack_args: &BTreeSet<VReg>,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
 ) -> Result<GlobalRegAllocResult, String> {
     /// How many times a failed colouring may blame coalescing before the
@@ -1678,6 +1680,7 @@ pub fn allocate_global(
             arg_locs,
             stack_args,
             slots,
+            vreg_types,
             spill_rounds,
             &deny,
         );
@@ -1725,6 +1728,7 @@ pub fn allocate_global(
         arg_locs,
         stack_args,
         slots,
+        vreg_types,
         spill_rounds,
         &deny,
     )
@@ -1775,6 +1779,7 @@ fn allocate_with_denylist(
     arg_locs: &[ArgLoc],
     stack_args: &BTreeSet<VReg>,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
     coalesce_deny: &BTreeSet<(usize, usize)>,
 ) -> Result<GlobalRegAllocResult, AllocFailure> {
@@ -2019,6 +2024,7 @@ fn allocate_with_denylist(
                 slots,
                 &mut next,
                 &vreg_classes,
+                vreg_types,
             );
             if !routed.is_empty() {
                 if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
@@ -2199,6 +2205,7 @@ fn allocate_with_denylist(
             slots,
             &mut next,
             &vreg_classes,
+            vreg_types,
         );
         spill_next_vreg = next;
         schedules = next_schedules;
@@ -3281,6 +3288,7 @@ mod tests {
             &[],
             &BTreeSet::new(),
             slots,
+            &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
         )
         .expect("allocate_global should succeed")
@@ -3473,6 +3481,7 @@ mod tests {
             &[],
             &BTreeSet::new(),
             &mut SlotAllocator::new(),
+            &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
         )
         .expect("allocate_global must succeed with 8 call args (6 precolored, 2 unprecolored)");
@@ -3625,6 +3634,7 @@ mod tests {
             &[],
             &BTreeSet::new(),
             &mut SlotAllocator::new(),
+            &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
         )
         .expect("allocate_global must succeed");

@@ -141,12 +141,16 @@ rather than restating it. Take them top to bottom.
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
   document. **`Type::V128` exists and a load or store of one lowers to
-  `movdqu`**; nothing produces one yet, and the two pieces below are what stand
-  between that and a kernel getting faster.
-  - **Spilling a `V128` is unimplemented and asserts.** `SlotAllocator` hands out
-    one eight-byte slot at a time and the XMM spill path emits `movsd`, so a
-    16-byte value needs two consecutive slots and `movdqu`. `lower.rs` panics
-    rather than storing half of one.
+  `movdqu`, and one spills and reloads whole**; nothing produces one yet, and
+  the two pieces below are what stand between that and a kernel getting faster.
+  - **A `V128` block parameter is refused, not lowered.** A phi copy between two
+    registers has no 128-bit move on its list -- the widths there are `OpSize`,
+    which stops at 64 bits -- and a cycle among the copies breaks through the GPR
+    scratch, which holds half a vector. All sixteen XMM registers are
+    allocatable, so there is no scratch to park one in either. A vectorized
+    reduction carries its accumulator across the back edge, so this is due before
+    the reductions, not before the copy. `terminator.rs` returns a compile error
+    naming it.
   - **Nothing recognizes an idiom.** The recognition is a loop whose body is one
     byte load feeding one byte store at the same index, with a constant trip
     count and non-overlapping bases -- `alias.rs` answers the last from

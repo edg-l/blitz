@@ -1271,6 +1271,7 @@ pub fn compile(
                     &func_arg_locs,
                     &stack_arg_vregs,
                     &mut slots,
+                    &mut vreg_types,
                     0,
                 ) {
                     probed = Some(result);
@@ -1301,6 +1302,7 @@ pub fn compile(
                 xmm_budget,
                 next_vreg,
                 &mut slots,
+                &mut vreg_types,
                 &loop_depths,
                 func,
                 &split_dom,
@@ -1610,6 +1612,7 @@ pub fn compile(
                 &func_arg_locs,
                 &stack_arg_vregs,
                 &mut slots,
+                &mut vreg_types,
                 crate::regalloc::MAX_GLOBAL_SPILL_ROUNDS,
             )
         }
@@ -1853,6 +1856,7 @@ pub fn compile(
                 func,
                 &param_vreg_set,
                 &frame_layout,
+                &slots,
                 &vreg_types,
                 arg_locs,
                 &div_dst_vregs,
@@ -2040,6 +2044,7 @@ pub fn compile(
                 &mut next_label,
                 &slot_spilled_params,
                 &frame_layout,
+                &slots,
                 &block_rewritten,
             )?
         };

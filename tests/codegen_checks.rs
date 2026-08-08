@@ -625,6 +625,61 @@ fn asm_v128_moves_sixteen_bytes() {
     );
 }
 
+/// More live `V128` values than there are XMM registers, so one is spilled.
+///
+/// A spilled vector travels through `movdqu` and a slot two cells wide. The
+/// check that catches a half-store is the absence of `movsd`: this function
+/// computes nothing but sixteen-byte moves, so an eight-byte one could only be
+/// a spill of one that lost the upper half.
+fn v128_pressure(opts: &CompileOptions) -> String {
+    const LIVE: usize = 17;
+    let mut b = FunctionBuilder::new("spill16", &[], &[]);
+    let src: Vec<_> = (0..LIVE).map(|_| b.create_stack_slot(16, 16)).collect();
+    let dst: Vec<_> = (0..LIVE).map(|_| b.create_stack_slot(16, 16)).collect();
+    // Every load before any store, so all seventeen values are live at once.
+    let vals: Vec<_> = src
+        .iter()
+        .map(|&s| {
+            let addr = b.stack_addr(s);
+            b.load(addr, Type::V128)
+        })
+        .collect();
+    for (&d, &v) in dst.iter().zip(&vals) {
+        let addr = b.stack_addr(d);
+        b.store(addr, v);
+    }
+    b.ret(None);
+
+    let obj = compile(b.finalize().unwrap(), opts, None).expect("compile failed");
+    objdump_disasm(&obj.code).expect("objdump not available")
+}
+
+#[test]
+fn asm_v128_spills_whole() {
+    let disasm = v128_pressure(&CompileOptions::default());
+    let movdqu = disasm.matches("movdqu").count();
+    assert!(
+        movdqu > 2 * 17,
+        "seventeen live vectors are 34 movdqu of their own; a spill adds a pair, \
+         got {movdqu}:\n{disasm}"
+    );
+    assert!(
+        !disasm.contains("movsd") && !disasm.contains("movss"),
+        "a vector left through an eight-byte move:\n{disasm}"
+    );
+}
+
+/// The same at `-O0`, where every value lives in a frame slot rather than only
+/// the ones that did not fit.
+#[test]
+fn asm_v128_spills_whole_at_o0() {
+    let disasm = v128_pressure(&CompileOptions::o0());
+    assert!(
+        !disasm.contains("movsd") && !disasm.contains("movss"),
+        "a vector left through an eight-byte move:\n{disasm}"
+    );
+}
+
 /// Unused mul is dead-code-eliminated; only lea for the add survives
 #[test]
 fn asm_dce_eliminates_unused() {

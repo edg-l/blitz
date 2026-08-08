@@ -19,7 +19,7 @@ use crate::regalloc::global_liveness::GlobalLiveness;
 use crate::regalloc::interference::VRegSet as BlockLiveSet;
 use crate::regalloc::spill::LOOP_DEPTH_PENALTY_BASE;
 use crate::regalloc::vregset::VRegSet;
-use crate::regalloc::{SlotAllocator, SlotOwner};
+use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::ArgLoc;
 use crate::x86::abi::CALLER_SAVED_GPR;
@@ -542,6 +542,10 @@ struct BlockCtx<'a> {
 struct PlanAccum<'a> {
     next_vreg: &'a mut u32,
     slots: &'a mut SlotAllocator,
+    /// Widened as VRegs are minted: a reload of a sixteen-byte value is a
+    /// sixteen-byte value, and the allocator sizes its slot from this map if it
+    /// spills one of them again.
+    vreg_types: &'a mut BTreeMap<VReg, Type>,
     per_block_insertions: &'a mut [Vec<(usize, ScheduledInst)>],
     new_segments: &'a mut Vec<(ClassId, VReg, ProgramPoint, ProgramPoint)>,
     operand_rewrites: &'a mut Vec<(usize, usize, usize, VReg)>,
@@ -773,6 +777,7 @@ fn apply_splits_for_overshoot(
                     overshoot_class,
                     plan.next_vreg,
                     plan.slots,
+                    plan.vreg_types,
                     &mut plan.per_block_insertions[block_idx],
                     plan.new_segments,
                     plan.operand_rewrites,
@@ -786,6 +791,7 @@ fn apply_splits_for_overshoot(
                     all_block_schedules,
                     plan.next_vreg,
                     plan.slots,
+                    plan.vreg_types,
                     plan.per_block_insertions,
                     plan.new_segments,
                     plan.operand_rewrites,
@@ -824,6 +830,7 @@ pub(super) fn plan_splits(
     xmm_budget: u32,
     mut next_vreg: u32,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     loop_depths: &BTreeMap<VReg, u32>,
     func: &Function,
     dom: &super::cfg::DomOrder,
@@ -881,6 +888,7 @@ pub(super) fn plan_splits(
         xmm_budget,
         &function_vreg_classes,
         slots,
+        vreg_types,
         &mut next_vreg,
         &mut per_block_insertions,
         &mut new_segments,
@@ -904,6 +912,7 @@ pub(super) fn plan_splits(
     let mut plan_accum = PlanAccum {
         next_vreg: &mut next_vreg,
         slots,
+        vreg_types,
         per_block_insertions: &mut per_block_insertions,
         new_segments: &mut new_segments,
         operand_rewrites: &mut operand_rewrites,
@@ -1231,11 +1240,7 @@ fn format_plan(plan: &SplitPlan, slots: &SlotAllocator) -> String {
         )
         .unwrap();
     }
-    let mine = slots
-        .owners()
-        .iter()
-        .filter(|o| **o == SlotOwner::Splitter)
-        .count();
+    let mine = slots.cells_owned_by(SlotOwner::Splitter);
     writeln!(
         out,
         "  function slots={} ({mine} owned by the splitter)",
@@ -1319,6 +1324,7 @@ fn detect_blockparam_slot_routing(
     xmm_budget: u32,
     vreg_classes: &BTreeMap<VReg, RegClass>,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     next_vreg: &mut u32,
     per_block_insertions: &mut [Vec<(usize, ScheduledInst)>],
     new_segments: &mut Vec<(ClassId, VReg, ProgramPoint, ProgramPoint)>,
@@ -1795,7 +1801,7 @@ fn detect_blockparam_slot_routing(
     for vreg in route {
         let group = &groups[&vreg];
         // One slot for the value, whatever number of parameter positions name it.
-        let slot = slots.alloc(SlotOwner::Splitter) as i64;
+        let slot = slots.alloc_bytes(SlotOwner::Splitter, slot_bytes(vreg, vreg_types)) as i64;
         // The block defining the value this parameter aliases, if it aliases one.
         let value_def_block = value_def(vreg);
         // An aliasing parameter names a definition that dominates its block, so
@@ -1874,6 +1880,7 @@ fn detect_blockparam_slot_routing(
                     _ => {
                         let reload_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
+                        carry_vreg_type(vreg_types, vreg, reload_vreg);
                         let load_inst = ScheduledInst {
                             op: match group.reg_class {
                                 RegClass::XMM => Op::Pseudo(PseudoOp::XmmSpillLoad(slot)),
@@ -1954,13 +1961,14 @@ fn apply_cross_block_slot_spill(
     all_block_schedules: &[Vec<ScheduledInst>],
     next_vreg: &mut u32,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     per_block_insertions: &mut [Vec<(usize, ScheduledInst)>],
     new_segments: &mut Vec<(ClassId, VReg, ProgramPoint, ProgramPoint)>,
     operand_rewrites: &mut Vec<(usize, usize, usize, VReg)>,
     segment_end_truncations: &mut Vec<(VReg, ProgramPoint)>,
     class_to_vreg: &ClassVRegMap,
 ) {
-    let slot = slots.alloc(SlotOwner::Splitter) as i64;
+    let slot = slots.alloc_bytes(SlotOwner::Splitter, slot_bytes(victim, vreg_types)) as i64;
 
     let load_op = if reg_class == RegClass::XMM {
         Op::Pseudo(PseudoOp::XmmSpillLoad(slot))
@@ -2049,6 +2057,7 @@ fn apply_cross_block_slot_spill(
         for (inst_idx, op_idx) in use_positions {
             let reload_vreg = VReg(*next_vreg);
             *next_vreg += 1;
+            carry_vreg_type(vreg_types, victim, reload_vreg);
 
             let use_load_inst = ScheduledInst {
                 op: load_op.clone(),
@@ -2078,6 +2087,7 @@ fn apply_split_planned(
     reg_class: RegClass,
     next_vreg: &mut u32,
     slots: &mut SlotAllocator,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     insertions: &mut Vec<(usize, ScheduledInst)>,
     new_segments: &mut Vec<(ClassId, VReg, ProgramPoint, ProgramPoint)>,
     operand_rewrites: &mut Vec<(usize, usize, usize, VReg)>,
@@ -2115,6 +2125,7 @@ fn apply_split_planned(
             for (inst_idx, op_idx) in use_positions {
                 let fresh = VReg(*next_vreg);
                 *next_vreg += 1;
+                carry_vreg_type(vreg_types, victim, fresh);
 
                 let remat_inst = ScheduledInst {
                     op: op.clone(),
@@ -2132,7 +2143,8 @@ fn apply_split_planned(
             }
         }
         SplitKind::SlotSpill => {
-            let slot = slots.alloc(SlotOwner::Splitter) as i64;
+            let slot =
+                slots.alloc_bytes(SlotOwner::Splitter, slot_bytes(victim, vreg_types)) as i64;
 
             // Insert SpillStore after the def (or at beginning of block if no def here).
             let store_inst_op = if reg_class == RegClass::XMM {
@@ -2155,6 +2167,7 @@ fn apply_split_planned(
             for (inst_idx, op_idx) in &use_positions {
                 let reload_vreg = VReg(*next_vreg);
                 *next_vreg += 1;
+                carry_vreg_type(vreg_types, victim, reload_vreg);
 
                 let load_op = if reg_class == RegClass::XMM {
                     Op::Pseudo(PseudoOp::XmmSpillLoad(slot))
@@ -2458,6 +2471,7 @@ mod tests {
             16, // xmm_budget
             100,
             &mut SlotAllocator::new(),
+            &mut BTreeMap::new(),
             &loop_depths,
             &func,
             &dom_order(&func),
@@ -2510,6 +2524,7 @@ mod tests {
             16, // xmm_budget; 17 live XMMs > 16
             200,
             &mut SlotAllocator::new(),
+            &mut BTreeMap::new(),
             &loop_depths,
             &func,
             &dom_order(&func),
@@ -2710,6 +2725,7 @@ mod tests {
             16, // xmm_budget
             &crate::regalloc::build_vreg_classes_from_all_blocks(&block_schedules),
             &mut slots,
+            &mut BTreeMap::new(),
             &mut next_vreg,
             &mut per_block_insertions,
             &mut new_segments,
@@ -2792,6 +2808,7 @@ mod tests {
             16, // xmm_budget
             &crate::regalloc::build_vreg_classes_from_all_blocks(&block_schedules),
             &mut slots,
+            &mut BTreeMap::new(),
             &mut next_vreg,
             &mut per_block_insertions,
             &mut new_segments,
@@ -2858,6 +2875,7 @@ mod tests {
             16, // xmm_budget
             &crate::regalloc::build_vreg_classes_from_all_blocks(&block_schedules),
             &mut slots,
+            &mut BTreeMap::new(),
             &mut next_vreg,
             &mut per_block_insertions,
             &mut new_segments,
@@ -2964,6 +2982,7 @@ mod tests {
             16, // xmm_budget
             &crate::regalloc::build_vreg_classes_from_all_blocks(&block_schedules),
             &mut slots,
+            &mut BTreeMap::new(),
             &mut next_vreg,
             &mut per_block_insertions,
             &mut new_segments,
@@ -3064,6 +3083,7 @@ mod tests {
             RegClass::GPR,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3201,6 +3221,7 @@ mod tests {
             RegClass::GPR,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3260,6 +3281,7 @@ mod tests {
             RegClass::XMM, // XMM class
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3321,6 +3343,7 @@ mod tests {
             &all_block_schedules,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut per_block_insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3397,6 +3420,7 @@ mod tests {
             &all_block_schedules,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut per_block_insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3464,6 +3488,7 @@ mod tests {
             &all_block_schedules,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut per_block_insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3553,6 +3578,7 @@ mod tests {
             RegClass::GPR,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3609,6 +3635,7 @@ mod tests {
             &all_block_schedules,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut per_block_insertions,
             &mut new_segments,
             &mut operand_rewrites,
@@ -3682,6 +3709,7 @@ mod tests {
             &all_block_schedules,
             &mut next_vreg,
             &mut slots,
+            &mut BTreeMap::new(),
             &mut per_block_insertions,
             &mut new_segments,
             &mut operand_rewrites,

@@ -9,9 +9,11 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
+use crate::ir::types::Type;
 use crate::regalloc::Assignment;
 use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::coalesce::chase_alias;
+use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FP_RETURN_REG, FrameLayout, GPR_RETURN_REG};
 use crate::x86::addr::Addr;
@@ -243,12 +245,8 @@ fn binds_at_next_instruction(
 enum PhiCopy {
     /// Normal register copy: `src -> dst`.
     Reg(Reg, Reg, OpSize),
-    /// Slot store: store `src_reg` to spill slot `slot` with size `size`.
-    Slot {
-        src_reg: Reg,
-        slot: i64,
-        size: OpSize,
-    },
+    /// Slot store: store `src_reg` to spill slot `slot`.
+    Slot { src_reg: Reg, slot: i64 },
     /// Both ends are frame slots, so the copy goes through one register.
     ///
     /// An allocator that keeps every value in a slot places the arguments of a
@@ -344,6 +342,7 @@ pub(super) fn lower_terminator(
     next_label: &mut LabelId,
     slot_spilled_params: &BlockParamSlotMap,
     frame_layout: &FrameLayout,
+    slots: &SlotAllocator,
     block_schedules: &[Vec<ScheduledInst>],
 ) -> Result<Vec<BlockItem>, CompileError> {
     match op {
@@ -442,7 +441,7 @@ pub(super) fn lower_terminator(
                 slot_spilled_params,
                 block_schedules,
             )?;
-            let mut items: Vec<BlockItem> = emit_phi_copies(&copies, Reg::R11, frame_layout)
+            let mut items: Vec<BlockItem> = emit_phi_copies(&copies, Reg::R11, frame_layout, slots)
                 .into_iter()
                 .map(BlockItem::Inst)
                 .collect();
@@ -497,8 +496,8 @@ pub(super) fn lower_terminator(
                 block_schedules,
             )?;
 
-            let true_phi = emit_phi_copies(&true_copies, Reg::R11, frame_layout);
-            let false_phi = emit_phi_copies(&false_copies, Reg::R11, frame_layout);
+            let true_phi = emit_phi_copies(&true_copies, Reg::R11, frame_layout, slots);
+            let false_phi = emit_phi_copies(&false_copies, Reg::R11, frame_layout, slots);
 
             let false_is_fallthrough = next_block_id == Some(*bb_false);
             let true_is_fallthrough = next_block_id == Some(*bb_true);
@@ -731,8 +730,30 @@ fn build_phi_copies(
         // Derive OpSize from the block parameter's type.
         // Float types use S64 here; phi_copies detects XMM registers and
         // emits MovsdRR/MovssRR instead of MovRR.
+        //
+        // A `V128` parameter is refused rather than sized: the copy would be a
+        // register-to-register one, `OpSize` has no 128-bit width to ask for,
+        // and a cycle among the copies breaks through the GPR scratch, which
+        // holds half of one. Carrying a vector across a block boundary needs a
+        // width on the copy list, `MovdquRR` for the plain case and either a
+        // reserved XMM scratch or a frame slot for the cycle -- all sixteen XMM
+        // registers are allocatable, so there is no scratch to park it in today.
+        // Nothing produces a `V128` yet, so this refuses a shape no input can
+        // have rather than standing in for a missing case.
         let param_ty = &target_block.param_types[param_idx];
-        let size = if param_ty.is_float() {
+        if *param_ty == Type::V128 {
+            return Err(CompileError {
+                phase: "phi-elim".into(),
+                message: format!(
+                    "{}: block {target} parameter {param_idx} is a V128, and a phi copy \
+                     cannot move one: the parallel copy has no 128-bit register move and \
+                     no XMM scratch to break a cycle through",
+                    func.name,
+                ),
+                location: None,
+            });
+        }
+        let size = if param_ty.reg_class() == crate::x86::RegClass::XMM {
             OpSize::S64
         } else {
             OpSize::from_int_type(param_ty)
@@ -808,11 +829,7 @@ fn build_phi_copies(
             }
             if store {
                 copies.push(match src {
-                    Assignment::Reg(src_reg) => PhiCopy::Slot {
-                        src_reg,
-                        slot,
-                        size,
-                    },
+                    Assignment::Reg(src_reg) => PhiCopy::Slot { src_reg, slot },
                     Assignment::Slot(src_slot) => PhiCopy::SlotToSlot {
                         src_slot: src_slot as i64,
                         dst_slot: slot,
@@ -922,7 +939,12 @@ fn build_phi_copies(
 /// because a memory write is never a phi-copy destination register, so the two
 /// commute; `temp` carries the memory-to-memory copies and is the permutation's
 /// scratch, which no value occupies at either point.
-fn emit_phi_copies(copies: &[PhiCopy], temp: Reg, frame_layout: &FrameLayout) -> Vec<MachInst> {
+fn emit_phi_copies(
+    copies: &[PhiCopy],
+    temp: Reg,
+    frame_layout: &FrameLayout,
+    slots: &SlotAllocator,
+) -> Vec<MachInst> {
     let mut result = Vec::new();
     let addr_of = |slot: i64| Addr {
         base: Some(frame_layout.spill_base),
@@ -931,28 +953,16 @@ fn emit_phi_copies(copies: &[PhiCopy], temp: Reg, frame_layout: &FrameLayout) ->
         disp: frame_layout.spill_offset + (slot as i32) * 8,
     };
 
-    // Emit slot stores first.
+    // Emit slot stores first. Sized by `slot_store` from what the slot holds,
+    // the same as every other write to a frame slot.
     for copy in copies {
-        if let PhiCopy::Slot {
-            src_reg,
-            slot,
-            size,
-        } = copy
-        {
-            let addr = addr_of(*slot);
-            // Float params use movsd (S64); integer params use mov (S64 for slots).
-            if *size == OpSize::S64 && src_reg.is_xmm() {
-                result.push(MachInst::MovsdMR {
-                    addr,
-                    src: Operand::Reg(*src_reg),
-                });
-            } else {
-                result.push(MachInst::MovMR {
-                    size: OpSize::S64,
-                    addr,
-                    src: Operand::Reg(*src_reg),
-                });
-            }
+        if let PhiCopy::Slot { src_reg, slot } = copy {
+            result.push(super::lower::slot_store(
+                frame_layout,
+                slots,
+                *slot as u32,
+                *src_reg,
+            ));
         }
     }
 
@@ -966,16 +976,25 @@ fn emit_phi_copies(copies: &[PhiCopy], temp: Reg, frame_layout: &FrameLayout) ->
     // this list.
     for copy in copies {
         if let PhiCopy::SlotToSlot { src_slot, dst_slot } = copy {
-            result.push(MachInst::MovRM {
-                size: OpSize::S64,
-                dst: Operand::Reg(temp),
-                addr: addr_of(*src_slot),
-            });
-            result.push(MachInst::MovMR {
-                size: OpSize::S64,
-                addr: addr_of(*dst_slot),
-                src: Operand::Reg(temp),
-            });
+            // One cell at a time, however many the slot spans: a sixteen-byte
+            // parameter is two, and the scratch is a GPR, which no single move
+            // can fill with more than eight bytes.
+            let cells = slots
+                .bytes(*src_slot as u32)
+                .unwrap_or(CELL_BYTES)
+                .div_ceil(CELL_BYTES) as i64;
+            for cell in 0..cells {
+                result.push(MachInst::MovRM {
+                    size: OpSize::S64,
+                    dst: Operand::Reg(temp),
+                    addr: addr_of(*src_slot + cell),
+                });
+                result.push(MachInst::MovMR {
+                    size: OpSize::S64,
+                    addr: addr_of(*dst_slot + cell),
+                    src: Operand::Reg(temp),
+                });
+            }
         }
     }
 

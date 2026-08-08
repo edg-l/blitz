@@ -65,7 +65,7 @@ use crate::x86::reg::{Reg, RegClass};
 use super::coloring::{allocatable_gpr_order, allocatable_xmm_order};
 use super::interference::VRegSet;
 use super::slots::{SlotAllocator, SlotOwner};
-use super::{Assignment, GlobalRegAllocResult, build_vreg_classes_from_all_blocks};
+use super::{Assignment, GlobalRegAllocResult, build_vreg_classes_from_all_blocks, slot_bytes};
 
 /// Where every value of the function lives, and what the scratch VRegs minted
 /// to move it resolve to.
@@ -415,7 +415,8 @@ fn plan_pairs(
         let slot = match slot_of.entry(key) {
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => {
-                let slot = *e.insert(slots.alloc(SlotOwner::Allocator));
+                let bytes = slot_bytes(inst.dst, frame.types);
+                let slot = *e.insert(slots.alloc_bytes(SlotOwner::Allocator, bytes));
                 halves
                     .entry(pair)
                     .or_default()
@@ -439,10 +440,11 @@ fn plan_pairs(
 }
 
 fn claim_slot(frame: &mut Frame, slots: &mut SlotAllocator, v: VReg) {
+    let bytes = slot_bytes(v, frame.types);
     frame
         .slot
         .entry(v)
-        .or_insert_with(|| slots.alloc(SlotOwner::Allocator));
+        .or_insert_with(|| slots.alloc_bytes(SlotOwner::Allocator, bytes));
 }
 
 /// A jump's or a branch's arguments, named where they already are.
@@ -490,7 +492,7 @@ fn pass_through_terminator_args(
             operands: vec![],
         });
         let shadow = frame.fresh_like(op);
-        let shadow_slot = slots.alloc(SlotOwner::Allocator);
+        let shadow_slot = slots.alloc_bytes(SlotOwner::Allocator, slot_bytes(shadow, frame.types));
         frame
             .assignment
             .insert(shadow, Assignment::Slot(shadow_slot));
