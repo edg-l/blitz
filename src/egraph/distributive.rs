@@ -2,6 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
 use crate::egraph::enode::ENode;
+use crate::egraph::rewrite::{Equivalents, apply_per_node};
 use crate::ir::op::{ClassId, Op, PureOp};
 
 /// Apply distributive factoring rules:
@@ -18,73 +19,39 @@ pub fn apply_distributive_rules(egraph: &mut EGraph, max_classes: usize) -> bool
 
     let snaps = snapshot_all(egraph);
     let mut changed = false;
-    changed |= apply_factoring(egraph, &snaps, true); // Add
-    changed |= apply_factoring(egraph, &snaps, false); // Sub
+    for (name, op) in [("factor_add", PureOp::Add), ("factor_sub", PureOp::Sub)] {
+        changed |= egraph.under_rule(name, |g| {
+            apply_per_node(g, &snaps, |g, snap| factor(g, snap, Op::Pure(op.clone())))
+        });
+    }
     changed
 }
 
-/// Factor a shared Mul operand out of Add or Sub.
-/// When `is_add` is true: Add(Mul(a,b), Mul(a,c)) = Mul(a, Add(b,c))
-/// When `is_add` is false: Sub(Mul(a,b), Mul(a,c)) = Mul(a, Sub(b,c))
-fn apply_factoring(egraph: &mut EGraph, snaps: &[NodeSnap], is_add: bool) -> bool {
-    let mut changed = false;
-    let target_op = if is_add {
-        Op::Pure(PureOp::Add)
-    } else {
-        Op::Pure(PureOp::Sub)
-    };
+/// Factor a shared `Mul` operand out of `target_op`, which is `Add` or `Sub`:
+/// `Add(Mul(a,b), Mul(a,c)) = Mul(a, Add(b,c))`, and the same for `Sub`. The
+/// first common factor found is the answer.
+fn factor(egraph: &mut EGraph, snap: &NodeSnap, target_op: Op) -> Equivalents {
+    if snap.op != target_op || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let lhs_muls = collect_mul_pairs(egraph, egraph.unionfind.find_immutable(snap.children[0]));
+    let rhs_muls = collect_mul_pairs(egraph, egraph.unionfind.find_immutable(snap.children[1]));
 
-    for snap in snaps {
-        if snap.op != target_op || snap.children.len() != 2 {
-            continue;
-        }
-        let class_id = snap.class_id;
-        let lhs_class_id = snap.children[0];
-        let rhs_class_id = snap.children[1];
-
-        let lhs_canon = egraph.unionfind.find_immutable(lhs_class_id);
-        let rhs_canon = egraph.unionfind.find_immutable(rhs_class_id);
-
-        // Collect Mul nodes from both children's classes
-        let lhs_muls = collect_mul_pairs(egraph, lhs_canon);
-        let rhs_muls = collect_mul_pairs(egraph, rhs_canon);
-
-        if lhs_muls.is_empty() || rhs_muls.is_empty() {
-            continue;
-        }
-
-        // Find a common factor between any pair
-        let mut found = false;
-        for &(la, lb) in &lhs_muls {
-            for &(ra, rb) in &rhs_muls {
-                // Check all 4 pairings of (la,lb) vs (ra,rb) for a common factor
-                let common = find_common_factor(egraph, la, lb, ra, rb);
-                if let Some((factor, other_lhs, other_rhs)) = common {
-                    // Build: Mul(factor, Add/Sub(other_lhs, other_rhs))
-                    let inner = egraph.add(ENode {
-                        op: target_op.clone(),
-                        children: smallvec![other_lhs, other_rhs],
-                    });
-                    let factored = egraph.add(ENode {
-                        op: Op::Pure(PureOp::Mul),
-                        children: smallvec![factor, inner],
-                    });
-                    let factored_canon = egraph.unionfind.find_immutable(factored);
-                    let class_canon = egraph.unionfind.find_immutable(class_id);
-                    if factored_canon != class_canon {
-                        egraph.merge(class_id, factored);
-                        changed = true;
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if found {
-                break;
+    for &(la, lb) in &lhs_muls {
+        for &(ra, rb) in &rhs_muls {
+            if let Some((factor, other_lhs, other_rhs)) = find_common_factor(la, lb, ra, rb) {
+                let inner = egraph.add(ENode {
+                    op: target_op,
+                    children: smallvec![other_lhs, other_rhs],
+                });
+                return smallvec![egraph.add(ENode {
+                    op: Op::Pure(PureOp::Mul),
+                    children: smallvec![factor, inner],
+                })];
             }
         }
     }
-    changed
+    smallvec![]
 }
 
 /// Collect all (a, b) pairs from Mul nodes in a class.
@@ -104,13 +71,11 @@ fn collect_mul_pairs(egraph: &EGraph, class_id: ClassId) -> Vec<(ClassId, ClassI
 /// Check if Mul(la, lb) and Mul(ra, rb) share a common canonical factor.
 /// Returns Some((common_factor, other_from_lhs, other_from_rhs)) if found.
 fn find_common_factor(
-    egraph: &EGraph,
     la: ClassId,
     lb: ClassId,
     ra: ClassId,
     rb: ClassId,
 ) -> Option<(ClassId, ClassId, ClassId)> {
-    let _ = egraph; // used for future extensibility; comparisons are on canonical ids
     // la == ra => factor=la, others=(lb, rb)
     if la == ra {
         return Some((la, lb, rb));
