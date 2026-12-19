@@ -11,9 +11,10 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x3.07` against `gcc -O2` and `x3.80` against `clang -O2`**,
-geometric mean of the per-program cycle ratio over the 21 `live` kernels, from
-`bash tests/run_perf.sh`. Worst is `byte_copy` at `x17.6`.
+**Where that stands: `x2.10` against `gcc -O2` and `x2.68` against `clang -O2`**,
+geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
+`bash tests/run_perf.sh` (gcc 14.2). Worst is `byte_copy` at `x11.9`, then
+`sort_search` at `x4.24` and `early_exit` at `x4.13`.
 
 Read `live`, not `bench`. Both exist, but `bench`'s kernels resist folding only
 by being large enough that `gcc` gives up. Every `live` kernel seeds its data
@@ -34,7 +35,7 @@ which is 2.4x better than the truth. Two independent reasons, and both matter:
 
 The second is why the `clang` column used to need a disclaimer: static counting
 had blitz *ahead* of `clang` at `x0.78`, because `clang` unrolls and vectorizes
-into more instructions that run faster. It is 3.8x faster, and the number now
+into more instructions that run faster. It is 2.7x faster, and the number now
 says so instead of needing a paragraph explaining when it means the opposite.
 
 **IPC is not a goal either.** `run_perf.sh` prints it because it says *why* a
@@ -1373,16 +1374,16 @@ It found a stale test on the way: `zero_arg_void_mixed.c`'s `void nop()
 were removed -- correctly, and leaving the test asserting nothing about the
 call-point detection it was written for. Its callee now stores.
 
-## Current state (2026-08-08)
+## Current state (2026-12-19)
 
-- 1036 Rust tests + 594 lit tests, all green. `cargo fmt` clean, `cargo clippy
+- 1039 Rust tests + 600 lit tests, all green. `cargo fmt` clean, `cargo clippy
   --all-targets` clean, zero build warnings, zero rustdoc warnings.
 - `BLITZ_VERIFY=1` and `BLITZ_VERIFY=strict` green across both suites, with no
   row red on purpose. **No `P0` item is in the Start here queue any more**: the
   queue starts at `P1`. `P0` still holds the items below that no reproducer names
   -- the `assign_args` panic, the C-surface probe, the second implementation, the
   one-fact-one-place audit.
-- `bash tests/lit/run_diff.sh`: 357 compared `-O0`-vs-`-O1` and against a
+- `bash tests/lit/run_diff.sh`: 360 compared `-O0`-vs-`-O1` and against a
   reference compiler; no skips, no differences under gcc or clang.
 - **`-O0` is on `regalloc::fast` and both levels are correct.** Everything below
   is `-O1` unless it says otherwise.
@@ -1397,8 +1398,8 @@ call-point detection it was written for. Its callee now stores.
 - Code quality has a baseline: `bash tests/run_codesize.sh --check`, over `lit`,
   `bench`, `live` and `fuzz`, fed by `BLITZ_DEBUG=stats`.
 - Code quality also has an *absolute* number, which is the one the Goal is
-  written against: `bash tests/run_perf.sh`, `x2.11` cycles vs `gcc -O2` and
-  `x2.70` vs `clang -O2` over the 24 `live` kernels, median of 5 `perf stat`
+  written against: `bash tests/run_perf.sh`, `x2.10` cycles vs `gcc -O2` and
+  `x2.68` vs `clang -O2` over the 24 `live` kernels, median of 5 `perf stat`
   samples each. Cycle counts vary
   ~1% run to run here; instructions retired vary 0.00%, and are the wrong metric
   for the reason the Goal gives. Widening `live` has no natural ceiling and is
