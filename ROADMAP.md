@@ -1045,10 +1045,23 @@ optimization a level buys.
 Two of 1004 rows got *more* instructions (`bench/matmul.c` at `-O0`, 393 to
 400; `fuzz/mixed-seed14` at `-O1`, 370 to 372).
 
-**What is left of the item is only the exactness**: the same constant is
-charged once per parent, where a shared one is materialized once. That
-overcharge is what tilts the choice toward the immediate forms, and it measures
-better than the truth would -- see the open parents-map entry.
+**The exact charge was tried and loses.** The same constant is charged once
+per parent, where a shared one is materialized once. Extracting twice, the
+second time splitting each constant's `mov` across the parents the first
+extraction chose to read it from a register, moves 7 of 1040 rows and none
+of the 78 `bench` and `live` rows; all 7 get worse:
+
+```
+O0   5 rows  insts +0.45%  spills +0.59%  reloads +0.55%
+O1   2 rows  insts +0.72%  copies +6.41%
+cycles  geomean +0.06% (no kernel's code changed; noise)
+```
+
+The mechanism is that a constant shared from one register is a value live
+from its `mov` to its last reader, where the immediate or a remat costs no
+register at all. The overcharge is a crude price for that live range, which
+the exact count removes without replacing. Pricing the live range directly is
+the register-pressure term in extraction, not a use count.
 
 **A second overcharge is deliberate and was measured out.** The immediate ALU
 forms price `size` as their true encoding *less the register form's* `3.0`,
@@ -1780,19 +1793,9 @@ without taking it is picking up work that cannot land.
       blitz is losing, and the two sections at the top of this document say where
       it is. This is here so the next person reaching for the cost model starts
       from the literature rather than from the workarounds.
-- [ ] **A parents map, so the materialization credit can be exact.** The credit
-      itself is charged -- see the closed entry -- but once per parent, where a
-      shared constant is materialized once and read from its register. What is
-      owed is the credit for a constant with a *single use*, and the e-graph
-      cannot count uses.
-
-      **Unmeasured, and the overcharge currently wins**, so this is a
-      refinement rather than a fix: every corpus improved with the credit
-      charged unconditionally. Before building the map, count how often an
-      extracted `Iconst` class has more than one extracted parent -- if the
-      answer is "rarely", there is nothing here. Note the map cannot be read
-      naively either: an e-node parent is not an *extracted* parent, and
-      extraction is what decides which parents exist.
+- [x] ~~**A parents map, so the materialization credit can be exact.**~~
+      Tried and closed: the exact charge loses. See the closed constant
+      entry for the numbers.
 - [ ] *(unreachable: needs builtins)* **Bit instructions**: `popcnt`, `bsr`/`bsf`, `tzcnt`/`lzcnt`, `bswap`, and
       `bt` itself -- the read form, whose result is a flag and so needs the
       compare seam rather than a value class. `bt` needs a cc-carrying node like
