@@ -1082,17 +1082,17 @@ fn lower_op(
                     dst: Operand::Reg(dst),
                     src: Operand::Reg(src),
                 },
-                // 32-bit MOV zero-extends to 64-bit on x86-64 implicitly.
-                Type::I32 => {
-                    if dst == src {
-                        return Ok(vec![]);
-                    }
-                    MachInst::MovRR {
-                        size: OpSize::S32,
-                        dst: Operand::Reg(dst),
-                        src: Operand::Reg(src),
-                    }
-                }
+                // A 32-bit `mov` clears the destination's upper half, and it is
+                // emitted even onto its own register: `mov eax, eax` is the
+                // zero extension, not a no-op. An `I32` value's register does
+                // not have a zero upper half -- `X86Trunc` leaves the 64-bit
+                // value it narrowed in place, and SysV leaves the upper half of
+                // an `int` argument or return value undefined.
+                Type::I32 => MachInst::MovRR {
+                    size: OpSize::S32,
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
                 other => {
                     return Err(format!("X86Movzx: unsupported source type {other:?}"));
                 }
