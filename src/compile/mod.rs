@@ -122,7 +122,7 @@ pub struct CompileOptions {
     ///
     /// **Off at every level**: correct, and a measured loss until the loop's
     /// bound is tested against the pointer instead of the index. See
-    /// [`lsr`] for the numbers and the two things that have to land first.
+    /// `compile::lsr` for the numbers and the two things that have to land first.
     pub enable_lsr: bool,
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.

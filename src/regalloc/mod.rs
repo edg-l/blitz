@@ -105,7 +105,7 @@ pub fn is_xmm_vreg(vreg: VReg, vreg_classes: &BTreeMap<VReg, RegClass>) -> bool 
 /// One cell for everything a general-purpose register or the low half of an XMM
 /// register holds, two for a `V128`. A VReg with no type gets one cell, which is
 /// what every spill that predates a vector value needs; a sixteen-byte one is
-/// always stated, because [`crate::compile::linearize`] types the load that
+/// always stated, because `compile::linearize` types the load that
 /// produced it and each pass that mints a reload of one carries that type over.
 pub fn slot_bytes(vreg: VReg, vreg_types: &BTreeMap<VReg, Type>) -> u32 {
     vreg_types

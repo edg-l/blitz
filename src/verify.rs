@@ -776,7 +776,7 @@ pub fn verify_machinsts(
 ///
 /// The terminator half of liveness is read off `block_schedules` here rather
 /// than taken as an argument. It is a function of the schedules at the moment it
-/// is asked -- see [`crate::compile::barrier::terminator_uses`] -- so a copy
+/// is asked -- see `compile::barrier::terminator_uses` -- so a copy
 /// made before the allocator's spill loop names the pre-spill VReg of every
 /// argument that loop rematerialized. That VReg's real range ends at its
 /// SpillStore, and carrying it to the block exit instead makes every value
