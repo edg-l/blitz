@@ -169,9 +169,11 @@ rather than restating it. Take them top to bottom.
   architectural on x86-64**, so this is the single-target thesis rather than an
   exception to it. It unblocks nothing else, which is why it is second.
 
-- **`P2`'s `subsume` marker** -- no measurement, but its payoff is structural
-  rather than guessed: it makes `saturate_isel` a property of the rules instead
-  of a pass and shrinks every class isel touches.
+- **The acyclic e-graph, Phases 3-5** (`aegraph.plan.md`): CFG passes record
+  aliases instead of merging, then use counts, then extraction that can see
+  register pressure -- the cost the reassociation experiment lost `+1.45%` to.
+  Phases 1-2 have landed: rules fire once per node as the graph is rebuilt,
+  cycle-neutral, compile time `-8%` on a 3193-line input.
 - **Loop strength reduction** -- `P1`, and **it now has its measurement**. Over
   the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
   (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
@@ -1376,7 +1378,7 @@ call-point detection it was written for. Its callee now stores.
 
 ## Current state (2026-12-19)
 
-- 1039 Rust tests + 604 lit tests, all green. `cargo fmt` clean, `cargo clippy
+- 1040 Rust tests + 604 lit tests, all green. `cargo fmt` clean, `cargo clippy
   --all-targets` clean, zero build warnings, zero rustdoc warnings.
 - `BLITZ_VERIFY=1` and `BLITZ_VERIFY=strict` green across both suites, with no
   row red on purpose. **No `P0` item is in the Start here queue any more**: the
@@ -1387,7 +1389,7 @@ call-point detection it was written for. Its callee now stores.
   reference compiler; no skips, no differences under gcc or clang.
 - **`-O0` is on `regalloc::fast` and both levels are correct.** Everything below
   is `-O1` unless it says otherwise.
-- `bash tests/fuzz/run_corpus.sh`: 19 `fixed` programs, all passing at both
+- `bash tests/fuzz/run_corpus.sh`: 22 `fixed` programs, all passing at both
   levels, and nothing open.
 - Generated programs: `mixed` 400/400, `args` 400/400, `pressure` 400/400, which
   is what `run_fuzz.sh` now sweeps by default, plus `abi` -- 152 programs
@@ -1426,7 +1428,8 @@ call-point detection it was written for. Its callee now stores.
   evict-and-restore has been narrowed. `bash tests/profile.sh <src> [flags]` is
   the way in; `perf report` hangs on these profiles, `perf script` does not.
 - Pipeline: IR -> inlining -> DCE1 -> store/load forwarding -> DSE -> LICM ->
-  e-graph saturation -> cost-based extraction -> DCE2 -> linearize -> trivial
+  e-graph rewrite (rebuilt children first, every rule on each node as it is
+  created) -> cost-based extraction -> DCE2 -> linearize -> trivial
   block-parameter removal (re-extract + linearize again) -> DAG schedule ->
   live-range splitter (`-O1`, and only where the colouring fails) -> regalloc
   (`-O1` function-scope Chaitin-Briggs, `-O0` every value in a frame slot) ->
@@ -1434,10 +1437,10 @@ call-point detection it was written for. Its callee now stores.
 - **What the e-graph is actually doing**, since the pipeline line above makes it
   look like the optimizer: it is the *instruction selector*, which is where
   competing forms genuinely exist and a cost model has to choose between them,
-  plus a cleanup rewriter. The equality-saturation part -- iterating to a
-  fixpoint while holding every alternative -- is worth 0.39%. Do not go looking
-  for wins in there; see Decisions, and the exploration-rule experiment in P1
-  for the one way that could change.
+  plus a cleanup rewriter. Iterating to a fixpoint was worth 0.39% and is gone:
+  each node is rewritten once, at creation, with its children final, which is
+  cycle-neutral against it (`+0.27%`, noise). See Decisions, and the
+  exploration-rule experiment in P1 for the one way more rewriting could pay.
 - Implemented e-graph rules: see `docs/internal/egraph-optimization-roadmap.md`.
 - Splitter design: see `docs/internal/split-pass-plan.md`.
 
@@ -1759,12 +1762,11 @@ is a decision to take deliberately or not at all; picking one of these items up
 without taking it is picking up work that cannot land.
 
 - [ ] **A `subsume` marker on rewrite rules**, so a rule can say its result
-      *replaces* the alternatives rather than joining them (Fallin, 2026). Isel
-      classes carry the generic op forever at infinite cost, extraction skips it
-      on every visit, and `phases::saturate_isel` exists as a separate pass only
-      because extraction fails outright on a class with no machine op. Subsume
-      makes that a property of the rules instead of a pass, and shrinks every
-      class isel touches.
+      *replaces* the alternatives rather than joining them (Fallin, 2026). The
+      separate isel pass is gone -- isel is a rule family every new node runs --
+      and a constant already ends a node's rewriting, which is subsumption by
+      constant. What is left: isel classes still carry the generic op at
+      infinite cost, which extraction skips on every visit.
 - [ ] **The cost model is per-node and decomposable, and instruction selection is
       not.** Extraction minimizes a sum over nodes, so a pattern spanning several
       nodes cannot be priced as one thing -- which is what the materialization
@@ -2091,10 +2093,12 @@ measured, not what it seems to settle.**
   pattern.
 - **`must_alias` is canonical e-class equality only.** "Same base" heuristics
   belong in `may_alias`. Hashconsing gives real must-alias for free.
-- **LICM runs before saturation**, on the raw e-graph, so hoisted code still
-  gets the full rewrite pass.
+- **LICM runs before the rewrite**, on the raw e-graph, so hoisted code still
+  gets the full rewrite.
 - **Forwarding runs pre-LICM; DSE runs post-forwarding.** Order is load-bearing.
-- **Equality saturation converges in two rounds and is worth 0.39%.**
+- **Equality saturation converged in two rounds and was worth 0.39%**, which is
+  why it was replaced by rewriting each node once at creation (`egraph::build`).
+  The measurement that decided it:
   **What would have to change first**: a materially larger rule set -- this
   prices the rules that exist. Measured
   by setting `-O1`'s `saturation_limit` to 16, 8, 4, 2 and 1 and comparing the

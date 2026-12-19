@@ -466,7 +466,7 @@ pub(super) fn run_egraph_and_extract(
     crate::egraph::dump::dump(
         egraph,
         &func.name,
-        "pre-saturation",
+        "before-rewrite",
         &CostModel::new(),
         None,
     );
@@ -516,7 +516,7 @@ pub(super) fn extract_from_egraph(
     crate::egraph::dump::dump(
         egraph,
         &func.name,
-        "post-saturation",
+        "after-rewrite",
         &cost_model,
         Some(&extraction.choices),
     );
