@@ -301,6 +301,9 @@ pub fn propagate_known_bits(egraph: &mut EGraph) -> bool {
 /// Apply optimization rules that exploit known-bits information.
 /// - Redundant And removal: And(x, mask) = x when mask doesn't clear any possibly-set bits
 /// - Known-constant promotion: if all bits of a class are known, add an Iconst node
+/// - Sign extension of a value whose sign bit is known zero is its zero extension,
+///   which is cheaper on x86-64: a 32-to-64-bit one is a plain `mov r32, r32`,
+///   which the renamer can eliminate where `movsxd` is an ALU op
 pub fn apply_known_bits_rules(egraph: &mut EGraph) -> bool {
     let snaps = snapshot_all(egraph);
     let mut changed = false;
@@ -343,6 +346,27 @@ pub fn apply_known_bits_rules(egraph: &mut EGraph) -> bool {
                             changed = true;
                         }
                     }
+                }
+            }
+            Op::Pure(PureOp::Sext(to)) if snap.children.len() == 1 => {
+                let child = snap.children[0];
+                let from = &egraph.class(egraph.unionfind.find_immutable(child)).ty;
+                if !from.is_integer() {
+                    continue;
+                }
+                let sign_bit = 1u64 << (from.bit_width() - 1);
+                if egraph.get_known_bits(child).known_zeros & sign_bit == 0 {
+                    continue;
+                }
+                let zext = egraph.add(ENode {
+                    op: Op::Pure(PureOp::Zext(to.clone())),
+                    children: smallvec![child],
+                });
+                if egraph.unionfind.find_immutable(zext)
+                    != egraph.unionfind.find_immutable(snap.class_id)
+                {
+                    egraph.merge(snap.class_id, zext);
+                    changed = true;
                 }
             }
             _ => {}

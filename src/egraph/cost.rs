@@ -1,4 +1,5 @@
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::types::Type;
 
 /// Per-operation cost tuple (latency cycles, reciprocal throughput, code size in bytes).
 struct CostTuple {
@@ -386,6 +387,19 @@ impl CostModel {
             }
             .weighted(),
 
+            // ── X86Movzx from I32: `mov r32, r32`, two bytes to `movsxd`'s three,
+            // and a move the renamer can eliminate where `movsxd` is an ALU op.
+            // Priced at its encoding and no lower: a near-zero price makes the
+            // class an attractor that extraction routes other subtrees through.
+            Op::Mach(MachOp::X86Movzx {
+                from: Type::I32, ..
+            }) => CostTuple {
+                latency: 1.0,
+                throughput: 0.25,
+                size: 2.0,
+            }
+            .weighted(),
+
             // ── X86Movsx/X86Movzx: latency=1, throughput=0.25, size=4 ────────────
             Op::Mach(MachOp::X86Movsx { .. }) | Op::Mach(MachOp::X86Movzx { .. }) => CostTuple {
                 latency: 1.0,
@@ -460,7 +474,6 @@ mod tests {
     #[test]
     fn iconst_is_free() {
         let cm = CostModel::new();
-        use crate::ir::types::Type;
         assert_eq!(cm.cost(&Op::Pure(PureOp::Iconst(42, Type::I64))), 0.0);
     }
 
@@ -508,7 +521,6 @@ mod tests {
 
     #[test]
     fn x86movsx_has_finite_cost() {
-        use crate::ir::types::Type;
         let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Movsx {
             from: Type::I32,
@@ -519,7 +531,6 @@ mod tests {
 
     #[test]
     fn x86movzx_has_finite_cost() {
-        use crate::ir::types::Type;
         let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Movzx {
             from: Type::I8,
@@ -530,7 +541,6 @@ mod tests {
 
     #[test]
     fn x86trunc_is_free() {
-        use crate::ir::types::Type;
         let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Trunc {
             from: Type::I64,
@@ -541,7 +551,6 @@ mod tests {
 
     #[test]
     fn sext_is_infinite() {
-        use crate::ir::types::Type;
         let cm = CostModel::new();
         assert_eq!(
             cm.cost(&Op::Pure(PureOp::Sext(Type::I64))),

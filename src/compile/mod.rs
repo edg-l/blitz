@@ -141,6 +141,9 @@ pub struct CompileOptions {
     /// `BLITZ_PASSES=-fast-regalloc` puts `-O0` back on the colouring path.
     /// Recognize a byte copy or fill loop and do it sixteen bytes at a time.
     pub enable_idiom: bool,
+    /// Prove counting loops' indices non-negative from their exit tests, so a
+    /// sign extension of one becomes a zero extension.
+    pub enable_index_range: bool,
     pub enable_fast_regalloc: bool,
     /// Enable intra-block store-to-load and load-to-load forwarding.
     pub enable_store_forwarding: bool,
@@ -258,6 +261,7 @@ impl CompileOptions {
                 "dead-insts" => self.enable_dead_insts = on,
                 "peephole" => self.enable_peephole = on,
                 "idiom" => self.enable_idiom = on,
+                "index-range" => self.enable_index_range = on,
                 "fast-regalloc" => self.enable_fast_regalloc = on,
                 "loop-align" => self.enable_nop_alignment = on,
                 "loop-rotation" => self.enable_loop_rotation = on,
@@ -266,7 +270,7 @@ impl CompileOptions {
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
                          lsr, store-forwarding, dse, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
-                         loop-rotation, idiom"
+                         loop-rotation, idiom, index-range"
                     ));
                 }
             }
@@ -287,6 +291,7 @@ impl CompileOptions {
             enable_lsr: false,
             enable_dce: false,
             enable_idiom: false,
+            enable_index_range: false,
             enable_fast_regalloc: true,
             enable_store_forwarding: false,
             enable_dse: false,
@@ -315,6 +320,7 @@ impl CompileOptions {
             enable_lsr: false,
             enable_dce: true,
             enable_idiom: true,
+            enable_index_range: true,
             enable_fast_regalloc: false,
             enable_store_forwarding: true,
             enable_dse: true,
@@ -607,6 +613,12 @@ pub(super) fn run_ir_passes(
         lsr::run_lsr(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("lsr", func, egraph);
+    }
+
+    // Last before saturation, so it sees the loops every pass above has
+    // finished reshaping, and the rules see its facts from their first round.
+    if opts.enable_index_range {
+        indvar::record_nonnegative_indices(func, egraph);
     }
 
     // Phases 1-2: E-graph rewrites and cost-based extraction.

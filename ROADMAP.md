@@ -1376,14 +1376,14 @@ call-point detection it was written for. Its callee now stores.
 
 ## Current state (2026-12-19)
 
-- 1039 Rust tests + 600 lit tests, all green. `cargo fmt` clean, `cargo clippy
+- 1039 Rust tests + 604 lit tests, all green. `cargo fmt` clean, `cargo clippy
   --all-targets` clean, zero build warnings, zero rustdoc warnings.
 - `BLITZ_VERIFY=1` and `BLITZ_VERIFY=strict` green across both suites, with no
   row red on purpose. **No `P0` item is in the Start here queue any more**: the
   queue starts at `P1`. `P0` still holds the items below that no reproducer names
   -- the `assign_args` panic, the C-surface probe, the second implementation, the
   one-fact-one-place audit.
-- `bash tests/lit/run_diff.sh`: 360 compared `-O0`-vs-`-O1` and against a
+- `bash tests/lit/run_diff.sh`: 362 compared `-O0`-vs-`-O1` and against a
   reference compiler; no skips, no differences under gcc or clang.
 - **`-O0` is on `regalloc::fast` and both levels are correct.** Everything below
   is `-O1` unless it says otherwise.
@@ -1692,9 +1692,10 @@ predicted.
       corpora is cheap and would move this up or off the list.
 
 - [ ] **Narrowing / type-width analysis.** **Last because it is blocked, not
-      merely unmeasured**: it needs known-bits to reach loop-carried values,
-      which is named below, and it needs a cost model that can say "free only
-      when the registers coincide", which nothing on this list provides. **Attempted, measured, reverted, and
+      merely unmeasured**: it needs a cost model that can say "free only when
+      the registers coincide", which nothing on this list provides. The loop
+      index, the one instance with a measurement, has landed; what it left is
+      below. **Attempted, measured, reverted, and
       the reason is a cost-model hazard worth knowing before the next
       attempt.**
 
@@ -1702,15 +1703,21 @@ predicted.
       a sign-extension**, in every one of the 34 kernels, inside loop bodies -- an
       array index is `i32` in C and an address is 64 bits, so every subscript pays
       one. A `movsxd` of a value whose sign bit is known zero is a *zero*-extension,
-      and `X86Movzx{I32, I64}` already lowers to **nothing** when its registers
-      coincide (`lower.rs`) and to a 2-byte `mov` when they do not.
+      and `X86Movzx{I32, I64}` lowers to a 2-byte `mov r32, r32` -- always, even
+      onto its own register, because an `I32` register's upper half is not
+      zero (`X86Trunc` leaves it, and SysV leaves it undefined across a call).
 
-      The rewrite is 20 lines in `known_bits.rs` -- `Sext(x) -> Zext(x)` when
-      `known_zeros` covers the sign bit -- and it is sound. It fired **nowhere**:
-      178 of 7696 before and after. Every index in these kernels is a loop-carried
-      value, and known-bits gives up on block parameters, so no loop index is ever
-      provably non-negative. On a masked index (`argc & 7`) the rule does fire, 3
-      `movsxd` to 1.
+      **Landed**: `Sext(x) -> Zext(x)` when `known_zeros` covers the sign bit
+      (`apply_known_bits_rules`), fed by `indvar::record_nonnegative_indices`
+      (`BLITZ_PASSES=-index-range`). Known bits alone can never prove a loop index
+      non-negative -- `i + 1` may carry into the sign bit for all the bits say --
+      so the fact comes from the loop's exit test: a parameter that enters `>= 0`,
+      steps by a positive constant and is tested `i < n` before every back edge
+      stays in `[0, n - 1]`. `movsxd` over the 24 `live` kernels went 80 to 32;
+      cycles `-1.55%` geomean, min of two interleaved runs, 20 of 24 kernels
+      faster and none slower by more than `0.45%`; `branchy_filter` `-10.5%`
+      (large enough that layout is likely part of it), `bitscan` `-5.4%`,
+      `histogram` `-4.8%`.
 
       **Then pricing the free widening as free regressed 234 rows across all four
       corpora** -- 165 of 180 `fuzz`, 58 `lit`, 5 `bench`, 6 `live`, everything
@@ -1720,12 +1727,22 @@ predicted.
       every class containing one look cheap. **A near-zero-cost node is an
       attractor**: extraction pulls subtrees through it that it should not.
 
-      So the order of work is fixed, and it is not this: known-bits has to reach
-      loop-carried values first, or the rule has nothing to fire on; and the cost
-      model has to be able to say "free *only* when the registers coincide", which
-      is a statement about allocation that a per-node cost cannot make. That second
-      one is `P2`'s cost-model item again, the same prerequisite the
-      exploration-rule experiment ended on. `(uint8_t)x + 1` should not promote
+      **Each `movsxd` became a `mov r32, r32`**, which is why static counts
+      barely move (instructions `+0.06%`, copies `+2.0%` over the changed
+      codesize rows) while cycles do: the `mov` is eliminated at rename where
+      `movsxd` occupies an ALU. Making it vanish outright would need two things,
+      and neither is a peephole: the allocator giving the index and its
+      extension one register while both are live (Chaitin's move rule, an
+      allocator-wide change to how edges are drawn), and a proof that the
+      index's upper half is zero, which only its defining instruction can give.
+      The remaining 32 `movsxd` are indices the proof refuses: a variable `<=`
+      bound, a step down, or an index computed from one.
+
+      The cost model still cannot say "free *only* when the registers coincide",
+      which is a statement about allocation that a per-node cost cannot make --
+      `P2`'s cost-model item again, the same prerequisite the exploration-rule
+      experiment ended on. The zero extension is priced at its honest two bytes,
+      which is enough to win the tie and too little to attract. `(uint8_t)x + 1` should not promote
       to i32. Domain: `(min_bits, signed)` per e-class.
 
 ### P2 -- x86-64 specialization (the differentiator)

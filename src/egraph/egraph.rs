@@ -495,6 +495,17 @@ impl EGraph {
         self.classes[canon.0 as usize].known_bits
     }
 
+    /// Add facts about `class`'s value to what its known bits already say.
+    ///
+    /// For an analysis outside the rules -- a loop's exit test proving its
+    /// index non-negative -- whose result the rules should see. The facts join
+    /// as a merge's do, so a contradiction is the same assertion.
+    pub fn add_known_bits(&mut self, class: ClassId, facts: KnownBits) {
+        let canon = self.unionfind.find(class);
+        let slot = &mut self.classes[canon.0 as usize].known_bits;
+        *slot = KnownBits::merge(slot, &facts);
+    }
+
     /// Look up an e-class by its canonical id.
     pub fn class(&self, id: ClassId) -> &EClass {
         &self.classes[id.0 as usize]

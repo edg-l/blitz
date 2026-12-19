@@ -13,13 +13,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::egraph::known_bits::KnownBits;
 use crate::egraph::{EGraph, ENode};
+use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
-use super::cfg::predecessor_indices;
-use super::licm::{LoopInfo, insert_preheader};
+use super::cfg::{block_id_to_idx, predecessor_indices};
+use super::licm::{LoopInfo, detect_loops, insert_preheader};
 
 /// A header parameter the loop advances by a constant.
 pub(super) struct InductionVar {
@@ -132,6 +134,199 @@ pub(super) fn induction_vars(
     }
     ivs
 }
+/// The header parameters of `loop_info` that are never negative.
+///
+/// A counting loop `for (i = c; i < n; i += s)` keeps `i` in `[c, n - 1]` on
+/// every iteration, and its increment cannot wrap as long as `n - 1 + s` fits
+/// the type: `i < n` already caps `i` below the type's maximum, so with `s = 1`
+/// any `n` will do, and a larger step needs a constant `n` to show the room.
+/// That is a fact about the loop's edges, not about undefined behaviour: it
+/// holds for wrapping arithmetic too, which is the only kind the IR has.
+///
+/// Known bits cannot find this on its own. `i + 1` may carry into the sign bit
+/// for all the bits can say, so the bound the exit test supplies is the whole
+/// argument.
+///
+/// Required, each for the reason given:
+/// - the header ends in a branch with exactly one successor inside the loop,
+///   so every iteration passes the test before it reaches a back edge;
+/// - on that edge the condition reads `i < n` or `i <= n` for a signed
+///   comparison, with `i` the header parameter itself;
+/// - every back edge passes `i + s` for one constant `s > 0`;
+/// - every edge from outside passes a value [`is_nonnegative`] proves.
+pub(super) fn nonnegative_induction_vars(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+    block_params: &BTreeMap<(BlockId, u32), ClassId>,
+) -> Vec<ClassId> {
+    let header = &func.blocks[loop_info.header_idx];
+    let Some(EffectfulOp::Branch {
+        cond,
+        cc,
+        bb_true,
+        bb_false,
+        ..
+    }) = header.ops.last()
+    else {
+        return vec![];
+    };
+    let idx_of = block_id_to_idx(func);
+    let in_loop = |id: &BlockId| idx_of.get(id).is_some_and(|i| loop_info.body.contains(i));
+    let body_cc = match (in_loop(bb_true), in_loop(bb_false)) {
+        (true, false) => *cc,
+        (false, true) => cc.negated(),
+        _ => return vec![],
+    };
+    let cond = egraph.unionfind.find_immutable(cond.class());
+    let Some(cmp) = egraph
+        .class(cond)
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::Pure(PureOp::Icmp(_))))
+    else {
+        return vec![];
+    };
+    let (lhs, rhs) = (
+        egraph.unionfind.find_immutable(cmp.children[0]),
+        egraph.unionfind.find_immutable(cmp.children[1]),
+    );
+
+    let preds = predecessor_indices(func);
+    let outside: Vec<usize> = preds[loop_info.header_idx]
+        .iter()
+        .copied()
+        .filter(|idx| !loop_info.body.contains(idx))
+        .collect();
+    if outside.is_empty() {
+        return vec![];
+    }
+
+    let mut found = Vec::new();
+    for iv in induction_vars(func, egraph, loop_info, block_params) {
+        if iv.step <= 0 {
+            continue;
+        }
+        let ty = &egraph.class(iv.class).ty;
+        if !ty.is_integer() {
+            continue;
+        }
+        let max = (1i128 << (ty.bit_width() - 1)) - 1;
+
+        let (body_cc, bound) = if lhs == iv.class {
+            (body_cc, rhs)
+        } else if rhs == iv.class {
+            match body_cc.swapped() {
+                Some(cc) => (cc, lhs),
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        let bound_const = egraph.get_constant(bound).map(|(v, _)| v as i128);
+        // The largest value the parameter holds on the edge into the body.
+        let largest = match (body_cc, bound_const) {
+            (CondCode::Slt, Some(n)) => n - 1,
+            (CondCode::Slt, None) => max - 1,
+            (CondCode::Sle, Some(n)) => n,
+            _ => continue,
+        };
+        if largest + iv.step as i128 > max {
+            continue;
+        }
+
+        let header_id = header.id;
+        let param_idx = (0..header.param_types.len()).find(|&i| {
+            block_params
+                .get(&(header_id, i as u32))
+                .is_some_and(|&c| egraph.unionfind.find_immutable(c) == iv.class)
+        });
+        let Some(param_idx) = param_idx else {
+            continue;
+        };
+        let enters_nonnegative = outside.iter().all(|&pred| {
+            header_arg(func, pred, header_id, param_idx)
+                .is_some_and(|arg| is_nonnegative(func, egraph, &preds, arg, &mut BTreeSet::new()))
+        });
+        if enters_nonnegative {
+            found.push(iv.class);
+        }
+    }
+    found
+}
+
+/// Whether `c` is never negative, as far as its constant, its known bits and
+/// the block parameters it passes through can show.
+///
+/// A loop's entry value rarely reaches the header as the constant itself: LICM's
+/// preheader forwards it through a parameter of its own, and an inner loop's
+/// bound or start may be the outer loop's index. So a block parameter is
+/// non-negative when everything its predecessors pass is, and a parameter met
+/// twice on the way -- a cycle, which only a loop header closes -- is not, since
+/// that is the claim being proved rather than evidence for it.
+fn is_nonnegative(
+    func: &Function,
+    egraph: &EGraph,
+    preds: &[Vec<usize>],
+    c: ClassId,
+    visiting: &mut BTreeSet<ClassId>,
+) -> bool {
+    let c = egraph.unionfind.find_immutable(c);
+    let ty = &egraph.class(c).ty;
+    if !ty.is_integer() {
+        return false;
+    }
+    let sign_bit = 1u64 << (ty.bit_width() - 1);
+    if egraph.get_known_bits(c).known_zeros & sign_bit != 0 {
+        return true;
+    }
+    if let Some((v, _)) = egraph.get_constant(c) {
+        return v >= 0;
+    }
+    let Some(Op::Pure(PureOp::BlockParam(block, idx, _))) = single_node(egraph, c).map(|n| &n.op)
+    else {
+        return false;
+    };
+    if !visiting.insert(c) {
+        return false;
+    }
+    let Some(block_idx) = func.blocks.iter().position(|b| b.id == *block) else {
+        return false;
+    };
+    !preds[block_idx].is_empty()
+        && preds[block_idx].iter().all(|&pred| {
+            header_arg(func, pred, *block, *idx as usize)
+                .is_some_and(|arg| is_nonnegative(func, egraph, preds, arg, visiting))
+        })
+}
+
+/// Record every loop's non-negative header parameters as a known-zero sign bit.
+///
+/// The e-graph's known-bits facts are where the rules look, and a block
+/// parameter is otherwise opaque to them: what turns `sext` of an array index
+/// into the zero-extension that costs nothing is this one bit.
+pub(super) fn record_nonnegative_indices(func: &Function, egraph: &mut EGraph) {
+    let block_params = egraph.block_param_classes();
+    // Outermost first, as `detect_loops` returns them, and recorded before the
+    // next loop is read: an inner loop that starts at the outer index sees the
+    // outer loop's fact.
+    for loop_info in detect_loops(func) {
+        for class in nonnegative_induction_vars(func, egraph, &loop_info, &block_params) {
+            let sign_bit = 1u64 << (egraph.class(class).ty.bit_width() - 1);
+            egraph.add_known_bits(
+                class,
+                KnownBits {
+                    known_zeros: sign_bit,
+                    known_ones: 0,
+                },
+            );
+            if crate::trace::is_enabled("indvar") {
+                eprintln!("[indvar] c{} is never negative", class.0);
+            }
+        }
+    }
+}
+
 /// The argument `pred` passes to `header_id` at `param_idx`.
 pub(super) fn header_arg(
     func: &Function,
