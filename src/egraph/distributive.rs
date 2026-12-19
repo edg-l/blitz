@@ -1,8 +1,8 @@
 use smallvec::smallvec;
 
-use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
+use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_per_node};
+use crate::egraph::rewrite::{Equivalents, apply_rules};
 use crate::ir::op::{ClassId, Op, PureOp};
 
 /// Apply distributive factoring rules:
@@ -17,14 +17,18 @@ pub fn apply_distributive_rules(egraph: &mut EGraph, max_classes: usize) -> bool
         return false;
     }
 
-    let snaps = snapshot_all(egraph);
-    let mut changed = false;
-    for (name, op) in [("factor_add", PureOp::Add), ("factor_sub", PureOp::Sub)] {
-        changed |= egraph.under_rule(name, |g| {
-            apply_per_node(g, &snaps, |g, snap| factor(g, snap, Op::Pure(op.clone())))
-        });
-    }
-    changed
+    apply_rules(
+        egraph,
+        &[("factor_add", factor_add), ("factor_sub", factor_sub)],
+    )
+}
+
+fn factor_add(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    factor(egraph, snap, Op::Pure(PureOp::Add))
+}
+
+fn factor_sub(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    factor(egraph, snap, Op::Pure(PureOp::Sub))
 }
 
 /// Factor a shared `Mul` operand out of `target_op`, which is `Add` or `Sub`:

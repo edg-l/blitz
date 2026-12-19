@@ -2,6 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
 use crate::egraph::enode::ENode;
+use crate::egraph::rewrite::{Equivalents, apply_rules};
 use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 
@@ -138,275 +139,225 @@ fn shift_by_constant(egraph: &EGraph, snap: &NodeSnap) -> Option<ShiftByConst> {
     })
 }
 
-/// Propagate known-bits information through the e-graph.
-/// Computes output known bits from children's known bits for supported ops.
-/// Returns true if any class's known bits were refined.
+/// Propagate known-bits information through the e-graph: each node's
+/// `transfer` joined into its class. Returns whether any class learned a bit.
 pub fn propagate_known_bits(egraph: &mut EGraph) -> bool {
     let snaps = snapshot_all(egraph);
     let mut changed = false;
-
     for snap in &snaps {
-        let result = match &snap.op {
-            // Bitwise AND: bit is 1 only if both are 1, bit is 0 if either is 0
-            Op::Pure(PureOp::And) if snap.children.len() == 2 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                let b = egraph.get_known_bits(snap.children[1]);
-                Some(KnownBits {
-                    known_ones: a.known_ones & b.known_ones,
-                    known_zeros: a.known_zeros | b.known_zeros,
-                })
-            }
-            // Bitwise OR: bit is 1 if either is 1, bit is 0 only if both are 0
-            Op::Pure(PureOp::Or) if snap.children.len() == 2 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                let b = egraph.get_known_bits(snap.children[1]);
-                Some(KnownBits {
-                    known_ones: a.known_ones | b.known_ones,
-                    known_zeros: a.known_zeros & b.known_zeros,
-                })
-            }
-            // Bitwise XOR: bit is 1 if inputs differ, bit is 0 if inputs are the same
-            Op::Pure(PureOp::Xor) if snap.children.len() == 2 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                let b = egraph.get_known_bits(snap.children[1]);
-                Some(KnownBits {
-                    known_ones: (a.known_ones & b.known_zeros) | (a.known_zeros & b.known_ones),
-                    known_zeros: (a.known_ones & b.known_ones) | (a.known_zeros & b.known_zeros),
-                })
-            }
-            // Shift left by constant: shift known bits left, low bits become known-zero
-            Op::Pure(PureOp::Shl) if snap.children.len() == 2 => shift_by_constant(egraph, snap)
-                .map(|s| {
-                    let low_mask = if s.n == 0 { 0 } else { (1u64 << s.n) - 1 };
-                    KnownBits {
-                        known_ones: (s.bits.known_ones << s.n) & s.mask,
-                        known_zeros: ((s.bits.known_zeros << s.n) | low_mask) & s.mask,
-                    }
-                }),
-            // Logical shift right by constant: shift right, high bits become known-zero
-            Op::Pure(PureOp::Shr) if snap.children.len() == 2 => shift_by_constant(egraph, snap)
-                .map(|s| {
-                    let high_mask = s.mask & !(s.mask >> s.n);
-                    KnownBits {
-                        known_ones: (s.bits.known_ones >> s.n) & s.mask,
-                        known_zeros: ((s.bits.known_zeros >> s.n) | high_mask) & s.mask,
-                    }
-                }),
-            // Arithmetic shift right by constant: high bits replicate sign bit
-            Op::Pure(PureOp::Sar) if snap.children.len() == 2 => {
-                shift_by_constant(egraph, snap).map(|s| {
-                    let sign_bit = 1u64 << (s.width - 1);
-                    let high_mask = s.mask & !(s.mask >> s.n);
-                    let mut ones = (s.bits.known_ones >> s.n) & s.mask;
-                    let mut zeros = (s.bits.known_zeros >> s.n) & s.mask;
-                    // If sign bit is known-one, high bits are all ones
-                    if s.bits.known_ones & sign_bit != 0 {
-                        ones |= high_mask;
-                    }
-                    // If sign bit is known-zero, high bits are all zeros
-                    if s.bits.known_zeros & sign_bit != 0 {
-                        zeros |= high_mask;
-                    }
-                    KnownBits {
-                        known_ones: ones,
-                        known_zeros: zeros,
-                    }
-                })
-            }
-            // Zero-extend: upper bits are known-zero
-            Op::Pure(PureOp::Zext(target_ty)) if snap.children.len() == 1 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                let child_canon = egraph.unionfind.find_immutable(snap.children[0]);
-                let child_ty = &egraph.class(child_canon).ty;
-                if child_ty.is_integer() && target_ty.is_integer() {
-                    let child_mask = type_mask(child_ty);
-                    let target_mask = type_mask(target_ty);
-                    let upper_bits = target_mask & !child_mask;
-                    Some(KnownBits {
-                        known_ones: a.known_ones & child_mask,
-                        known_zeros: (a.known_zeros & child_mask) | upper_bits,
-                    })
-                } else {
-                    None
-                }
-            }
-            // Sign-extend: upper bits replicate sign bit
-            Op::Pure(PureOp::Sext(target_ty)) if snap.children.len() == 1 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                let child_canon = egraph.unionfind.find_immutable(snap.children[0]);
-                let child_ty = &egraph.class(child_canon).ty;
-                if child_ty.is_integer() && target_ty.is_integer() {
-                    let child_mask = type_mask(child_ty);
-                    let target_mask = type_mask(target_ty);
-                    let upper_bits = target_mask & !child_mask;
-                    let sign_bit = 1u64 << (child_ty.bit_width() - 1);
-                    let mut ones = a.known_ones & child_mask;
-                    let mut zeros = a.known_zeros & child_mask;
-                    if a.known_ones & sign_bit != 0 {
-                        ones |= upper_bits;
-                    }
-                    if a.known_zeros & sign_bit != 0 {
-                        zeros |= upper_bits;
-                    }
-                    Some(KnownBits {
-                        known_ones: ones,
-                        known_zeros: zeros,
-                    })
-                } else {
-                    None
-                }
-            }
-            // Truncate: keep only the lower bits
-            Op::Pure(PureOp::Trunc(target_ty)) if snap.children.len() == 1 => {
-                let a = egraph.get_known_bits(snap.children[0]);
-                if target_ty.is_integer() {
-                    let target_mask = type_mask(target_ty);
-                    Some(KnownBits {
-                        known_ones: a.known_ones & target_mask,
-                        known_zeros: a.known_zeros & target_mask,
-                    })
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-
-        if let Some(new_kb) = result {
-            let canon = egraph.unionfind.find_immutable(snap.class_id);
-            let old_kb = egraph.classes[canon.0 as usize].known_bits;
-            // Refine: a bit is known if it was already known OR newly computed as known.
-            // This is a union of knowledge (not intersection like merge).
-            let refined = KnownBits {
-                known_zeros: old_kb.known_zeros | new_kb.known_zeros,
-                known_ones: old_kb.known_ones | new_kb.known_ones,
-            };
-            // Check invariant: no bit can be both known-zero and known-one
-            debug_assert!(
-                refined.known_zeros & refined.known_ones == 0,
-                "known-bits conflict in class {:?}: zeros={:#x}, ones={:#x}",
-                canon,
-                refined.known_zeros,
-                refined.known_ones
-            );
-            if refined != old_kb {
-                egraph.classes[canon.0 as usize].known_bits = refined;
-                changed = true;
-            }
+        if let Some(facts) = transfer(egraph, snap) {
+            changed |= egraph.add_known_bits(snap.class_id, facts);
         }
     }
     changed
 }
 
-/// Apply optimization rules that exploit known-bits information.
-/// - Redundant And removal: And(x, mask) = x when mask doesn't clear any possibly-set bits
-/// - Known-constant promotion: if all bits of a class are known, add an Iconst node
-/// - Sign extension of a value whose sign bit is known zero is its zero extension,
-///   which is cheaper on x86-64: a 32-to-64-bit one is a plain `mov r32, r32`,
-///   which the renamer can eliminate where `movsxd` is an ALU op
+/// What `snap`'s op says about its value's bits, given its children's, or
+/// `None` for an op it says nothing about.
+fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
+    match &snap.op {
+        // Bitwise AND: bit is 1 only if both are 1, bit is 0 if either is 0
+        Op::Pure(PureOp::And) if snap.children.len() == 2 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            let b = egraph.get_known_bits(snap.children[1]);
+            Some(KnownBits {
+                known_ones: a.known_ones & b.known_ones,
+                known_zeros: a.known_zeros | b.known_zeros,
+            })
+        }
+        // Bitwise OR: bit is 1 if either is 1, bit is 0 only if both are 0
+        Op::Pure(PureOp::Or) if snap.children.len() == 2 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            let b = egraph.get_known_bits(snap.children[1]);
+            Some(KnownBits {
+                known_ones: a.known_ones | b.known_ones,
+                known_zeros: a.known_zeros & b.known_zeros,
+            })
+        }
+        // Bitwise XOR: bit is 1 if inputs differ, bit is 0 if inputs are the same
+        Op::Pure(PureOp::Xor) if snap.children.len() == 2 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            let b = egraph.get_known_bits(snap.children[1]);
+            Some(KnownBits {
+                known_ones: (a.known_ones & b.known_zeros) | (a.known_zeros & b.known_ones),
+                known_zeros: (a.known_ones & b.known_ones) | (a.known_zeros & b.known_zeros),
+            })
+        }
+        // Shift left by constant: shift known bits left, low bits become known-zero
+        Op::Pure(PureOp::Shl) if snap.children.len() == 2 => {
+            shift_by_constant(egraph, snap).map(|s| {
+                let low_mask = if s.n == 0 { 0 } else { (1u64 << s.n) - 1 };
+                KnownBits {
+                    known_ones: (s.bits.known_ones << s.n) & s.mask,
+                    known_zeros: ((s.bits.known_zeros << s.n) | low_mask) & s.mask,
+                }
+            })
+        }
+        // Logical shift right by constant: shift right, high bits become known-zero
+        Op::Pure(PureOp::Shr) if snap.children.len() == 2 => {
+            shift_by_constant(egraph, snap).map(|s| {
+                let high_mask = s.mask & !(s.mask >> s.n);
+                KnownBits {
+                    known_ones: (s.bits.known_ones >> s.n) & s.mask,
+                    known_zeros: ((s.bits.known_zeros >> s.n) | high_mask) & s.mask,
+                }
+            })
+        }
+        // Arithmetic shift right by constant: high bits replicate sign bit
+        Op::Pure(PureOp::Sar) if snap.children.len() == 2 => {
+            shift_by_constant(egraph, snap).map(|s| {
+                let sign_bit = 1u64 << (s.width - 1);
+                let high_mask = s.mask & !(s.mask >> s.n);
+                let mut ones = (s.bits.known_ones >> s.n) & s.mask;
+                let mut zeros = (s.bits.known_zeros >> s.n) & s.mask;
+                // If sign bit is known-one, high bits are all ones
+                if s.bits.known_ones & sign_bit != 0 {
+                    ones |= high_mask;
+                }
+                // If sign bit is known-zero, high bits are all zeros
+                if s.bits.known_zeros & sign_bit != 0 {
+                    zeros |= high_mask;
+                }
+                KnownBits {
+                    known_ones: ones,
+                    known_zeros: zeros,
+                }
+            })
+        }
+        // Zero-extend: upper bits are known-zero
+        Op::Pure(PureOp::Zext(target_ty)) if snap.children.len() == 1 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            let child_canon = egraph.unionfind.find_immutable(snap.children[0]);
+            let child_ty = &egraph.class(child_canon).ty;
+            if child_ty.is_integer() && target_ty.is_integer() {
+                let child_mask = type_mask(child_ty);
+                let target_mask = type_mask(target_ty);
+                let upper_bits = target_mask & !child_mask;
+                Some(KnownBits {
+                    known_ones: a.known_ones & child_mask,
+                    known_zeros: (a.known_zeros & child_mask) | upper_bits,
+                })
+            } else {
+                None
+            }
+        }
+        // Sign-extend: upper bits replicate sign bit
+        Op::Pure(PureOp::Sext(target_ty)) if snap.children.len() == 1 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            let child_canon = egraph.unionfind.find_immutable(snap.children[0]);
+            let child_ty = &egraph.class(child_canon).ty;
+            if child_ty.is_integer() && target_ty.is_integer() {
+                let child_mask = type_mask(child_ty);
+                let target_mask = type_mask(target_ty);
+                let upper_bits = target_mask & !child_mask;
+                let sign_bit = 1u64 << (child_ty.bit_width() - 1);
+                let mut ones = a.known_ones & child_mask;
+                let mut zeros = a.known_zeros & child_mask;
+                if a.known_ones & sign_bit != 0 {
+                    ones |= upper_bits;
+                }
+                if a.known_zeros & sign_bit != 0 {
+                    zeros |= upper_bits;
+                }
+                Some(KnownBits {
+                    known_ones: ones,
+                    known_zeros: zeros,
+                })
+            } else {
+                None
+            }
+        }
+        // Truncate: keep only the lower bits
+        Op::Pure(PureOp::Trunc(target_ty)) if snap.children.len() == 1 => {
+            let a = egraph.get_known_bits(snap.children[0]);
+            if target_ty.is_integer() {
+                let target_mask = type_mask(target_ty);
+                Some(KnownBits {
+                    known_ones: a.known_ones & target_mask,
+                    known_zeros: a.known_zeros & target_mask,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Apply the rewrites known-bits facts license, then promote every class whose
+/// bits are all known to its constant. Promotion reads a fresh snapshot, so it
+/// sees what the rewrites merged.
 pub fn apply_known_bits_rules(egraph: &mut EGraph) -> bool {
-    let snaps = snapshot_all(egraph);
-    let mut changed = false;
+    let rewritten = apply_rules(egraph, &[("known_bits", known_bits_rewrite)]);
+    let promoted = apply_rules(egraph, &[("known_constant", known_constant)]);
+    rewritten | promoted
+}
 
-    for snap in &snaps {
-        match &snap.op {
-            // Redundant And removal: And(x, mask_const) where the mask preserves all
-            // possibly-set bits of x (i.e., bits outside the mask are already known-zero in x).
-            Op::Pure(PureOp::And) if snap.children.len() == 2 => {
-                // Try both orderings: And(x, const) and And(const, x)
-                let (val_child, const_child) = if egraph.get_constant(snap.children[1]).is_some() {
-                    (snap.children[0], snap.children[1])
-                } else if egraph.get_constant(snap.children[0]).is_some() {
-                    (snap.children[1], snap.children[0])
-                } else {
-                    continue;
-                };
-
-                if let Some((mask_val, _)) = egraph.get_constant(const_child) {
-                    let mask = mask_val as u64;
-                    let x_kb = egraph.get_known_bits(val_child);
-                    let canon = egraph.unionfind.find_immutable(snap.class_id);
-                    let ty = &egraph.class(canon).ty;
-
-                    if !ty.is_integer() {
-                        continue;
-                    }
-                    let ty_mask = type_mask(ty);
-
-                    // If all bits outside the mask are known-zero in x,
-                    // then And(x, mask) = x (the mask is redundant).
-                    // Condition: (~mask & ~x.known_zeros & ty_mask) == 0
-                    // i.e., every bit that the mask would clear is already known-zero.
-                    let bits_outside_mask = !mask & ty_mask;
-                    if bits_outside_mask != 0 && (bits_outside_mask & !x_kb.known_zeros) == 0 {
-                        let val_canon = egraph.unionfind.find_immutable(val_child);
-                        let and_canon = egraph.unionfind.find_immutable(snap.class_id);
-                        if and_canon != val_canon {
-                            egraph.merge(snap.class_id, val_child);
-                            changed = true;
-                        }
-                    }
-                }
+/// - `And(x, mask) = x` when every bit the mask clears is already known zero
+///   in `x`, with the mask on either side.
+/// - `Sext(x) = Zext(x)` when `x`'s sign bit is known zero. The zero extension
+///   is cheaper on x86-64: a 32-to-64-bit one is a plain `mov r32, r32`, which
+///   the renamer can eliminate where `movsxd` is an ALU op.
+fn known_bits_rewrite(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    match &snap.op {
+        Op::Pure(PureOp::And) if snap.children.len() == 2 => {
+            let (val_child, const_child) = if egraph.get_constant(snap.children[1]).is_some() {
+                (snap.children[0], snap.children[1])
+            } else if egraph.get_constant(snap.children[0]).is_some() {
+                (snap.children[1], snap.children[0])
+            } else {
+                return smallvec![];
+            };
+            let Some((mask_val, _)) = egraph.get_constant(const_child) else {
+                return smallvec![];
+            };
+            let ty = &egraph
+                .class(egraph.unionfind.find_immutable(snap.class_id))
+                .ty;
+            if !ty.is_integer() {
+                return smallvec![];
             }
-            Op::Pure(PureOp::Sext(to)) if snap.children.len() == 1 => {
-                let child = snap.children[0];
-                let from = &egraph.class(egraph.unionfind.find_immutable(child)).ty;
-                if !from.is_integer() {
-                    continue;
-                }
-                let sign_bit = 1u64 << (from.bit_width() - 1);
-                if egraph.get_known_bits(child).known_zeros & sign_bit == 0 {
-                    continue;
-                }
-                let zext = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Zext(to.clone())),
-                    children: smallvec![child],
-                });
-                if egraph.unionfind.find_immutable(zext)
-                    != egraph.unionfind.find_immutable(snap.class_id)
-                {
-                    egraph.merge(snap.class_id, zext);
-                    changed = true;
-                }
+            let bits_outside_mask = !(mask_val as u64) & type_mask(ty);
+            let x_kb = egraph.get_known_bits(val_child);
+            if bits_outside_mask != 0 && (bits_outside_mask & !x_kb.known_zeros) == 0 {
+                smallvec![val_child]
+            } else {
+                smallvec![]
             }
-            _ => {}
         }
+        Op::Pure(PureOp::Sext(to)) if snap.children.len() == 1 => {
+            let child = snap.children[0];
+            let from = &egraph.class(egraph.unionfind.find_immutable(child)).ty;
+            if !from.is_integer() {
+                return smallvec![];
+            }
+            let sign_bit = 1u64 << (from.bit_width() - 1);
+            if egraph.get_known_bits(child).known_zeros & sign_bit == 0 {
+                return smallvec![];
+            }
+            smallvec![egraph.add(ENode {
+                op: Op::Pure(PureOp::Zext(to.clone())),
+                children: smallvec![child],
+            })]
+        }
+        _ => smallvec![],
     }
+}
 
-    // Known-constant promotion: if all bits are known, add Iconst and merge.
-    // Do this in a separate pass to avoid interfering with the And removal above.
-    let snaps2 = snapshot_all(egraph);
-    // Collect classes we've already seen to avoid processing the same class multiple times.
-    let mut seen = std::collections::HashSet::new();
-    for snap in &snaps2 {
-        let canon = egraph.unionfind.find_immutable(snap.class_id);
-        if !seen.insert(canon) {
-            continue;
-        }
-        let ty = egraph.class(canon).ty.clone();
-        if !ty.is_integer() {
-            continue;
-        }
-        // Skip if the class already has a constant value
-        if egraph.get_constant(canon).is_some() {
-            continue;
-        }
-        let kb = egraph.classes[canon.0 as usize].known_bits;
-        if let Some(val) = kb.is_constant(&ty) {
-            let iconst_id = egraph.add(ENode {
-                op: Op::Pure(PureOp::Iconst(val, ty)),
-                children: smallvec![],
-            });
-            let iconst_canon = egraph.unionfind.find_immutable(iconst_id);
-            let class_canon = egraph.unionfind.find_immutable(canon);
-            if iconst_canon != class_canon {
-                egraph.merge(canon, iconst_id);
-                changed = true;
-            }
-        }
+/// A class whose every bit is known is that constant.
+fn known_constant(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let canon = egraph.unionfind.find_immutable(snap.class_id);
+    let ty = egraph.class(canon).ty.clone();
+    if !ty.is_integer() || egraph.get_constant(canon).is_some() {
+        return smallvec![];
     }
-
-    changed
+    match egraph.classes[canon.0 as usize].known_bits.is_constant(&ty) {
+        Some(val) => smallvec![egraph.add(ENode {
+            op: Op::Pure(PureOp::Iconst(val, ty)),
+            children: smallvec![],
+        })],
+        None => smallvec![],
+    }
 }
 
 #[cfg(test)]

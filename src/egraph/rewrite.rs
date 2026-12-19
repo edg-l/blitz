@@ -3,7 +3,7 @@
 //! A rule reads one node and answers with the classes that node's value equals:
 //! classes already in the graph, or ones it built for the purpose. It never
 //! merges. Saying what is equal and acting on it are separate, so the same rule
-//! can be driven over a snapshot of the whole graph -- [`apply_per_node`] -- or
+//! can be driven over a snapshot of the whole graph -- [`apply_rules`] -- or
 //! run on a node at the moment it is created, where a merge would have nothing
 //! to merge into yet.
 
@@ -36,7 +36,7 @@ pub fn apply_rules(egraph: &mut EGraph, rules: &[(&'static str, NodeRule)]) -> b
 /// Unions are applied after each node's rule returns and before the next node
 /// is read, so a later node sees an earlier node's merges, as it would if the
 /// rule had merged them itself.
-pub fn apply_per_node(
+fn apply_per_node(
     egraph: &mut EGraph,
     snaps: &[NodeSnap],
     mut rule: impl FnMut(&mut EGraph, &NodeSnap) -> Equivalents,
