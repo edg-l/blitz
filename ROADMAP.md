@@ -11,10 +11,11 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x2.10` against `gcc -O2` and `x2.68` against `clang -O2`**,
+**Where that stands: `x1.86` against `gcc -O2` and `x2.38` against `clang -O2`**,
 geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
-`bash tests/run_perf.sh` (gcc 14.2). Worst is `byte_copy` at `x11.9`, then
-`sort_search` at `x4.24` and `early_exit` at `x4.13`.
+`bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst is
+`byte_copy` at `x7.22`, then `state_machine` at `x3.87` and `matmul_rt` at
+`x3.63`.
 
 Read `live`, not `bench`. Both exist, but `bench`'s kernels resist folding only
 by being large enough that `gcc` gives up. Every `live` kernel seeds its data
@@ -138,6 +139,26 @@ ordering -- and the entry below is what happened when that rule was tried.
 **`P0`..`P4` under Priorities is the only numbering in this document.** This
 section is the queue: what to pick up next, in order, each entry naming its tier
 rather than restating it. Take them top to bottom.
+
+- **A folded address still takes a register (P3).** A load's `Addr` is a VReg
+  the barrier names as its first operand, and `lower_effectful_op` requires a
+  register for it (`role_reg(0)`), folding `[base + idx*scale + disp]` into the
+  load only afterwards. So the splitter and the allocator both count a register
+  the emitted code never uses -- and `StackAddr`, which is `rsp + disp`, a second
+  one. In `live/branchy_filter.c`'s hot loop that is the whole of the one-register
+  overshoot that spills the loop index `i` to a slot: stored at the header,
+  reloaded twice per iteration. The fix is the one `effectful.rs` already names
+  for its verifier gap: role-tagged barrier operands, so a load reads base and
+  index and the `Addr` VReg is never emitted when every consumer folds it.
+- **Loop placement against Zen 3's op cache (P2).** Header alignment is to 16
+  bytes. Deleting one dead `lea` from `branchy_filter` cost `+33%` cycles with
+  5.5% fewer instructions and unchanged branch misses: front-end stall cycles
+  went 24M -> 84M and op-cache-to-I-cache mode switches 4M -> 15M
+  (`perf stat -e stalled-cycles-frontend,ic_oc_mode_switch.oc_ic_mode_switch`).
+  `struct_fields` moved `+10%` on a same-count change with no front-end
+  difference, so not every swing is this one. Measure what a 32- or 64-byte
+  hot-loop alignment does across `live` before believing any single-kernel
+  cycle swing of this size.
 
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
@@ -1388,6 +1409,37 @@ It found a stale test on the way: `zero_arg_void_mixed.c`'s `void nop()
 { return; }` is pure, its result list is empty, and all nine calls to it
 were removed -- correctly, and leaving the test asserting nothing about the
 call-point detection it was written for. Its callee now stores.
+
+### ~~Inner-loop parameters that only forward the outer loop's~~
+
+**tinyc makes every live variable a parameter of every loop header**, so an
+inner loop's header takes the outer loop's values and passes them straight
+back on its own back edge. `phi_removal` refused to remove one whenever its
+source was itself a `BlockParam`, `Param`, `LoadResult` or `CallResult`, even
+where the source's emitter dominates and nothing has to be re-emitted -- which
+is every such forwarding parameter. `sort_search` removed 1 parameter in the
+function; its binary-search loop copied 13 spilled values slot to slot through
+`rax` on every back edge. With the dominance case allowed it removes 48.
+
+**Removing the edge argument also removed what placed the source.** The
+re-linearization then emitted the source at its remaining users, inside the
+inner loop: `float_convert` recomputed `((argc + r) * 5) & 7` every iteration
+(+22% instructions). `Removal::pins` keeps each source in the block that
+emitted it. That shape predates this change; the veto only kept it rare.
+
+```
+cycles  geomean -10.60%  17 faster, 7 slower of 24 (compare_perf, vs before)
+O1      spills -23.0%  reloads -15.6%  copies -9.5%  insts -5.3%  (changed rows)
+O0      spills -23.2%  reloads -20.0%  insts -16.4%
+```
+
+The two follow-ups it exposed are committed with it: a call now names the
+argument registers it reads (`MachInst::CallDirect::reads`), where
+`dead_inst` assumed all six, which kept every address computed before a
+`printf` live; and a cross-block split victim that is a constant or a stack or
+global address is re-emitted at each use instead of stored to a slot
+(`split::cross_block_remat_op`). Together, against the binary before the
+session: `x2.10 -> x1.86` against `gcc -O2`.
 
 ## Current state (2026-12-19)
 
