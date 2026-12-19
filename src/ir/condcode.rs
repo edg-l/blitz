@@ -34,6 +34,26 @@ pub enum CondCode {
 }
 
 impl CondCode {
+    /// The condition that holds exactly when `self` does not, on the same flags.
+    pub fn negated(self) -> CondCode {
+        match self {
+            CondCode::Eq => CondCode::Ne,
+            CondCode::Ne => CondCode::Eq,
+            CondCode::Slt => CondCode::Sge,
+            CondCode::Sle => CondCode::Sgt,
+            CondCode::Sgt => CondCode::Sle,
+            CondCode::Sge => CondCode::Slt,
+            CondCode::Ult => CondCode::Uge,
+            CondCode::Ule => CondCode::Ugt,
+            CondCode::Ugt => CondCode::Ule,
+            CondCode::Uge => CondCode::Ult,
+            CondCode::Parity => CondCode::NotParity,
+            CondCode::NotParity => CondCode::Parity,
+            CondCode::OrdEq => CondCode::UnordNe,
+            CondCode::UnordNe => CondCode::OrdEq,
+        }
+    }
+
     /// The condition that holds of `(b, a)` exactly when `self` holds of
     /// `(a, b)`.
     ///

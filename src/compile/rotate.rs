@@ -31,7 +31,6 @@ use crate::x86::inst::{LabelId, MachInst};
 
 use super::BlockItem;
 use super::licm::detect_loops;
-use super::terminator::negate_cc;
 
 /// The most instructions a header's test may cost before duplicating it stops
 /// paying. The win is one `jmp` per iteration, so a run longer than that trades
@@ -168,7 +167,7 @@ pub(super) fn rotate_loops(
         let cc = if body == test.taken {
             test.cc
         } else {
-            negate_cc(test.cc)
+            test.cc.negated()
         };
 
         // Every backward `jmp` to the header, which is every latch: laid out

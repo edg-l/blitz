@@ -61,26 +61,6 @@ fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId) -> Vec<Bloc
     }
 }
 
-/// Negate a CondCode.
-pub(super) fn negate_cc(cc: CondCode) -> CondCode {
-    match cc {
-        CondCode::Eq => CondCode::Ne,
-        CondCode::Ne => CondCode::Eq,
-        CondCode::Slt => CondCode::Sge,
-        CondCode::Sle => CondCode::Sgt,
-        CondCode::Sgt => CondCode::Sle,
-        CondCode::Sge => CondCode::Slt,
-        CondCode::Ult => CondCode::Uge,
-        CondCode::Ule => CondCode::Ugt,
-        CondCode::Ugt => CondCode::Ule,
-        CondCode::Uge => CondCode::Ult,
-        CondCode::Parity => CondCode::NotParity,
-        CondCode::NotParity => CondCode::Parity,
-        CondCode::OrdEq => CondCode::UnordNe,
-        CondCode::UnordNe => CondCode::OrdEq,
-    }
-}
-
 /// Rewrite branch targets to skip through empty trampoline blocks.
 ///
 /// A block is "empty" if its items contain only a single `Jmp { target }` (no phi
@@ -512,7 +492,7 @@ pub(super) fn lower_terminator(
             // where a taken one costs the iteration a slot.
             if true_phi.is_empty() && false_phi.is_empty() && true_is_fallthrough {
                 // jcc !cc, false_block; fall through to true_block
-                items.extend(emit_jcc(negate_cc(cc), *bb_false as LabelId, next_label));
+                items.extend(emit_jcc(cc.negated(), *bb_false as LabelId, next_label));
             } else if true_phi.is_empty() {
                 // jcc cc, true_block; [false_phi]; jmp false_block
                 items.extend(emit_jcc(cc, *bb_true as LabelId, next_label));
@@ -524,7 +504,7 @@ pub(super) fn lower_terminator(
                 }
             } else if false_phi.is_empty() {
                 // jcc !cc, false_block; [true_phi]; jmp true_block
-                items.extend(emit_jcc(negate_cc(cc), *bb_false as LabelId, next_label));
+                items.extend(emit_jcc(cc.negated(), *bb_false as LabelId, next_label));
                 items.extend(true_phi.into_iter().map(BlockItem::Inst));
                 if !true_is_fallthrough {
                     items.push(BlockItem::Inst(MachInst::Jmp {
@@ -536,7 +516,7 @@ pub(super) fn lower_terminator(
                 let l_false = *next_label;
                 *next_label += 1;
 
-                items.extend(emit_jcc(negate_cc(cc), l_false, next_label));
+                items.extend(emit_jcc(cc.negated(), l_false, next_label));
                 items.extend(true_phi.into_iter().map(BlockItem::Inst));
                 if !true_is_fallthrough {
                     items.push(BlockItem::Inst(MachInst::Jmp {
