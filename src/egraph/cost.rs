@@ -1,14 +1,5 @@
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 
-/// Optimization objective for the cost model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptGoal {
-    Latency,
-    Throughput,
-    CodeSize,
-    Balanced,
-}
-
 /// Per-operation cost tuple (latency cycles, reciprocal throughput, code size in bytes).
 struct CostTuple {
     latency: f64,
@@ -17,13 +8,10 @@ struct CostTuple {
 }
 
 impl CostTuple {
-    fn weighted(&self, goal: OptGoal) -> f64 {
-        match goal {
-            OptGoal::Latency => self.latency,
-            OptGoal::Throughput => self.throughput,
-            OptGoal::CodeSize => self.size,
-            OptGoal::Balanced => self.latency + self.throughput + self.size * 0.1,
-        }
+    /// The one scalar extraction compares: latency plus reciprocal throughput,
+    /// with code size charged at a tenth of a cycle per byte.
+    fn weighted(&self) -> f64 {
+        self.latency + self.throughput + self.size * 0.1
     }
 }
 
@@ -31,13 +19,12 @@ impl CostTuple {
 ///
 /// Generic IR operations that have no x86-64 encoding return `f64::INFINITY`.
 /// Costs are based on Agner Fog's instruction tables for modern x86-64.
-pub struct CostModel {
-    pub goal: OptGoal,
-}
+#[derive(Default)]
+pub struct CostModel;
 
 impl CostModel {
-    pub fn new(goal: OptGoal) -> Self {
-        Self { goal }
+    pub fn new() -> Self {
+        Self
     }
 
     /// Cost of getting a constant into a register with `mov r, imm32`.
@@ -52,7 +39,7 @@ impl CostModel {
             throughput: 0.25,
             size: 7.0,
         }
-        .weighted(self.goal)
+        .weighted()
     }
 
     /// Whether an operand of `op` has to be a register, so a constant there is
@@ -121,7 +108,7 @@ impl CostModel {
                 throughput: 0.25,
                 size: 3.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86-64 immediate-form ALU ────────────────────────────────────────
             //
@@ -149,7 +136,7 @@ impl CostModel {
                 throughput: 0.25,
                 size: if (-128..=127).contains(imm) { 1.0 } else { 4.0 },
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86-64 shifts (variable count via CL): latency=1, throughput=0.5, size=3 ──
             Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Sar) | Op::Mach(MachOp::X86Shr) => {
@@ -158,7 +145,7 @@ impl CostModel {
                     throughput: 0.5,
                     size: 3.0,
                 }
-                .weighted(self.goal)
+                .weighted()
             }
 
             // ── x86-64 immediate-form shifts: slightly cheaper (no CL constraint) ─
@@ -171,7 +158,7 @@ impl CostModel {
                     throughput: 0.5,
                     size: 3.0, // same encoding size as CL form
                 }
-                .weighted(self.goal)
+                .weighted()
                     * 0.9
             } // small discount to prefer imm form when available
 
@@ -188,7 +175,7 @@ impl CostModel {
                 throughput: 1.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86-64 single-bit ops ────────────────────────────────────────
             //
@@ -202,7 +189,7 @@ impl CostModel {
                     throughput: 0.5,
                     size: 4.0,
                 }
-                .weighted(self.goal)
+                .weighted()
             }
 
             // The constant-index forms are priced against the register form they
@@ -223,7 +210,7 @@ impl CostModel {
                 throughput: 0.5,
                 size: 0.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86 flag-only compare with immediate: no register output; slightly
             //    cheaper than Proj1(X86Sub) since we don't pay for the sub's
@@ -242,7 +229,7 @@ impl CostModel {
                     throughput: 0.25,
                     size,
                 }
-                .weighted(self.goal)
+                .weighted()
                     * 0.9
             } // discount so extraction prefers it over Proj1(X86Sub) when possible
 
@@ -252,19 +239,19 @@ impl CostModel {
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Lea3 { .. }) => CostTuple {
                 latency: 1.0,
                 throughput: 0.5,
                 size: 5.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Lea4 { .. }) => CostTuple {
                 latency: 1.0,
                 throughput: 0.5,
                 size: 7.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Idiv / X86Div: latency=35, throughput=21, size=5 (64-bit div) ──
             Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => CostTuple {
@@ -272,7 +259,7 @@ impl CostModel {
                 throughput: 21.0,
                 size: 5.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Imul3: latency=3, throughput=1.0, size=4 ──────────────────────
             Op::Mach(MachOp::X86Imul3) => CostTuple {
@@ -280,7 +267,7 @@ impl CostModel {
                 throughput: 1.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // `imul dst, src, imm` is the same multiply on the same ports, and
             // it is priced against the register form as the ALU immediates are:
@@ -294,7 +281,7 @@ impl CostModel {
                 throughput: 1.0,
                 size: if (-128..=127).contains(imm) { 0.0 } else { 2.0 },
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Cmov: latency=1, throughput=0.5, size=4 ───────────────────────
             Op::Mach(MachOp::X86Cmov(_)) => CostTuple {
@@ -302,7 +289,7 @@ impl CostModel {
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Setcc: latency=1, throughput=0.5, size=3 ──────────────────────
             Op::Mach(MachOp::X86Setcc(_)) => CostTuple {
@@ -310,7 +297,7 @@ impl CostModel {
                 throughput: 0.5,
                 size: 3.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86SbbSelf: latency=1, throughput=0.33, size=2 ───────────────────
             Op::Mach(MachOp::X86SbbSelf(_)) => CostTuple {
@@ -318,7 +305,7 @@ impl CostModel {
                 throughput: 0.33,
                 size: 2.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86 FP ops SSE2 double (sd) ───────────────────────────────────────
             Op::Mach(MachOp::X86Addsd) | Op::Mach(MachOp::X86Subsd) => CostTuple {
@@ -326,19 +313,19 @@ impl CostModel {
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Mulsd) => CostTuple {
                 latency: 5.0,
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Divsd) | Op::Mach(MachOp::X86Sqrtsd) => CostTuple {
                 latency: 13.0,
                 throughput: 4.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // A lane shuffle: one port, one cycle, four bytes.
             Op::Mach(MachOp::X86Punpcklqdq) => CostTuple {
@@ -346,7 +333,7 @@ impl CostModel {
                 throughput: 1.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86 FP ops SSE single (ss) ────────────────────────────────────────
             Op::Mach(MachOp::X86Addss) | Op::Mach(MachOp::X86Subss) => CostTuple {
@@ -354,19 +341,19 @@ impl CostModel {
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Mulss) => CostTuple {
                 latency: 5.0,
                 throughput: 0.5,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Divss) | Op::Mach(MachOp::X86Sqrtss) => CostTuple {
                 latency: 13.0,
                 throughput: 4.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86 FP conversion ops ─────────────────────────────────────────────
             Op::Mach(MachOp::X86Cvtsi2sd(_)) | Op::Mach(MachOp::X86Cvtsi2ss(_)) => CostTuple {
@@ -374,19 +361,19 @@ impl CostModel {
                 throughput: 1.0,
                 size: 5.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Cvttsd2si(_)) | Op::Mach(MachOp::X86Cvttss2si(_)) => CostTuple {
                 latency: 4.0,
                 throughput: 1.0,
                 size: 5.0,
             }
-            .weighted(self.goal),
+            .weighted(),
             Op::Mach(MachOp::X86Cvtsd2ss) | Op::Mach(MachOp::X86Cvtss2sd) => CostTuple {
                 latency: 3.0,
                 throughput: 1.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── x86 FP comparison ops ─────────────────────────────────────────────
             Op::Mach(MachOp::X86Ucomisd)
@@ -397,7 +384,7 @@ impl CostModel {
                 throughput: 1.0,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Movsx/X86Movzx: latency=1, throughput=0.25, size=4 ────────────
             Op::Mach(MachOp::X86Movsx { .. }) | Op::Mach(MachOp::X86Movzx { .. }) => CostTuple {
@@ -405,7 +392,7 @@ impl CostModel {
                 throughput: 0.25,
                 size: 4.0,
             }
-            .weighted(self.goal),
+            .weighted(),
 
             // ── X86Trunc: free — upper bits are simply ignored on x86-64 ──────────
             Op::Mach(MachOp::X86Trunc { .. }) => 0.0,
@@ -422,7 +409,7 @@ impl CostModel {
                         throughput: 0.33,
                         size: 5.0,
                     }
-                    .weighted(self.goal)
+                    .weighted()
                 }
             }
 
@@ -459,42 +446,42 @@ mod tests {
 
     #[test]
     fn x86add_balanced_is_finite() {
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let c = cm.cost(&Op::Mach(MachOp::X86Add));
         assert!(c.is_finite(), "X86Add should have finite balanced cost");
     }
 
     #[test]
     fn add_is_infinite() {
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         assert_eq!(cm.cost(&Op::Pure(PureOp::Add)), f64::INFINITY);
     }
 
     #[test]
     fn iconst_is_free() {
-        let cm = CostModel::new(OptGoal::Latency);
+        let cm = CostModel::new();
         use crate::ir::types::Type;
         assert_eq!(cm.cost(&Op::Pure(PureOp::Iconst(42, Type::I64))), 0.0);
     }
 
     #[test]
     fn addr_is_free() {
-        let cm = CostModel::new(OptGoal::CodeSize);
+        let cm = CostModel::new();
         assert_eq!(cm.cost(&Op::Pure(PureOp::Addr { scale: 4, disp: 0 })), 0.0);
     }
 
     #[test]
-    fn lea_vs_add_cost_size() {
-        let cm = CostModel::new(OptGoal::CodeSize);
+    fn add_cheaper_than_lea2() {
+        let cm = CostModel::new();
         let add_cost = cm.cost(&Op::Mach(MachOp::X86Add));
         let lea2_cost = cm.cost(&Op::Mach(MachOp::X86Lea2));
-        // X86Add size=3, X86Lea2 size=4 — add is cheaper by code size
+        // Same latency; add issues on more ports and is a byte shorter.
         assert!(add_cost < lea2_cost);
     }
 
     #[test]
     fn x86imul3_higher_latency_than_add() {
-        let cm = CostModel::new(OptGoal::Latency);
+        let cm = CostModel::new();
         let add_cost = cm.cost(&Op::Mach(MachOp::X86Add));
         let imul_cost = cm.cost(&Op::Mach(MachOp::X86Imul3));
         assert!(
@@ -505,14 +492,14 @@ mod tests {
 
     #[test]
     fn proj0_proj1_free() {
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         assert_eq!(cm.cost(&Op::Pure(PureOp::Proj0)), 0.0);
         assert_eq!(cm.cost(&Op::Pure(PureOp::Proj1)), 0.0);
     }
 
     #[test]
     fn select_is_infinite() {
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         assert_eq!(
             cm.cost(&Op::Pure(PureOp::Select(crate::ir::condcode::CondCode::Ne))),
             f64::INFINITY
@@ -522,7 +509,7 @@ mod tests {
     #[test]
     fn x86movsx_has_finite_cost() {
         use crate::ir::types::Type;
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Movsx {
             from: Type::I32,
             to: Type::I64,
@@ -533,7 +520,7 @@ mod tests {
     #[test]
     fn x86movzx_has_finite_cost() {
         use crate::ir::types::Type;
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Movzx {
             from: Type::I8,
             to: Type::I64,
@@ -544,7 +531,7 @@ mod tests {
     #[test]
     fn x86trunc_is_free() {
         use crate::ir::types::Type;
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let cost = cm.cost(&Op::Mach(MachOp::X86Trunc {
             from: Type::I64,
             to: Type::I32,
@@ -555,7 +542,7 @@ mod tests {
     #[test]
     fn sext_is_infinite() {
         use crate::ir::types::Type;
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         assert_eq!(
             cm.cost(&Op::Pure(PureOp::Sext(Type::I64))),
             f64::INFINITY,

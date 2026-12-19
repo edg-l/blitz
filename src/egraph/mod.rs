@@ -11,11 +11,10 @@ pub mod extract;
 pub mod isel;
 pub mod known_bits;
 pub mod phases;
-pub mod rules;
 pub mod strength;
 pub mod unionfind;
 
-pub use cost::{CostModel, OptGoal};
+pub use cost::CostModel;
 pub use eclass::EClass;
 pub use egraph::EGraph;
 pub use enode::ENode;

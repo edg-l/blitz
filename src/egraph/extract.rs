@@ -1021,7 +1021,6 @@ mod tests {
     use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::cost::OptGoal;
     use crate::egraph::enode::ENode;
     use crate::ir::op::MachOp;
     use crate::ir::types::Type;
@@ -1066,7 +1065,7 @@ mod tests {
         let pair = x86add(&mut g, a, b);
         let result_class = proj0(&mut g, pair);
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let result = extract(&g, &[result_class], &cm).expect("extraction must succeed");
         assert!(
             result
@@ -1097,7 +1096,7 @@ mod tests {
         g.rebuild();
 
         let canon = g.unionfind.find_immutable(ir_add);
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let result = extract(&g, &[canon], &cm).expect("should pick machine node");
 
         let extracted = &result.choices[&canon];
@@ -1120,7 +1119,7 @@ mod tests {
             children: smallvec![a, b],
         });
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let err = extract(&g, &[ir_add], &cm).expect_err("should fail");
         assert!(err.message.contains("no legal x86-64 lowering"));
         assert!(err.ops.contains(&Op::Pure(PureOp::Add)));
@@ -1135,7 +1134,7 @@ mod tests {
         let pair = x86add(&mut g, a, b);
         let p0 = proj0(&mut g, pair);
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let extraction = extract(&g, &[p0], &cm).expect("ok");
         let insts = extraction_to_vreg_insts(&extraction, &[g.unionfind.find_immutable(p0)]);
 
@@ -1186,7 +1185,7 @@ mod tests {
             g.rebuild();
         }
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let addr_canon = g.unionfind.find_immutable(addr);
         let result = extract(&g, &[addr_canon], &cm).expect("extraction succeeds");
 
@@ -1213,7 +1212,7 @@ mod tests {
     fn extraction_correctness_five_programs() {
         use crate::ir::condcode::CondCode;
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
 
         // Program 1: iconst only
         {
@@ -1381,7 +1380,7 @@ mod tests {
     fn extract_at_prefers_free_remat() {
         let mut g = EGraph::new();
         let c = iconst(&mut g, 42);
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let live: BTreeSet<ClassId> = BTreeSet::new(); // nothing live
 
         let canon = g.unionfind.find_immutable(c);
@@ -1406,7 +1405,7 @@ mod tests {
         let pair = x86add(&mut g, a, b);
         let p0 = proj0(&mut g, pair);
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let result = extract(&g, &[g.unionfind.find_immutable(p0)], &cm).expect("ok");
 
         // Mark a and b as live so X86Add (through the pair class) has 0 child cost.
@@ -1441,7 +1440,7 @@ mod tests {
         let root_pair = x86add(&mut g, ab, cd);
         let root = proj0(&mut g, root_pair);
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let root_canon = g.unionfind.find_immutable(root);
         let result = extract(&g, &[root_canon], &cm).expect("ok");
 
@@ -1464,7 +1463,7 @@ mod tests {
         let pair = x86add(&mut g, a, b);
         let p0 = proj0(&mut g, pair);
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let p0_canon = g.unionfind.find_immutable(p0);
         let result = extract(&g, &[p0_canon], &cm).expect("ok");
 
@@ -1496,7 +1495,7 @@ mod tests {
             children: smallvec![a, b],
         });
 
-        let cm = CostModel::new(OptGoal::Balanced);
+        let cm = CostModel::new();
         let ir_add_canon = g.unionfind.find_immutable(ir_add);
 
         // Build memo only for the iconst children (not for ir_add itself).

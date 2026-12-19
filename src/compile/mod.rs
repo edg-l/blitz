@@ -17,7 +17,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::egraph::cost::{CostModel, OptGoal};
+use crate::egraph::cost::CostModel;
 use crate::egraph::extract::{VReg, extract};
 use crate::egraph::phases::{CompileOptions as EGraphOptions, run_phases};
 use crate::emit::object::{FunctionInfo, ObjectFile};
@@ -89,7 +89,6 @@ pub enum OptLevel {
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
     pub opt_level: OptLevel,
-    pub opt_goal: OptGoal,
     /// Maximum e-graph saturation iterations. The loop exits early when no rules fire,
     /// so this is a safety cap. Typical programs converge in 2-4 iterations; 16 is generous.
     /// O0 uses 1 (minimum for isel; the lowerer requires x86 ops).
@@ -278,7 +277,6 @@ impl CompileOptions {
     pub fn o0() -> Self {
         CompileOptions {
             opt_level: OptLevel::O0,
-            opt_goal: OptGoal::Balanced,
             saturation_limit: 1,
             enable_peephole: false,
             enable_nop_alignment: false,
@@ -307,7 +305,6 @@ impl CompileOptions {
     pub fn o1() -> Self {
         CompileOptions {
             opt_level: OptLevel::O1,
-            opt_goal: OptGoal::Balanced,
             saturation_limit: 16,
             enable_peephole: true,
             enable_nop_alignment: true,
@@ -417,7 +414,7 @@ pub(super) fn run_egraph_and_extract(
         egraph,
         &func.name,
         "pre-saturation",
-        &CostModel::new(opts.opt_goal),
+        &CostModel::new(),
         None,
     );
     run_phases(egraph, &egraph_opts).map_err(|e| CompileError {
@@ -451,7 +448,7 @@ pub(super) fn run_egraph_and_extract(
         }),
     })?;
 
-    extract_from_egraph(func, egraph, opts)
+    extract_from_egraph(func, egraph)
 }
 
 /// Choose one node per class, and say which class names each block parameter.
@@ -463,7 +460,6 @@ pub(super) fn run_egraph_and_extract(
 pub(super) fn extract_from_egraph(
     func: &Function,
     egraph: &EGraph,
-    opts: &CompileOptions,
 ) -> Result<ExtractionOutput, CompileError> {
     let block_param_map = egraph.block_param_classes();
 
@@ -472,7 +468,7 @@ pub(super) fn extract_from_egraph(
     all_roots.sort_by_key(|c| c.0);
     all_roots.dedup();
 
-    let cost_model = CostModel::new(opts.opt_goal);
+    let cost_model = CostModel::new();
     let extraction = extract(egraph, &all_roots, &cost_model).map_err(|e| CompileError {
         phase: "extraction".into(),
         message: e.to_string(),
@@ -775,7 +771,7 @@ pub fn compile(
                 crate::verify::verify_stage("phi-removal", &func, &egraph);
                 // The chosen node for a parameter's class carried its old
                 // position, and a removed parameter has no node at all now.
-                let (new_map, new_extraction) = extract_from_egraph(&func, &egraph, opts)?;
+                let (new_map, new_extraction) = extract_from_egraph(&func, &egraph)?;
                 let new_lin =
                     linearize::linearize(&func, &egraph, &new_extraction, &new_map, &extra_roots);
 
@@ -1308,7 +1304,7 @@ pub fn compile(
                 &phi_uses,
             );
 
-            let split_cost_model = CostModel::new(opts.opt_goal);
+            let split_cost_model = CostModel::new();
             let plan = split::plan_splits(
                 &block_schedules,
                 &class_to_vreg,

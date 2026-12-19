@@ -2380,7 +2380,7 @@ impl VRegRefs {
 mod tests {
     use super::*;
     use crate::egraph::EGraph;
-    use crate::egraph::cost::{CostModel, OptGoal};
+    use crate::egraph::cost::CostModel;
     use crate::egraph::extract::ExtractionResult;
     use crate::ir::effectful::TermArgs;
     use crate::ir::op::MachOp;
@@ -2455,7 +2455,7 @@ mod tests {
         let class_to_vreg = make_simple_class_map();
         let extraction = make_empty_extraction();
         let egraph = EGraph::new();
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let global_liveness = make_global_liveness(1);
         let loop_depths: BTreeMap<VReg, u32> = BTreeMap::new();
 
@@ -2508,7 +2508,7 @@ mod tests {
         let class_to_vreg = make_simple_class_map();
         let extraction = make_empty_extraction();
         let egraph = EGraph::new();
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let global_liveness = make_global_liveness(1);
         let loop_depths: BTreeMap<VReg, u32> = BTreeMap::new();
 
@@ -2554,7 +2554,7 @@ mod tests {
             op: Op::Pure(PureOp::Fconst(2.5f64.to_bits(), Type::F64)),
             children: smallvec::smallvec![],
         });
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         let kind = choose_split_kind(
@@ -2580,7 +2580,7 @@ mod tests {
     #[test]
     fn slot_chosen_for_noncheap_victim() {
         let egraph = EGraph::new();
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         // No victim_class → extract_at_with_memo returns None → SlotSpill.
@@ -2612,7 +2612,7 @@ mod tests {
             op: Op::Pure(PureOp::Fconst(1.0f64.to_bits(), Type::F64)),
             children: smallvec::smallvec![],
         });
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         let victim = VReg(0);
@@ -3145,7 +3145,7 @@ mod tests {
             op: Op::Pseudo(PseudoOp::StackAddr(5)),
             children: smallvec::smallvec![],
         });
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         let kind = choose_split_kind(
@@ -3175,7 +3175,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(42, Type::I64)),
             children: smallvec::smallvec![],
         });
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         let victim = VReg(0);
@@ -3543,7 +3543,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(42, Type::I64)),
             children: smallvec::smallvec![],
         });
-        let cost_model = CostModel::new(OptGoal::Balanced);
+        let cost_model = CostModel::new();
         let extraction = make_empty_extraction();
 
         // choose_split_kind for an Iconst (not a call arg) must return Remat.
