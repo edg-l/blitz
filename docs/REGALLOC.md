@@ -1,7 +1,10 @@
-# Refactor roadmap
+# The register allocator's record
 
-The structural work, in the order it should happen and with the reason for that
-order. Written to survive across sessions: it assumes no context beyond the repo.
+The structural work on the back end -- linearization, block parameters, the
+splitter and the allocators -- step by step, with what each step measured and
+the predictions that were wrong. Every step is done; this is kept because it is
+what stops the next attempt repeating them. Read it before starting in the
+allocator, the splitter or the block-parameter machinery.
 
 Judge every step on the full battery (`cargo test --all-targets --workspace`,
 `bash tests/lit/run_tests.sh` at `BLITZ_VERIFY` off/1/strict,
@@ -269,7 +272,7 @@ The evidence, all of it already in the repo before this document:
 Chasing the splitter or the colourer is treating symptoms. Three attempts were
 measured on 2026-08-03 — a Chaitin-Briggs simplify/select colourer, cross-round
 victim dedup, and a routing-target change — and all were neutral or worse. They are
-recorded under "Ruled out" in `docs/internal/terminator-args-next-steps.md`.
+recorded under "Ruled out" at the end of this document.
 
 ### The fix
 
@@ -944,7 +947,7 @@ seed 15, the overshoot *grows* with each round: 3, 9, 12, 15, 18, 21, 23, then
 flat. Spilling a value whose live range exists because it is an operand of the
 pressure instruction cannot help -- the reload lands immediately before that
 instruction and is live there too. This is shape B from
-`docs/internal/terminator-args-next-steps.md`: a terminator passing 28 block arguments,
+the terminator-arguments notes at the end of this document: a terminator passing 28 block arguments,
 where the arguments *are* what is live at the point that overflows. No allocator
 can place 28 values in 14 registers at one instruction; the arguments have to
 leave the register file, which is `SplitPlan::operand_removals` and the splitter's
@@ -984,7 +987,7 @@ why removing 85-94% of a program's block parameters moved capacity by nothing.
 So the lever is not fewer parameters. It is fewer *values live at the edge*,
 which means taking some of them out of the register file: `SplitPlan::operand_removals`
 and `slot_spilled_params`, the splitter's slot routing. What limits that today is
-recorded in `docs/internal/terminator-args-next-steps.md`: `detect_blockparam_slot_routing`
+recorded in the terminator-arguments notes at the end of this document: `detect_blockparam_slot_routing`
 finds a parameter through `find_block_param_vreg`, which needs an `Op::BlockParam`
 marker in the e-graph, and on `pressure` seed 22's 28-argument edge 16 of the 28
 parameters have none -- linearization skips the marker for a parameter whose class
@@ -1000,7 +1003,7 @@ only where a block's parameters of one class outnumber that class's budget, and
 no block on this program has that many. Reverted; nothing speculative kept.
 
 **Which corrects the recorded diagnosis for this program.** The old note in
-`docs/internal/terminator-args-next-steps.md` describes shape B as a 28-parameter block
+the terminator-arguments notes at the end of this document describes shape B as a 28-parameter block
 clique that slot routing cannot see. On seed 15 the parameters are not the
 clique: 50 of the 92 have no VReg in the class map at block entry at all, and the
 other 42 share an ordinary value's VReg -- the pass-through case, where routing
@@ -1657,7 +1660,145 @@ an unfinished pass. Step 2 removed it with `phi_simplify.rs`.
 - **Shape A** (`gpr_overshoot=1`, mostly `-O0`, ~8 pairs): real pressure at a call
   with twelve argument operands, where the splitter's overshoot marches forward two
   instructions per round. Step 5 turns it into spill code. Diagnosis in
-  `docs/internal/terminator-args-next-steps.md` item 10.
+  item 10 at the end of this document.
 - File sizes. `compile/tests.rs` (3751 lines), `compile/mod.rs` (2043),
   `egraph/algebraic.rs` (2289) are untidy with no evidence of harm, and a rule set
   being long is fine.
+
+## From the terminator-arguments work
+
+The two parts of that work's notes this record cites, kept when the notes went.
+
+### Item 10: The remaining 46 failing pairs, all capacity
+
+`mixed` 58/60, `args` 53/60, `pressure` 24/60 with the release build. All 46
+failing pairs are `register pressure overshoot` -- **not one wrong-value failure on
+any shape**, which the corpus has never shown before. `tests/fuzz/findings/` is
+empty. Do not widen the generator past 60 seeds until these are fixed.
+
+They come in two shapes, and the split is by level:
+
+**Shape A -- `gpr_overshoot=1`, mostly at `-O0`** (8 pairs: `args` 3, 31, 45, 49,
+51, 60; `mixed` 24, 57). The smallest is `args` seed 3 at 79 lines. The splitter
+does *not* stall: it finds the overshoot and acts, and the overshoot **marches
+forward two instructions per round** -- `[169] → [171] → [173] → [175]` -- with the
+same victim every time, until the round limit. Each round cross-block-spills that
+victim to a *fresh slot*, so one value ends up with four slots and four stores.
+The peak instruction is a call with twelve argument operands, so most of what is
+live there cannot move.
+
+**Shape B -- `gpr_chromatic` 16-18 against 14, all at `-O1`** (36 pairs, the whole
+`pressure` shape; `-O0` is 60/60 there). The splitter *stalls*:
+`excess=1 with no eligible victim`, and every candidate is a `SpillLoad` it
+inserted itself, in a run of them immediately before a `TerminatorArgs` carrying 28
+arguments. Spill-everything-then-reload-everything recreates the clique one
+instruction later.
+
+For shape B the relief mechanism exists and is blocked. The 28-argument edge feeds
+a **single-predecessor** block, and 16 of that block's 28 parameters have no
+`BlockParam` marker at all: linearization's middle branch skips a parameter whose
+class is already emitted when the block has one predecessor, because the class map
+names the value everywhere at that point. `detect_blockparam_slot_routing` finds
+parameters through `find_block_param_vreg`, which needs a marker, so those 16 GPR
+parameters are **invisible to routing** and nothing can relieve them. Blocks whose
+parameters all have markers (b1, b7 in `pressure` seed 22) get 17 routed each.
+
+**The answer is neither of the two mechanisms below: it is to stop creating the
+parameters.** Measured with `tests/fuzz/count_trivial_phis.py`, which reads
+`--emit-ir` and needs no compiler change:
+
+| program | block parameters | redundant |
+| --- | --- | --- |
+| `pressure` seed 22 -O1 | 97 | 88 (90%) |
+| `pressure` seed 5 -O1 | 197 | 186 (94%) |
+| `pressure` seed 7 -O1 | 85 | 79 (92%) |
+| `mixed` seed 58 -O1 | 133 | 120 (90%) |
+| seed 18 (the 235-line lit test) -O0 | 247 | 212 (85%) |
+
+Per block on seed 22: the loop header carries 28 parameters of which **4** are real,
+block 7 carries 28 of which 3, and block 20 carries 28 of which **none** -- it is a
+single-predecessor pass-through block whose entire parameter list is redundant, and
+its incoming edge is the 28-argument terminator that stalls the splitter.
+
+A block parameter is a phi, and `phi(x, ..., x) -> x` with self-references ignored is
+Braun et al.'s `tryRemoveTrivialPhi` -- the step `read_variable` never had. It creates
+a parameter before recursing, to break loop cycles, and keeps it whatever the operands
+turn out to be. The self-reference rule is what reaches loops: a value carried around
+a loop and never reassigned is `p = phi(p_init, p)`, whose operands reduce to
+`{p_init}`.
+
+This is the code-quality answer and not merely the capacity answer. Each removed
+parameter removes a register-to-register copy per incoming edge per iteration, a place
+in the parameter clique, and -- where the splitter had routed it -- a store and a
+reload per iteration for a value nothing reads. It is a canonicalization: LICM, DCE,
+coalescing and the splitter all get simpler input, and it *removes* special cases
+(the `value_defs` guard, the `block_param_vregs` backup, the marker-less parameter
+case) rather than adding another mechanism. Both of the mechanisms below are ways of
+coping with parameters that should not exist, and the first would make code quality
+*worse*: it adds a real copy per pass-through parameter.
+
+**Started, behind `--enable-phi-simplify`, off by default** (`src/compile/phi_simplify.rs`,
+`02be4ae`). What is not yet right, and it is the whole difficulty: **one e-class is one
+*expression*, not one value.** Two predecessors computing the same expression share a
+class while each emits it into a register of its own, which is exactly what the phi
+reconciles; removing it leaves the block reading a register only one path wrote, and
+the machine verifier says so -- "reads XMM8 on a path where nothing writes it". Adding
+the sound dominance condition (every supplying predecessor dominates the block) is too
+strong to win anything -- seed 22 returns to `gpr_overshoot=4` -- and two programs still
+come out wrong at -O1 with both verifiers silent, so dominance is not sufficient
+either. The condition has to express "the value is in one register on every path that
+reaches this block", which is a fact about the *extraction*, not the CFG. Likely
+shapes: remove the parameter only where the class is not re-emitted per block
+(`class_emitted_in` and the per-block snapshots already track that), or run the pass
+after extraction and pay for rebuilding everything keyed on parameter index.
+
+`EGraph::rewrite_block_params` is done and is the reusable half: it renumbers
+`BlockParam` nodes in one pass over a drained memo, because the new index of a
+surviving parameter is usually the old index of a removed one and any incremental
+rewrite collides.
+
+The two mechanisms that cope instead, kept for the record:
+
+- **Mint a real parameter for every position** so slot routing sees all of them. The
+  "principled alternative" the `aa91e96` note records. Adds a copy per pass-through
+  parameter, so it is the wrong direction for code quality.
+- **Drop the terminator operand where the argument's class equals the parameter's
+  class**, and stop treating that VReg as a parameter for liveness. Subsumed by
+  removing the parameter outright, which is the same idea done in the IR.
+
+### Ruled out — do not repeat
+
+- **A better colouring order for the `gpr_overshoot=1` shape.** The over-budget
+  report names a clique of 8 against a budget of 14, which reads as a colouring
+  artefact and is not one: reverse MCS, descending degree, and a full
+  Chaitin-Briggs simplify/select (remove below-budget nodes first, take the widest
+  optimistically when none is left, colour in reverse) all need exactly 15 colours
+  on `args` seed 3. The clique in that report is a greedy lower bound, not the
+  maximum. The splitter had already *measured* `gpr=15` at that point and acted on
+  it, so the constraint is which victim it picks, not how the graph is coloured.
+- **Blocking a victim the splitter already spilled in an earlier round.** One value
+  getting four slots and four stores across four rounds looks like pure waste and
+  is not: each round's schedule has the earlier round's uses rewritten to reloads,
+  so re-spilling the original spills a different remaining part of its range.
+  Seeding `planned_victims` from the previous rounds made the corpus *worse*
+  (`args` seed 3 overshoot 1 → 3, `mixed` seed 24 1 → 2) while helping one
+  `pressure` seed. Reverted.
+
+- **Modelling a block's parameters as live from block entry in the allocator's own
+  liveness** (`regalloc/liveness.rs`), which is how the first attempt at this did
+  it, together with the splitter's `compute_local_liveness`. Extending the ranges
+  the allocator spills against forces real spill code: a net loss on the corpus,
+  36 → 33, with a new pressure failure and a *behaviour* regression where `-O0`
+  and `-O1` disagreed. Modelling it in the splitter's measurement and the
+  interference graph *only* is what worked (`b5c0667`, item 1).
+- Excluding slot-spilled or splitter-truncated VRegs from coalescing (two earlier
+  attempts, both reverted). Conservative coalescing is a different mechanism and
+  is what actually helped.
+- **A slot-owner verifier** ("two values stored into one slot"). Sound but
+  vacuous: the splitter allocates a slot per victim and every slot in the program
+  that needed the check is stored exactly once.
+- **Widening `add_call_precolors_for_block`'s `call_count == 1` guard** so every
+  call result is pinned to the ABI return register. Two results pinned to one
+  register collide whenever their ranges overlap; copying the result out is the
+  fix, not pinning it.
+

@@ -84,7 +84,7 @@
 // VReg, so it looked redundant. It was not -- the source's REGISTER no longer
 // holds the value, only its slot does.
 //
-// This is the P0 landmine in ROADMAP.md: the coalesce-alias step collapses a
+// This is the P0 landmine in docs/ROADMAP.md: the coalesce-alias step collapses a
 // class to one VReg and discards the ranges, so a class whose value has moved
 // to a slot still resolves to the register it used to occupy. Note it needs no
 // overlapping live ranges, which is why `verify_register_sharing` is silent:

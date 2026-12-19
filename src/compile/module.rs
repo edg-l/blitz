@@ -100,7 +100,7 @@ pub fn compile_module_with_globals(
         // That is not a theoretical concern here. Deleting 4 dead instructions
         // from `live/matmul_rt.c` cost `+20.7%` cycles, and three instructions of
         // unrelated padding took the same comparison to `-1.0%`; see the loop
-        // alignment item in `ROADMAP.md`. Padding *between* functions cannot
+        // alignment entry in `docs/MEASURED.md`. Padding *between* functions cannot
         // affect any distance within one, so it carries none of the ordering
         // hazard that aligning a loop header does.
         const FUNC_ALIGN: usize = 16;

@@ -22,8 +22,8 @@
 //! *fresh* VReg per use is how one value occupies different registers at
 //! different points without the map having to say so. A previous attempt kept
 //! whole live ranges and one register each, and could not place a function
-//! whose block parameters outnumbered what was left -- `ROADMAP.md`'s closed
-//! `-O0` allocator entry has what that ruled out.
+//! whose block parameters outnumbered what was left -- the `-O0` allocator
+//! entry in `docs/MEASURED.md` has what that ruled out.
 //!
 //! **What it does not do**: no interference graph, no liveness, no coalescing,
 //! no splitting, no rematerialization. One pass over the instructions. It does

@@ -1,0 +1,149 @@
+# Layout
+
+Where things live and the order the pipeline runs them. Each module's own doc
+comment says what it does; this is the map. Update it in the same commit as a
+module, script or tool that is added or moved.
+
+## Pipeline
+
+```
+Source (C via tinyc)
+  -> IR construction (CFG of BasicBlocks with effectful ops; pure ops in e-graph)
+  -> Function inlining (-O1; off at -O0)
+  -> DCE pass 1 (both levels; unreachable block elimination after inlining)
+  -> Store-to-load / load-to-load forwarding (-O1; intra-block)
+  -> Dead store elimination (-O1; intra-block)
+  -> Memory idiom recognition (-O1; a byte copy or fill loop gets a 16-byte
+     vector loop spliced in front of it, the scalar loop left as the tail)
+  -> LICM (-O1; runs on the raw e-graph, BEFORE the rewrite)
+  -> Index range (-O1; a counting loop's index proved non-negative from its
+     exit test, recorded as a known-zero sign bit so `sext` becomes `zext`)
+  -> SCCP (-O1; block parameters every predecessor passes one constant,
+     removed before AND after the rewrite, which runs again after the second)
+  -> E-graph rewrite (`egraph::build::rebuild_with_rules`: the graph copied
+     children first into a fresh one, every rule -- algebraic, strength,
+     distributive, isel, addressing, known bits -- running once on each node as
+     it is created; a constant ends a node's rewriting)
+  -> Cost-based extraction (a constant operand of a machine op is charged the
+     `mov` that fills its register; immediates ride on the op, including the
+     non-two-address `imul dst, src, imm`)
+  -> DCE pass 2 (optional; constant branch folding, unreachable blocks, dead loads)
+  -> VReg linearization (and block arguments committed to VRegs in the CFG)
+  -> Trivial block-parameter removal (both levels; re-extracts and
+     linearizes AGAIN over the reduced CFG)
+  -> DAG scheduling with barrier groups (effectful op ordering)
+  -> Pressure-driven live-range splitting (-O1 only, and only where the
+     coloring below actually fails; remat / slot-spill plan)
+  -> Register allocation (-O1: function-scope Chaitin-Briggs coloring with a
+     spill loop.  -O0: every value in a frame slot, registers borrowed one
+     instruction at a time)
+  -> Terminator lowering + VReg-to-phys rewrite
+  -> Op -> x86 MachInst lowering (X86CmpI and dead-diff X86Sub handled here)
+  -> Block layout (a greedy trace: the loop body follows its header, so the
+     header's conditional leaves the loop and the fallthrough enters it)
+  -> Loop rotation (-O1; the header's test copied onto the back edge, so the
+     back edge is the conditional and no unconditional jmp closes the loop)
+  -> Dead-instruction removal (-O1; a register write nothing reads, which is
+     what address folding leaves behind)
+  -> Branch relaxation
+  -> ELF emission
+```
+
+**IR dual representation**: the CFG (`func.blocks`) holds effectful ops (Load, Store, Call, Branch, Jump, Ret) and control flow structure. The e-graph holds pure ops (arithmetic, constants, comparisons). Effectful ops reference pure values via ClassId. LICM operates on the CFG for loop detection and preheader insertion, and walks e-graph children for invariance checking.
+
+## Source
+
+- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, and
+  `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
+  | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args)
+- `src/egraph/` -- E-graph, union-find, rewrite rules, cost-based extraction
+  - `rewrite.rs` -- `NodeRule` (one node in, the classes it equals out) and `on_create`, which runs every family on a node the moment `EGraph::add` makes its class
+  - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in
+  - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
+- `src/schedule/` -- DAG scheduler
+- `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
+  - `linearize.rs` -- Per-block `VRegInst` lists: where one e-class becomes several VRegs. Runs twice when `phi_removal` finds something
+  - `phi_removal.rs` -- Trivial block parameters, removed on the CFG and paid for by re-linearizing. Verifies its own result and backs off
+  - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
+  - `dce.rs` -- Dead Code Elimination (two-pass: unreachable blocks, constant branch folding, dead loads)
+  - `licm.rs` -- Loop-Invariant Code Motion (loop detection, preheader insertion, invariant hoisting)
+  - `indvar.rs` -- Loop induction analysis: which header parameter the loop
+    advances and by how much, which predecessor is outside it, what each
+    parameter is on entry, how far an address moves per iteration, and which
+    header parameters are never negative (`record_nonnegative_indices`, from
+    the exit test -- known bits alone cannot see it). Shared by `lsr`, `idiom`
+    and the index-range pass; reads `PureOp`s, since all run before the rewrite
+  - `idiom.rs` -- Memory idioms: a unit-stride `I8` copy or fill loop with
+    constant bounds becomes a `V128` loop **spliced in front of** the original,
+    which is then the scalar tail. That shape is why the tail is free, why a
+    trip count below 16 needs no special case, and why there is no over-read --
+    the last vector iteration starts at `vec_end - 16` and touches only bytes
+    the scalar loop touched, so no buffer size is ever consulted. Before LICM,
+    so a fill's lane broadcast is hoisted to the preheader
+  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. **Off at every level** (`BLITZ_PASSES=+lsr`); correct and a measured loss until the loop's bound is tested against the pointer. See ROADMAP
+  - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
+  - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
+  - `dse.rs` -- Intra-block dead store elimination
+  - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops, loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
+  - `barrier.rs` -- Barrier groups, `populate_effectful_operands` (call/load/store arg liveness)
+  - `program_point.rs` -- `ProgramPoint` type for range-keyed class/vreg lookups
+  - `split.rs` -- Pressure-driven live-range splitting pass
+  - `canon.rs` -- Canonicalize CFG `ClassId`s after each e-class merging pass
+  - `precolor.rs` -- ABI register constraints for calls
+  - `terminator.rs` -- Terminator lowering, phi-copy sequentialization
+  - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
+    on the emitted item lists after allocation, so nothing in the e-graph or the
+    block parameters moves
+  - `lower.rs` -- Op -> x86 MachInst
+- `src/regalloc/` -- Register allocator
+  - `global_allocator.rs` -- Function-scope Chaitin-Briggs allocation, with a spill loop. The -O1 allocator; `allocator.rs` holds just its result type
+  - `fast.rs` -- The -O0 allocator: every value in a frame slot, registers borrowed one instruction at a time. No liveness, no interference graph, no coalescing, no splitting. Two independent implementations are what make an allocation bug a disagreement `run_diff.sh` can see rather than an answer both levels give
+  - `spill.rs` -- Spill/reload insertion, rematerialization, `collect_call_arg_vregs`
+  - `slots.rs` -- `SlotAllocator`: one frame-slot numbering per function, each slot recording the pass that owns it
+  - `coalesce.rs` -- Copy coalescing (Briggs-Cooper)
+  - `liveness.rs` -- Backward dataflow liveness
+  - `interference.rs` -- Interference graph construction
+  - `coloring.rs` -- Graph coloring
+  - `global_liveness.rs` -- Cross-block liveness for multi-block functions
+  - `rewrite.rs` -- VReg-to-physical-register rewrite
+- `src/x86/` -- x86-64 encoding: registers, ABI, addressing modes, instruction encoding
+- `src/inline/` -- Function inlining pass
+- `src/emit/` -- ELF binary emission
+- `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`)
+- `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
+- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
+- `crates/blitztest/` -- FileCheck-style test tool
+- `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `oracles.sh` (the
+  three-oracle check of one program), `run_fuzz.sh` (generated programs) and
+  `run_corpus.sh` (the saved ones in `corpus/`)
+
+## Tests and tools
+
+| Path | What |
+|---|---|
+| `tests/gates.sh` | Every gate in one command, `--full` adds fuzz |
+| `tests/compare_perf.sh` | Cycles of two compilers, interleaved rounds, min per kernel |
+| `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
+| `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies against `tests/baselines/` |
+| `tests/run_identity.sh` | Whether two compilers emit identical code |
+| `tests/profile.sh` | Where compile time goes |
+| `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
+| `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
+| `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
+| `tests/fuzz/gen_c.py`, `gen_abi.py` | UB-free program generators that predict their own output |
+| `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep, saved corpus, the three-oracle check |
+| `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
+| `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |
+| `tests/fuzz/compare_ref.sh` | Generated programs before and after, per (program, level) |
+| `tests/fuzz/count_trivial_phis.py` | Counts trivial block parameters in emitted code |
+
+## Docs
+
+- `README.md`: what blitz is, building, the test harnesses.
+- `docs/ROADMAP.md`: goal, priorities, non-goals, decisions.
+- `docs/WORKING-NOTES.md`: current state, what is next, how to work.
+- `docs/MEASURED.md`: everything tried and closed, with its numbers.
+- `docs/REGALLOC.md`: the back end's step-by-step record.
+- `docs/EGRAPH.md`: how the e-graph is built, rewritten and extracted.
+- `docs/DEBUGGING.md`: how miscompiles get found here.
+- `docs/ir.md`: the IR, with worked examples.

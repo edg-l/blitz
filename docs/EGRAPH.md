@@ -1,0 +1,77 @@
+# The e-graph
+
+The e-graph holds a function's pure values: arithmetic, constants, comparisons,
+addresses. Effectful ops (loads, stores, calls, branches) stay in the CFG and
+name pure values by `ClassId`. Its job is instruction selection plus a cleanup
+rewriter: every machine form a value could take lives in its class, and
+extraction picks one by cost.
+
+## Data
+
+- `EGraph` (`egraph/egraph.rs`): a union-find over classes and a hash-cons memo,
+  so a node with canonical children exists once.
+- Each class carries two analyses: `constant_value` and `known_bits`. A merge
+  asserts the two classes are one value, so it unions their facts; two
+  different constants, or contradictory known bits, are a `debug_assert`.
+- **A constant has one spelling**: an `Iconst` holds its value sign-extended
+  from its type's width, asserted in `EGraph::add`.
+
+## How the graph is rewritten
+
+The graph is built raw by the frontend, and the passes that need the raw form
+run on it first: LICM, the index-range proof, and SCCP.
+
+The rewrite is a rebuild (`egraph/build.rs`, `rebuild_with_rules`): the graph is
+copied children first into a fresh one with rules switched on, so every node is
+rewritten once, at the moment `EGraph::add` creates its class, with its children
+already final. Post-order sweeps repeat until none adds a node, which is how a
+cycle through a block parameter resolves through its acyclic way in.
+
+`rewrite::on_create` runs on each new class:
+
+1. `known_bits::transfer` computes the node's known bits.
+2. Every `NodeRule` family in order -- algebraic, strength, distributive, isel,
+   addressing, known bits -- each taking one node and returning the classes it
+   equals, merged older first.
+3. A class that has become a constant stops there.
+4. Past `MAX_DEPTH` nested rewrites only isel runs, since instruction selection
+   is a correctness step: extraction fails on a class with no machine form.
+
+There is no saturation loop. Iterating to a fixpoint was worth 0.39% of cycles
+and cost compile time; it is in `docs/MEASURED.md`.
+
+**The union-find is still needed.** `on_create` merges a node's class with what
+its rules prove equal, and four CFG-side passes merge existing classes: store
+forwarding, SCCP, trivial block-parameter removal and the inliner. After each,
+`compile/canon.rs` re-canonicalizes the class ids the CFG holds, which
+`BLITZ_VERIFY=strict` checks.
+
+## Extraction
+
+`egraph/extract.rs`, bottom-up dynamic programming over the reachable classes.
+
+- A generic `PureOp` with no x86-64 encoding costs `INFINITY`, so only machine
+  forms are extracted.
+- A constant costs nothing itself. A machine op that reads a constant child from
+  a register is charged `CostModel::const_materialization` for the `mov` that
+  fills it; an immediate rides on the op (`X86AddI`, `X86CmpI`, `X86Lea4`).
+  Charging that `mov` once per shared constant instead was tried and loses.
+- `extract_at` answers the splitter's question: the cheapest form of a class
+  given what is live at one point, for rematerialization.
+
+After extraction, linearization turns classes into per-block VRegs
+(`compile/linearize.rs`); a load or store address the block computes itself is
+committed folded into the access rather than given a register.
+
+## Not done yet
+
+Extraction cannot see register pressure: a shared value costs the same whether
+it is live for one instruction or across a loop. That is the next piece of
+work, starting with an exact-extraction oracle to bound how far greedy is from
+optimal (`docs/WORKING-NOTES.md`).
+
+## Debugging
+
+`BLITZ_DEBUG=egraph` dumps the graph before and after the rewrite, each node with
+its own cost and the node extraction chose. `BLITZ_DEBUG=merges` names the rule
+behind every union.

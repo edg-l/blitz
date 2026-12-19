@@ -2,7 +2,7 @@
 //!
 //! A rule reads one node and answers with the classes that node's value equals:
 //! classes already in the graph, or ones it built for the purpose. It never
-//! merges; [`on_create`] does, when the node has just been made and its
+//! merges; `on_create` does, when the node has just been made and its
 //! children are final.
 
 use smallvec::SmallVec;

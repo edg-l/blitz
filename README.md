@@ -138,13 +138,16 @@ order** and everything up to register allocation reads it; **block layout is a
 greedy trace** that puts a loop body directly after its header, so the header's
 conditional leaves the loop and the fallthrough enters it.
 
-[`ROADMAP.md`](ROADMAP.md) has the priorities, the non-goals, and — the part
-worth reading — what previous attempts measured, including the ones that lost.
+[`docs/ROADMAP.md`](docs/ROADMAP.md) has the priorities and the non-goals;
+[`docs/MEASURED.md`](docs/MEASURED.md) has what previous attempts measured,
+including the ones that lost; [`docs/WORKING-NOTES.md`](docs/WORKING-NOTES.md)
+is the current state and what is next; [`docs/LAYOUT.md`](docs/LAYOUT.md) is
+where the code lives.
 
 ## Testing
 
 ```console
-$ cargo test --all-targets --workspace   # 1040 unit and codegen tests
+$ cargo test --all-targets --workspace   # 1041 unit and codegen tests
 $ bash tests/lit/run_tests.sh            # 604 FileCheck-style tests
 $ bash tests/lit/run_diff.sh             # 362 comparisons: -O0 vs -O1 vs cc
 $ bash tests/fuzz/run_fuzz.sh            # 1352 random UB-free programs
