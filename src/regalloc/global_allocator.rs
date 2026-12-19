@@ -1654,7 +1654,7 @@ pub fn allocate_global(
     func_name: &str,
     uses_frame_pointer: bool,
     arg_locs: &[ArgLoc],
-    stack_args: &BTreeSet<VReg>,
+    call_args: &super::CallArgVRegs,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
@@ -1684,7 +1684,7 @@ pub fn allocate_global(
             func_name,
             uses_frame_pointer,
             arg_locs,
-            stack_args,
+            call_args,
             slots,
             vreg_types,
             spill_rounds,
@@ -1732,7 +1732,7 @@ pub fn allocate_global(
         func_name,
         uses_frame_pointer,
         arg_locs,
-        stack_args,
+        call_args,
         slots,
         vreg_types,
         spill_rounds,
@@ -1783,7 +1783,7 @@ fn allocate_with_denylist(
     func_name: &str,
     uses_frame_pointer: bool,
     arg_locs: &[ArgLoc],
-    stack_args: &BTreeSet<VReg>,
+    call_args: &super::CallArgVRegs,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
@@ -2004,7 +2004,7 @@ fn allocate_with_denylist(
         // the instruction itself reads more values than there are registers.
         // Taking those out of the register file is the only relief that shape
         // has, so it is tried once, ahead of the first spill round.
-        if !routed_stack_args && !stack_args.is_empty() {
+        if !routed_stack_args && !call_args.on_stack.is_empty() {
             routed_stack_args = true;
             let mut next = spill_next_vreg.max(
                 phase4
@@ -2019,10 +2019,20 @@ fn allocate_with_denylist(
             let mut next_schedules = phase4.per_block_insts.clone();
             let vreg_classes = super::build_vreg_classes_from_all_blocks(&next_schedules);
             // In the names this round's schedules use: coalescing renamed some of
-            // them, and the CFG's list is in the pre-coalesce numbering.
-            let targets: BTreeSet<VReg> = stack_args
+            // them, and the CFG's lists are in the pre-coalesce numbering. A name
+            // a register-position argument was merged into is not a target:
+            // routing replaces every call operand naming it, and that position
+            // needs the value in its register.
+            let in_reg: BTreeSet<VReg> = call_args
+                .in_reg
                 .iter()
                 .map(|&v| VReg(chase_u32(v.0, &coalesce_aliases)))
+                .collect();
+            let targets: BTreeSet<VReg> = call_args
+                .on_stack
+                .iter()
+                .map(|&v| VReg(chase_u32(v.0, &coalesce_aliases)))
+                .filter(|v| !in_reg.contains(v))
                 .collect();
             let routed = crate::regalloc::spill::route_call_args_to_slots(
                 &mut next_schedules,
@@ -3292,7 +3302,7 @@ mod tests {
             "test_fn",
             uses_frame_pointer,
             &[],
-            &BTreeSet::new(),
+            &crate::regalloc::CallArgVRegs::default(),
             slots,
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
@@ -3485,7 +3495,7 @@ mod tests {
             "test_many_args",
             false,
             &[],
-            &BTreeSet::new(),
+            &crate::regalloc::CallArgVRegs::default(),
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
@@ -3638,7 +3648,7 @@ mod tests {
             "three_phi_params",
             false,
             &[],
-            &BTreeSet::new(),
+            &crate::regalloc::CallArgVRegs::default(),
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,

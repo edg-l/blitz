@@ -7,12 +7,12 @@
 // EXIT: 42
 
 // CHECK-LABEL: # main
-// The stack address must appear before any stores to the array. It is a copy
-// of RSP, since the array is at offset 0.
+// A store whose address nothing else names encodes the frame address itself
+// and needs no stack address. `arr + 3` is also the call's argument, so its
+// stack address is computed -- a copy of RSP, since the array is at offset 0 --
+// and must come before the store through it.
+// CHECK-COUNT-3: mov    DWORD PTR [rsp{{(\+0x[0-9a-f]+)?}}],0x
 // CHECK: mov    {{[a-z0-9]+}},rsp
-// CHECK: mov    DWORD PTR
-// CHECK: mov    DWORD PTR
-// CHECK: mov    DWORD PTR
 // CHECK: mov    DWORD PTR
 // CHECK: call
 //

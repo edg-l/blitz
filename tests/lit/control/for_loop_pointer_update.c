@@ -1,10 +1,10 @@
 // EXIT: 15
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # main
-// The array base is loop-invariant and hoisted; the scaled index rides in the
-// addressing mode of the access itself.
-// CHECK: lea    {{[a-z0-9]+}},[rsp{{[-+]0x[0-9a-f]+}}]
-// CHECK: mov    {{[a-z0-9]+}},DWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*4]
+// The array is a stack slot, so its base is the stack pointer plus a fixed
+// offset: the access is `[rsp + i*4 + offset]` and no register holds the base.
+// CHECK-NOT: lea    {{[a-z0-9]+}},[rsp
+// CHECK: mov    {{[a-z0-9]+}},DWORD PTR [rsp+{{[a-z0-9]+}}*4{{[-+]0x[0-9a-f]+}}]
 // The header's test is copied onto the back edge, so the loop closes on the
 // conditional and no unconditional jump closes it.
 // CHECK: cmp    {{[a-z0-9]+}},0x5

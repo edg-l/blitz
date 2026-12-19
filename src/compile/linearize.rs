@@ -18,9 +18,9 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::{
     ClassVRegMap, ExtractionResult, VReg, VRegInst, build_vreg_types, vreg_insts_for_block,
 };
-use crate::ir::effectful::BlockId;
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, MachOp, Op, PureOp};
+use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
@@ -50,6 +50,85 @@ pub(super) struct Linearized {
     pub class_emitted_in: BTreeMap<ClassId, usize>,
     /// Immediate dominator per block index, for asking that question.
     pub idom: Vec<Option<usize>>,
+    /// Per block index: the address classes its loads and stores encode as
+    /// `[base + index*scale + disp]` rather than read from a register. The
+    /// block emitted the components and not the address.
+    pub folded_addrs: Vec<BTreeMap<ClassId, AddrFold>>,
+}
+
+/// How a folded address is built from its components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AddrFold {
+    pub base: FoldBase,
+    pub index: Option<ClassId>,
+    pub scale: u8,
+    pub disp: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FoldBase {
+    Class(ClassId),
+    StackSlot(u32),
+}
+
+/// The fold `class` would get, if its extracted node is an `Addr` or a bare
+/// user stack slot (`[frame + offset]`, which needs no register either).
+fn addr_fold(extraction: &ExtractionResult, class: ClassId) -> Option<AddrFold> {
+    let node = extraction.choices.get(&class)?;
+    if let Op::Pseudo(PseudoOp::StackAddr(slot)) = node.op {
+        return Some(AddrFold {
+            base: FoldBase::StackSlot(slot),
+            index: None,
+            scale: 1,
+            disp: 0,
+        });
+    }
+    let Op::Pure(PureOp::Addr { scale, disp }) = node.op else {
+        return None;
+    };
+    let base_class = *node.children.first()?;
+    let base = match extraction.choices.get(&base_class).map(|n| &n.op) {
+        Some(Op::Pseudo(PseudoOp::StackAddr(slot))) => FoldBase::StackSlot(*slot),
+        _ => FoldBase::Class(base_class),
+    };
+    let index = node
+        .children
+        .get(1)
+        .copied()
+        .filter(|&c| c != ClassId::NONE && scale != 0);
+    Some(AddrFold {
+        base,
+        index,
+        scale,
+        disp,
+    })
+}
+
+/// The address classes `block` may fold: named by its loads and stores as an
+/// address and by nothing else in the block, and not among `other_roots`.
+///
+/// A class some other reference also needs is emitted anyway, and then a
+/// register already holds it.
+fn fold_candidates(
+    block: &crate::ir::function::BasicBlock,
+    egraph: &EGraph,
+    other_roots: &BTreeSet<ClassId>,
+) -> BTreeSet<ClassId> {
+    let mut refs: BTreeMap<ClassId, usize> = BTreeMap::new();
+    let mut addr_refs: BTreeMap<ClassId, usize> = BTreeMap::new();
+    for op in &block.ops {
+        op.for_each_class_id(|c| *refs.entry(egraph.unionfind.find_immutable(c)).or_default() += 1);
+        if let EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } = op {
+            *addr_refs
+                .entry(egraph.unionfind.find_immutable(addr.class()))
+                .or_default() += 1;
+        }
+    }
+    addr_refs
+        .into_iter()
+        .filter(|(c, n)| refs.get(c) == Some(n) && !other_roots.contains(c))
+        .map(|(c, _)| c)
+        .collect()
 }
 
 /// Build the per-block `VRegInst` lists and everything derived from that choice.
@@ -180,6 +259,8 @@ pub(super) fn linearize(
         vec![ClassVRegMap::new(); func.blocks.len()];
     // VReg -> type, accumulated as each VReg is minted.
     let mut vreg_types: BTreeMap<VReg, Type> = BTreeMap::new();
+    let mut folded_addrs: Vec<BTreeMap<ClassId, AddrFold>> =
+        vec![BTreeMap::new(); func.blocks.len()];
     for &block_idx in &rpo_order {
         // Bring the scope to this block: classes emitted in non-dominating
         // blocks are out of the map, so they get fresh VRegs here, and classes
@@ -226,7 +307,7 @@ pub(super) fn linearize(
         // Also include the block param ClassIds as roots for this block so
         // they get VRegs assigned (even though BlockParam emits no instructions).
         let block_id = block.id;
-        let mut all_roots = roots;
+        let mut all_roots: Vec<ClassId> = Vec::new();
         for pidx in 0..block.param_types.len() as u32 {
             if let Some(&cid) = block_param_map.get(&(block_id, pidx)) {
                 all_roots.push(cid);
@@ -258,6 +339,11 @@ pub(super) fn linearize(
                     .map(|&cid| egraph.unionfind.find_immutable(cid)),
             );
         }
+        let other_roots: BTreeSet<ClassId> = all_roots
+            .iter()
+            .map(|&c| egraph.unionfind.find_immutable(c))
+            .collect();
+        all_roots.extend(roots);
         all_roots.sort_by_key(|c| c.0);
         all_roots.dedup();
         // Whether a class was already in the map when this block started. Every
@@ -272,6 +358,33 @@ pub(super) fn linearize(
                 && !removed_vregs.contains_key(&cid)
                 && !reemit_removed_set.contains(&cid)
         };
+
+        // An address only this block's loads and stores name, which the block
+        // computes itself, is encoded in the accesses: the block emits its base
+        // and index and never the address. One available from a dominating block
+        // stays a register -- folding it would keep two values live across
+        // whatever separates the two instead of one.
+        let mut folds: BTreeMap<ClassId, AddrFold> = BTreeMap::new();
+        for class in fold_candidates(block, egraph, &other_roots) {
+            if was_pre_emitted(class) {
+                continue;
+            }
+            if let Some(fold) = addr_fold(extraction, class) {
+                folds.insert(class, fold);
+            }
+        }
+        if !folds.is_empty() {
+            all_roots.retain(|c| !folds.contains_key(c));
+            for fold in folds.values() {
+                if let FoldBase::Class(base) = fold.base {
+                    all_roots.push(base);
+                }
+                all_roots.extend(fold.index);
+            }
+            all_roots.sort_by_key(|c| c.0);
+            all_roots.dedup();
+        }
+        folded_addrs[block_idx] = folds;
 
         let (mut insts, newly_emitted) =
             vreg_insts_for_block(extraction, &all_roots, &mut class_to_vreg, &mut next_vreg);
@@ -466,6 +579,7 @@ pub(super) fn linearize(
         vreg_types,
         class_emitted_in,
         idom,
+        folded_addrs,
     }
 }
 

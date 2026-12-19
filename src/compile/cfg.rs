@@ -3,10 +3,14 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArg, TermArgs};
+use crate::ir::effectful::{
+    BlockId, EffOperand, EffectfulOp, FoldedAddr, FoldedBase, TermArg, TermArgs,
+};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
+
+use super::linearize::{AddrFold, FoldBase};
 
 // ── RPO helpers ───────────────────────────────────────────────────────────────
 
@@ -584,11 +588,44 @@ pub(super) fn commit_effectful_vregs(
     func: &mut Function,
     egraph: &EGraph,
     block_snapshots: &[ClassVRegMap],
+    folded_addrs: &[BTreeMap<ClassId, AddrFold>],
 ) -> Result<(), String> {
     for (block_idx, block) in func.blocks.iter_mut().enumerate() {
         let snapshot = &block_snapshots[block_idx];
         let point = ProgramPoint::block_exit(block_idx);
+        let lookup = |class: ClassId, what: &str, op_idx: usize| {
+            snapshot.lookup(class, point).ok_or_else(|| {
+                format!(
+                    "block {block_idx}, effectful op {op_idx}: {what} class {class:?} \
+                     has no VReg in that block"
+                )
+            })
+        };
         for (op_idx, op) in block.ops.iter_mut().enumerate() {
+            // A folded address commits as its components, which is what the
+            // block emitted in its place.
+            if let EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } = op {
+                let canon = egraph.unionfind.find_immutable(addr.class());
+                if let Some(fold) = folded_addrs[block_idx].get(&canon) {
+                    let base = match fold.base {
+                        FoldBase::Class(c) => {
+                            FoldedBase::Reg(lookup(c, "folded address base", op_idx)?)
+                        }
+                        FoldBase::StackSlot(slot) => FoldedBase::StackSlot(slot),
+                    };
+                    let index = fold
+                        .index
+                        .map(|c| lookup(c, "folded address index", op_idx))
+                        .transpose()?;
+                    *addr = EffOperand::Folded(FoldedAddr {
+                        class: canon,
+                        base,
+                        index,
+                        scale: fold.scale,
+                        disp: fold.disp,
+                    });
+                }
+            }
             let roles: Vec<(String, &mut EffOperand)> = match op {
                 EffectfulOp::Load { addr, result, .. } => vec![
                     ("Load address".to_string(), addr),
@@ -617,6 +654,12 @@ pub(super) fn commit_effectful_vregs(
                 _ => continue,
             };
             for (what, operand) in roles {
+                if let EffOperand::Folded(f) = operand
+                    && folded_addrs[block_idx]
+                        .contains_key(&egraph.unionfind.find_immutable(f.class))
+                {
+                    continue;
+                }
                 let canon = egraph.unionfind.find_immutable(operand.class());
                 let vreg = snapshot.lookup(canon, point).ok_or_else(|| {
                     format!(

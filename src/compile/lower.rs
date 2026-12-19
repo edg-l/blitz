@@ -18,6 +18,27 @@ use crate::x86::reg::{Reg, RegClass};
 
 use super::{CompileError, IrLocation};
 
+/// The frame address of user stack slot `slot_idx`, what `PseudoOp::StackAddr`
+/// names: user slots sit after the allocator's spill slots, each rounded up to
+/// 8-byte units.
+pub(super) fn user_slot_addr(
+    func: &Function,
+    regalloc: &RegAllocResult,
+    frame_layout: &crate::x86::FrameLayout,
+    slot_idx: u32,
+) -> Addr {
+    let slot_unit_offset: u32 = func
+        .stack_slots
+        .iter()
+        .take(slot_idx as usize)
+        .map(|s| s.size.div_ceil(8))
+        .sum();
+    spill_addr(
+        frame_layout,
+        regalloc.spill_slots as i32 + slot_unit_offset as i32,
+    )
+}
+
 /// Compute the memory address for spill slot `slot` (0-based) given the frame layout.
 ///
 /// When `uses_frame_pointer` is true, spills are addressed as `[RBP + spill_offset + slot*8]`
@@ -1332,14 +1353,21 @@ pub(crate) fn division_dst_vregs(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
 ///   instead of RAX, and the quotient is never moved out of RAX at all;
 /// - an ALU op whose `Proj0` is in a later run looks register-dead and gets
 ///   downgraded to a flags-only form, so its result is never materialized.
-pub(super) fn division_and_proj0_sets(insts: &[ScheduledInst]) -> (BTreeSet<VReg>, BTreeSet<VReg>) {
+///
+/// The second set is every VReg some instruction reads as a value: anything but
+/// a `Proj1`, which takes only the flags. A `Proj0` is the usual reader, but not
+/// the only one -- a split pair is stored right after its definition and its
+/// `Proj0` reads the reload, and then the store is what needs the register.
+pub(super) fn division_and_value_read_sets(
+    insts: &[ScheduledInst],
+) -> (BTreeSet<VReg>, BTreeSet<VReg>) {
     let div_dst_vregs = division_dst_vregs(insts);
-    let has_proj0_consumer = insts
+    let value_read = insts
         .iter()
-        .filter(|i| matches!(i.op, Op::Pure(PureOp::Proj0)))
-        .filter_map(|i| i.operands.first().copied())
+        .filter(|i| !matches!(i.op, Op::Pure(PureOp::Proj1)))
+        .flat_map(|i| i.operands.iter().copied())
         .collect();
-    (div_dst_vregs, has_proj0_consumer)
+    (div_dst_vregs, value_read)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1353,7 +1381,7 @@ pub(super) fn lower_block_pure_ops(
     vreg_types: &BTreeMap<VReg, Type>,
     arg_locs: &[ArgLoc],
     div_dst_vregs: &BTreeSet<VReg>,
-    has_proj0_consumer: &BTreeSet<VReg>,
+    value_read: &BTreeSet<VReg>,
 ) -> Result<Vec<MachInst>, CompileError> {
     let mut result: Vec<MachInst> = Vec::new();
     let get_reg = |vreg: VReg| -> Option<Reg> {
@@ -1489,19 +1517,10 @@ pub(super) fn lower_block_pure_ops(
         // User stack slots are placed after regalloc spill slots in the frame.
         if let Op::Pseudo(PseudoOp::StackAddr(slot_idx)) = inst.op {
             if let Some(dst) = get_reg(inst.dst) {
-                // Compute the 8-byte-unit offset for this stack slot by summing
-                // the sizes of all preceding user slots.
-                let slot_unit_offset: u32 = func
-                    .stack_slots
-                    .iter()
-                    .take(slot_idx as usize)
-                    .map(|s| s.size.div_ceil(8))
-                    .sum();
-                let slot = regalloc.spill_slots as i32 + slot_unit_offset as i32;
                 result.push(MachInst::Lea {
                     size: OpSize::S64,
                     dst: Operand::Reg(dst),
-                    addr: spill_addr(frame_layout, slot),
+                    addr: user_slot_addr(func, regalloc, frame_layout, slot_idx),
                 });
             }
             continue;
@@ -1580,7 +1599,7 @@ pub(super) fn lower_block_pure_ops(
         // `Op::Mach(MachOp::X86Sub)::result_type` requires both operands to share a type, so
         // either one answers, and asking them is not a second derivation of the
         // same fact but the only place it is stated about the comparison itself.
-        if matches!(inst.op, Op::Mach(MachOp::X86Sub)) && !has_proj0_consumer.contains(&inst.dst) {
+        if matches!(inst.op, Op::Mach(MachOp::X86Sub)) && !value_read.contains(&inst.dst) {
             let src_a = op_regs.first().copied().flatten();
             let src_b = op_regs.get(1).copied().flatten();
             if let (Some(a), Some(b)) = (src_a, src_b) {

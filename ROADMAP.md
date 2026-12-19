@@ -140,16 +140,6 @@ ordering -- and the entry below is what happened when that rule was tried.
 section is the queue: what to pick up next, in order, each entry naming its tier
 rather than restating it. Take them top to bottom.
 
-- **A folded address still takes a register (P3).** A load's `Addr` is a VReg
-  the barrier names as its first operand, and `lower_effectful_op` requires a
-  register for it (`role_reg(0)`), folding `[base + idx*scale + disp]` into the
-  load only afterwards. So the splitter and the allocator both count a register
-  the emitted code never uses -- and `StackAddr`, which is `rsp + disp`, a second
-  one. In `live/branchy_filter.c`'s hot loop that is the whole of the one-register
-  overshoot that spills the loop index `i` to a slot: stored at the header,
-  reloaded twice per iteration. The fix is the one `effectful.rs` already names
-  for its verifier gap: role-tagged barrier operands, so a load reads base and
-  index and the `Addr` VReg is never emitted when every consumer folds it.
 - **Loop placement against Zen 3's op cache (P2).** Header alignment is to 16
   bytes. Deleting one dead `lea` from `branchy_filter` cost `+33%` cycles with
   5.5% fewer instructions and unchanged branch misses: front-end stall cycles
@@ -1440,6 +1430,32 @@ argument registers it reads (`MachInst::CallDirect::reads`), where
 global address is re-emitted at each use instead of stored to a slot
 (`split::cross_block_remat_op`). Together, against the binary before the
 session: `x2.10 -> x1.86` against `gcc -O2`.
+
+### ~~A folded address took a register~~
+
+A Load or Store address that extracts to `Addr` was a VReg of its own, the
+barrier's address role, with base and index appended to keep them live; the
+access folded `[base + index*scale + disp]` only opportunistically. Every
+access cost the splitter and both allocators one register nothing reads, two
+with a `StackAddr` base. In `branchy_filter` that alone spilled the loop index.
+
+Linearization now commits such an address as `EffOperand::Folded`: the block
+emits base and index, the barrier's roles are those components, and lowering
+builds the memory operand from them. Only an address this block computes and
+nothing else in it names is folded; one available from a dominating block stays
+a register, since folding it keeps two values live across the gap instead of one.
+
+```
+cycles  geomean -8.02%  21 faster, 3 slower of 24 (vs the binary before)
+O1      spills -46.8%  reloads -43.9%  insts -18.2%  copies +11.2%
+```
+
+The new pressure picture reached three allocator defects that predate it, each
+now in `tests/fuzz/corpus/fixed/`: the splitter could pick a division's pair as
+a victim (`args-seed126`), stack-argument routing replaced a register-position
+argument that coalescing had merged with a stack one (`args-seed26`), and the
+dead-difference `cmp` downgrade missed a split pair's store as a reader
+(`mixed-seed151`).
 
 ## Current state (2026-12-19)
 

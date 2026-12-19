@@ -618,8 +618,8 @@ fn asm_v128_moves_sixteen_bytes() {
         b.finalize().unwrap(),
         "
         // Sixteen bytes each way, unaligned, through one XMM register.
-        // CHECK: movdqu xmm{{[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}]
-        // CHECK: movdqu XMMWORD PTR [{{[a-z0-9]+}}],xmm{{[0-9]+}}
+        // CHECK: movdqu xmm{{[0-9]+}},XMMWORD PTR [{{[^]]+}}]
+        // CHECK: movdqu XMMWORD PTR [{{[^]]+}}],xmm{{[0-9]+}}
         // CHECK-NEXT: ret
         ",
     );

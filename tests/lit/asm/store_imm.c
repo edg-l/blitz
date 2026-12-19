@@ -17,8 +17,8 @@ int main() {
 }
 
 // CHECK-LABEL: # main
-// CHECK: mov    DWORD PTR [{{[a-z0-9]+}}],0x3
-// CHECK: mov    DWORD PTR [{{[a-z0-9]+}}+0x4],0x7
+// CHECK: mov    DWORD PTR [{{[^]]+}}],0x3
+// CHECK: mov    DWORD PTR [{{[^]]+}}],0x7
 // CHECK-NOT: mov    {{e[a-z0-9]+}},0x7
 
 // EXIT: 42

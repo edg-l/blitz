@@ -11,6 +11,19 @@ pub mod slots;
 pub mod spill;
 pub mod vregset;
 
+/// The VRegs the CFG passes as call arguments, by ABI position.
+///
+/// `on_stack` is what may sit in a frame slot at the call, since a push reads
+/// memory; a VReg also passed at a register position is left out of it.
+/// `in_reg` is kept beside it because coalescing can give a stack-position
+/// VReg and a register-position one a single name, and that name must then
+/// stay in a register.
+#[derive(Debug, Default, Clone)]
+pub struct CallArgVRegs {
+    pub on_stack: std::collections::BTreeSet<crate::egraph::extract::VReg>,
+    pub in_reg: std::collections::BTreeSet<crate::egraph::extract::VReg>,
+}
+
 pub use allocator::RegAllocResult;
 pub use global_allocator::{MAX_GLOBAL_SPILL_ROUNDS, allocate_global};
 pub use slots::{SlotAllocator, SlotOwner};

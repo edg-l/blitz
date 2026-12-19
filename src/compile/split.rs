@@ -640,6 +640,13 @@ fn apply_splits_for_overshoot(
                 ) {
                     return false;
                 }
+                // Nor a division's pair, for the reason `Op::result_in_fixed_regs`
+                // gives: it holds no register to store, and the reload renames the
+                // operand its projections are recognised by, so the remainder
+                // reads as a flags projection and never gets a register.
+                if op.result_in_fixed_regs() {
+                    return false;
+                }
                 // Ask the e-graph for the value's type rather than
                 // `op.result_type(&[])`: that asserts arity, so any def taking
                 // children (every FP binary op, every ALU op) panics. The

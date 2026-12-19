@@ -5,6 +5,7 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
+use crate::regalloc::CallArgVRegs;
 use crate::x86::abi::{ArgLoc, FP_RETURN_REG, GPR_RETURN_REG, assign_args};
 use crate::x86::reg::Reg;
 
@@ -70,7 +71,7 @@ pub(super) fn assign_param_vregs_from_map(
 /// this is where the ABI positions of a call are already known. Deriving it in
 /// the allocators from the absence of a pre-coloring would be the same fact
 /// inferred twice.
-pub(crate) fn stack_arg_vregs(func: &Function) -> BTreeSet<VReg> {
+pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
     let mut on_stack = BTreeSet::new();
     let mut in_reg = BTreeSet::new();
     for block in &func.blocks {
@@ -89,7 +90,7 @@ pub(crate) fn stack_arg_vregs(func: &Function) -> BTreeSet<VReg> {
         }
     }
     on_stack.retain(|v| !in_reg.contains(v));
-    on_stack
+    CallArgVRegs { on_stack, in_reg }
 }
 
 /// Pre-color call argument and result VRegs for a single block.

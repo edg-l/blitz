@@ -91,14 +91,28 @@ pub(super) fn build_barrier_maps(
             *entry = (*entry).min(barrier_k);
         }
     };
+    // A folded address has no VReg of its own: the access reads its components,
+    // which are what must be computed before it.
+    let mark_address = |target: &mut BTreeMap<VReg, usize>, addr: &EffOperand, barrier_k: usize| {
+        let EffOperand::Folded(f) = addr else {
+            mark(target, addr.class(), barrier_k);
+            return;
+        };
+        for vreg in f.role_vregs() {
+            if defined.contains(&vreg) {
+                let entry = target.entry(vreg).or_insert(barrier_k);
+                *entry = (*entry).min(barrier_k);
+            }
+        }
+    };
     for (barrier_k, op) in non_term_ops.iter().enumerate() {
         match op {
             EffectfulOp::Load { addr, result, .. } => {
                 mark(&mut vreg_to_result, result.class(), barrier_k);
-                mark(&mut vreg_to_arg, addr.class(), barrier_k);
+                mark_address(&mut vreg_to_arg, addr, barrier_k);
             }
             EffectfulOp::Store { addr, val, .. } => {
-                mark(&mut vreg_to_arg, addr.class(), barrier_k);
+                mark_address(&mut vreg_to_arg, addr, barrier_k);
                 mark(&mut vreg_to_arg, val.class(), barrier_k);
             }
             EffectfulOp::Call { args, results, .. } => {
@@ -408,21 +422,35 @@ pub(super) fn insert_early_barrier_spills(
 /// The layout `populate_effectful_operands` writes, and which every later pass
 /// preserves:
 ///
-/// | op            | operand 0 | operand 1 | operand `n..`       |
-/// |---------------|-----------|-----------|---------------------|
-/// | `Load`        | address   |           | folded Addr children |
-/// | `Store`       | address   | value     | folded Addr children |
-/// | `Call`        | arg 0 in ABI order, arg 1, ...  | folded Addr children |
+/// | op            | roles                                  | then                 |
+/// |---------------|----------------------------------------|----------------------|
+/// | `Load`        | address                                | folded Addr children |
+/// | `Store`       | address, value                         | folded Addr children |
+/// | `Call`        | arg 0 in ABI order, arg 1, ...         | folded Addr children |
+///
+/// A folded address ([`EffOperand::Folded`]) fills the address's place with its
+/// components instead: the base if it is a register, then the index if it has
+/// one -- zero, one or two roles, so a `Store`'s value is at
+/// [`address_role_count`], not at 1.
 ///
 /// A role operand is absent only when its class had no VReg at the barrier
 /// point, in which case the whole list is shorter -- so a reader must bound-check
 /// rather than assume the slot exists.
 pub(crate) fn role_operand_count(op: &EffectfulOp) -> usize {
     match op {
-        EffectfulOp::Load { .. } => 1,
-        EffectfulOp::Store { .. } => 2,
+        EffectfulOp::Load { addr, .. } => address_role_count(addr),
+        EffectfulOp::Store { addr, .. } => address_role_count(addr) + 1,
         EffectfulOp::Call { args, .. } => args.len(),
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
+    }
+}
+
+/// How many roles a Load or Store address fills: one register, or a folded
+/// address's components.
+pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
+    match addr {
+        EffOperand::Folded(f) => f.role_vregs().len(),
+        EffOperand::Class(_) | EffOperand::Committed { .. } => 1,
     }
 }
 
@@ -484,9 +512,18 @@ pub(super) fn populate_effectful_operands(
 
     // Collect markers to insert (for Store and void Call only).
     let mut markers: Vec<(usize, ScheduledInst)> = Vec::new();
+    // An op reads nothing from a register only as a call without arguments or
+    // a load from a fixed frame address (a folded stack slot, no index).
     debug_assert!(
         non_term_ops.iter().all(|op| role_operand_count(op) > 0
-            || matches!(op, EffectfulOp::Call { args, .. } if args.is_empty())),
+            || matches!(op, EffectfulOp::Call { args, .. } if args.is_empty())
+            || matches!(
+                op,
+                EffectfulOp::Load {
+                    addr: EffOperand::Folded(_),
+                    ..
+                }
+            )),
         "every non-terminator effectful op must declare its role operand count"
     );
 
@@ -515,18 +552,14 @@ pub(super) fn populate_effectful_operands(
         let committed_roles = |ops: &[&EffOperand]| -> Vec<VReg> {
             let mut roles = Vec::with_capacity(ops.len());
             for op in ops {
-                let Some(vreg) = op.vreg() else {
-                    // Same reason as the resolved path below: dropping a role
-                    // shifts every later one down an index, and Phase 7 reads
-                    // roles by index.
-                    debug_assert!(
-                        false,
-                        "effectful operand {op:?} has no committed VReg; \
-                         skipping it would shift the remaining roles"
-                    );
-                    continue;
-                };
-                roles.push(vreg);
+                // Dropping a role shifts every later one down an index, and
+                // Phase 7 reads roles by index.
+                debug_assert!(
+                    !matches!(op, EffOperand::Class(_)),
+                    "effectful operand {op:?} has no committed VReg; \
+                     skipping it would shift the remaining roles"
+                );
+                roles.extend(op.role_vregs());
             }
             append_addr_children(roles)
         };

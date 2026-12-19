@@ -548,6 +548,7 @@ mod tests {
             vreg_types: BTreeMap::new(),
             class_emitted_in: BTreeMap::new(),
             idom: vec![],
+            folded_addrs: vec![BTreeMap::new(); block_vreg_insts.len()],
             block_vreg_insts,
         }
     }

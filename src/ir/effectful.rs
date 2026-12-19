@@ -40,7 +40,47 @@ pub struct TermArg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffOperand {
     Class(ClassId),
-    Committed { class: ClassId, vreg: VReg },
+    Committed {
+        class: ClassId,
+        vreg: VReg,
+    },
+    /// A Load or Store address computed inside the access itself.
+    Folded(FoldedAddr),
+}
+
+/// A Load or Store address committed as its components rather than a register.
+///
+/// Linearization commits this form when the address class extracts to
+/// `PureOp::Addr` and the block computes it itself: the access encodes
+/// `[base + index*scale + disp]`, so the address never occupies a register of
+/// its own, and only `base` (when it is one) and `index` are read at the access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldedAddr {
+    pub class: ClassId,
+    pub base: FoldedBase,
+    pub index: Option<VReg>,
+    pub scale: u8,
+    pub disp: i32,
+}
+
+/// Where a folded address's base comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldedBase {
+    Reg(VReg),
+    /// A user stack slot (`PseudoOp::StackAddr`): the frame register plus the
+    /// slot's offset, which needs no register either.
+    StackSlot(u32),
+}
+
+impl FoldedAddr {
+    /// The VRegs the access reads, base first: the barrier's role operands.
+    pub fn role_vregs(&self) -> Vec<VReg> {
+        let base = match self.base {
+            FoldedBase::Reg(v) => Some(v),
+            FoldedBase::StackSlot(_) => None,
+        };
+        base.into_iter().chain(self.index).collect()
+    }
 }
 
 impl EffOperand {
@@ -49,6 +89,7 @@ impl EffOperand {
         match self {
             EffOperand::Class(cid) => *cid,
             EffOperand::Committed { class, .. } => *class,
+            EffOperand::Folded(f) => f.class,
         }
     }
 
@@ -57,6 +98,7 @@ impl EffOperand {
         match self {
             EffOperand::Class(cid) => cid,
             EffOperand::Committed { class, .. } => class,
+            EffOperand::Folded(f) => &mut f.class,
         }
     }
 
@@ -65,10 +107,24 @@ impl EffOperand {
     /// Every caller runs after it and could unwrap; returning an option keeps a
     /// pass that is moved before it from reading the absence as "this op has no
     /// operand".
+    ///
+    /// `None` for a folded address too: no register holds it. Its components
+    /// are [`Self::role_vregs`].
     pub fn vreg(&self) -> Option<VReg> {
         match self {
-            EffOperand::Class(_) => None,
+            EffOperand::Class(_) | EffOperand::Folded(_) => None,
             EffOperand::Committed { vreg, .. } => Some(*vreg),
+        }
+    }
+
+    /// The VRegs this operand contributes to its barrier's role operands, in
+    /// order: one for a committed operand, base then index for a folded address,
+    /// none before the commit.
+    pub fn role_vregs(&self) -> Vec<VReg> {
+        match self {
+            EffOperand::Class(_) => Vec::new(),
+            EffOperand::Committed { vreg, .. } => vec![*vreg],
+            EffOperand::Folded(f) => f.role_vregs(),
         }
     }
 

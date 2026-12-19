@@ -2,7 +2,7 @@ use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::VReg;
 use crate::egraph::unionfind::UnionFind;
 use crate::ir::Type;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase};
 use crate::ir::function::Function;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::allocator::RegAllocResult;
@@ -271,15 +271,21 @@ pub(super) fn lower_effectful_op(
         );
     };
 
-    match op {
-        EffectfulOp::Load { addr, ty, .. } => {
-            let in_xmm = ty.reg_class() == RegClass::XMM;
-            let canon_addr = uf.find_immutable(addr.class());
-            let addr_reg = role_reg(0).ok_or_else(|| CompileError {
+    // The memory operand a Load or Store encodes, from its leading roles.
+    //
+    // A folded address is built from its components, which the barrier holds
+    // live to this point. An address in a register may still fold, where
+    // `build_mem_addr` proves its components survived; `conflict` is a register
+    // the access reads besides the address, which a folded base or index must
+    // not be.
+    let memory_operand =
+        |what: &str, addr_op: &EffOperand, conflict: Option<Reg>| -> Result<Addr, CompileError> {
+            let missing = |role: &str| CompileError {
                 phase: "lowering".into(),
                 message: format!(
-                    "Load: no register for addr class {canon_addr:?} at {point:?} \
-                     (barrier {:?})",
+                    "{what}: no register for the address {role} of class {:?} at {point:?} \
+                 (barrier {:?})",
+                    uf.find_immutable(addr_op.class()),
                     barrier.map(|b| &b.operands),
                 ),
                 location: Some(IrLocation {
@@ -287,8 +293,51 @@ pub(super) fn lower_effectful_op(
                     block: None,
                     inst: None,
                 }),
-            })?;
-            check_barrier_operand("Load address", addr_reg);
+            };
+            let EffOperand::Folded(f) = addr_op else {
+                let addr_reg = role_reg(0).ok_or_else(|| missing("register"))?;
+                check_barrier_operand(&format!("{what} address"), addr_reg);
+                return Ok(build_mem_addr(
+                    role_vreg(0),
+                    addr_reg,
+                    barrier_pos,
+                    regalloc,
+                    conflict,
+                    schedule,
+                ));
+            };
+            let mut next_role = 0;
+            let mut base = match f.base {
+                FoldedBase::Reg(_) => {
+                    let r = role_reg(0).ok_or_else(|| missing("base"))?;
+                    check_barrier_operand(&format!("{what} address base"), r);
+                    next_role = 1;
+                    Addr {
+                        base: Some(r),
+                        index: None,
+                        scale: 1,
+                        disp: 0,
+                    }
+                }
+                FoldedBase::StackSlot(slot) => {
+                    super::lower::user_slot_addr(func, regalloc, frame_layout, slot)
+                }
+            };
+            if f.index.is_some() {
+                let r = role_reg(next_role).ok_or_else(|| missing("index"))?;
+                check_barrier_operand(&format!("{what} address index"), r);
+                base.index = Some(r);
+                base.scale = f.scale;
+            }
+            base.disp += f.disp;
+            Ok(base)
+        };
+
+    match op {
+        EffectfulOp::Load {
+            addr: addr_op, ty, ..
+        } => {
+            let in_xmm = ty.reg_class() == RegClass::XMM;
             // The `LoadResult` barrier's own dst names the register this load must
             // write, for the same reason a call's result does (see the Call arm):
             // the schedule's VReg is the one the splitter rewrote, coalescing
@@ -311,14 +360,7 @@ pub(super) fn lower_effectful_op(
                         inst: None,
                     }),
                 })?;
-            let addr = build_mem_addr(
-                role_vreg(0),
-                addr_reg,
-                barrier_pos,
-                regalloc,
-                None,
-                schedule,
-            );
+            let addr = memory_operand("Load", addr_op, None)?;
             let inst = if in_xmm {
                 match ty {
                     Type::F64 => MachInst::MovsdRM {
@@ -356,48 +398,31 @@ pub(super) fn lower_effectful_op(
             };
             Ok(vec![inst])
         }
-        EffectfulOp::Store { addr, val, ty } => {
+        EffectfulOp::Store {
+            addr: addr_op,
+            val,
+            ty,
+        } => {
             let in_xmm = ty.reg_class() == RegClass::XMM;
-            let canon_addr = uf.find_immutable(addr.class());
-            let addr_reg = role_reg(0).ok_or_else(|| CompileError {
-                phase: "lowering".into(),
-                message: format!(
-                    "Store: no register for addr class {canon_addr:?} at {point:?} \
-                     (barrier {:?})",
-                    barrier.map(|b| &b.operands),
-                ),
-                location: Some(IrLocation {
-                    function: func.name.clone(),
-                    block: None,
-                    inst: None,
-                }),
-            })?;
-            check_barrier_operand("Store address", addr_reg);
             // If val was spilled, its original VReg has no register. Find the
             // StoreBarrier for this Store and read the (possibly renamed) val
             // operand from it — that VReg points at the reload/remat copy.
             let canon_val = uf.find_immutable(val.class());
-            let val_reg = role_reg(1).ok_or_else(|| CompileError {
-                phase: "lowering".into(),
-                message: format!(
-                    "Store: no register for val class {canon_val:?} at {point:?} \
+            let val_reg =
+                role_reg(barrier::address_role_count(addr_op)).ok_or_else(|| CompileError {
+                    phase: "lowering".into(),
+                    message: format!(
+                        "Store: no register for val class {canon_val:?} at {point:?} \
                          (barrier {:?})",
-                    barrier.map(|b| &b.operands)
-                ),
-                location: Some(IrLocation {
-                    function: func.name.clone(),
-                    block: None,
-                    inst: None,
-                }),
-            })?;
-            let addr = build_mem_addr(
-                role_vreg(0),
-                addr_reg,
-                barrier_pos,
-                regalloc,
-                Some(val_reg),
-                schedule,
-            );
+                        barrier.map(|b| &b.operands)
+                    ),
+                    location: Some(IrLocation {
+                        function: func.name.clone(),
+                        block: None,
+                        inst: None,
+                    }),
+                })?;
+            let addr = memory_operand("Store", addr_op, Some(val_reg))?;
             let inst = if in_xmm {
                 match ty {
                     Type::F64 => MachInst::MovsdMR {
@@ -456,7 +481,15 @@ pub(super) fn lower_effectful_op(
                 }
                 let r = role_reg(i).ok_or_else(|| CompileError {
                     phase: "lowering".into(),
-                    message: format!("Call: no register for argument class {cid:?}"),
+                    message: format!(
+                        "Call: no register for argument {i} (class {cid:?}): barrier \
+                         operand {:?} is assigned {:?}; barrier operands {:?}",
+                        barrier.and_then(|b| b.operands.get(i)),
+                        barrier
+                            .and_then(|b| b.operands.get(i))
+                            .and_then(|v| regalloc.assignment.get(v)),
+                        barrier.map(|b| &b.operands),
+                    ),
                     location: Some(IrLocation {
                         function: func.name.clone(),
                         block: None,

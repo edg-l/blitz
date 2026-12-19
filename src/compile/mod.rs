@@ -568,7 +568,8 @@ fn commit_args(
         &rpo_pos,
     )
     .map_err(fail("terminator-args"))?;
-    commit_effectful_vregs(func, egraph, &lin.block_snapshots).map_err(fail("effectful-operands"))
+    commit_effectful_vregs(func, egraph, &lin.block_snapshots, &lin.folded_addrs)
+        .map_err(fail("effectful-operands"))
 }
 
 /// What the IR-level passes hand to the machine-level half of the pipeline.
@@ -1092,7 +1093,7 @@ pub fn compile(
     let func_arg_locs = crate::x86::abi::assign_args(&func.param_types);
     // Call arguments that travel on the stack: `setup_call_args` pushes them, and
     // a push can read memory, so neither allocator has to find a register for one.
-    let stack_arg_vregs = precolor::stack_arg_vregs(func);
+    let call_arg_vregs = precolor::call_arg_vregs(func);
     let param_vregs = assign_param_vregs_from_map(
         func,
         &class_to_vreg,
@@ -1324,7 +1325,7 @@ pub fn compile(
                     &func.name,
                     opts.force_frame_pointer,
                     &func_arg_locs,
-                    &stack_arg_vregs,
+                    &call_arg_vregs,
                     &mut slots,
                     &mut vreg_types,
                     0,
@@ -1649,7 +1650,7 @@ pub fn compile(
                 &func.name,
                 opts.force_frame_pointer,
                 &func_arg_locs,
-                &stack_arg_vregs,
+                &call_arg_vregs.on_stack,
                 &mut slots,
                 &mut vreg_types,
             )
@@ -1665,7 +1666,7 @@ pub fn compile(
                 &func.name,
                 opts.force_frame_pointer,
                 &func_arg_locs,
-                &stack_arg_vregs,
+                &call_arg_vregs,
                 &mut slots,
                 &mut vreg_types,
                 crate::regalloc::MAX_GLOBAL_SPILL_ROUNDS,
@@ -1896,8 +1897,8 @@ pub fn compile(
         // Computed over the whole block: lowering below runs on each run of pure
         // ops between barriers, and a projection is often in a different run from
         // the op it projects.
-        let (div_dst_vregs, has_proj0_consumer) =
-            crate::compile::lower::division_and_proj0_sets(full_schedule_for_barriers);
+        let (div_dst_vregs, value_read) =
+            crate::compile::lower::division_and_value_read_sets(full_schedule_for_barriers);
 
         let lower_pending = |pending: &mut Vec<ScheduledInst>,
                              out: &mut Vec<MachInst>|
@@ -1915,7 +1916,7 @@ pub fn compile(
                 &vreg_types,
                 arg_locs,
                 &div_dst_vregs,
-                &has_proj0_consumer,
+                &value_read,
             )?);
             pending.clear();
             Ok(())
