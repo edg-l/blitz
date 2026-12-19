@@ -260,12 +260,12 @@ impl EGraph {
         let cv_b = self.classes[b.0 as usize].constant_value.clone();
         let joined_cv = match (cv_a, cv_b) {
             (Some((va, ta)), Some((vb, _))) => {
-                if va == vb {
-                    Some((va, ta))
-                } else {
-                    // Different constants merged -- analysis result is unknown.
-                    None
-                }
+                debug_assert_eq!(
+                    va, vb,
+                    "merging e-classes {a:?} and {b:?} holding different constants: \
+                     some rewrite equated two different values"
+                );
+                Some((va, ta))
             }
             (Some(cv), None) | (None, Some(cv)) => Some(cv),
             (None, None) => None,
@@ -539,6 +539,16 @@ mod tests {
         })
     }
 
+    /// A leaf that carries no constant, for tests of the union-find and of
+    /// congruence: merging two different constants is an unsound merge, which
+    /// `merge` rejects.
+    fn make_param(g: &mut EGraph, idx: u32) -> ClassId {
+        g.add(ENode {
+            op: Op::Pure(PureOp::Param(idx, Type::I64)),
+            children: smallvec![],
+        })
+    }
+
     fn make_add(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
         g.add(ENode {
             op: Op::Pure(PureOp::Add),
@@ -572,8 +582,8 @@ mod tests {
     #[test]
     fn merge_makes_find_equal() {
         let mut g = EGraph::new();
-        let c1 = make_iconst(&mut g, 1, Type::I64);
-        let c2 = make_iconst(&mut g, 2, Type::I64);
+        let c1 = make_param(&mut g, 0);
+        let c2 = make_param(&mut g, 1);
         assert_ne!(g.find(c1), g.find(c2));
         g.merge(c1, c2);
         assert_eq!(g.find(c1), g.find(c2));
@@ -583,9 +593,9 @@ mod tests {
     fn rebuild_detects_congruence() {
         // add(a, b) in c1, add(a, b') in c2; merge b and b'; rebuild merges c1 and c2
         let mut g = EGraph::new();
-        let a = make_iconst(&mut g, 10, Type::I64);
-        let b = make_iconst(&mut g, 20, Type::I64);
-        let b_prime = make_iconst(&mut g, 30, Type::I64);
+        let a = make_param(&mut g, 0);
+        let b = make_param(&mut g, 1);
+        let b_prime = make_param(&mut g, 2);
 
         let c1 = make_add(&mut g, a, b);
         let c2 = make_add(&mut g, a, b_prime);
@@ -600,13 +610,12 @@ mod tests {
     // 3.10 stress test
 
     #[test]
-    fn stress_10k_iconst_random_merges() {
+    fn stress_10k_leaf_random_merges() {
         let mut g = EGraph::new();
         let mut ids: Vec<ClassId> = Vec::with_capacity(10_000);
 
-        // Insert 10,000 Iconst nodes with different values
-        for i in 0..10_000i64 {
-            let id = make_iconst(&mut g, i, Type::I64);
+        for i in 0..10_000u32 {
+            let id = make_param(&mut g, i);
             ids.push(id);
         }
         assert_eq!(g.node_count(), 10_000);
@@ -693,13 +702,13 @@ mod tests {
     }
 
     #[test]
-    fn constant_analysis_merge_different_consts_is_none() {
+    #[should_panic(expected = "different constants")]
+    #[cfg(debug_assertions)]
+    fn constant_analysis_merge_different_consts_panics() {
         let mut g = EGraph::new();
         let a = make_iconst(&mut g, 10, Type::I64);
         let b = make_iconst(&mut g, 20, Type::I64);
         g.merge(a, b);
-        let canon = g.find(a);
-        assert_eq!(g.get_constant(canon), None);
     }
 
     #[test]

@@ -50,17 +50,14 @@ impl RemapContext {
     /// Import all e-nodes from the callee e-graph into the caller e-graph.
     /// Walks ClassIds 0..N in order. Param nodes are skipped (must be pre-seeded).
     pub fn import_egraph(&mut self, caller_egraph: &mut EGraph, callee_egraph: &EGraph) {
-        let num_classes = callee_egraph.classes.len();
-
         // First pass: import all non-empty classes (canonical representatives).
-        for class_idx in 0..num_classes {
+        for (class_idx, eclass) in callee_egraph.classes.iter().enumerate() {
             let callee_class_id = ClassId(class_idx as u32);
 
             if self.class_map.contains_key(&callee_class_id) {
                 continue;
             }
 
-            let eclass = &callee_egraph.classes[class_idx];
             if eclass.nodes.is_empty() {
                 continue; // merged away, handle in second pass
             }
@@ -121,7 +118,7 @@ impl RemapContext {
         }
 
         // Second pass: map empty (merged-away) classes to their canonical representative's mapping.
-        for class_idx in 0..num_classes {
+        for class_idx in 0..callee_egraph.classes.len() {
             let callee_class_id = ClassId(class_idx as u32);
             if self.class_map.contains_key(&callee_class_id) {
                 continue;

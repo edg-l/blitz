@@ -37,12 +37,25 @@ impl KnownBits {
         }
     }
 
-    /// Merge (join) two KnownBits: intersection of knowledge.
-    /// A bit is only known if BOTH inputs agree on it.
+    /// The facts of two e-classes being merged: the union of their knowledge.
+    ///
+    /// A merge asserts that both classes are one value, so every bit either side
+    /// knows is known of that value. Intersecting instead discards the facts of
+    /// whichever side knew more -- a constant merged into the class that folded
+    /// to it would lose all of its bits, and `propagate_known_bits` derives
+    /// nothing from an `Iconst` to win them back.
+    ///
+    /// A bit known to be 1 on one side and 0 on the other means the merge itself
+    /// was unsound: some rewrite equated two different values.
     pub fn merge(a: &KnownBits, b: &KnownBits) -> KnownBits {
+        debug_assert_eq!(
+            (a.known_ones & b.known_zeros) | (a.known_zeros & b.known_ones),
+            0,
+            "merging e-classes whose known bits contradict: {a:?} vs {b:?}"
+        );
         KnownBits {
-            known_zeros: a.known_zeros & b.known_zeros,
-            known_ones: a.known_ones & b.known_ones,
+            known_zeros: a.known_zeros | b.known_zeros,
+            known_ones: a.known_ones | b.known_ones,
         }
     }
 
@@ -408,19 +421,33 @@ mod tests {
     }
 
     #[test]
-    fn merge_intersects_knowledge() {
+    fn merge_unions_knowledge() {
         let a = KnownBits {
             known_zeros: 0,
             known_ones: 0b01,
-        }; // bit 0 is 1
+        };
         let b = KnownBits {
             known_zeros: 0b10,
             known_ones: 0,
-        }; // bit 1 is 0
+        };
         let merged = KnownBits::merge(&a, &b);
-        // Neither bit is commonly known between both
-        assert_eq!(merged.known_zeros, 0);
-        assert_eq!(merged.known_ones, 0);
+        assert_eq!(merged.known_zeros, 0b10);
+        assert_eq!(merged.known_ones, 0b01);
+    }
+
+    #[test]
+    #[should_panic(expected = "contradict")]
+    #[cfg(debug_assertions)]
+    fn merge_rejects_contradiction() {
+        let a = KnownBits {
+            known_zeros: 0,
+            known_ones: 0b01,
+        };
+        let b = KnownBits {
+            known_zeros: 0b01,
+            known_ones: 0,
+        };
+        KnownBits::merge(&a, &b);
     }
 
     #[test]
