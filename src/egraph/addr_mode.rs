@@ -1,23 +1,21 @@
 use smallvec::smallvec;
 
-use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
+use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_per_node};
+use crate::egraph::rewrite::{Equivalents, apply_rules};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
 pub fn apply_addr_mode_rules(egraph: &mut EGraph) -> bool {
-    let snaps = snapshot_all(egraph);
-    let mut changed = false;
-    for (name, rule) in [
-        ("addr", addr as fn(&mut EGraph, &NodeSnap) -> Equivalents),
-        ("lea", lea),
-        // Add(Add(a, Shl(b, Iconst(n))), Iconst(d)) -> X86Lea4(a, b, 2^n, d)
-        ("three_component_lea", three_component_lea),
-    ] {
-        changed |= egraph.under_rule(name, |g| apply_per_node(g, &snaps, rule));
-    }
-    changed
+    apply_rules(
+        egraph,
+        &[
+            ("addr", addr),
+            ("lea", lea),
+            // Add(Add(a, Shl(b, Iconst(n))), Iconst(d)) -> X86Lea4(a, b, 2^n, d)
+            ("three_component_lea", three_component_lea),
+        ],
+    )
 }
 
 /// Valid x86-64 scales.

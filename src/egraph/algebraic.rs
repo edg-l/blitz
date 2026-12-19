@@ -1,8 +1,8 @@
 use smallvec::smallvec;
 
-use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
+use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_per_node};
+use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
@@ -40,12 +40,9 @@ fn mask_to_type(val: i64, ty: &Type) -> i64 {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-/// A rule of this family: one node in, the classes its value equals out.
-type Rule = fn(&mut EGraph, &NodeSnap) -> Equivalents;
-
 /// Every algebraic rule, in the order a round runs them. Each sees the same
 /// snapshot, so a node a rule adds is first read by the next round.
-const RULES: &[(&str, Rule)] = &[
+const RULES: &[(&str, NodeRule)] = &[
     ("identity", identity),
     ("annihilation", annihilation),
     ("idempotence", idempotence),
@@ -68,12 +65,7 @@ const RULES: &[(&str, Rule)] = &[
 ];
 
 pub fn apply_algebraic_rules(egraph: &mut EGraph) -> bool {
-    let snaps = snapshot_all(egraph);
-    let mut changed = false;
-    for &(name, rule) in RULES {
-        changed |= egraph.under_rule(name, |g| apply_per_node(g, &snaps, rule));
-    }
-    changed
+    apply_rules(egraph, RULES)
 }
 
 /// The type of `class`'s value.
@@ -882,8 +874,7 @@ mod tests {
                 children: smallvec![cur, c],
             });
         }
-        let snaps = snapshot_all(&g);
-        apply_per_node(&mut g, &snaps, commutativity);
+        apply_rules(&mut g, &[("commutativity", commutativity)]);
         g.rebuild();
         let count = g.class_count();
         assert!(

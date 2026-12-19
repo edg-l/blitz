@@ -9,11 +9,26 @@
 
 use smallvec::SmallVec;
 
-use crate::egraph::egraph::{EGraph, NodeSnap};
+use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
 use crate::ir::op::ClassId;
 
 /// The classes a node's value equals, as a rule found them.
 pub type Equivalents = SmallVec<[ClassId; 2]>;
+
+/// A rule: one node in, the classes its value equals out.
+pub type NodeRule = fn(&mut EGraph, &NodeSnap) -> Equivalents;
+
+/// Run each of `rules` in order over one snapshot of the graph, each under its
+/// name for `BLITZ_DEBUG=merges`. A node a rule adds is first read by the next
+/// call. Returns whether any union joined two classes.
+pub fn apply_rules(egraph: &mut EGraph, rules: &[(&'static str, NodeRule)]) -> bool {
+    let snaps = snapshot_all(egraph);
+    let mut changed = false;
+    for &(name, rule) in rules {
+        changed |= egraph.under_rule(name, |g| apply_per_node(g, &snaps, rule));
+    }
+    changed
+}
 
 /// Run `rule` over every node in `snaps`, unioning each node's class with what
 /// it answers. Returns whether any union joined two classes.
