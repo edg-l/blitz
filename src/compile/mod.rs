@@ -812,8 +812,9 @@ pub fn compile(
                 // The chosen node for a parameter's class carried its old
                 // position, and a removed parameter has no node at all now.
                 let (new_map, new_extraction) = extract_from_egraph(&func, &egraph)?;
+                let pinned = removal.pinned_roots(&egraph, &extra_roots);
                 let new_lin =
-                    linearize::linearize(&func, &egraph, &new_extraction, &new_map, &extra_roots);
+                    linearize::linearize(&func, &egraph, &new_extraction, &new_map, &pinned);
 
                 let offenders = phi_removal::barrier_offenders(&func, &new_lin);
                 if offenders.is_empty() {

@@ -16,14 +16,17 @@
 //! tried the patch twice and its module doc records both failures -- the block
 //! read a register only one path had written.
 //!
-//! # Tier 1 only, so far
+//! # Two tiers
 //!
-//! Every predecessor passing the same VReg needs no justification beyond that:
-//! the value is already in one register on every path into the block, so nothing
-//! has to be re-emitted and no cost model has to agree. Predecessors that pass
-//! *different* VRegs of the same class are the case the parameter exists for;
-//! removing those trades copies for a recomputation and wants the cost model,
-//! which is step 2's tier 2 in `docs/internal/refactor-roadmap.md`.
+//! Tier 1: the source's emitter dominates the block, so the value is already in
+//! one register on every path into it; nothing has to be re-emitted and no cost
+//! model has to agree. Tier 2: predecessors pass *different* VRegs of the same
+//! class, the case the parameter exists for; removing those trades copies for a
+//! recomputation, and `tier2_pays` decides.
+//!
+//! Either way the removed edge argument was what placed the source in its
+//! emitting block, so the source is pinned there ([`Removal::pins`]) for the
+//! re-linearization.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +38,7 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
 use super::cfg::dominates;
+use super::licm::ExtraRoots;
 use super::linearize::Linearized;
 
 /// What one parameter position receives: the VRegs its predecessors pass, the
@@ -56,6 +60,15 @@ pub(super) struct Removal {
     /// The parameter classes each block contributed, so a retry can drop one
     /// block's merges without recomputing the analysis.
     pub merge_owner: BTreeMap<BlockId, Vec<ClassId>>,
+    /// Per block losing parameters: each removed parameter's source class and
+    /// the block index that emitted it.
+    ///
+    /// The edge argument was what made that block emit the source, so once the
+    /// argument goes, nothing else keeps it there: linearization would place
+    /// the source at its remaining users, which are inside the block that lost
+    /// the parameter. For a loop header that is inside the loop, and a value
+    /// computed once per entry becomes one computed every iteration.
+    pub pins: BTreeMap<BlockId, Vec<(usize, ClassId)>>,
 }
 
 impl Removal {
@@ -112,6 +125,7 @@ pub(super) fn find_trivial_params(
     let mut keep: BTreeMap<BlockId, Vec<u32>> = BTreeMap::new();
     let mut merges: Vec<(ClassId, ClassId)> = Vec::new();
     let mut merge_owner: BTreeMap<BlockId, Vec<ClassId>> = BTreeMap::new();
+    let mut pins: BTreeMap<BlockId, Vec<(usize, ClassId)>> = BTreeMap::new();
     let mut removed = 0usize;
     for (block_idx, block) in func.blocks.iter().enumerate() {
         // The entry block's parameters are the function's own: no edge supplies
@@ -158,29 +172,17 @@ pub(super) fn find_trivial_params(
             let src = *source_classes.iter().next().expect("one source class");
             // A value already in a register at one particular point -- put there
             // by the caller, a load, a call, or a predecessor's phi copy -- has
-            // no re-emission available, so no tier may take it.
-            //
-            // Vetoing these even where the source's emitter *dominates*, which
-            // needs no re-emission, is stricter than soundness requires. It is
-            // still what happens, and the reason is measured twice.
-            //
-            // Allowing them took seed 22's removals from 13 to 40 and cost
-            // `pressure` seed 19 at -O0. That was first read as the allocator
-            // being unable to spill, so it was retried once the function-scope
-            // allocator had a spill loop: it then cost `args` seed 15 at -O0 and
-            // gained nothing, on the same shape the loop cannot answer -- one
-            // instruction whose own operands are what is live at it.
-            //
-            // Removing a block parameter does not shrink the live set at the
-            // edge. It converts a value that was copied into a parameter into
-            // one the block names directly, and that value is live across the
-            // same edge either way. Which is also why step 2 removed 85-94% of
-            // this program's parameters and moved capacity by nothing.
-            if is_placed_value(extraction, src) {
+            // no re-emission available. Where its emitter dominates the block
+            // none is needed: the block names the one register every path
+            // into it already holds. That is the common case inside nested
+            // loops, where an inner header's parameter only forwards the outer
+            // header's, and keeping it costs a copy on every back edge and,
+            // once either is spilled, a slot-to-slot copy instead.
+            let dominating = source_dominates(lin, src, block_idx);
+            if is_placed_value(extraction, src) && !dominating {
                 survivors.push(pidx);
                 continue;
             }
-            let dominating = source_dominates(lin, src, block_idx);
             let keep_it = if dominating {
                 // Tier 1: the value is in one register on every path into the
                 // block and nothing is re-emitted, so only the copies go.
@@ -199,6 +201,9 @@ pub(super) fn find_trivial_params(
                 merges.push((own_class, src));
                 merge_owner.entry(block.id).or_default().push(own_class);
             }
+            if let Some(&emitter) = lin.class_emitted_in.get(&src) {
+                pins.entry(block.id).or_default().push((emitter, src));
+            }
             removed += 1;
             dropped_any = true;
         }
@@ -212,6 +217,7 @@ pub(super) fn find_trivial_params(
         removed,
         merges,
         merge_owner,
+        pins,
     }
 }
 
@@ -435,12 +441,33 @@ impl Removal {
             .filter(|(param_class, _)| kept_classes.contains(param_class))
             .copied()
             .collect();
+        let pins = self
+            .pins
+            .iter()
+            .filter(|(bid, _)| !blocks.contains(bid))
+            .map(|(&bid, p)| (bid, p.clone()))
+            .collect();
         Removal {
             keep,
             removed,
             merges,
             merge_owner: self.merge_owner.clone(),
+            pins,
         }
+    }
+
+    /// `roots` with every removed parameter's source added to the block that
+    /// emitted it, canonical in `egraph` as [`apply`] left it.
+    pub fn pinned_roots(&self, egraph: &EGraph, roots: &ExtraRoots) -> ExtraRoots {
+        let mut pinned = roots.clone();
+        for &(emitter, src) in self.pins.values().flatten() {
+            let class = egraph.unionfind.find_immutable(src);
+            let list = pinned.entry(emitter).or_default();
+            if !list.contains(&class) {
+                list.push(class);
+            }
+        }
+        pinned
     }
 }
 
@@ -582,6 +609,7 @@ mod tests {
             removed: 2,
             merges: vec![(ClassId(10), ClassId(20)), (ClassId(11), ClassId(21))],
             merge_owner: BTreeMap::from([(1, vec![ClassId(10)]), (2, vec![ClassId(11)])]),
+            pins: BTreeMap::from([(1, vec![(0, ClassId(20))]), (2, vec![(0, ClassId(21))])]),
         };
         (func, removal)
     }
