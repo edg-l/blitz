@@ -1,5 +1,6 @@
 pub mod addr_mode;
 pub mod algebraic;
+pub mod build;
 pub mod cost;
 pub mod distributive;
 pub mod dump;

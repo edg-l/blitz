@@ -118,6 +118,14 @@ pub struct EGraph {
     /// there. Those are different questions, and the second one is the one you
     /// have when the first has surprised you.
     merge_rule: &'static str,
+    /// Run the rewrite rules on every class [`EGraph::add`] creates, so each
+    /// node is rewritten once, at birth, with its children already final. Set
+    /// by `build::rebuild_with_rules` for the length of the build and nowhere
+    /// else.
+    pub(crate) rewrite_on_add: bool,
+    /// How deep `rewrite::on_create` is nested: a rule's result is itself a
+    /// new node whose rules run before the rule returns.
+    pub(crate) rewrite_depth: u32,
 }
 
 impl Default for EGraph {
@@ -135,6 +143,18 @@ impl EGraph {
             worklist: Vec::new(),
             node_count: 0,
             merge_rule: "",
+            rewrite_on_add: false,
+            rewrite_depth: 0,
+        }
+    }
+
+    /// A graph that rewrites every node as it is added, as the build pass does,
+    /// for tests that state a rule's effect on a graph they build by hand.
+    #[cfg(test)]
+    pub fn with_rules() -> Self {
+        Self {
+            rewrite_on_add: true,
+            ..Self::new()
         }
     }
 
@@ -196,6 +216,12 @@ impl EGraph {
             known_bits,
         };
         self.classes.push(eclass);
+        if self.rewrite_on_add {
+            self.memo.insert(enode.clone(), new_id);
+            self.node_count += 1;
+            crate::egraph::rewrite::on_create(self, new_id, &enode);
+            return self.unionfind.find(new_id);
+        }
         self.memo.insert(enode, new_id);
         self.node_count += 1;
 
@@ -206,12 +232,12 @@ impl EGraph {
     ///
     /// Returns the canonical representative after merging.
     /// Run `f` with every merge it performs attributed to `name`.
-    pub fn under_rule(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> bool) -> bool {
+    pub fn under_rule<T>(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = self.merge_rule;
         self.merge_rule = name;
-        let changed = f(self);
+        let result = f(self);
         self.merge_rule = outer;
-        changed
+        result
     }
 
     pub fn merge(&mut self, a: ClassId, b: ClassId) -> ClassId {

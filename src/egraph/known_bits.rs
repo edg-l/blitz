@@ -2,7 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
 use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 
@@ -154,7 +154,7 @@ pub fn propagate_known_bits(egraph: &mut EGraph) -> bool {
 
 /// What `snap`'s op says about its value's bits, given its children's, or
 /// `None` for an op it says nothing about.
-fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
+pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
     match &snap.op {
         // Bitwise AND: bit is 1 only if both are 1, bit is 0 if either is 0
         Op::Pure(PureOp::And) if snap.children.len() == 2 => {
@@ -288,10 +288,16 @@ fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
 /// bits are all known to its constant. Promotion reads a fresh snapshot, so it
 /// sees what the rewrites merged.
 pub fn apply_known_bits_rules(egraph: &mut EGraph) -> bool {
-    let rewritten = apply_rules(egraph, &[("known_bits", known_bits_rewrite)]);
-    let promoted = apply_rules(egraph, &[("known_constant", known_constant)]);
+    let rewritten = apply_rules(egraph, &RULES[..1]);
+    let promoted = apply_rules(egraph, &RULES[1..]);
     rewritten | promoted
 }
+
+/// The rewrite, then promotion, which must see what the rewrite merged.
+pub(crate) const RULES: &[(&str, NodeRule)] = &[
+    ("known_bits", known_bits_rewrite),
+    ("known_constant", known_constant),
+];
 
 /// - `And(x, mask) = x` when every bit the mask clears is already known zero
 ///   in `x`, with the mask on either side.

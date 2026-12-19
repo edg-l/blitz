@@ -2,7 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
 use crate::ir::op::{ClassId, Op, PureOp};
 
 /// Apply distributive factoring rules:
@@ -17,11 +17,11 @@ pub fn apply_distributive_rules(egraph: &mut EGraph, max_classes: usize) -> bool
         return false;
     }
 
-    apply_rules(
-        egraph,
-        &[("factor_add", factor_add), ("factor_sub", factor_sub)],
-    )
+    apply_rules(egraph, RULES)
 }
+
+pub(crate) const RULES: &[(&str, NodeRule)] =
+    &[("factor_add", factor_add), ("factor_sub", factor_sub)];
 
 fn factor_add(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     factor(egraph, snap, Op::Pure(PureOp::Add))

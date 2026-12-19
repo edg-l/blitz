@@ -42,7 +42,7 @@ fn mask_to_type(val: i64, ty: &Type) -> i64 {
 
 /// Every algebraic rule, in the order a round runs them. Each sees the same
 /// snapshot, so a node a rule adds is first read by the next round.
-const RULES: &[(&str, NodeRule)] = &[
+pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("identity", identity),
     ("annihilation", annihilation),
     ("idempotence", idempotence),

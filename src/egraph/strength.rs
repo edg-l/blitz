@@ -2,12 +2,14 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
+pub(crate) const RULES: &[(&str, NodeRule)] = &[("strength_reduce", strength_reduce)];
+
 pub fn apply_strength_reduction(egraph: &mut EGraph) -> bool {
-    apply_rules(egraph, &[("strength_reduce", strength_reduce)])
+    apply_rules(egraph, RULES)
 }
 
 /// Multiplication, division and remainder by a constant as shifts, masks and

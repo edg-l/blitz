@@ -2,20 +2,19 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
+pub(crate) const RULES: &[(&str, NodeRule)] = &[
+    ("addr", addr),
+    ("lea", lea),
+    // Add(Add(a, Shl(b, Iconst(n))), Iconst(d)) -> X86Lea4(a, b, 2^n, d)
+    ("three_component_lea", three_component_lea),
+];
+
 pub fn apply_addr_mode_rules(egraph: &mut EGraph) -> bool {
-    apply_rules(
-        egraph,
-        &[
-            ("addr", addr),
-            ("lea", lea),
-            // Add(Add(a, Shl(b, Iconst(n))), Iconst(d)) -> X86Lea4(a, b, 2^n, d)
-            ("three_component_lea", three_component_lea),
-        ],
-    )
+    apply_rules(egraph, RULES)
 }
 
 /// Valid x86-64 scales.

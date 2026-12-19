@@ -17,9 +17,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::egraph::build::rebuild_with_rules;
 use crate::egraph::cost::CostModel;
 use crate::egraph::extract::{VReg, extract};
-use crate::egraph::phases::{CompileOptions as EGraphOptions, run_phases};
 use crate::emit::object::{FunctionInfo, ObjectFile};
 use crate::emit::peephole::peephole;
 use crate::ir::effectful::{BlockId, EffectfulOp};
@@ -396,18 +396,71 @@ use crate::egraph::extract::ExtractionResult;
 /// Which class names each block parameter, beside the chosen node per class.
 type ExtractionOutput = (BTreeMap<(BlockId, u32), ClassId>, ExtractionResult);
 
+/// Classes past which the rewritten graph is reported as a blowup rather than
+/// compiled. A kernel has hundreds; this is a guard against a rule pair that
+/// keeps building, not a budget any input is meant to approach.
+const MAX_CLASSES: usize = 500_000;
+
+/// Rewrite the e-graph by rebuilding it with every rule running as each node is
+/// created, then point everything that names a class -- the effectful ops, the
+/// function's parameters, LICM's hoisted roots -- at the rebuilt graph.
+fn rewrite_egraph(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    extra_roots: &mut licm::ExtraRoots,
+) -> Result<(), CompileError> {
+    let mut roots = collect_roots(func, egraph);
+    roots.extend(egraph.block_param_classes().values().copied());
+    roots.extend(func.param_class_ids.iter().copied());
+    roots.extend(extra_roots.values().flatten().copied());
+    let rebuilt = rebuild_with_rules(egraph, &roots);
+
+    let remap = |c: ClassId| -> ClassId {
+        if c == ClassId::NONE {
+            return c;
+        }
+        let canon = egraph.find_immutable(c);
+        rebuilt
+            .class(canon)
+            .unwrap_or_else(|| panic!("rewrite_egraph: root {canon:?} was not rebuilt"))
+    };
+    for block in &mut func.blocks {
+        for op in &mut block.ops {
+            op.for_each_class_id_mut(|id| *id = remap(*id));
+        }
+    }
+    for class in &mut func.param_class_ids {
+        *class = remap(*class);
+    }
+    for class in extra_roots.values_mut().flatten() {
+        *class = remap(*class);
+    }
+    *egraph = rebuilt.egraph;
+
+    if egraph.class_count() > MAX_CLASSES {
+        return Err(CompileError {
+            phase: "egraph".into(),
+            message: format!(
+                "e-graph blowup: {} classes after rewriting (limit: {MAX_CLASSES})",
+                egraph.class_count()
+            ),
+            location: Some(IrLocation {
+                function: func.name.clone(),
+                block: None,
+                inst: None,
+            }),
+        });
+    }
+    Ok(())
+}
+
 /// Run the e-graph rewrite rules and cost-based extraction (phases 1-2).
-///
-/// Shared between `compile()` and `compile_to_ir_string()`.
 pub(super) fn run_egraph_and_extract(
     func: &mut Function,
     egraph: &mut EGraph,
+    extra_roots: &mut licm::ExtraRoots,
     opts: &CompileOptions,
 ) -> Result<ExtractionOutput, CompileError> {
-    let egraph_opts = EGraphOptions {
-        iteration_limit: opts.saturation_limit,
-        max_classes: 500_000,
-    };
     // Before the rules run, so a parameter the meet proves constant is a
     // constant the rules can fold through rather than an opaque value.
     if opts.enable_sccp && sccp::run_sccp(func, egraph) {
@@ -423,36 +476,15 @@ pub(super) fn run_egraph_and_extract(
         &CostModel::new(),
         None,
     );
-    run_phases(egraph, &egraph_opts).map_err(|e| CompileError {
-        phase: "egraph".into(),
-        message: e,
-        location: Some(IrLocation {
-            function: func.name.clone(),
-            block: None,
-            inst: None,
-        }),
-    })?;
-    // Again, because saturation is what proves most arguments constant: an
-    // argument that was `x * 0` on the way in is a constant now.
+    rewrite_egraph(func, egraph, extra_roots)?;
+    // Again, because the rules are what prove most arguments constant: an
+    // argument that was `x * 0` on the way in is a constant now. What a removed
+    // parameter's uses fold to is the rules' to find, so they run again.
     if opts.enable_sccp && sccp::run_sccp(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
+        rewrite_egraph(func, egraph, extra_roots)?;
     }
-    crate::egraph::algebraic::apply_algebraic_rules(egraph);
-    egraph.rebuild();
-
-    // Close instruction selection over everything the rules above produced.
-    // Extraction has no fallback for a class without a machine op, so this is
-    // a correctness step, not part of the optimization budget.
-    crate::egraph::phases::saturate_isel(egraph).map_err(|e| CompileError {
-        phase: "isel".into(),
-        message: e,
-        location: Some(IrLocation {
-            function: func.name.clone(),
-            block: None,
-            inst: None,
-        }),
-    })?;
 
     extract_from_egraph(func, egraph)
 }
@@ -623,7 +655,9 @@ pub(super) fn run_ir_passes(
 
     // Phases 1-2: E-graph rewrites and cost-based extraction.
     // Extraction only reads `func`; DCE2 below needs it mutable again.
-    let (block_param_map, extraction) = run_egraph_and_extract(func, egraph, opts)?;
+    let mut extra_roots = extra_roots;
+    let (block_param_map, extraction) =
+        run_egraph_and_extract(func, egraph, &mut extra_roots, opts)?;
     canonicalize_class_refs(func, egraph);
     crate::verify::verify_stage("saturation+extraction", func, egraph);
 

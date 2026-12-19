@@ -8,7 +8,7 @@ use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
 /// Every isel rule, in the order a round runs them.
-const RULES: &[(&str, NodeRule)] = &[
+pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("alu", alu),
     ("shift", shift),
     ("shift_imm", shift_imm),
