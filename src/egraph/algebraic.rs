@@ -2,6 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap, snapshot_all};
 use crate::egraph::enode::ENode;
+use crate::egraph::rewrite::{Equivalents, apply_per_node};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
@@ -39,59 +40,61 @@ fn mask_to_type(val: i64, ty: &Type) -> i64 {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// A rule of this family: one node in, the classes its value equals out.
+type Rule = fn(&mut EGraph, &NodeSnap) -> Equivalents;
+
+/// Every algebraic rule, in the order a round runs them. Each sees the same
+/// snapshot, so a node a rule adds is first read by the next round.
+const RULES: &[(&str, Rule)] = &[
+    ("identity", identity),
+    ("annihilation", annihilation),
+    ("idempotence", idempotence),
+    ("inverse", inverse),
+    ("double_negation", double_negation),
+    ("constant_folding", constant_folding),
+    ("commutativity", commutativity),
+    ("reassociation", reassociation),
+    ("shift_combining", shift_combining),
+    ("absorption", absorption),
+    ("div_identity", div_identity),
+    ("select_same_arms", select_same_arms),
+    ("comparison_select_folding", comparison_select_folding),
+    ("extension_folding", extension_folding),
+    ("complement", complement),
+    ("demorgan", demorgan),
+    ("negation_distribution", negation_distribution),
+    ("sub_zero_eq_ne", sub_zero_eq_ne),
+    ("add_const_zero_eq_ne", add_const_zero_eq_ne),
+];
+
 pub fn apply_algebraic_rules(egraph: &mut EGraph) -> bool {
     let snaps = snapshot_all(egraph);
     let mut changed = false;
-    changed |= egraph.under_rule("apply_identity_rules", |g| apply_identity_rules(g, &snaps));
-    changed |= egraph.under_rule("apply_annihilation_rules", |g| {
-        apply_annihilation_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_idempotence_rules", |g| {
-        apply_idempotence_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_inverse_rules", |g| apply_inverse_rules(g, &snaps));
-    changed |= egraph.under_rule("apply_double_negation_rules", |g| {
-        apply_double_negation_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_constant_folding", |g| {
-        apply_constant_folding(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_commutativity_rules", |g| {
-        apply_commutativity_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_reassociation_rules", |g| {
-        apply_reassociation_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_shift_combining_rules", |g| {
-        apply_shift_combining_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_absorption_rules", |g| {
-        apply_absorption_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_div_identity_rules", |g| {
-        apply_div_identity_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_select_rules", |g| apply_select_rules(g, &snaps));
-    changed |= egraph.under_rule("apply_comparison_select_folding", |g| {
-        apply_comparison_select_folding(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_extension_folding_rules", |g| {
-        apply_extension_folding_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_complement_rules", |g| {
-        apply_complement_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_demorgan_rules", |g| apply_demorgan_rules(g, &snaps));
-    changed |= egraph.under_rule("apply_negation_distribution_rules", |g| {
-        apply_negation_distribution_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_sub_zero_eq_ne_rules", |g| {
-        apply_sub_zero_eq_ne_rules(g, &snaps)
-    });
-    changed |= egraph.under_rule("apply_add_const_zero_eq_ne_rules", |g| {
-        apply_add_const_zero_eq_ne_rules(g, &snaps)
-    });
+    for &(name, rule) in RULES {
+        changed |= egraph.under_rule(name, |g| apply_per_node(g, &snaps, rule));
+    }
     changed
+}
+
+/// The type of `class`'s value.
+fn class_type(egraph: &EGraph, class: ClassId) -> Type {
+    egraph
+        .class(egraph.unionfind.find_immutable(class))
+        .ty
+        .clone()
+}
+
+/// The nodes of `class`, copied out so the rule can add to the graph while
+/// walking them.
+fn class_nodes(egraph: &EGraph, class: ClassId) -> Vec<ENode> {
+    egraph
+        .class(egraph.unionfind.find_immutable(class))
+        .nodes
+        .clone()
+}
+
+fn is_constant(egraph: &EGraph, class: ClassId, value: i64) -> bool {
+    egraph.get_constant(class).is_some_and(|(v, _)| v == value)
 }
 
 /// `Icmp(Eq/Ne, Sub(a, b), 0)` → `Icmp(Eq/Ne, a, b)` (and the symmetric form).
@@ -100,8 +103,8 @@ pub fn apply_algebraic_rules(egraph: &mut EGraph) -> bool {
 /// because `a - b` can overflow, so `Sgt((a - b), 0)` differs from `Sgt(a, b)`
 /// when overflow occurs. Equality is immune: `(a - b) == 0` iff `a == b` in
 /// wrapping arithmetic.
-fn apply_sub_zero_eq_ne_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    apply_icmp_zero_rules(egraph, snaps, Op::Pure(PureOp::Sub), |_, a, b| Some((a, b)))
+fn sub_zero_eq_ne(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    icmp_zero(egraph, snap, Op::Pure(PureOp::Sub), |_, a, b| Some((a, b)))
 }
 
 /// `Icmp(Eq/Ne, <inner_op>(x, y), 0)` → `Icmp(Eq/Ne, ..)` over whatever
@@ -109,62 +112,45 @@ fn apply_sub_zero_eq_ne_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
 /// left, because `Eq`/`Ne` are symmetric in operand order.
 ///
 /// `rewrite` returns the pair the new comparison names, or `None` to leave that
-/// node alone -- the scan then moves on to the next node of the class.
-fn apply_icmp_zero_rules(
+/// node alone -- the scan then moves on to the next node of the class. The
+/// first node it rewrites is the answer.
+fn icmp_zero(
     egraph: &mut EGraph,
-    snaps: &[NodeSnap],
+    snap: &NodeSnap,
     inner_op: Op,
     rewrite: impl Fn(&mut EGraph, ClassId, ClassId) -> Option<(ClassId, ClassId)>,
-) -> bool {
-    use crate::ir::condcode::CondCode;
-
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let Op::Pure(PureOp::Icmp(cc)) = &snap.op else {
-            continue;
-        };
-        if !matches!(cc, CondCode::Eq | CondCode::Ne) {
-            continue;
-        }
-        if snap.children.len() != 2 {
-            continue;
-        }
-        let lhs = snap.children[0];
-        let rhs = snap.children[1];
-
-        let inner_side = if egraph.get_constant(rhs).map(|(v, _)| v) == Some(0) {
-            lhs
-        } else if egraph.get_constant(lhs).map(|(v, _)| v) == Some(0) {
-            rhs
-        } else {
-            continue;
-        };
-
-        let inner_canon = egraph.unionfind.find_immutable(inner_side);
-        let inner_nodes = egraph.class(inner_canon).nodes.clone();
-        for node in inner_nodes {
-            if node.op != inner_op || node.children.len() != 2 {
-                continue;
-            }
-            let Some((a, b)) = rewrite(egraph, node.children[0], node.children[1]) else {
-                continue;
-            };
-            let new_icmp = egraph.add(ENode {
-                op: Op::Pure(PureOp::Icmp(*cc)),
-                children: smallvec![a, b],
-            });
-            let canon = egraph.unionfind.find_immutable(class_id);
-            let new_canon = egraph.unionfind.find_immutable(new_icmp);
-            if canon != new_canon {
-                egraph.merge(class_id, new_icmp);
-                changed = true;
-            }
-            break;
-        }
+) -> Equivalents {
+    let Op::Pure(PureOp::Icmp(cc)) = &snap.op else {
+        return smallvec![];
+    };
+    if !matches!(cc, CondCode::Eq | CondCode::Ne) || snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let lhs = snap.children[0];
+    let rhs = snap.children[1];
+
+    let inner_side = if is_constant(egraph, rhs, 0) {
+        lhs
+    } else if is_constant(egraph, lhs, 0) {
+        rhs
+    } else {
+        return smallvec![];
+    };
+
+    for node in class_nodes(egraph, inner_side) {
+        if node.op != inner_op || node.children.len() != 2 {
+            continue;
+        }
+        let Some((a, b)) = rewrite(egraph, node.children[0], node.children[1]) else {
+            continue;
+        };
+        let new_icmp = egraph.add(ENode {
+            op: Op::Pure(PureOp::Icmp(*cc)),
+            children: smallvec![a, b],
+        });
+        return smallvec![new_icmp];
+    }
+    smallvec![]
 }
 
 /// `Icmp(Eq/Ne, Add(a, k), 0)` → `Icmp(Eq/Ne, a, -k)` (and the symmetric form,
@@ -179,8 +165,8 @@ fn apply_icmp_zero_rules(
 /// After the rewrite, if the resulting constant fits in `i32`, the `X86CmpI`
 /// isel rule fires and the compare lowers to `cmp r, imm` with no separate
 /// materialized iconst.
-fn apply_add_const_zero_eq_ne_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    apply_icmp_zero_rules(egraph, snaps, Op::Pure(PureOp::Add), |egraph, x, y| {
+fn add_const_zero_eq_ne(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    icmp_zero(egraph, snap, Op::Pure(PureOp::Add), |egraph, x, y| {
         let (var, k_class) = match (egraph.get_constant(x), egraph.get_constant(y)) {
             (Some(_), None) => (y, x),
             (None, Some(_)) => (x, y),
@@ -198,650 +184,362 @@ fn apply_add_const_zero_eq_ne_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> 
 }
 
 // ── Identity rules ────────────────────────────────────────────────────────────
-// Add(a, 0) = a, Mul(a, 1) = a, Or(a, 0) = a, And(a, all_ones) = a
 
-fn apply_identity_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        match &snap.op {
-            Op::Pure(PureOp::Add) | Op::Pure(PureOp::Or) if snap.children.len() == 2 => {
-                let [lhs, rhs] = [snap.children[0], snap.children[1]];
-                // Add/Or(a, 0) = a
-                if let Some((0, _)) = egraph.get_constant(rhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let lhs_canon = egraph.unionfind.find_immutable(lhs);
-                    if canon != lhs_canon {
-                        egraph.merge(class_id, lhs);
-                        changed = true;
-                    }
-                }
-                if let Some((0, _)) = egraph.get_constant(lhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let rhs_canon = egraph.unionfind.find_immutable(rhs);
-                    if canon != rhs_canon {
-                        egraph.merge(class_id, rhs);
-                        changed = true;
-                    }
-                }
-            }
-            Op::Pure(PureOp::Mul) if snap.children.len() == 2 => {
-                let [lhs, rhs] = [snap.children[0], snap.children[1]];
-                // Mul(a, 1) = a
-                if let Some((1, _)) = egraph.get_constant(rhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let lhs_canon = egraph.unionfind.find_immutable(lhs);
-                    if canon != lhs_canon {
-                        egraph.merge(class_id, lhs);
-                        changed = true;
-                    }
-                }
-                if let Some((1, _)) = egraph.get_constant(lhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let rhs_canon = egraph.unionfind.find_immutable(rhs);
-                    if canon != rhs_canon {
-                        egraph.merge(class_id, rhs);
-                        changed = true;
-                    }
-                }
-            }
-            Op::Pure(PureOp::And) if snap.children.len() == 2 => {
-                let [lhs, rhs] = [snap.children[0], snap.children[1]];
-                // And(a, all_ones) = a — check for -1 (all ones in two's complement)
-                if let Some((-1, _)) = egraph.get_constant(rhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let lhs_canon = egraph.unionfind.find_immutable(lhs);
-                    if canon != lhs_canon {
-                        egraph.merge(class_id, lhs);
-                        changed = true;
-                    }
-                }
-                if let Some((-1, _)) = egraph.get_constant(lhs) {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let rhs_canon = egraph.unionfind.find_immutable(rhs);
-                    if canon != rhs_canon {
-                        egraph.merge(class_id, rhs);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
-        }
+/// `Add/Or(a, 0) = a`, `Mul(a, 1) = a`, `And(a, -1) = a`, in either operand order.
+fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let neutral = match &snap.op {
+        Op::Pure(PureOp::Add | PureOp::Or) => 0,
+        Op::Pure(PureOp::Mul) => 1,
+        Op::Pure(PureOp::And) => -1,
+        _ => return smallvec![],
+    };
+    if snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let [lhs, rhs] = [snap.children[0], snap.children[1]];
+    let mut equal = Equivalents::new();
+    if is_constant(egraph, rhs, neutral) {
+        equal.push(lhs);
+    }
+    if is_constant(egraph, lhs, neutral) {
+        equal.push(rhs);
+    }
+    equal
 }
 
 // ── Annihilation rules ────────────────────────────────────────────────────────
-// Mul(a, 0) = 0, And(a, 0) = 0, Or(a, -1) = -1
 
-fn apply_annihilation_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        match &snap.op {
-            Op::Pure(PureOp::Mul) | Op::Pure(PureOp::And) if snap.children.len() == 2 => {
-                let [lhs, rhs] = [snap.children[0], snap.children[1]];
-                let zero_side = if let Some((0, ref ty)) = egraph.get_constant(rhs) {
-                    Some((0i64, ty.clone()))
-                } else if let Some((0, ref ty)) = egraph.get_constant(lhs) {
-                    Some((0i64, ty.clone()))
-                } else {
-                    None
-                };
-                if let Some((_, ty)) = zero_side {
-                    let zero_class = make_iconst(egraph, 0, ty);
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let zero_canon = egraph.unionfind.find_immutable(zero_class);
-                    if canon != zero_canon {
-                        egraph.merge(class_id, zero_class);
-                        changed = true;
-                    }
-                }
-            }
-            // Or(a, -1) = -1
-            Op::Pure(PureOp::Or) if snap.children.len() == 2 => {
-                let [lhs, rhs] = [snap.children[0], snap.children[1]];
-                let all_ones = if let Some((-1, ref ty)) = egraph.get_constant(rhs) {
-                    Some(ty.clone())
-                } else if let Some((-1, ref ty)) = egraph.get_constant(lhs) {
-                    Some(ty.clone())
-                } else {
-                    None
-                };
-                if let Some(ty) = all_ones {
-                    let ones_class = make_iconst(egraph, -1, ty);
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let ones_canon = egraph.unionfind.find_immutable(ones_class);
-                    if canon != ones_canon {
-                        egraph.merge(class_id, ones_class);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
-        }
+/// `Mul(a, 0) = 0`, `And(a, 0) = 0`, `Or(a, -1) = -1`, in either operand order.
+fn annihilation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let absorbing = match &snap.op {
+        Op::Pure(PureOp::Mul | PureOp::And) => 0,
+        Op::Pure(PureOp::Or) => -1,
+        _ => return smallvec![],
+    };
+    if snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let ty = [snap.children[1], snap.children[0]]
+        .into_iter()
+        .find_map(|c| egraph.get_constant(c).filter(|(v, _)| *v == absorbing))
+        .map(|(_, ty)| ty);
+    match ty {
+        Some(ty) => smallvec![make_iconst(egraph, absorbing, ty)],
+        None => smallvec![],
+    }
 }
 
 // ── Idempotence rules ─────────────────────────────────────────────────────────
-// And(a, a) = a, Or(a, a) = a
 
-fn apply_idempotence_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        match &snap.op {
-            Op::Pure(PureOp::And) | Op::Pure(PureOp::Or) if snap.children.len() == 2 => {
-                let lhs_canon = egraph.unionfind.find_immutable(snap.children[0]);
-                let rhs_canon = egraph.unionfind.find_immutable(snap.children[1]);
-                if lhs_canon == rhs_canon {
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    if canon != lhs_canon {
-                        egraph.merge(class_id, lhs_canon);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
-        }
+/// `And(a, a) = a`, `Or(a, a) = a`.
+fn idempotence(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(snap.op, Op::Pure(PureOp::And | PureOp::Or)) || snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let lhs = egraph.unionfind.find_immutable(snap.children[0]);
+    let rhs = egraph.unionfind.find_immutable(snap.children[1]);
+    if lhs == rhs {
+        smallvec![lhs]
+    } else {
+        smallvec![]
+    }
 }
 
 // ── Inverse rules ─────────────────────────────────────────────────────────────
-// Sub(a, a) = 0, Xor(a, a) = 0
 
-fn apply_inverse_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        match &snap.op {
-            Op::Pure(PureOp::Sub) | Op::Pure(PureOp::Xor) if snap.children.len() == 2 => {
-                let lhs_canon = egraph.unionfind.find_immutable(snap.children[0]);
-                let rhs_canon = egraph.unionfind.find_immutable(snap.children[1]);
-                if lhs_canon == rhs_canon {
-                    // Derive type from the class's type
-                    let ty = egraph
-                        .class(egraph.unionfind.find_immutable(class_id))
-                        .ty
-                        .clone();
-                    let zero_class = make_iconst(egraph, 0, ty);
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let zero_canon = egraph.unionfind.find_immutable(zero_class);
-                    if canon != zero_canon {
-                        egraph.merge(class_id, zero_class);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
-        }
+/// `Sub(a, a) = 0`, `Xor(a, a) = 0`.
+fn inverse(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(snap.op, Op::Pure(PureOp::Sub | PureOp::Xor)) || snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    if egraph.unionfind.find_immutable(snap.children[0])
+        != egraph.unionfind.find_immutable(snap.children[1])
+    {
+        return smallvec![];
+    }
+    let ty = class_type(egraph, snap.class_id);
+    smallvec![make_iconst(egraph, 0, ty)]
 }
 
 // ── Double negation ───────────────────────────────────────────────────────────
-// Sub(0, Sub(0, a)) = a
 
-fn apply_double_negation_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        // Outer Sub(0, ?)
-        if snap.op != Op::Pure(PureOp::Sub) || snap.children.len() != 2 {
-            continue;
-        }
-        if egraph.get_constant(snap.children[0]).map(|(v, _)| v) != Some(0) {
-            continue;
-        }
-        // Inner child must be Sub(0, a)
-        let inner_canon = egraph.unionfind.find_immutable(snap.children[1]);
-        let inner_class = egraph.class(inner_canon);
-        for inner_node in inner_class.nodes.clone() {
-            if inner_node.op != Op::Pure(PureOp::Sub) || inner_node.children.len() != 2 {
-                continue;
-            }
-            if egraph.get_constant(inner_node.children[0]).map(|(v, _)| v) != Some(0) {
-                continue;
-            }
-            // Found Sub(0, Sub(0, a)); merge outer with a
-            let a = inner_node.children[1];
-            let a_canon = egraph.unionfind.find_immutable(a);
-            let outer_canon = egraph.unionfind.find_immutable(class_id);
-            if outer_canon != a_canon {
-                egraph.merge(class_id, a);
-                changed = true;
-            }
-        }
+/// `Sub(0, Sub(0, a)) = a`.
+fn double_negation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Sub)
+        || snap.children.len() != 2
+        || !is_constant(egraph, snap.children[0], 0)
+    {
+        return smallvec![];
     }
-    changed
+    class_nodes(egraph, snap.children[1])
+        .into_iter()
+        .filter(|inner| {
+            inner.op == Op::Pure(PureOp::Sub)
+                && inner.children.len() == 2
+                && is_constant(egraph, inner.children[0], 0)
+        })
+        .map(|inner| inner.children[1])
+        .collect()
 }
 
 // ── Constant folding ──────────────────────────────────────────────────────────
 
-fn apply_constant_folding(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        if snap.children.len() != 2 {
-            continue;
-        }
-        let lhs = snap.children[0];
-        let rhs = snap.children[1];
-        let Some((lv, lty)) = egraph.get_constant(lhs) else {
-            continue;
-        };
-        let Some((rv, _rty)) = egraph.get_constant(rhs) else {
-            continue;
-        };
-
-        let result: Option<i64> = match &snap.op {
-            Op::Pure(PureOp::Add) => Some(lv.wrapping_add(rv)),
-            Op::Pure(PureOp::Sub) => Some(lv.wrapping_sub(rv)),
-            Op::Pure(PureOp::Mul) => Some(lv.wrapping_mul(rv)),
-            Op::Pure(PureOp::UDiv) if rv != 0 => Some(((lv as u64).wrapping_div(rv as u64)) as i64),
-            Op::Pure(PureOp::SDiv) if rv != 0 => Some(lv.wrapping_div(rv)),
-            Op::Pure(PureOp::URem) if rv != 0 => Some(((lv as u64).wrapping_rem(rv as u64)) as i64),
-            Op::Pure(PureOp::SRem) if rv != 0 => Some(lv.wrapping_rem(rv)),
-            Op::Pure(PureOp::And) => Some(lv & rv),
-            Op::Pure(PureOp::Or) => Some(lv | rv),
-            Op::Pure(PureOp::Xor) => Some(lv ^ rv),
-            Op::Pure(PureOp::Shl) if (0..64).contains(&rv) => Some(lv.wrapping_shl(rv as u32)),
-            Op::Pure(PureOp::Shr) if (0..64).contains(&rv) => {
-                // A logical shift is over the value's own width. The constant
-                // is held sign-extended to 64 bits, so an I32 `0xffffffff`
-                // arrives as `-1`, and shifting that pattern brings down the
-                // sign bits that are not part of the value: `0xffffffffu >> 28`
-                // came out `0xffffffff` where it should be `15`.
-                let bits = lty.bit_width();
-                let width_masked = if bits >= 64 {
-                    lv as u64
-                } else {
-                    (lv as u64) & ((1u64 << bits) - 1)
-                };
-                Some(width_masked.wrapping_shr(rv as u32) as i64)
-            }
-            Op::Pure(PureOp::Sar) if (0..64).contains(&rv) => Some(lv.wrapping_shr(rv as u32)),
-            _ => None,
-        };
-
-        if let Some(folded) = result {
-            let folded = mask_to_type(folded, &lty);
-            let result_class = make_iconst(egraph, folded, lty);
-            let canon = egraph.unionfind.find_immutable(class_id);
-            let result_canon = egraph.unionfind.find_immutable(result_class);
-            if canon != result_canon {
-                egraph.merge(class_id, result_class);
-                changed = true;
-            }
-        }
+fn constant_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let Some((lv, lty)) = egraph.get_constant(snap.children[0]) else {
+        return smallvec![];
+    };
+    let Some((rv, _rty)) = egraph.get_constant(snap.children[1]) else {
+        return smallvec![];
+    };
+
+    let result: Option<i64> = match &snap.op {
+        Op::Pure(PureOp::Add) => Some(lv.wrapping_add(rv)),
+        Op::Pure(PureOp::Sub) => Some(lv.wrapping_sub(rv)),
+        Op::Pure(PureOp::Mul) => Some(lv.wrapping_mul(rv)),
+        Op::Pure(PureOp::UDiv) if rv != 0 => Some(((lv as u64).wrapping_div(rv as u64)) as i64),
+        Op::Pure(PureOp::SDiv) if rv != 0 => Some(lv.wrapping_div(rv)),
+        Op::Pure(PureOp::URem) if rv != 0 => Some(((lv as u64).wrapping_rem(rv as u64)) as i64),
+        Op::Pure(PureOp::SRem) if rv != 0 => Some(lv.wrapping_rem(rv)),
+        Op::Pure(PureOp::And) => Some(lv & rv),
+        Op::Pure(PureOp::Or) => Some(lv | rv),
+        Op::Pure(PureOp::Xor) => Some(lv ^ rv),
+        Op::Pure(PureOp::Shl) if (0..64).contains(&rv) => Some(lv.wrapping_shl(rv as u32)),
+        Op::Pure(PureOp::Shr) if (0..64).contains(&rv) => {
+            // A logical shift is over the value's own width. The constant
+            // is held sign-extended to 64 bits, so an I32 `0xffffffff`
+            // arrives as `-1`, and shifting that pattern brings down the
+            // sign bits that are not part of the value: `0xffffffffu >> 28`
+            // came out `0xffffffff` where it should be `15`.
+            let bits = lty.bit_width();
+            let width_masked = if bits >= 64 {
+                lv as u64
+            } else {
+                (lv as u64) & ((1u64 << bits) - 1)
+            };
+            Some(width_masked.wrapping_shr(rv as u32) as i64)
+        }
+        Op::Pure(PureOp::Sar) if (0..64).contains(&rv) => Some(lv.wrapping_shr(rv as u32)),
+        _ => None,
+    };
+
+    match result {
+        Some(folded) => {
+            let folded = mask_to_type(folded, &lty);
+            smallvec![make_iconst(egraph, folded, lty)]
+        }
+        None => smallvec![],
+    }
 }
 
 // ── Commutativity rules ───────────────────────────────────────────────────────
-// Add(a,b) = Add(b,a), Mul(a,b) = Mul(b,a), And/Or/Xor similarly.
-// Only add swapped version if child[0].0 > child[1].0 to avoid infinite loops.
 
-fn apply_commutativity_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    // Spike test note: this uses canonical-id ordering to ensure each pair is
-    // added at most once, preventing combinatorial blowup.  A chain of 10+ Add
-    // nodes with commutativity enabled stays well under 50k classes because each
-    // Add(a,b) class gains at most one new node (the swapped one), and only when
-    // the left child's canonical id is strictly greater than the right child's.
-    let mut changed = false;
-
-    for snap in snaps {
-        if snap.children.len() != 2 {
-            continue;
-        }
-        let commutative = matches!(
-            &snap.op,
-            Op::Pure(PureOp::Add)
-                | Op::Pure(PureOp::Mul)
-                | Op::Pure(PureOp::And)
-                | Op::Pure(PureOp::Or)
-                | Op::Pure(PureOp::Xor)
-        );
-        if !commutative {
-            continue;
-        }
-
-        let a = egraph.unionfind.find_immutable(snap.children[0]);
-        let b = egraph.unionfind.find_immutable(snap.children[1]);
-
-        // Only add the commuted version when a > b (canonical ordering guard)
-        if a.0 > b.0 {
-            let swapped = egraph.add(ENode {
-                op: snap.op.clone(),
-                children: smallvec![b, a],
-            });
-            let class_canon = egraph.unionfind.find_immutable(snap.class_id);
-            let swapped_canon = egraph.unionfind.find_immutable(swapped);
-            if class_canon != swapped_canon {
-                egraph.merge(snap.class_id, swapped);
-                changed = true;
-            }
-        }
+/// `Add(a,b) = Add(b,a)`, and the same for `Mul`, `And`, `Or`, `Xor`.
+///
+/// The swapped form is added only when the left child's canonical id is the
+/// larger, so each pair gains at most one node and a chain of commutative ops
+/// cannot grow combinatorially: a chain of 10+ `Add`s stays well under 50k
+/// classes.
+fn commutativity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let commutative = matches!(
+        &snap.op,
+        Op::Pure(PureOp::Add | PureOp::Mul | PureOp::And | PureOp::Or | PureOp::Xor)
+    );
+    if !commutative || snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let a = egraph.unionfind.find_immutable(snap.children[0]);
+    let b = egraph.unionfind.find_immutable(snap.children[1]);
+    if a.0 <= b.0 {
+        return smallvec![];
+    }
+    smallvec![egraph.add(ENode {
+        op: snap.op.clone(),
+        children: smallvec![b, a],
+    })]
 }
 
 // ── Reassociation rules ───────────────────────────────────────────────────────
-// Add(Add(a, b), c) = Add(a, Add(b, c)) when b or c is constant.
-// Mul(Mul(a, b), c) = Mul(a, Mul(b, c)) when b or c is constant.
 
-fn apply_reassociation_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// `Add(Add(a, b), c) = Add(a, Add(b, c))`, and the same for `Mul`, when `b` and
+/// `c` are constants and `a` is not.
+///
+/// That targets `(a + 3) + 5 -> a + 8` where `a` is a non-constant expression.
+/// If all three are constants, constant folding already handles it, and
+/// allowing reassociation on all-constant chains (e.g., 20 chained adds of
+/// constants) causes combinatorial blowup via interaction with commutativity.
+fn reassociation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(snap.op, Op::Pure(PureOp::Add | PureOp::Mul)) || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let outer_lhs = snap.children[0];
+    let c = snap.children[1];
+    let outer_ty = class_type(egraph, snap.class_id);
+    if !outer_ty.is_integer() {
+        return smallvec![];
+    }
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let is_add = snap.op == Op::Pure(PureOp::Add);
-        let is_mul = snap.op == Op::Pure(PureOp::Mul);
-        if (!is_add && !is_mul) || snap.children.len() != 2 {
+    let mut equal = Equivalents::new();
+    for inner in class_nodes(egraph, outer_lhs) {
+        if inner.op != snap.op || inner.children.len() != 2 {
+            continue;
+        }
+        let a = inner.children[0];
+        let b = inner.children[1];
+
+        // All operands must share the same integer type.
+        if class_type(egraph, a) != outer_ty
+            || class_type(egraph, b) != outer_ty
+            || class_type(egraph, c) != outer_ty
+        {
+            continue;
+        }
+        if egraph.get_constant(a).is_some()
+            || egraph.get_constant(b).is_none()
+            || egraph.get_constant(c).is_none()
+        {
             continue;
         }
 
-        let outer_lhs = snap.children[0];
-        let c = snap.children[1];
-
-        let outer_ty = egraph
-            .class(egraph.unionfind.find_immutable(class_id))
-            .ty
-            .clone();
-
-        let inner_canon = egraph.unionfind.find_immutable(outer_lhs);
-        let inner_nodes = egraph.class(inner_canon).nodes.clone();
-
-        for inner_node in inner_nodes {
-            let inner_matches = if is_add {
-                inner_node.op == Op::Pure(PureOp::Add)
-            } else {
-                inner_node.op == Op::Pure(PureOp::Mul)
-            };
-            if !inner_matches || inner_node.children.len() != 2 {
-                continue;
-            }
-
-            let a = inner_node.children[0];
-            let b = inner_node.children[1];
-
-            // All operands must share the same integer type.
-            let ty_a = egraph.class(egraph.unionfind.find_immutable(a)).ty.clone();
-            let ty_b = egraph.class(egraph.unionfind.find_immutable(b)).ty.clone();
-            let ty_c = egraph.class(egraph.unionfind.find_immutable(c)).ty.clone();
-            if ty_a != outer_ty || ty_b != outer_ty || ty_c != outer_ty {
-                continue;
-            }
-            if !outer_ty.is_integer() {
-                continue;
-            }
-
-            // Only reassociate when BOTH b and c are constants AND a is NOT
-            // a constant. This targets the pattern (a + 3) + 5 -> a + 8
-            // where a is a non-constant expression. If all three are constants,
-            // constant folding already handles it. Allowing reassociation on
-            // all-constant chains (e.g., 20 chained adds of constants) causes
-            // combinatorial blowup via interaction with commutativity.
-            let a_is_const = egraph.get_constant(a).is_some();
-            let b_is_const = egraph.get_constant(b).is_some();
-            let c_is_const = egraph.get_constant(c).is_some();
-            if a_is_const || !b_is_const || !c_is_const {
-                continue;
-            }
-
-            // Build Add/Mul(b, c) then Add/Mul(a, that).
-            let inner_op = snap.op.clone();
-            let bc = egraph.add(ENode {
-                op: inner_op.clone(),
-                children: smallvec![b, c],
-            });
-            let reassoc = egraph.add(ENode {
-                op: inner_op,
-                children: smallvec![a, bc],
-            });
-
-            let orig_canon = egraph.unionfind.find_immutable(class_id);
-            let reassoc_canon = egraph.unionfind.find_immutable(reassoc);
-            if orig_canon != reassoc_canon {
-                egraph.merge(class_id, reassoc);
-                changed = true;
-            }
-        }
+        let bc = egraph.add(ENode {
+            op: snap.op.clone(),
+            children: smallvec![b, c],
+        });
+        equal.push(egraph.add(ENode {
+            op: snap.op.clone(),
+            children: smallvec![a, bc],
+        }));
     }
-    changed
+    equal
 }
 
 // ── Shift combining rules ─────────────────────────────────────────────────────
-// Shl(Shl(a, n), m) = Shl(a, n+m) when n, m >= 0 and n+m <= 63.
-// Same for Shr and Sar.
 
-fn apply_shift_combining_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// `Shl(Shl(a, n), m) = Shl(a, n+m)` when `n, m >= 0` and `n + m` is below the
+/// type's width; the same for `Shr` and `Sar`.
+fn shift_combining(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let is_shift = matches!(snap.op, Op::Pure(PureOp::Shl | PureOp::Shr | PureOp::Sar));
+    if !is_shift || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let Some((m, _)) = egraph.get_constant(snap.children[1]) else {
+        return smallvec![];
+    };
+    if m < 0 {
+        return smallvec![];
+    }
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let is_shift = matches!(
-            snap.op,
-            Op::Pure(PureOp::Shl) | Op::Pure(PureOp::Shr) | Op::Pure(PureOp::Sar)
-        );
-        if !is_shift || snap.children.len() != 2 {
+    let mut equal = Equivalents::new();
+    for inner in class_nodes(egraph, snap.children[0]) {
+        if inner.op != snap.op || inner.children.len() != 2 {
             continue;
         }
-
-        let outer_val = snap.children[0];
-        let m_class = snap.children[1];
-
-        let Some((m, _)) = egraph.get_constant(m_class) else {
+        let a = inner.children[0];
+        let Some((n, n_ty)) = egraph.get_constant(inner.children[1]) else {
             continue;
         };
-        if m < 0 {
+        if n < 0 {
+            continue;
+        }
+        let combined = n + m;
+        // Guard against exceeding the type's bit width (not just 64).
+        let class_ty = class_type(egraph, snap.class_id);
+        let max_shift = if class_ty.is_integer() {
+            (class_ty.bit_width() as i64) - 1
+        } else {
+            63
+        };
+        if combined > max_shift {
             continue;
         }
 
-        let outer_canon = egraph.unionfind.find_immutable(outer_val);
-        let outer_nodes = egraph.class(outer_canon).nodes.clone();
-
-        for inner_node in outer_nodes {
-            if inner_node.op != snap.op || inner_node.children.len() != 2 {
-                continue;
-            }
-
-            let a = inner_node.children[0];
-            let n_class = inner_node.children[1];
-
-            let Some((n, n_ty)) = egraph.get_constant(n_class) else {
-                continue;
-            };
-            if n < 0 {
-                continue;
-            }
-            let combined = n + m;
-            // Guard against exceeding the type's bit width (not just 64).
-            let class_ty = egraph
-                .class(egraph.unionfind.find_immutable(class_id))
-                .ty
-                .clone();
-            let max_shift = if class_ty.is_integer() {
-                (class_ty.bit_width() as i64) - 1
-            } else {
-                63
-            };
-            if combined > max_shift {
-                continue;
-            }
-
-            let combined_const = make_iconst(egraph, combined, n_ty);
-            let new_shift = egraph.add(ENode {
-                op: snap.op.clone(),
-                children: smallvec![a, combined_const],
-            });
-
-            let orig_canon = egraph.unionfind.find_immutable(class_id);
-            let new_canon = egraph.unionfind.find_immutable(new_shift);
-            if orig_canon != new_canon {
-                egraph.merge(class_id, new_shift);
-                changed = true;
-            }
-        }
+        let combined_const = make_iconst(egraph, combined, n_ty);
+        equal.push(egraph.add(ENode {
+            op: snap.op.clone(),
+            children: smallvec![a, combined_const],
+        }));
     }
-    changed
+    equal
 }
 
 // ── Absorption rules ──────────────────────────────────────────────────────────
-// And(a, b) where b's class contains Or(a, c) => And class merges with a.
-// Or(a, b) where b's class contains And(a, c) => Or class merges with a.
-// Both orderings of (a, b) are checked.
 
-fn apply_absorption_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// `And(a, Or(a, c)) = a` and `Or(a, And(a, c)) = a`, in either operand order of
+/// the outer op and either position of `a` in the inner one.
+fn absorption(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let inner_op = match snap.op {
+        Op::Pure(PureOp::And) => Op::Pure(PureOp::Or),
+        Op::Pure(PureOp::Or) => Op::Pure(PureOp::And),
+        _ => return smallvec![],
+    };
+    if snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let children = [snap.children[0], snap.children[1]];
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let is_and = snap.op == Op::Pure(PureOp::And);
-        let is_or = snap.op == Op::Pure(PureOp::Or);
-        if (!is_and && !is_or) || snap.children.len() != 2 {
-            continue;
-        }
-
-        // For And(a, b): look for Or(a, _) inside b's class or Or(b, _) inside a's class.
-        // For Or(a, b): look for And(a, _) inside b's class or And(b, _) inside a's class.
-        let inner_op = if is_and {
-            Op::Pure(PureOp::Or)
-        } else {
-            Op::Pure(PureOp::And)
-        };
-
-        let children = [snap.children[0], snap.children[1]];
-
-        // Try both orderings: treat children[0] as `a` and children[1] as `b`, then swap.
-        for &(a, b) in &[(children[0], children[1]), (children[1], children[0])] {
-            let a_canon = egraph.unionfind.find_immutable(a);
-            let b_canon = egraph.unionfind.find_immutable(b);
-            let b_nodes = egraph.class(b_canon).nodes.clone();
-
-            for inner_node in b_nodes {
-                if inner_node.op != inner_op || inner_node.children.len() != 2 {
-                    continue;
-                }
-                let x_canon = egraph.unionfind.find_immutable(inner_node.children[0]);
-                let y_canon = egraph.unionfind.find_immutable(inner_node.children[1]);
-                if x_canon == a_canon || y_canon == a_canon {
-                    let orig_canon = egraph.unionfind.find_immutable(class_id);
-                    if orig_canon != a_canon {
-                        egraph.merge(class_id, a);
-                        changed = true;
-                    }
-                    break;
-                }
-            }
+    let mut equal = Equivalents::new();
+    for (a, b) in [(children[0], children[1]), (children[1], children[0])] {
+        let a_canon = egraph.unionfind.find_immutable(a);
+        let absorbs = class_nodes(egraph, b).iter().any(|inner| {
+            inner.op == inner_op
+                && inner.children.len() == 2
+                && inner
+                    .children
+                    .iter()
+                    .any(|&x| egraph.unionfind.find_immutable(x) == a_canon)
+        });
+        if absorbs {
+            equal.push(a);
         }
     }
-    changed
+    equal
 }
 
 // ── Division/remainder identity rules ─────────────────────────────────────────
-// SDiv(a, 1) = a, UDiv(a, 1) = a, SRem(a, 1) = 0, URem(a, 1) = 0,
-// SDiv(a, -1) = Sub(0, a)
 
-fn apply_div_identity_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        if snap.children.len() != 2 {
-            continue;
-        }
-        let a = snap.children[0];
-        let b = snap.children[1];
-
-        match &snap.op {
-            Op::Pure(PureOp::SDiv) | Op::Pure(PureOp::UDiv) => {
-                if let Some((1, _)) = egraph.get_constant(b) {
-                    // Div(a, 1) = a
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let a_canon = egraph.unionfind.find_immutable(a);
-                    if canon != a_canon {
-                        egraph.merge(class_id, a);
-                        changed = true;
-                    }
-                } else if snap.op == Op::Pure(PureOp::SDiv)
-                    && let Some((-1, _)) = egraph.get_constant(b)
-                {
-                    // SDiv(a, -1) = Sub(0, a)
-                    let ty = egraph
-                        .class(egraph.unionfind.find_immutable(class_id))
-                        .ty
-                        .clone();
-                    let zero = make_iconst(egraph, 0, ty);
-                    let neg = egraph.add(ENode {
-                        op: Op::Pure(PureOp::Sub),
-                        children: smallvec![zero, a],
-                    });
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let neg_canon = egraph.unionfind.find_immutable(neg);
-                    if canon != neg_canon {
-                        egraph.merge(class_id, neg);
-                        changed = true;
-                    }
-                }
-            }
-            Op::Pure(PureOp::SRem) | Op::Pure(PureOp::URem) => {
-                if let Some((1, _)) = egraph.get_constant(b) {
-                    // Rem(a, 1) = 0
-                    let ty = egraph
-                        .class(egraph.unionfind.find_immutable(class_id))
-                        .ty
-                        .clone();
-                    let zero = make_iconst(egraph, 0, ty);
-                    let canon = egraph.unionfind.find_immutable(class_id);
-                    let zero_canon = egraph.unionfind.find_immutable(zero);
-                    if canon != zero_canon {
-                        egraph.merge(class_id, zero);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
-        }
+/// `SDiv(a, 1) = a`, `UDiv(a, 1) = a`, `SRem(a, 1) = 0`, `URem(a, 1) = 0`,
+/// `SDiv(a, -1) = Sub(0, a)`.
+fn div_identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.children.len() != 2 {
+        return smallvec![];
     }
-    changed
+    let a = snap.children[0];
+    let b = snap.children[1];
+
+    match &snap.op {
+        Op::Pure(PureOp::SDiv | PureOp::UDiv) if is_constant(egraph, b, 1) => smallvec![a],
+        Op::Pure(PureOp::SDiv) if is_constant(egraph, b, -1) => {
+            let ty = class_type(egraph, snap.class_id);
+            let zero = make_iconst(egraph, 0, ty);
+            smallvec![egraph.add(ENode {
+                op: Op::Pure(PureOp::Sub),
+                children: smallvec![zero, a],
+            })]
+        }
+        Op::Pure(PureOp::SRem | PureOp::URem) if is_constant(egraph, b, 1) => {
+            let ty = class_type(egraph, snap.class_id);
+            smallvec![make_iconst(egraph, 0, ty)]
+        }
+        _ => smallvec![],
+    }
 }
 
 // ── Select simplification rules ──────────────────────────────────────────────
-// Select(c, a, a) = a (same true/false value)
-// Select(c, a, b) where c is Icmp on two equal constants -> fold
 
-fn apply_select_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        if !matches!(snap.op, Op::Pure(PureOp::Select(_))) || snap.children.len() != 3 {
-            continue;
-        }
-        let t = snap.children[1];
-        let f = snap.children[2];
-
-        // Select(c, a, a) = a
-        let t_canon = egraph.unionfind.find_immutable(t);
-        let f_canon = egraph.unionfind.find_immutable(f);
-        if t_canon == f_canon {
-            let canon = egraph.unionfind.find_immutable(class_id);
-            if canon != t_canon {
-                egraph.merge(class_id, t);
-                changed = true;
-            }
-        }
+/// `Select(c, a, a) = a`.
+fn select_same_arms(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(snap.op, Op::Pure(PureOp::Select(_))) || snap.children.len() != 3 {
+        return smallvec![];
     }
-    changed
+    let t = snap.children[1];
+    let f = snap.children[2];
+    if egraph.unionfind.find_immutable(t) == egraph.unionfind.find_immutable(f) {
+        smallvec![t]
+    } else {
+        smallvec![]
+    }
 }
 
 // ── Comparison-select folding ────────────────────────────────────────────────
@@ -866,328 +564,215 @@ pub(crate) fn eval_icmp(cc: &CondCode, a: i64, b: i64) -> Option<bool> {
     }
 }
 
-fn apply_comparison_select_folding(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+fn comparison_select_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Select(cc)) = snap.op else {
+        return smallvec![];
+    };
+    if snap.children.len() != 3 {
+        return smallvec![];
+    }
+    let t = snap.children[1];
+    let f = snap.children[2];
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let Op::Pure(PureOp::Select(sel_cc)) = snap.op else {
-            continue;
-        };
-        if snap.children.len() != 3 {
+    for icmp_node in class_nodes(egraph, snap.children[0]) {
+        // Only the operands are read off the node. The condition is the
+        // *select's*, because every `Icmp` over one pair of operands shares
+        // a class -- `a == b` and `a != b` set the same flags -- so the cc
+        // found here would be whichever node happened to be first.
+        if !matches!(icmp_node.op, Op::Pure(PureOp::Icmp(_))) || icmp_node.children.len() != 2 {
             continue;
         }
-        let cond_class_id = snap.children[0];
-        let t = snap.children[1];
-        let f = snap.children[2];
 
-        let cond_canon = egraph.unionfind.find_immutable(cond_class_id);
-        let cond_nodes = egraph.class(cond_canon).nodes.clone();
+        let a_canon = egraph.unionfind.find_immutable(icmp_node.children[0]);
+        let b_canon = egraph.unionfind.find_immutable(icmp_node.children[1]);
 
-        for icmp_node in &cond_nodes {
-            // Only the operands are read off the node. The condition is the
-            // *select's*, because every `Icmp` over one pair of operands shares
-            // a class -- `a == b` and `a != b` set the same flags -- so the cc
-            // found here would be whichever node happened to be first.
-            let cc = &sel_cc;
-            if !matches!(icmp_node.op, Op::Pure(PureOp::Icmp(_))) || icmp_node.children.len() != 2 {
-                continue;
+        // Pattern A: same-operand comparison
+        let target = if a_canon == b_canon {
+            let always_true = matches!(
+                cc,
+                CondCode::Eq | CondCode::Sle | CondCode::Sge | CondCode::Ule | CondCode::Uge
+            );
+            let always_false = matches!(
+                cc,
+                CondCode::Ne | CondCode::Slt | CondCode::Sgt | CondCode::Ult | CondCode::Ugt
+            );
+            if always_true {
+                Some(t)
+            } else if always_false {
+                Some(f)
+            } else {
+                None
             }
-
-            let a_canon = egraph.unionfind.find_immutable(icmp_node.children[0]);
-            let b_canon = egraph.unionfind.find_immutable(icmp_node.children[1]);
-
-            // Pattern A: same-operand comparison
-            let target = if a_canon == b_canon {
-                let always_true = matches!(
-                    cc,
-                    CondCode::Eq | CondCode::Sle | CondCode::Sge | CondCode::Ule | CondCode::Uge
-                );
-                let always_false = matches!(
-                    cc,
-                    CondCode::Ne | CondCode::Slt | CondCode::Sgt | CondCode::Ult | CondCode::Ugt
-                );
-                if always_true {
-                    Some(t)
-                } else if always_false {
-                    Some(f)
-                } else {
-                    None
+        } else {
+            // Pattern B: constant-constant comparison
+            let a_const = egraph.get_constant(icmp_node.children[0]);
+            let b_const = egraph.get_constant(icmp_node.children[1]);
+            if let (Some((val_a, _)), Some((val_b, _))) = (a_const, b_const) {
+                match eval_icmp(&cc, val_a, val_b) {
+                    Some(true) => Some(t),
+                    Some(false) => Some(f),
+                    None => None,
                 }
             } else {
-                // Pattern B: constant-constant comparison
-                let a_const = egraph.get_constant(icmp_node.children[0]);
-                let b_const = egraph.get_constant(icmp_node.children[1]);
-                if let (Some((val_a, _)), Some((val_b, _))) = (a_const, b_const) {
-                    match eval_icmp(cc, val_a, val_b) {
-                        Some(true) => Some(t),
-                        Some(false) => Some(f),
-                        None => None,
-                    }
-                } else {
-                    None
-                }
-            };
-
-            if let Some(target) = target {
-                let select_canon = egraph.unionfind.find_immutable(class_id);
-                let target_canon = egraph.unionfind.find_immutable(target);
-                if select_canon != target_canon {
-                    egraph.merge(class_id, target);
-                    changed = true;
-                }
-                break;
+                None
             }
+        };
+
+        if let Some(target) = target {
+            return smallvec![target];
         }
     }
-    changed
+    smallvec![]
 }
 
 // ── Extension folding rules ──────────────────────────────────────────────────
-// Sext(Sext(a)) = Sext(a) (outer type), Zext(Zext(a)) = Zext(a),
-// Trunc(Trunc(a)) = Trunc(a)
-// More precisely: the composition of two same-kind extensions is one extension
-// from the innermost type to the outermost type.
 
-fn apply_extension_folding_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// Two extensions of one kind compose into one, from the innermost type to the
+/// outermost: `Sext(Sext(a))`, `Zext(Zext(a))`, `Trunc(Trunc(a))`.
+fn extension_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.children.len() != 1 {
+        return smallvec![];
+    }
+    if !matches!(
+        &snap.op,
+        Op::Pure(PureOp::Sext(_) | PureOp::Zext(_) | PureOp::Trunc(_))
+    ) {
+        return smallvec![];
+    }
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        if snap.children.len() != 1 {
+    let mut equal = Equivalents::new();
+    for inner in class_nodes(egraph, snap.children[0]) {
+        if inner.children.len() != 1 {
             continue;
         }
-        let child = snap.children[0];
-
-        let outer_ty = match &snap.op {
-            Op::Pure(PureOp::Sext(ty))
-            | Op::Pure(PureOp::Zext(ty))
-            | Op::Pure(PureOp::Trunc(ty)) => ty.clone(),
-            _ => continue,
-        };
-
-        // Scan child class for a matching inner extension
-        let child_canon = egraph.unionfind.find_immutable(child);
-        let child_nodes = egraph.class(child_canon).nodes.clone();
-
-        for inner_node in child_nodes {
-            if inner_node.children.len() != 1 {
-                continue;
-            }
-            let same_kind = matches!(
-                (&snap.op, &inner_node.op),
-                (Op::Pure(PureOp::Sext(_)), Op::Pure(PureOp::Sext(_)))
-                    | (Op::Pure(PureOp::Zext(_)), Op::Pure(PureOp::Zext(_)))
-                    | (Op::Pure(PureOp::Trunc(_)), Op::Pure(PureOp::Trunc(_)))
-            );
-            if !same_kind {
-                continue;
-            }
-
-            // Ext_outer(Ext_inner(a)) = Ext_outer(a) -- skip the intermediate
-            let a = inner_node.children[0];
-            let folded_op = match &snap.op {
-                Op::Pure(PureOp::Sext(_)) => Op::Pure(PureOp::Sext(outer_ty.clone())),
-                Op::Pure(PureOp::Zext(_)) => Op::Pure(PureOp::Zext(outer_ty.clone())),
-                Op::Pure(PureOp::Trunc(_)) => Op::Pure(PureOp::Trunc(outer_ty.clone())),
-                _ => unreachable!(),
-            };
-            let folded = egraph.add(ENode {
-                op: folded_op,
-                children: smallvec![a],
-            });
-            let canon = egraph.unionfind.find_immutable(class_id);
-            let folded_canon = egraph.unionfind.find_immutable(folded);
-            if canon != folded_canon {
-                egraph.merge(class_id, folded);
-                changed = true;
-            }
+        let same_kind = matches!(
+            (&snap.op, &inner.op),
+            (Op::Pure(PureOp::Sext(_)), Op::Pure(PureOp::Sext(_)))
+                | (Op::Pure(PureOp::Zext(_)), Op::Pure(PureOp::Zext(_)))
+                | (Op::Pure(PureOp::Trunc(_)), Op::Pure(PureOp::Trunc(_)))
+        );
+        if !same_kind {
+            continue;
         }
+        // The outer op already names the outer type: it is the fold, over `a`.
+        equal.push(egraph.add(ENode {
+            op: snap.op.clone(),
+            children: smallvec![inner.children[0]],
+        }));
     }
-    changed
+    equal
 }
 
 // ── Bitwise complement rules ─────────────────────────────────────────────────
-// In this IR, Not(a) is represented as Xor(a, -1).
-// Or(a, Xor(a, -1)) = -1, And(a, Xor(a, -1)) = 0
 
-fn apply_complement_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// `Or(a, Not(a)) = -1`, `And(a, Not(a)) = 0`, where `Not(x)` is `Xor(x, -1)`;
+/// either operand order of both ops.
+fn complement(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let result_val = match snap.op {
+        Op::Pure(PureOp::Or) => -1i64,
+        Op::Pure(PureOp::And) => 0i64,
+        _ => return smallvec![],
+    };
+    if snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let children = [snap.children[0], snap.children[1]];
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        let is_and = snap.op == Op::Pure(PureOp::And);
-        let is_or = snap.op == Op::Pure(PureOp::Or);
-        if (!is_and && !is_or) || snap.children.len() != 2 {
-            continue;
-        }
-
-        let children = [snap.children[0], snap.children[1]];
-
-        // Check both orderings: (a, Xor(a,-1)) and (Xor(a,-1), a)
-        for &(a, b) in &[(children[0], children[1]), (children[1], children[0])] {
-            let a_canon = egraph.unionfind.find_immutable(a);
-            let b_canon = egraph.unionfind.find_immutable(b);
-            let b_nodes = egraph.class(b_canon).nodes.clone();
-
-            for b_node in b_nodes {
-                if b_node.op != Op::Pure(PureOp::Xor) || b_node.children.len() != 2 {
-                    continue;
-                }
-                // Check if Xor(a, -1) or Xor(-1, a)
-                let x0 = egraph.unionfind.find_immutable(b_node.children[0]);
-                let x1 = egraph.unionfind.find_immutable(b_node.children[1]);
-                let is_not_a = (x0 == a_canon
-                    && egraph.get_constant(b_node.children[1]).map(|(v, _)| v) == Some(-1))
-                    || (x1 == a_canon
-                        && egraph.get_constant(b_node.children[0]).map(|(v, _)| v) == Some(-1));
-                if !is_not_a {
-                    continue;
-                }
-
-                let ty = egraph
-                    .class(egraph.unionfind.find_immutable(class_id))
-                    .ty
-                    .clone();
-                let result_val = if is_or { -1i64 } else { 0i64 };
-                let result = make_iconst(egraph, result_val, ty);
-                let canon = egraph.unionfind.find_immutable(class_id);
-                let result_canon = egraph.unionfind.find_immutable(result);
-                if canon != result_canon {
-                    egraph.merge(class_id, result);
-                    changed = true;
-                }
-                break;
+    let mut equal = Equivalents::new();
+    for (a, b) in [(children[0], children[1]), (children[1], children[0])] {
+        let a_canon = egraph.unionfind.find_immutable(a);
+        let is_not_a = class_nodes(egraph, b).iter().any(|b_node| {
+            if b_node.op != Op::Pure(PureOp::Xor) || b_node.children.len() != 2 {
+                return false;
             }
+            let x0 = egraph.unionfind.find_immutable(b_node.children[0]);
+            let x1 = egraph.unionfind.find_immutable(b_node.children[1]);
+            (x0 == a_canon && is_constant(egraph, b_node.children[1], -1))
+                || (x1 == a_canon && is_constant(egraph, b_node.children[0], -1))
+        });
+        if is_not_a {
+            let ty = class_type(egraph, snap.class_id);
+            equal.push(make_iconst(egraph, result_val, ty));
         }
     }
-    changed
+    equal
 }
 
 // ── De Morgan's law rules ────────────────────────────────────────────────────
-// Not(And(a,b)) = Or(Not(a), Not(b))
-// Not(Or(a,b)) = And(Not(a), Not(b))
-// Where Not(x) = Xor(x, -1).
 
-fn apply_demorgan_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
+/// `Not(And(a,b)) = Or(Not(a), Not(b))` and `Not(Or(a,b)) = And(Not(a), Not(b))`,
+/// where `Not(x)` is `Xor(x, -1)`.
+fn demorgan(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Xor) || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let c0 = snap.children[0];
+    let c1 = snap.children[1];
+    let (inner, neg_child) = if is_constant(egraph, c1, -1) {
+        (c0, c1)
+    } else if is_constant(egraph, c0, -1) {
+        (c1, c0)
+    } else {
+        return smallvec![];
+    };
 
-    for snap in snaps {
-        let class_id = snap.class_id;
-        // Match Xor(inner, -1) where inner is And or Or
-        if snap.op != Op::Pure(PureOp::Xor) || snap.children.len() != 2 {
+    let mut equal = Equivalents::new();
+    for inner_node in class_nodes(egraph, inner) {
+        if inner_node.children.len() != 2 {
             continue;
         }
-
-        // Identify which child is -1 and which is the inner op
-        let (inner, neg_child) = {
-            let c0 = snap.children[0];
-            let c1 = snap.children[1];
-            if egraph.get_constant(c1).map(|(v, _)| v) == Some(-1) {
-                (c0, c1)
-            } else if egraph.get_constant(c0).map(|(v, _)| v) == Some(-1) {
-                (c1, c0)
-            } else {
-                continue;
-            }
+        let target_op = match &inner_node.op {
+            Op::Pure(PureOp::And) => Op::Pure(PureOp::Or),
+            Op::Pure(PureOp::Or) => Op::Pure(PureOp::And),
+            _ => continue,
         };
-
-        let inner_canon = egraph.unionfind.find_immutable(inner);
-        let inner_nodes = egraph.class(inner_canon).nodes.clone();
-
-        for inner_node in inner_nodes {
-            if inner_node.children.len() != 2 {
-                continue;
-            }
-            let (target_op, inner_is_and_or_or) = match &inner_node.op {
-                Op::Pure(PureOp::And) => (Op::Pure(PureOp::Or), true),
-                Op::Pure(PureOp::Or) => (Op::Pure(PureOp::And), true),
-                _ => (Op::Pure(PureOp::And), false), // placeholder
-            };
-            if !inner_is_and_or_or {
-                continue;
-            }
-
-            let a = inner_node.children[0];
-            let b = inner_node.children[1];
-
-            // Build Not(a) = Xor(a, -1), Not(b) = Xor(b, -1)
-            let not_a = egraph.add(ENode {
-                op: Op::Pure(PureOp::Xor),
-                children: smallvec![a, neg_child],
-            });
-            let not_b = egraph.add(ENode {
-                op: Op::Pure(PureOp::Xor),
-                children: smallvec![b, neg_child],
-            });
-            // Build target_op(Not(a), Not(b))
-            let result = egraph.add(ENode {
-                op: target_op,
-                children: smallvec![not_a, not_b],
-            });
-
-            let canon = egraph.unionfind.find_immutable(class_id);
-            let result_canon = egraph.unionfind.find_immutable(result);
-            if canon != result_canon {
-                egraph.merge(class_id, result);
-                changed = true;
-            }
-        }
+        let not_a = egraph.add(ENode {
+            op: Op::Pure(PureOp::Xor),
+            children: smallvec![inner_node.children[0], neg_child],
+        });
+        let not_b = egraph.add(ENode {
+            op: Op::Pure(PureOp::Xor),
+            children: smallvec![inner_node.children[1], neg_child],
+        });
+        equal.push(egraph.add(ENode {
+            op: target_op,
+            children: smallvec![not_a, not_b],
+        }));
     }
-    changed
+    equal
 }
 
 // ── Negation distribution rule ───────────────────────────────────────────────
-// Sub(0, Add(a, b)) = Add(Sub(0, a), Sub(0, b))
 
-fn apply_negation_distribution_rules(egraph: &mut EGraph, snaps: &[NodeSnap]) -> bool {
-    let mut changed = false;
-
-    for snap in snaps {
-        let class_id = snap.class_id;
-        // Match Sub(0, inner) where inner is Add
-        if snap.op != Op::Pure(PureOp::Sub) || snap.children.len() != 2 {
-            continue;
-        }
-        if egraph.get_constant(snap.children[0]).map(|(v, _)| v) != Some(0) {
-            continue;
-        }
-
-        let inner = snap.children[1];
-        let zero = snap.children[0];
-        let inner_canon = egraph.unionfind.find_immutable(inner);
-        let inner_nodes = egraph.class(inner_canon).nodes.clone();
-
-        for inner_node in inner_nodes {
-            if inner_node.op != Op::Pure(PureOp::Add) || inner_node.children.len() != 2 {
-                continue;
-            }
-            let a = inner_node.children[0];
-            let b = inner_node.children[1];
-
-            // Build Sub(0, a), Sub(0, b), Add(Sub(0,a), Sub(0,b))
-            let neg_a = egraph.add(ENode {
-                op: Op::Pure(PureOp::Sub),
-                children: smallvec![zero, a],
-            });
-            let neg_b = egraph.add(ENode {
-                op: Op::Pure(PureOp::Sub),
-                children: smallvec![zero, b],
-            });
-            let result = egraph.add(ENode {
-                op: Op::Pure(PureOp::Add),
-                children: smallvec![neg_a, neg_b],
-            });
-
-            let canon = egraph.unionfind.find_immutable(class_id);
-            let result_canon = egraph.unionfind.find_immutable(result);
-            if canon != result_canon {
-                egraph.merge(class_id, result);
-                changed = true;
-            }
-        }
+/// `Sub(0, Add(a, b)) = Add(Sub(0, a), Sub(0, b))`.
+fn negation_distribution(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Sub)
+        || snap.children.len() != 2
+        || !is_constant(egraph, snap.children[0], 0)
+    {
+        return smallvec![];
     }
-    changed
+    let zero = snap.children[0];
+
+    let mut equal = Equivalents::new();
+    for inner in class_nodes(egraph, snap.children[1]) {
+        if inner.op != Op::Pure(PureOp::Add) || inner.children.len() != 2 {
+            continue;
+        }
+        let neg_a = egraph.add(ENode {
+            op: Op::Pure(PureOp::Sub),
+            children: smallvec![zero, inner.children[0]],
+        });
+        let neg_b = egraph.add(ENode {
+            op: Op::Pure(PureOp::Sub),
+            children: smallvec![zero, inner.children[1]],
+        });
+        equal.push(egraph.add(ENode {
+            op: Op::Pure(PureOp::Add),
+            children: smallvec![neg_a, neg_b],
+        }));
+    }
+    equal
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1298,7 +883,7 @@ mod tests {
             });
         }
         let snaps = snapshot_all(&g);
-        apply_commutativity_rules(&mut g, &snaps);
+        apply_per_node(&mut g, &snaps, commutativity);
         g.rebuild();
         let count = g.class_count();
         assert!(

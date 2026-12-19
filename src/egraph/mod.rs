@@ -11,6 +11,7 @@ pub mod extract;
 pub mod isel;
 pub mod known_bits;
 pub mod phases;
+pub mod rewrite;
 pub mod strength;
 pub mod unionfind;
 
