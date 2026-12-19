@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Every gate a change has to pass, in order, one line of verdict each.
+#
+#   bash tests/gates.sh           # the fast gates, about a minute
+#   bash tests/gates.sh --full    # also run_fuzz.sh and the verify-mode unit
+#                                 # tests, about four minutes more
+#
+#   CARGO="cargo gc"   how to run cargo (default `cargo`)
+#
+# Gates run one after another, never concurrently: each harness already uses
+# every core. A failing gate does not stop the run, so one pass shows every
+# gate that is red, and the exit status is non-zero if any was. Each gate's full
+# output is kept under $CACHE_DIR/blitz-gates/<time>/<gate>.log (default
+# ~/.cache), whose path is printed first -- read the log rather than re-running
+# a gate to see why it failed.
+#
+# `codesize` is a gate only in the sense that a change it reports must be one
+# you meant: `--check` exits non-zero on any increase, which is often the
+# intended trade. Its summary line is the totals over the changed rows.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CARGO="${CARGO:-cargo}"
+full=0
+[ "${1:-}" = "--full" ] && full=1
+
+OUT="${CACHE_DIR:-$HOME/.cache}/blitz-gates/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$OUT"
+echo "logs: $OUT"
+cd "$ROOT" || exit 2
+
+failed=0
+
+# gate NAME SUMMARY-COMMAND -- COMMAND...
+# Runs COMMAND with its output in NAME.log, then prints NAME, PASS or FAIL,
+# and whatever SUMMARY-COMMAND makes of the log (it reads the log on stdin).
+gate() {
+    name="$1"; summary="$2"; shift 3
+    log="$OUT/$name.log"
+    "$@" > "$log" 2>&1
+    status=$?
+    verdict=PASS
+    if [ "$status" -ne 0 ]; then
+        verdict=FAIL
+        failed=1
+    fi
+    printf '%-14s %s  %s\n' "$name" "$verdict" "$(bash -c "$summary" < "$log" | tr '\n' ' ')"
+}
+
+# shellcheck disable=SC2086 -- CARGO is a command and its subcommand on purpose.
+gate fmt 'true' -- $CARGO fmt --check
+gate clippy "grep -cE '^(warning|error)' | sed 's/\$/ diagnostics/'" -- \
+    $CARGO clippy --all-targets --workspace -- -D warnings
+gate unit "awk '/^test result/ {p += \$4; f += \$6} END {print p \" passed, \" f \" failed\"}'" -- \
+    $CARGO test --all-targets --workspace
+gate build 'tail -1' -- $CARGO build --profile checked -p tinyc -p blitztest
+gate lit 'tail -1' -- bash tests/lit/run_tests.sh
+gate diff "tail -2" -- bash tests/lit/run_diff.sh
+gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
+gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
+gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
+gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
+    bash tests/run_codesize.sh --check
+if [ "$full" = 1 ]; then
+    gate fuzz 'grep -E "programs" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
+        bash tests/fuzz/run_fuzz.sh
+    gate unit-verify "awk '/^test result/ {f += \$6} END {print f \" failed\"}'" -- \
+        env BLITZ_VERIFY=strict $CARGO test --all-targets --workspace
+fi
+
+exit "$failed"

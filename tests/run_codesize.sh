@@ -400,7 +400,7 @@ compare() {
         echo "$corpus: no baseline yet (run --update)"
         return 0
     fi
-    awk -F'\t' -v corpus="$corpus" '
+    awk -F'\t' -v corpus="$corpus" -v deltas="$WORK/deltas" '
         FNR == NR {
             if ($1 ~ /^#/ || NF < 7) next
             key = $1 "\t" $2
@@ -430,6 +430,7 @@ compare() {
                 }
                 pct = (ov + 0 == 0) ? 0 : (nv - ov) * 100.0 / ov
                 line = line sprintf("  %s %d -> %d (%+.1f%%)", label[i], ov, nv, pct)
+                printf "%s\t%s\t%d\t%d\n", n[2], label[i], ov, nv >> deltas
                 if (nv + 0 > ov + 0) worse = 1
             }
             if (worse) { regressed++; line = line "  REGRESSION" }
@@ -510,5 +511,29 @@ for corpus in $corpora; do
         check) compare "$corpus" ;;
     esac
 done
+
+# Totals over the rows that changed, per level and metric, across every corpus
+# compared: the aggregate a per-row list makes you add up by hand. A row counts
+# as better or worse by its own move, so "better 40 worse 3" with a total that
+# went up says a few rows got much worse.
+if [ "$mode" = check ] && [ -s "$WORK/deltas" ]; then
+    echo "changed rows, totals:"
+    awk -F'\t' '
+        {
+            k = $1 "\t" $2
+            if (!(k in old)) order[++n] = k
+            old[k] += $3; new[k] += $4
+            if ($4 > $3) worse[k]++; else better[k]++
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                k = order[i]; split(k, p, "\t")
+                pct = old[k] ? (new[k] - old[k]) * 100.0 / old[k] : 0
+                printf "  %-3s %-8s %9d -> %9d (%+.2f%%)  better %d  worse %d\n",
+                    p[1], p[2], old[k], new[k], pct, better[k] + 0, worse[k] + 0
+            }
+        }
+    ' "$WORK/deltas" | sort
+fi
 
 [ "$regressed" -eq 0 ]
