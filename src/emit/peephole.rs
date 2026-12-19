@@ -1333,6 +1333,7 @@ mod tests {
             lea(Reg::RDI, Reg::RSP, 8),
             MachInst::CallDirect {
                 target: "f".to_string(),
+                reads: vec![Reg::RDI],
             },
             MachInst::MovRI {
                 size: OpSize::S64,

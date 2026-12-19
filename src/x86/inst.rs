@@ -276,11 +276,17 @@ pub enum MachInst {
     },
 
     // ── Control flow ──────────────────────────────────────────────────────────
+    /// `reads` is every argument register this call passes a value in, and
+    /// `RAX` for a variadic callee's vector count in `AL`: the signature is
+    /// known where the call is lowered and nowhere after, so it rides here.
     CallDirect {
         target: Symbol,
+        reads: Vec<Reg>,
     },
+    /// `reads` as for [`MachInst::CallDirect`].
     CallIndirect {
         target: Operand,
+        reads: Vec<Reg>,
     },
     Ret,
     Jmp {
@@ -295,6 +301,8 @@ pub enum MachInst {
     /// leaves RSP on the return address and no `call` pushed another.
     TailCallDirect {
         target: String,
+        /// The argument registers, as for [`MachInst::CallDirect`].
+        reads: Vec<Reg>,
     },
     Jcc {
         cc: CondCode,
@@ -842,16 +850,18 @@ impl MachInst {
                 v
             }
             MachInst::LeaRipRelative { .. } => Vec::new(),
-            // Argument registers are not listed: how many a call reads depends
-            // on the callee's signature, which is not on the instruction.
-            MachInst::CallDirect { .. } => Vec::new(),
-            MachInst::CallIndirect { target } => collect(&[target]),
+            MachInst::CallDirect { reads, .. } | MachInst::TailCallDirect { reads, .. } => {
+                reads.clone()
+            }
+            MachInst::CallIndirect { target, reads } => {
+                let mut v = collect(&[target]);
+                v.extend(reads.iter().copied());
+                v
+            }
             MachInst::Cdq | MachInst::Cqo | MachInst::Cwd | MachInst::Cbw => vec![Reg::RAX],
-            MachInst::Ret
-            | MachInst::Jmp { .. }
-            | MachInst::TailCallDirect { .. }
-            | MachInst::Jcc { .. }
-            | MachInst::Nop { .. } => Vec::new(),
+            MachInst::Ret | MachInst::Jmp { .. } | MachInst::Jcc { .. } | MachInst::Nop { .. } => {
+                Vec::new()
+            }
         }
     }
 }

@@ -175,7 +175,7 @@ control/compound_assign.c	O1	26	77	0	0	2
 control/compound_assign_complex.c	O0	178	959	37	68	10
 control/compound_assign_complex.c	O1	47	169	0	0	2
 control/constant_index_stores_then_call.c	O0	60	260	14	23	4
-control/constant_index_stores_then_call.c	O1	15	65	0	0	1
+control/constant_index_stores_then_call.c	O1	14	61	0	0	1
 control/continue_basic.c	O0	88	354	19	33	9
 control/continue_basic.c	O1	39	90	0	0	10
 control/deeply_nested_if.c	O0	86	383	18	20	3
@@ -353,7 +353,7 @@ functions/forward_decl.c	O1	24	104	0	0	0
 functions/fourteen_int_args.c	O0	199	1083	47	46	10
 functions/fourteen_int_args.c	O1	123	704	9	9	9
 functions/linked_list.c	O0	222	1017	53	75	26
-functions/linked_list.c	O1	94	396	0	0	27
+functions/linked_list.c	O1	88	369	0	0	27
 functions/many_args.c	O0	80	331	21	20	20
 functions/many_args.c	O1	7	29	0	0	0
 functions/multi_call.c	O0	31	125	7	8	8
@@ -379,7 +379,7 @@ functions/three_args.c	O1	2	6	0	0	0
 functions/two_args.c	O0	20	89	6	6	2
 functions/two_args.c	O1	2	6	0	0	0
 functions/variadic_call.c	O0	222	1176	43	61	50
-functions/variadic_call.c	O1	131	566	6	23	34
+functions/variadic_call.c	O1	129	562	6	23	32
 functions/void_call_multi_arg.c	O0	80	362	15	24	6
 functions/void_call_multi_arg.c	O1	38	182	0	0	7
 functions/void_function.c	O0	7	33	1	1	0
@@ -583,7 +583,7 @@ optimization/distributive_sub.c	O1	67	300	0	0	20
 optimization/folded_addr_lea_removed.c	O0	31	145	8	12	1
 optimization/folded_addr_lea_removed.c	O1	10	43	0	0	4
 optimization/index_range.c	O0	278	1201	74	95	42
-optimization/index_range.c	O1	96	323	0	0	27
+optimization/index_range.c	O1	95	319	0	0	27
 optimization/known_bits.c	O0	58	266	13	14	5
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	105	515	23	25	9
@@ -613,11 +613,11 @@ pointers/ptr_subtract.c	O1	14	42	0	0	1
 pointers/swap.c	O0	48	210	12	19	0
 pointers/swap.c	O1	15	43	0	0	0
 regalloc/array_spill_frame_corruption.c	O0	179	985	46	74	14
-regalloc/array_spill_frame_corruption.c	O1	41	192	5	5	0
+regalloc/array_spill_frame_corruption.c	O1	40	188	5	5	0
 regalloc/blockparam_live_from_block_entry.c	O0	87	502	25	25	5
 regalloc/blockparam_live_from_block_entry.c	O1	25	132	0	0	2
 regalloc/call_arg_reemitted_in_block.c	O0	403	2259	101	147	58
-regalloc/call_arg_reemitted_in_block.c	O1	175	630	0	0	44
+regalloc/call_arg_reemitted_in_block.c	O1	172	606	0	0	44
 regalloc/call_result_two_calls_one_block.c	O0	1266	8537	432	519	77
 regalloc/call_result_two_calls_one_block.c	O1	329	1460	18	45	47
 regalloc/cmp_width_reemitted_class.c	O0	85	446	29	31	4
@@ -639,7 +639,7 @@ regalloc/div_proj_crosses_block.c	O1	30	84	0	0	7
 regalloc/div_width_from_op.c	O0	138	689	38	39	28
 regalloc/div_width_from_op.c	O1	50	190	0	0	16
 regalloc/double_array_base_shares_counter.c	O0	84	422	22	30	5
-regalloc/double_array_base_shares_counter.c	O1	36	147	2	2	4
+regalloc/double_array_base_shares_counter.c	O1	34	143	2	2	4
 regalloc/dup_const_block_params.c	O0	634	3956	191	235	70
 regalloc/dup_const_block_params.c	O1	114	497	6	6	7
 regalloc/entry_param_parallel_copy.c	O0	151	644	39	43	34

@@ -479,12 +479,21 @@ pub(super) fn lower_effectful_op(
             // returns to the original caller. That is also where the win is: a
             // recursion 128 deep overflows the return-address predictor and every
             // `ret` mispredicts, and this removes the pair entirely.
+            let arg_regs: Vec<Reg> = locs
+                .iter()
+                .filter_map(|l| match l {
+                    ArgLoc::Reg(r) => Some(*r),
+                    ArgLoc::Stack { .. } => None,
+                })
+                .collect();
+
             if let Some(kind) = tail_call {
                 let mut insts = setup_call_args(arg_tys, &arg_srcs, Reg::R11);
                 insts.push(match kind {
                     TailCall::SelfEntry(entry) => MachInst::Jmp { target: entry },
                     TailCall::Other => MachInst::TailCallDirect {
                         target: callee.clone(),
+                        reads: arg_regs,
                     },
                 });
                 return Ok(insts);
@@ -518,8 +527,13 @@ pub(super) fn lower_effectful_op(
                 });
             }
 
+            let mut reads = arg_regs;
+            if *variadic {
+                reads.push(Reg::RAX);
+            }
             insts.push(MachInst::CallDirect {
                 target: callee.clone(),
+                reads,
             });
 
             // Clean up stack arguments after the call, alignment padding and all.

@@ -527,10 +527,10 @@ impl Encoder {
             MachInst::Pop { dst } => {
                 self.encode_pop(Self::expect_reg(dst));
             }
-            MachInst::CallDirect { target } => {
+            MachInst::CallDirect { target, .. } => {
                 self.encode_call_direct(target);
             }
-            MachInst::CallIndirect { target } => {
+            MachInst::CallIndirect { target, .. } => {
                 self.encode_call_indirect(Self::expect_reg(target));
             }
             MachInst::Ret => {
@@ -542,7 +542,7 @@ impl Encoder {
             // The epilogue is emitted by the caller of `encode_inst`, which is the
             // only place that has the frame layout -- see `compile::mod`'s encode
             // loop, which treats this the same way it treats `Ret`.
-            MachInst::TailCallDirect { target } => {
+            MachInst::TailCallDirect { target, .. } => {
                 self.encode_jmp_direct(target);
             }
             MachInst::Jcc { cc, target } => {

@@ -130,7 +130,6 @@ fn dead_value_moves_round(
                     live.remove(&r);
                 }
                 live.extend(insts[i].uses());
-                live.extend(call_reads(&insts[i]));
             }
             if live_in[b] != live {
                 live_in[b] = live;
@@ -164,7 +163,6 @@ fn dead_value_moves_round(
                 live.remove(&r);
             }
             live.extend(insts[i].uses());
-            live.extend(call_reads(&insts[i]));
         }
     }
     found
@@ -195,10 +193,10 @@ fn dead_value_moves_round(
 /// `RBP` joins them only while the frame pointer is in use, since that is what
 /// makes the epilogue read it.
 ///
-/// Any other way of leaving keeps the conservative set. A tail call names what
-/// it reads through [`call_reads`], but a block ending in something else is a
-/// shape this does not model, and being wrong in that direction only keeps
-/// instructions.
+/// Any other way of leaving keeps the conservative set. A tail call names the
+/// argument registers it reads in its `uses()`, but the callee also inherits
+/// every other register's value, a shape this does not model; being wrong in
+/// that direction only keeps instructions.
 fn exit_live_out(
     insts: &[MachInst],
     block: &std::ops::Range<usize>,
@@ -220,32 +218,6 @@ fn exit_live_out(
     let mut v: Vec<Reg> = crate::x86::abi::CALLER_SAVED_GPR.to_vec();
     v.extend(crate::x86::abi::CALLEE_SAVED);
     v.extend(crate::x86::abi::CALLER_SAVED_XMM);
-    v
-}
-
-/// The registers a call reads, which its `uses()` does not name.
-///
-/// `MachInst::CallDirect` carries a symbol and no operands, so as far as
-/// `uses()` is concerned it reads nothing -- and the `mov`s that put the
-/// arguments in their ABI registers are then dead. That mistake deleted the
-/// argument setup of every call in the corpus: 248 of 576 lit tests.
-///
-/// Every argument register, not the ones this particular call happens to use,
-/// because the instruction does not say which those are. RAX is included for the
-/// vector-count byte SysV puts in AL on every call.
-fn call_reads(inst: &MachInst) -> Vec<Reg> {
-    if !matches!(
-        inst,
-        MachInst::CallDirect { .. }
-            | MachInst::CallIndirect { .. }
-            | MachInst::TailCallDirect { .. }
-    ) {
-        return Vec::new();
-    }
-    let mut v: Vec<Reg> = crate::x86::abi::GPR_ARG_REGS.to_vec();
-    v.extend(crate::x86::abi::FP_ARG_REGS);
-    v.push(Reg::RAX);
-    v.push(Reg::RSP);
     v
 }
 
@@ -294,9 +266,26 @@ mod tests {
             lea(Reg::R15),
             MachInst::TailCallDirect {
                 target: "g".to_string(),
+                reads: vec![],
             },
         ];
         assert!(dead_in(&insts, false).is_empty());
+    }
+
+    /// A call reads the argument registers it names and no others, so an
+    /// address left in RDX before a one-argument call is dead.
+    #[test]
+    fn a_call_reads_only_its_own_argument_registers() {
+        let insts = [
+            lea(Reg::RDI),
+            lea(Reg::RDX),
+            MachInst::CallDirect {
+                target: "f".to_string(),
+                reads: vec![Reg::RDI],
+            },
+            MachInst::Ret,
+        ];
+        assert_eq!(dead_in(&insts, false), BTreeSet::from([1]));
     }
 
     /// With the frame pointer omitted RBP is an ordinary register; with it in

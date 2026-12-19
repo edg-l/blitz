@@ -1408,6 +1408,7 @@ mod machine_tests {
         let insts = vec![
             MachInst::CallDirect {
                 target: "f".to_string(),
+                reads: vec![],
             },
             MachInst::MovRR {
                 size: OpSize::S64,
