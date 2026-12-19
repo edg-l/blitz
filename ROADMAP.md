@@ -11,11 +11,11 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x1.86` against `gcc -O2` and `x2.38` against `clang -O2`**,
+**Where that stands: `x1.72` against `gcc -O2` and `x2.20` against `clang -O2`**,
 geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
 `bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst is
-`byte_copy` at `x7.22`, then `state_machine` at `x3.87` and `matmul_rt` at
-`x3.63`.
+`byte_copy` at `x6.43`, then `matmul_rt` at `x3.70` and `state_machine` at
+`x3.53`.
 
 Read `live`, not `bench`. Both exist, but `bench`'s kernels resist folding only
 by being large enough that `gcc` gives up. Every `live` kernel seeds its data
