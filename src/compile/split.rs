@@ -1968,17 +1968,29 @@ fn apply_cross_block_slot_spill(
     segment_end_truncations: &mut Vec<(VReg, ProgramPoint)>,
     class_to_vreg: &ClassVRegMap,
 ) {
-    let slot = slots.alloc_bytes(SlotOwner::Splitter, slot_bytes(victim, vreg_types)) as i64;
+    // A value that recomputes from nothing is re-emitted at each use rather
+    // than stored: `mov r, imm` or `lea` costs no more than the reload would,
+    // and needs neither the store nor the slot. Not for a call argument, which
+    // the call barrier must find live in the VReg it names.
+    let remat = cross_block_remat_op(victim, all_block_schedules);
 
-    let load_op = if reg_class == RegClass::XMM {
-        Op::Pseudo(PseudoOp::XmmSpillLoad(slot))
-    } else {
-        Op::Pseudo(PseudoOp::SpillLoad(slot))
-    };
-    let store_op = if reg_class == RegClass::XMM {
-        Op::Pseudo(PseudoOp::XmmSpillStore(slot))
-    } else {
-        Op::Pseudo(PseudoOp::SpillStore(slot))
+    let (load_op, store_op) = match &remat {
+        Some(op) => (op.clone(), None),
+        None => {
+            let slot =
+                slots.alloc_bytes(SlotOwner::Splitter, slot_bytes(victim, vreg_types)) as i64;
+            if reg_class == RegClass::XMM {
+                (
+                    Op::Pseudo(PseudoOp::XmmSpillLoad(slot)),
+                    Some(Op::Pseudo(PseudoOp::XmmSpillStore(slot))),
+                )
+            } else {
+                (
+                    Op::Pseudo(PseudoOp::SpillLoad(slot)),
+                    Some(Op::Pseudo(PseudoOp::SpillStore(slot))),
+                )
+            }
+        }
     };
 
     // Find the def block and insert the SpillStore after the def.
@@ -1995,14 +2007,16 @@ fn apply_cross_block_slot_spill(
             }) {
                 store_at += 1;
             }
-            let store_vreg = VReg(*next_vreg);
-            *next_vreg += 1;
-            let store_inst = ScheduledInst {
-                op: store_op.clone(),
-                dst: store_vreg,
-                operands: vec![victim],
-            };
-            per_block_insertions[bi].push((store_at, store_inst));
+            if let Some(store_op) = &store_op {
+                let store_vreg = VReg(*next_vreg);
+                *next_vreg += 1;
+                let store_inst = ScheduledInst {
+                    op: store_op.clone(),
+                    dst: store_vreg,
+                    operands: vec![victim],
+                };
+                per_block_insertions[bi].push((store_at, store_inst));
+            }
 
             // Look up the victim's ClassId for segment registration.
             let entry_point = ProgramPoint::block_entry(bi);
@@ -2075,6 +2089,22 @@ fn apply_cross_block_slot_spill(
 
         let _ = def_block_idx;
     }
+}
+
+/// The op to re-emit at each use of a cross-block victim, when the victim
+/// recomputes from nothing ([`Op::is_rematerializable`]) and no call reads it.
+fn cross_block_remat_op(victim: VReg, all_block_schedules: &[Vec<ScheduledInst>]) -> Option<Op> {
+    let def = all_block_schedules
+        .iter()
+        .flatten()
+        .find(|inst| inst.dst == victim)?;
+    if !def.op.is_rematerializable() {
+        return None;
+    }
+    let call_arg = all_block_schedules
+        .iter()
+        .any(|sched| collect_call_arg_vregs_set(sched).contains(&victim));
+    (!call_arg).then(|| def.op.clone())
 }
 
 /// Plan the insertions and rewrites for a single split action.
@@ -3670,30 +3700,13 @@ mod tests {
         );
     }
 
-    // Ported from `block_params_not_reloaded` (regalloc/split.rs):
-    // Block params are handled by phi elimination, not the split pass.
-    // detect_blockparam_slot_routing does insert loads for block params
-    // that cross calls, but does not treat them as ordinary
-    // cross-block victims. Here we verify that a GPR block param that does NOT
-    // cross a call generates no insertions from apply_cross_block_slot_spill
-    // (since GPR block params are never XMM, that function ignores them).
+    /// A cross-block victim that recomputes from nothing is re-emitted before
+    /// each use: no slot, no store, and the use reads the fresh copy.
     #[test]
-    fn legacy_gpr_block_param_not_spilled_by_split_pass() {
-        // Block 1 receives v5 as a block parameter (GPR type).
-        // Block 1 uses v5 but there is no call in block 1.
-        // apply_cross_block_slot_spill is NOT called for block params
-        // (they are phi-eliminated); this test just verifies that even if
-        // erroneously called, the pass treats v5 like any other VReg:
-        // it finds v5's def in block 0 (iconst) and inserts SpillLoad in block 1.
-        // The point: the split pass makes no special exception for block params
-        // as block params — that's handled at a higher level (phi elim).
-        //
-        // This test verifies the operational invariant: the split pass is purely
-        // mechanical about VReg def/use locations; it does not check "is this a
-        // block param?" That responsibility belongs to the allocator pipeline.
+    fn cross_block_constant_is_rematerialized() {
         let all_block_schedules = vec![
-            vec![iconst_inst_gpr(5, 1)], // block 0: v5 = iconst (simulating param source)
-            vec![proj0_inst(1, 5)],      // block 1: uses v5 (simulating param block)
+            vec![iconst_inst_gpr(5, 1)], // block 0: v5 = iconst
+            vec![proj0_inst(1, 5)],      // block 1: uses v5
         ];
         let class_to_vreg = make_simple_class_map();
         let mut per_block_insertions = vec![vec![], vec![]];
@@ -3717,15 +3730,16 @@ mod tests {
             &class_to_vreg,
         );
 
-        assert_eq!(
-            slots.count(),
-            1,
-            "slot must be allocated for cross-block GPR"
-        );
+        assert_eq!(slots.count(), 0, "a constant needs no slot");
+        assert!(per_block_insertions[0].is_empty(), "nothing is stored");
         assert!(
-            !per_block_insertions[1].is_empty() || !operand_rewrites.is_empty(),
-            "use block must have insertions or rewrites for the cross-block VReg"
+            matches!(
+                per_block_insertions[1].as_slice(),
+                [(0, inst)] if matches!(inst.op, Op::Pure(PureOp::Iconst(..)))
+            ),
+            "the use block re-emits the constant"
         );
+        assert_eq!(operand_rewrites, vec![(1, 0, 0, VReg(10))]);
     }
 
     // Test 6: apply_plan_to updates class_to_vreg segments and bumps split_generation.

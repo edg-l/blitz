@@ -1,25 +1,25 @@
 # program	level	insts	bytes	spills	reloads	copies
 # corpus: bench -- written by tests/run_codesize.sh --update
 binary_search.c	O0	237	1190	66	85	30
-binary_search.c	O1	86	341	5	12	10
+binary_search.c	O1	75	278	0	0	12
 bitcount.c	O0	229	1069	55	74	46
 bitcount.c	O1	72	262	0	0	21
 crc32.c	O0	208	1014	54	65	39
 crc32.c	O1	67	234	0	0	19
 dot_product.c	O0	249	1564	62	86	25
-dot_product.c	O1	95	454	5	6	15
+dot_product.c	O1	96	466	4	4	15
 fib_memo.c	O0	292	1323	66	97	52
-fib_memo.c	O1	137	545	2	11	42
+fib_memo.c	O1	135	545	1	4	42
 hash_table.c	O0	452	2610	117	167	66
-hash_table.c	O1	234	931	6	52	38
+hash_table.c	O1	220	861	2	7	38
 loop_nest.c	O0	310	1831	74	117	41
 loop_nest.c	O1	101	375	0	0	18
 matmul.c	O0	374	2256	91	142	44
 matmul.c	O1	118	431	0	0	23
 nbody_step.c	O0	581	3887	143	234	49
-nbody_step.c	O1	172	813	6	10	31
+nbody_step.c	O1	176	843	4	4	31
 queens.c	O0	360	1980	86	151	32
-queens.c	O1	163	631	11	42	25
+queens.c	O1	161	626	10	31	24
 sieve.c	O0	181	955	43	69	18
 sieve.c	O1	64	256	0	0	12
 sort_insert.c	O0	380	2246	92	139	48
@@ -27,6 +27,6 @@ sort_insert.c	O1	121	452	0	0	29
 sort_quick.c	O0	418	2214	100	166	50
 sort_quick.c	O1	136	489	0	0	38
 strops.c	O0	464	2254	112	175	56
-strops.c	O1	186	686	2	21	34
+strops.c	O1	183	654	0	0	34
 struct_walk.c	O0	267	1504	59	102	32
 struct_walk.c	O1	85	362	2	2	18
