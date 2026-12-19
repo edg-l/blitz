@@ -11,7 +11,6 @@ pub mod enode;
 pub mod extract;
 pub mod isel;
 pub mod known_bits;
-pub mod phases;
 pub mod rewrite;
 pub mod strength;
 pub mod unionfind;
@@ -24,5 +23,7 @@ pub use extract::{
     ExtractionResult, VReg, VRegInst, extract, extraction_to_vreg_insts,
     extraction_to_vreg_insts_with_map,
 };
-pub use phases::{CompileOptions, run_phases};
 pub use unionfind::UnionFind;
+
+#[cfg(test)]
+mod rule_interactions;

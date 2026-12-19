@@ -89,10 +89,6 @@ pub enum OptLevel {
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
     pub opt_level: OptLevel,
-    /// Maximum e-graph saturation iterations. The loop exits early when no rules fire,
-    /// so this is a safety cap. Typical programs converge in 2-4 iterations; 16 is generous.
-    /// O0 uses 1 (minimum for isel; the lowerer requires x86 ops).
-    pub saturation_limit: u32,
     pub enable_peephole: bool,
     /// Pad loop headers onto 16-byte boundaries with multi-byte NOPs.
     ///
@@ -281,7 +277,6 @@ impl CompileOptions {
     pub fn o0() -> Self {
         CompileOptions {
             opt_level: OptLevel::O0,
-            saturation_limit: 1,
             enable_peephole: false,
             enable_nop_alignment: false,
             enable_loop_rotation: false,
@@ -310,7 +305,6 @@ impl CompileOptions {
     pub fn o1() -> Self {
         CompileOptions {
             opt_level: OptLevel::O1,
-            saturation_limit: 16,
             enable_peephole: true,
             enable_nop_alignment: true,
             enable_loop_rotation: true,

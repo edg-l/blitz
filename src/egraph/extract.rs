@@ -1158,10 +1158,7 @@ mod tests {
     // Extraction should pick the Addr node (cost 0) over a plain address.
     #[test]
     fn addr_node_extraction() {
-        use crate::egraph::addr_mode::apply_addr_mode_rules;
-        use crate::egraph::isel::apply_isel_rules;
-
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let base = param(&mut g, 0);
         let idx = param(&mut g, 1);
         let two = iconst(&mut g, 2);
@@ -1177,13 +1174,6 @@ mod tests {
             op: Op::Pure(PureOp::Add),
             children: smallvec![base, shl],
         });
-
-        // Run isel and addr mode rules to generate X86 nodes and Addr nodes
-        for _ in 0..8 {
-            apply_isel_rules(&mut g);
-            apply_addr_mode_rules(&mut g);
-            g.rebuild();
-        }
 
         let cm = CostModel::new();
         let addr_canon = g.unionfind.find_immutable(addr);
@@ -1261,15 +1251,13 @@ mod tests {
 
         // Program 4: Icmp + isel -> X86Sub + Proj1 (flags class)
         {
-            use crate::egraph::isel::apply_isel_rules;
-            let mut g = EGraph::new();
+            let mut g = EGraph::with_rules();
             let a = iconst(&mut g, 10);
             let b = iconst(&mut g, 5);
             let flags = g.add(ENode {
                 op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
                 children: smallvec![a, b],
             });
-            apply_isel_rules(&mut g);
             g.rebuild();
             let flags_canon = g.unionfind.find_immutable(flags);
             let result = extract(&g, &[flags_canon], &cm).expect("p4 ok");

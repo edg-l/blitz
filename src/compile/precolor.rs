@@ -29,7 +29,7 @@ pub(super) fn assign_param_vregs_from_map(
     // Params are always in the entry block (block 0).
     let entry_point = ProgramPoint::block_entry(0);
     for (param_idx, &class_id) in func.param_class_ids.iter().enumerate() {
-        // Canonicalize the class_id after run_phases merges.
+        // Canonical: phi removal still merges classes after the rewrite.
         let canon = egraph.unionfind.find_immutable(class_id);
         if let Some(vreg) = class_to_vreg.lookup(canon, entry_point)
             && let ArgLoc::Reg(reg) = arg_locs[param_idx]

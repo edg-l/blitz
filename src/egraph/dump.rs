@@ -19,7 +19,7 @@ use crate::ir::print::fmt_op;
 /// `choices` is extraction's answer, and is `None` before instruction selection
 /// has run: every node is generic IR priced at infinity there, so extraction
 /// fails rather than choosing. That is not a defect of the dump -- it is the
-/// reason `saturate_isel` is a correctness step.
+/// reason instruction selection runs on every node the build creates.
 ///
 /// Costs shown are each node's *own* cost, not the subtree cost extraction
 /// compares. A node reading a cheap child can lose to a dearer one reading a

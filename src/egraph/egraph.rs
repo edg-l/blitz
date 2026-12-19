@@ -11,6 +11,18 @@ use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
+/// Whether `v` is how an `Iconst` of type `ty` holds its value: sign-extended to
+/// 64 bits from the type's width, so `I16` `0xF000` is `-4096`. Constant
+/// folding computes on the `i64` and known bits on the width's bits; one
+/// constant spelled two ways would be two values to them.
+fn is_canonical_constant(v: i64, ty: &Type) -> bool {
+    if !ty.is_integer() || ty.bit_width() >= 64 {
+        return true;
+    }
+    let shift = 64 - ty.bit_width();
+    (v << shift) >> shift == v
+}
+
 /// A multiply-xor-rotate hasher over the bytes an `ENode` writes.
 ///
 /// SipHash is built to survive an adversary choosing the keys, which is a
@@ -75,32 +87,13 @@ impl std::hash::Hasher for NodeHasher {
 /// compilations of the same source.
 pub(crate) type Memo = HashMap<ENode, ClassId, BuildHasherDefault<NodeHasher>>;
 
-/// Snapshot of an e-node for safe iteration during mutation.
+/// An e-node with its class, owned, so a rule can read it while it adds to the
+/// graph the node lives in.
 #[derive(Clone)]
 pub struct NodeSnap {
     pub class_id: ClassId,
     pub op: Op,
     pub children: SmallVec<[ClassId; 2]>,
-}
-
-/// Snapshot all canonical e-nodes for iteration.
-pub fn snapshot_all(egraph: &EGraph) -> Vec<NodeSnap> {
-    let mut snaps = Vec::new();
-    for i in 0..egraph.classes.len() as u32 {
-        let id = ClassId(i);
-        if egraph.unionfind.find_immutable(id) != id {
-            continue;
-        }
-        let class = egraph.class(id);
-        for node in &class.nodes {
-            snaps.push(NodeSnap {
-                class_id: id,
-                op: node.op.clone(),
-                children: node.children.clone(),
-            });
-        }
-    }
-    snaps
 }
 
 #[derive(Clone)]
@@ -198,6 +191,13 @@ impl EGraph {
             self.classes.len(),
             "ClassId must match classes index"
         );
+        if let Op::Pure(PureOp::Iconst(v, ref iconst_ty)) = enode.op {
+            debug_assert!(
+                is_canonical_constant(v, iconst_ty),
+                "Iconst({v}, {iconst_ty:?}) is not sign-extended from its width: constant \
+                 folding and known bits would read two different values"
+            );
+        }
         let constant_value = if let Op::Pure(PureOp::Iconst(v, ref iconst_ty)) = enode.op {
             Some((v, iconst_ty.clone()))
         } else {

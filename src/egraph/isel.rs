@@ -2,7 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
@@ -25,10 +25,6 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("conv", conv),
     ("div", div),
 ];
-
-pub fn apply_isel_rules(egraph: &mut EGraph) -> bool {
-    apply_rules(egraph, RULES)
-}
 
 /// SDiv(a,b) -> Proj0(X86Idiv(a,b))
 /// SRem(a,b) -> Proj1(X86Idiv(a,b))
@@ -1038,17 +1034,24 @@ mod tests {
         })
     }
 
+    /// An opaque `I64` value, which no rule folds the way it folds a constant.
+    fn param(g: &mut EGraph, idx: u32) -> ClassId {
+        g.add(ENode {
+            op: Op::Pure(PureOp::Param(idx, Type::I64)),
+            children: smallvec![],
+        })
+    }
+
     // 4.14: Add(a,b) -> merges with Proj0(X86Add(a,b))
     #[test]
     fn add_isel_to_x86add() {
-        let mut g = EGraph::new();
-        let a = iconst(&mut g, 1);
-        let b = iconst(&mut g, 2);
+        let mut g = EGraph::with_rules();
+        let a = param(&mut g, 0);
+        let b = param(&mut g, 1);
         let ir_add = g.add(ENode {
             op: Op::Pure(PureOp::Add),
             children: smallvec![a, b],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let x86add = g.add(ENode {
@@ -1065,9 +1068,9 @@ mod tests {
     // 4.14: Sub(a,b) and Icmp(Slt,a,b) share X86Sub
     #[test]
     fn sub_and_icmp_share_x86sub() {
-        let mut g = EGraph::new();
-        let a = iconst(&mut g, 10);
-        let b = iconst(&mut g, 5);
+        let mut g = EGraph::with_rules();
+        let a = param(&mut g, 0);
+        let b = param(&mut g, 1);
         let ir_sub = g.add(ENode {
             op: Op::Pure(PureOp::Sub),
             children: smallvec![a, b],
@@ -1076,7 +1079,6 @@ mod tests {
             op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
             children: smallvec![a, b],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         // Both should reference the same X86Sub
@@ -1099,7 +1101,7 @@ mod tests {
     // 4.14: Two Icmp with different cc on same operands share one X86Sub
     #[test]
     fn two_icmps_share_x86sub() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 10);
         let b = iconst(&mut g, 5);
         let icmp_slt = g.add(ENode {
@@ -1110,7 +1112,6 @@ mod tests {
             op: Op::Pure(PureOp::Icmp(CondCode::Ult)),
             children: smallvec![a, b],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let x86sub = g.add(ENode {
@@ -1129,9 +1130,9 @@ mod tests {
     // 4.14: Select(flags, t, f) -> X86Cmov
     #[test]
     fn select_isel_to_cmov() {
-        let mut g = EGraph::new();
-        let a = iconst(&mut g, 10);
-        let b = iconst(&mut g, 5);
+        let mut g = EGraph::with_rules();
+        let a = param(&mut g, 0);
+        let b = param(&mut g, 1);
         let flags = g.add(ENode {
             op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
             children: smallvec![a, b],
@@ -1142,7 +1143,6 @@ mod tests {
             op: Op::Pure(PureOp::Select(CondCode::Eq)),
             children: smallvec![flags, t, f],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let cmov = g.add(ENode {
@@ -1155,7 +1155,7 @@ mod tests {
     // Sext(I64) on an I32 value merges with X86Movsx{I32, I64}
     #[test]
     fn sext_i32_to_i64_isel() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let val = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(42, Type::I32)),
             children: smallvec![],
@@ -1164,7 +1164,6 @@ mod tests {
             op: Op::Pure(PureOp::Sext(Type::I64)),
             children: smallvec![val],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let movsx = g.add(ENode {
@@ -1180,7 +1179,7 @@ mod tests {
     // Zext(I64) on an I8 value merges with X86Movzx{I8, I64}
     #[test]
     fn zext_i8_to_i64_isel() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let val = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(1, Type::I8)),
             children: smallvec![],
@@ -1189,7 +1188,6 @@ mod tests {
             op: Op::Pure(PureOp::Zext(Type::I64)),
             children: smallvec![val],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let movzx = g.add(ENode {
@@ -1205,7 +1203,7 @@ mod tests {
     // Trunc(I32) on an I64 value merges with X86Trunc{I64, I32}
     #[test]
     fn trunc_i64_to_i32_isel() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let val = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(0xFF_FFFF_FFFFi64, Type::I64)),
             children: smallvec![],
@@ -1214,7 +1212,6 @@ mod tests {
             op: Op::Pure(PureOp::Trunc(Type::I32)),
             children: smallvec![val],
         });
-        apply_isel_rules(&mut g);
         g.rebuild();
 
         let x86trunc = g.add(ENode {

@@ -2,23 +2,8 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
-
-/// Apply distributive factoring rules:
-/// - Add(Mul(a,b), Mul(a,c)) = Mul(a, Add(b,c))  (shared factor)
-/// - Sub(Mul(a,b), Mul(a,c)) = Mul(a, Sub(b,c))  (shared factor)
-///
-/// Only the factoring direction (reducing multiplications) is applied.
-/// A blowup guard skips this pass if the e-graph is already 3/4 full.
-pub fn apply_distributive_rules(egraph: &mut EGraph, max_classes: usize) -> bool {
-    // Blowup guard: skip if e-graph is near capacity
-    if egraph.class_count() > max_classes * 3 / 4 {
-        return false;
-    }
-
-    apply_rules(egraph, RULES)
-}
 
 pub(crate) const RULES: &[(&str, NodeRule)] =
     &[("factor_add", factor_add), ("factor_sub", factor_sub)];
@@ -108,13 +93,6 @@ mod tests {
     use crate::ir::op::Op;
     use crate::ir::types::Type;
 
-    fn iconst(g: &mut EGraph, v: i64) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, Type::I64)),
-            children: smallvec![],
-        })
-    }
-
     fn param(g: &mut EGraph, idx: u32) -> ClassId {
         g.add(ENode {
             op: Op::Pure(PureOp::Param(idx, Type::I64)),
@@ -125,7 +103,7 @@ mod tests {
     // Factor a on the left: Add(Mul(a, b), Mul(a, c)) => Mul(a, Add(b, c))
     #[test]
     fn factor_add_common_left() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
@@ -143,10 +121,7 @@ mod tests {
             children: smallvec![mul_ab, mul_ac],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
         g.rebuild();
-
-        assert!(changed, "factoring should have fired");
 
         // Verify Add(Mul(a,b), Mul(a,c)) equals Mul(a, Add(b,c))
         let inner = g.add(ENode {
@@ -167,7 +142,7 @@ mod tests {
     // Factor a on the right: Add(Mul(b, a), Mul(c, a)) => Mul(a, Add(b, c))
     #[test]
     fn factor_add_common_right() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
@@ -185,10 +160,7 @@ mod tests {
             children: smallvec![mul_ba, mul_ca],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
         g.rebuild();
-
-        assert!(changed, "factoring should have fired");
 
         // Verify equivalence: the Add class contains Mul(a, Add(b, c))
         let inner = g.add(ENode {
@@ -209,7 +181,7 @@ mod tests {
     // Sub factoring: Sub(Mul(a, b), Mul(a, c)) => Mul(a, Sub(b, c))
     #[test]
     fn factor_sub() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
@@ -227,10 +199,7 @@ mod tests {
             children: smallvec![mul_ab, mul_ac],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
         g.rebuild();
-
-        assert!(changed, "factoring should have fired for Sub");
 
         let inner = g.add(ENode {
             op: Op::Pure(PureOp::Sub),
@@ -250,7 +219,7 @@ mod tests {
     // No match: all four operands distinct, no common factor
     #[test]
     fn no_match_different_factors() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
@@ -264,14 +233,17 @@ mod tests {
             op: Op::Pure(PureOp::Mul),
             children: smallvec![c, d],
         });
-        let _add = g.add(ENode {
+        let add = g.add(ENode {
             op: Op::Pure(PureOp::Add),
             children: smallvec![mul_ab, mul_cd],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
+        let add = g.find(add);
         assert!(
-            !changed,
+            !g.class(add)
+                .nodes
+                .iter()
+                .any(|n| n.op == Op::Pure(PureOp::Mul)),
             "no factoring should occur when all factors are distinct"
         );
     }
@@ -279,7 +251,7 @@ mod tests {
     // Cross-pairing: Add(Mul(a, b), Mul(c, a)) — factor on left-left and right-right
     #[test]
     fn factor_add_cross_pairing() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
@@ -297,10 +269,7 @@ mod tests {
             children: smallvec![mul_ab, mul_ca],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
         g.rebuild();
-
-        assert!(changed, "factoring should fire for cross-pairing");
 
         let inner = g.add(ENode {
             op: Op::Pure(PureOp::Add),
@@ -320,7 +289,7 @@ mod tests {
     // Same factor: Add(Mul(a, a), Mul(a, b)) — a appears in both positions of left Mul
     #[test]
     fn factor_add_same_factor_squared() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
 
@@ -337,10 +306,7 @@ mod tests {
             children: smallvec![mul_aa, mul_ab],
         });
 
-        let changed = apply_distributive_rules(&mut g, 500_000);
         g.rebuild();
-
-        assert!(changed, "factoring should fire for squared factor");
 
         // a*a + a*b = a*(a+b)
         let inner = g.add(ENode {
@@ -355,23 +321,6 @@ mod tests {
             g.find(add),
             g.find(factored),
             "Add(Mul(a,a), Mul(a,b)) should equal Mul(a, Add(a,b))"
-        );
-    }
-
-    // Blowup guard: returns false when e-graph exceeds 3/4 of max_classes
-    #[test]
-    fn blowup_guard_skips() {
-        let mut g = EGraph::new();
-        // Add a few nodes to make classes.len() > 0
-        let _a = iconst(&mut g, 1);
-        let _b = iconst(&mut g, 2);
-        let _c = iconst(&mut g, 3);
-
-        // max_classes=2 means threshold is 2*3/4 = 1; classes.len()=3 > 1, so skip
-        let changed = apply_distributive_rules(&mut g, 2);
-        assert!(
-            !changed,
-            "blowup guard should skip when e-graph is near capacity"
         );
     }
 }

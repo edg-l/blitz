@@ -2,15 +2,11 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
 pub(crate) const RULES: &[(&str, NodeRule)] = &[("strength_reduce", strength_reduce)];
-
-pub fn apply_strength_reduction(egraph: &mut EGraph) -> bool {
-    apply_rules(egraph, RULES)
-}
 
 /// Multiplication, division and remainder by a constant as shifts, masks and
 /// adds: `Mul(a, 2^n)`, `Mul(a, 3/5/9)` and [`decompose_const_mul`]'s forms,
@@ -294,7 +290,7 @@ mod tests {
     // 4.11: Mul(a, 8) => Shl(a, 3)
     #[test]
     fn mul_pow2_becomes_shl() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(99, Type::I64)),
             children: smallvec![],
@@ -304,7 +300,6 @@ mod tests {
             op: Op::Pure(PureOp::Mul),
             children: smallvec![a, eight],
         });
-        apply_strength_reduction(&mut g);
         g.rebuild();
 
         // Shl(a, 3) should be in same class as mul
@@ -319,7 +314,7 @@ mod tests {
     // 4.11: UDiv(a, 4) => Shr(a, 2)
     #[test]
     fn udiv_pow2_becomes_shr() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(100, Type::I64)),
             children: smallvec![],
@@ -329,7 +324,6 @@ mod tests {
             op: Op::Pure(PureOp::UDiv),
             children: smallvec![a, four],
         });
-        apply_strength_reduction(&mut g);
         g.rebuild();
 
         let two = iconst(&mut g, 2, Type::I64);
@@ -343,7 +337,7 @@ mod tests {
     // 4.11: URem(a, 8) => And(a, 7)
     #[test]
     fn urem_pow2_becomes_and() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(200, Type::I64)),
             children: smallvec![],
@@ -353,7 +347,6 @@ mod tests {
             op: Op::Pure(PureOp::URem),
             children: smallvec![a, eight],
         });
-        apply_strength_reduction(&mut g);
         g.rebuild();
 
         let seven = iconst(&mut g, 7, Type::I64);
@@ -367,7 +360,7 @@ mod tests {
     // 4.11: Mul(a, 3) => Add(a, Shl(a, 1))
     #[test]
     fn mul_by_3_lea_form() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(7, Type::I64)),
             children: smallvec![],
@@ -377,7 +370,6 @@ mod tests {
             op: Op::Pure(PureOp::Mul),
             children: smallvec![a, three],
         });
-        apply_strength_reduction(&mut g);
         g.rebuild();
 
         let one = iconst(&mut g, 1, Type::I64);
@@ -395,7 +387,7 @@ mod tests {
     // 4.11: SDiv(a, 4, I64) produces the signed div pattern
     #[test]
     fn sdiv_pow2_signed_pattern() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = g.add(ENode {
             op: Op::Pure(PureOp::Iconst(1, Type::I64)),
             children: smallvec![],
@@ -405,7 +397,6 @@ mod tests {
             op: Op::Pure(PureOp::SDiv),
             children: smallvec![a, four],
         });
-        apply_strength_reduction(&mut g);
         g.rebuild();
 
         // Just verify the sdiv class gained nodes (it merged with the pattern)

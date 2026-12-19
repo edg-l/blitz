@@ -2,7 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::rewrite::{Equivalents, NodeRule, apply_rules};
+use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
@@ -12,10 +12,6 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     // Add(Add(a, Shl(b, Iconst(n))), Iconst(d)) -> X86Lea4(a, b, 2^n, d)
     ("three_component_lea", three_component_lea),
 ];
-
-pub fn apply_addr_mode_rules(egraph: &mut EGraph) -> bool {
-    apply_rules(egraph, RULES)
-}
 
 /// Valid x86-64 scales.
 fn is_valid_scale(s: u8) -> bool {
@@ -325,12 +321,13 @@ mod tests {
         })
     }
 
+    /// An opaque `I64` value: a parameter, which no rule can fold the way it
+    /// would fold a constant standing in for one.
     fn var(g: &mut EGraph) -> ClassId {
-        // Use a unique Iconst as a stand-in for an opaque variable
-        static COUNTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1000);
-        let v = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let idx = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, Type::I64)),
+            op: Op::Pure(PureOp::Param(idx, Type::I64)),
             children: smallvec![],
         })
     }
@@ -338,14 +335,13 @@ mod tests {
     // 4.17: Add(base, Iconst(16)) -> Addr(base, NONE, 1, 16)
     #[test]
     fn addr_base_plus_disp() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let base = var(&mut g);
         let disp = iconst(&mut g, 16);
         let add = g.add(ENode {
             op: Op::Pure(PureOp::Add),
             children: smallvec![base, disp],
         });
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         let addr = g.add(ENode {
@@ -358,7 +354,7 @@ mod tests {
     // 4.17: Add(base, Shl(idx, Iconst(3))) -> Addr(base, idx, 8, 0)
     #[test]
     fn addr_base_plus_scaled_index() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let base = var(&mut g);
         let idx = var(&mut g);
         let three = iconst(&mut g, 3);
@@ -370,7 +366,6 @@ mod tests {
             op: Op::Pure(PureOp::Add),
             children: smallvec![base, shl],
         });
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         let addr = g.add(ENode {
@@ -383,7 +378,7 @@ mod tests {
     // 4.17: invalid scale 6 rejected — no Addr{scale:6} created
     #[test]
     fn addr_invalid_scale_rejected() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let base = var(&mut g);
         let idx = var(&mut g);
         let six = iconst(&mut g, 6);
@@ -395,7 +390,6 @@ mod tests {
             op: Op::Pure(PureOp::Add),
             children: smallvec![base, mul],
         });
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         // Verify no Addr{scale:6} was created
@@ -411,14 +405,13 @@ mod tests {
     // 4.17: Add(base, idx) -> Addr(base, idx, 1, 0)
     #[test]
     fn addr_base_plus_index() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let base = var(&mut g);
         let idx = var(&mut g);
         let add = g.add(ENode {
             op: Op::Pure(PureOp::Add),
             children: smallvec![base, idx],
         });
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         let addr = g.add(ENode {
@@ -431,14 +424,13 @@ mod tests {
     // 4.17: Mul(a, 5) -> X86Lea3(a, a, 4)
     #[test]
     fn mul5_lea3() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = var(&mut g);
         let five = iconst(&mut g, 5);
         let mul = g.add(ENode {
             op: Op::Pure(PureOp::Mul),
             children: smallvec![a, five],
         });
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         let lea3 = g.add(ENode {
@@ -451,7 +443,7 @@ mod tests {
     // 4.17: Three-component: Add(Add(a, Shl(b, 2)), Iconst(16)) -> X86Lea4(a, b, 4, 16)
     #[test]
     fn three_component_lea4() {
-        let mut g = EGraph::new();
+        let mut g = EGraph::with_rules();
         let a = var(&mut g);
         let b = var(&mut g);
         let two = iconst(&mut g, 2);
@@ -469,9 +461,7 @@ mod tests {
             children: smallvec![inner_add, sixteen],
         });
         // Run two passes so inner add gets its Addr/LEA forms first
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
-        apply_addr_mode_rules(&mut g);
         g.rebuild();
 
         let lea4 = g.add(ENode {
