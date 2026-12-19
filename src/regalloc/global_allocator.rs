@@ -1566,14 +1566,20 @@ fn two_address_hints(per_block_insts: &[Vec<ScheduledInst>]) -> super::coloring:
     let mut hints: super::coloring::ColorHints = BTreeMap::new();
     for block in per_block_insts {
         for inst in block {
-            if let Some(idx) = inst.op.two_address_src()
-                && let Some(&src) = inst.operands.get(idx)
-                && src != inst.dst
-            {
-                hints
-                    .entry(inst.dst.0 as usize)
-                    .or_default()
-                    .push(src.0 as usize);
+            let Some(idx) = inst.op.two_address_src() else {
+                continue;
+            };
+            // A commutative op is equally happy in its second operand's register.
+            let second = inst.op.commutes().then_some(1);
+            for k in std::iter::once(idx).chain(second) {
+                if let Some(&src) = inst.operands.get(k)
+                    && src != inst.dst
+                {
+                    hints
+                        .entry(inst.dst.0 as usize)
+                        .or_default()
+                        .push(src.0 as usize);
+                }
             }
         }
     }

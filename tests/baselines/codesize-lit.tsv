@@ -643,7 +643,7 @@ regalloc/double_array_base_shares_counter.c	O1	36	147	2	2	4
 regalloc/dup_const_block_params.c	O0	759	4850	249	284	84
 regalloc/dup_const_block_params.c	O1	119	497	6	6	7
 regalloc/entry_param_parallel_copy.c	O0	151	644	39	43	34
-regalloc/entry_param_parallel_copy.c	O1	62	247	1	2	24
+regalloc/entry_param_parallel_copy.c	O1	62	246	1	2	24
 regalloc/entry_param_stack_scratch.c	O0	194	1217	43	41	3
 regalloc/entry_param_stack_scratch.c	O1	139	763	9	9	11
 regalloc/float_sum_guard_seed23.c	O0	1778	11827	601	690	168

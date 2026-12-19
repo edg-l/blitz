@@ -224,6 +224,11 @@ pub fn build_interference_into(
     // - any *other* operand, dying or not. Lowering writes `dst` with the copy
     //   from `operands[0]` before the instruction reads them, so a second
     //   operand sharing `dst` is read after it has been overwritten.
+    //
+    // A commutative op (`Op::commutes`) is the one widening: its second operand
+    // qualifies when the first does not, because lowering then swaps them and
+    // emits `op dst, operands[0]` with no copy -- nothing reads `dst` before the
+    // instruction writes it.
     let div_dsts = crate::compile::lower::division_dst_vregs(insts);
     for (i, inst) in insts.iter().enumerate() {
         if inst.op.has_no_result() {
@@ -238,10 +243,16 @@ pub fn build_interference_into(
         } else {
             &liveness.live_out
         };
+        let dies_here_alone = |v: &&VReg| {
+            !live_after.contains(v.0 as usize)
+                && inst.operands.iter().filter(|o| o == v).count() == 1
+        };
+        let commuted = inst.op.commutes().then_some(1);
         let reusable = result_shares_operand(inst, &div_dsts)
-            .and_then(|k| inst.operands.get(k))
-            .filter(|v| !live_after.contains(v.0 as usize))
-            .filter(|v| inst.operands.iter().filter(|o| o == v).count() == 1)
+            .into_iter()
+            .chain(commuted)
+            .filter_map(|k| inst.operands.get(k))
+            .find(dies_here_alone)
             .map(|v| v.0 as usize);
         let dst_class = graph.reg_class[dst_idx];
         for live_idx in &liveness.live_at[i] {
@@ -532,6 +543,36 @@ mod tests {
             }
         }
         m
+    }
+
+    /// `v2 = op(v0, v1)` where `v0` lives on (read again by `v3`) and `v1`
+    /// dies at it: whether `v2` interferes with `v1`.
+    fn result_interferes_with_dying_second_operand(op: MachOp) -> bool {
+        let insts = vec![
+            iconst_inst(0),
+            iconst_inst(1),
+            ScheduledInst {
+                op: Op::Mach(op),
+                dst: VReg(2),
+                operands: vec![VReg(0), VReg(1)],
+            },
+            add_inst(3, 0, 2),
+        ];
+        let liveness = compute_liveness(&insts, &VRegSet::new());
+        let classes = default_classes(&insts);
+        let graph = build_interference(&liveness, &insts, &classes);
+        assert!(graph.adj[2].contains(0), "v0 is live past the op");
+        graph.adj[2].contains(1)
+    }
+
+    #[test]
+    fn a_commutative_result_may_reuse_its_dying_second_operand() {
+        assert!(!result_interferes_with_dying_second_operand(MachOp::X86Add));
+    }
+
+    #[test]
+    fn a_non_commutative_result_may_not_reuse_its_second_operand() {
+        assert!(result_interferes_with_dying_second_operand(MachOp::X86Sub));
     }
 
     // Overlapping ranges interfere.

@@ -124,8 +124,17 @@ fn get_op(name: &str, operand_regs: &[Option<Reg>], i: usize) -> Result<Reg, Str
         .ok_or_else(|| format!("{name}: no register for operand {i}"))
 }
 
+/// `dst = src_a OP src_b` in x86's two-address form, `mov dst, src_a; op dst,
+/// src_b`, with the `mov` left out when the allocator gave `dst` `src_a`'s
+/// register.
+///
+/// `dst == src_b` happens only for a `commutative` op, whose result the
+/// allocator lets reuse whichever operand dies (`interference`): there `op dst,
+/// src_a` is the whole of it. For any other op it means `src_b` is read after
+/// the `mov` overwrote it, so `src_b` goes through R11 first.
 fn lower_binary_alu(
     name: &str,
+    commutative: bool,
     size: OpSize,
     dst_reg: Option<Reg>,
     operand_regs: &[Option<Reg>],
@@ -135,8 +144,9 @@ fn lower_binary_alu(
     let src_a = get_op(name, operand_regs, 0)?;
     let src_b = get_op(name, operand_regs, 1)?;
     let mut insts = Vec::new();
-    if dst == src_b && dst != src_a {
-        // mov dst,src_a would clobber src_b. Save src_b to R11 first.
+    if dst == src_b && dst != src_a && commutative {
+        insts.push(mk(Operand::Reg(dst), Operand::Reg(src_a)));
+    } else if dst == src_b && dst != src_a {
         insts.push(MachInst::MovRR {
             size,
             dst: Operand::Reg(Reg::R11),
@@ -294,27 +304,27 @@ fn lower_op(
         // X86Add produces a Pair (result + flags); Proj0 extracts the value.
         // We emit: mov dst, src_a; add dst, src_b
         Op::Mach(MachOp::X86Add) => {
-            lower_binary_alu("X86Add", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Add", true, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::AddRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86Sub) => {
-            lower_binary_alu("X86Sub", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Sub", false, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::SubRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86And) => {
-            lower_binary_alu("X86And", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86And", true, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::AndRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86Or) => {
-            lower_binary_alu("X86Or", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Or", true, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::OrRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86Xor) => {
-            lower_binary_alu("X86Xor", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Xor", true, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::XorRR { size, dst, src }
             })
         }
@@ -416,28 +426,33 @@ fn lower_op(
         ),
         Op::Mach(MachOp::X86ShldImm(imm)) => {
             let imm = *imm;
-            lower_binary_alu("X86ShldImm", size, dst_reg, operand_regs, |dst, src| {
-                MachInst::ShldRRI {
+            lower_binary_alu(
+                "X86ShldImm",
+                false,
+                size,
+                dst_reg,
+                operand_regs,
+                |dst, src| MachInst::ShldRRI {
                     size,
                     dst,
                     src,
                     imm,
-                }
-            })
+                },
+            )
         }
 
         Op::Mach(MachOp::X86Bts) => {
-            lower_binary_alu("X86Bts", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Bts", false, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::BtsRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86Btr) => {
-            lower_binary_alu("X86Btr", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Btr", false, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::BtrRR { size, dst, src }
             })
         }
         Op::Mach(MachOp::X86Btc) => {
-            lower_binary_alu("X86Btc", size, dst_reg, operand_regs, |dst, src| {
+            lower_binary_alu("X86Btc", false, size, dst_reg, operand_regs, |dst, src| {
                 MachInst::BtcRR { size, dst, src }
             })
         }
@@ -1638,4 +1653,52 @@ pub(super) fn lower_block_pure_ops(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(dst: Operand, src: Operand) -> MachInst {
+        MachInst::AddRR {
+            size: OpSize::S32,
+            dst,
+            src,
+        }
+    }
+
+    #[test]
+    fn a_commutative_op_on_its_second_operand_register_is_one_instruction() {
+        let insts = lower_binary_alu(
+            "X86Add",
+            true,
+            OpSize::S32,
+            Some(Reg::RCX),
+            &[Some(Reg::RAX), Some(Reg::RCX)],
+            add,
+        )
+        .unwrap();
+        assert_eq!(
+            insts,
+            vec![add(Operand::Reg(Reg::RCX), Operand::Reg(Reg::RAX))]
+        );
+    }
+
+    #[test]
+    fn a_non_commutative_op_on_its_second_operand_register_saves_it_first() {
+        let insts = lower_binary_alu(
+            "X86Sub",
+            false,
+            OpSize::S32,
+            Some(Reg::RCX),
+            &[Some(Reg::RAX), Some(Reg::RCX)],
+            add,
+        )
+        .unwrap();
+        assert_eq!(insts.len(), 3);
+        assert_eq!(
+            insts[2],
+            add(Operand::Reg(Reg::RCX), Operand::Reg(Reg::R11))
+        );
+    }
 }

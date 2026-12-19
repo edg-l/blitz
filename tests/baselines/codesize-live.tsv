@@ -21,9 +21,9 @@ early_exit.c	O1	145	654	19	43	19
 float_convert.c	O0	222	1322	64	74	39
 float_convert.c	O1	67	289	0	0	18
 float_reduce.c	O0	431	2875	141	171	44
-float_reduce.c	O1	97	412	0	0	25
+float_reduce.c	O1	96	412	0	0	24
 funnel_mix.c	O0	395	2508	128	151	58
-funnel_mix.c	O1	94	403	2	9	23
+funnel_mix.c	O1	94	402	2	9	23
 hash_mix.c	O0	407	2576	133	156	58
 hash_mix.c	O1	98	416	2	10	23
 histogram.c	O0	729	4972	259	303	65
@@ -31,7 +31,7 @@ histogram.c	O1	147	642	2	19	19
 int_divide.c	O0	341	2124	106	130	49
 int_divide.c	O1	80	331	0	0	26
 matmul_rt.c	O0	465	3025	147	191	49
-matmul_rt.c	O1	106	464	1	9	13
+matmul_rt.c	O1	105	464	1	9	12
 mixed_width.c	O0	540	3548	181	215	66
 mixed_width.c	O1	176	803	27	52	20
 nested_carried.c	O0	415	2652	134	162	52
