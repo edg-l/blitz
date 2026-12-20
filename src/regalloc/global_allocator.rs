@@ -1047,6 +1047,12 @@ pub(crate) struct Phase4State {
     /// spilling one would break the ABI constraint that gave it its color.
     pub over_budget: Vec<VReg>,
 
+    /// Every node of a clique around an over-budget VReg: the groups that
+    /// together left it no register. An over-budget VReg that was never merged
+    /// has no copies of its own to give back, and the merges that hurt it are
+    /// its neighbours'; undoing coalescing widens to these when its own run out.
+    pub conflict: Vec<VReg>,
+
     /// Inherited from Phase 3: coalesce alias map (`from_idx -> into_idx`).
     pub alias_map: BTreeMap<u32, u32>,
 }
@@ -1258,6 +1264,17 @@ pub(crate) fn run_phase4(phase3: Phase3State, uses_frame_pointer: bool) -> Phase
         .collect();
     over_budget.sort_unstable();
 
+    let conflict: Vec<VReg> = over_budget
+        .iter()
+        .flat_map(|v| {
+            let idx = v.0 as usize;
+            greedy_clique_containing(&phase3, idx, phase3.graph.reg_class[idx])
+        })
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .map(|idx| VReg(idx as u32))
+        .collect();
+
     // Compute callee_saved_used.
     //
     // Union of assigned physical registers (across both classes) that are in
@@ -1287,6 +1304,7 @@ pub(crate) fn run_phase4(phase3: Phase3State, uses_frame_pointer: bool) -> Phase
     Phase4State {
         vreg_to_reg,
         over_budget,
+        conflict,
         gpr_overshoot,
         xmm_overshoot,
         unprecolored_params: phase3.unprecolored_params,
@@ -1591,29 +1609,29 @@ struct AllocFailure {
     /// What the caller is told if no retry helps.
     message: String,
     /// Copy pairs, in their pre-coalesce names, whose merge the failed
-    /// colouring blames. Empty when nothing it can undo is implicated.
-    blame: Vec<(usize, usize)>,
+    /// colouring blames, narrowest first: those that built the over-budget
+    /// VRegs' own groups, then those that built every group in a clique around
+    /// them. A retry undoes the first set that offers anything not already
+    /// undone, so a merge goes back only when the narrower undo has run out.
+    blame: [Vec<(usize, usize)>; 2],
 }
 
-/// The copy pairs that built the groups a failed colouring could not place.
+/// The copy pairs that built `groups`.
 ///
-/// `over_budget` names VRegs in the post-coalesce numbering, so each is the
+/// `groups` names VRegs in the post-coalesce numbering, so each is the
 /// representative of a whole group; every copy with an endpoint in that group is
 /// what put a member there. Undoing all of them splits the group back apart,
 /// which is coarser than re-colouring its members individually but is the only
 /// version whose result the next attempt can simply be re-run to check.
 fn blame_coalescing(
-    over_budget: &[VReg],
+    groups: &[VReg],
     copy_pairs: &[(VReg, VReg)],
     aliases: &BTreeMap<u32, u32>,
 ) -> Vec<(usize, usize)> {
-    if over_budget.is_empty() {
+    if groups.is_empty() {
         return Vec::new();
     }
-    let blamed: BTreeSet<u32> = over_budget
-        .iter()
-        .map(|v| chase_u32(v.0, aliases))
-        .collect();
+    let blamed: BTreeSet<u32> = groups.iter().map(|v| chase_u32(v.0, aliases)).collect();
     copy_pairs
         .iter()
         .filter(|(src, dst)| {
@@ -1695,12 +1713,27 @@ pub fn allocate_global(
             Err(f) => f,
         };
 
-        let fresh: Vec<(usize, usize)> = failure
-            .blame
+        // A probe (no spill rounds) asks whether the splitter's plan fits; when
+        // it does not, the splitter gets another round. Undoing the merges
+        // around a whole clique is, like spilling, a repair for when the
+        // splitter has given up -- it costs copies a further split may not --
+        // so only the final call widens past the over-budget groups.
+        let tiers = if spill_rounds == 0 {
+            1
+        } else {
+            failure.blame.len()
+        };
+        let fresh: Vec<(usize, usize)> = failure.blame[..tiers]
             .iter()
-            .copied()
-            .filter(|p| !deny.contains(p))
-            .collect();
+            .map(|pairs| -> Vec<(usize, usize)> {
+                pairs
+                    .iter()
+                    .copied()
+                    .filter(|p| !deny.contains(p))
+                    .collect()
+            })
+            .find(|pairs| !pairs.is_empty())
+            .unwrap_or_default();
         last = Some(failure.message);
         if fresh.is_empty() {
             break;
@@ -1994,7 +2027,7 @@ fn allocate_with_denylist(
             return run_phase5(phase4, func_name, &alias_map, &slot_resident, slots).map_err(
                 |message| AllocFailure {
                     message,
-                    blame: Vec::new(),
+                    blame: Default::default(),
                 },
             );
         }
@@ -2171,7 +2204,8 @@ fn allocate_with_denylist(
                     candidates.len(),
                     slots.count(),
                 ),
-                blame: blame_coalescing(&phase4.over_budget, copy_pairs, &coalesce_aliases),
+                blame: [&phase4.over_budget, &phase4.conflict]
+                    .map(|groups| blame_coalescing(groups, copy_pairs, &coalesce_aliases)),
             });
         }
         prev_overshoot = Some(overshoot);
