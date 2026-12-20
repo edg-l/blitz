@@ -35,4 +35,5 @@ something different after it does.
 | `open/mixed-seed57.c` | mixed 57 | `-O0` does not compile: register pressure overshoot where every over-budget value is one instruction's own operand. |
 | `fixed/pressure-seed39.c` | pressure 39 | `-O1` did not compile until the def stopped interfering with the operand it overwrites. |
 | `fixed/pressure-seed98.c` | pressure 98 | `-O1` did not compile until George's rule let coalescing shorten the live ranges around it. |
+| `fixed/args-seed19.c` | args 19 | `-O1` did not compile once if-conversion put four `cmov`s in a 13-parameter loop: coalescing built the clique, and uncoalescing only undid the unplaced VReg's own merges. |
 | `open/pressure-seed35.c` | pressure 35 | `-O1` does not compile: the capacity wall, reached by a different schedule. |

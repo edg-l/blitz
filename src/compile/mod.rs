@@ -45,6 +45,7 @@ use barrier::{
 mod canon;
 use canon::canonicalize_class_refs;
 pub(crate) mod cfg;
+mod ifconv;
 mod linearize;
 mod phi_removal;
 mod sccp;
@@ -145,6 +146,9 @@ pub struct CompileOptions {
     pub enable_store_forwarding: bool,
     /// Enable intra-block dead store elimination.
     pub enable_dse: bool,
+    /// A branch whose arms only choose the value a join receives becomes a
+    /// `Select`; see `compile::ifconv`.
+    pub enable_ifconv: bool,
     /// Remove block parameters whose predecessors all pass one VReg, and
     /// linearize again over the reduced CFG.
     ///
@@ -250,6 +254,7 @@ impl CompileOptions {
                 "dce" => self.enable_dce = on,
                 "store-forwarding" => self.enable_store_forwarding = on,
                 "dse" => self.enable_dse = on,
+                "ifconv" => self.enable_ifconv = on,
                 "phi-removal" => self.enable_phi_removal = on,
                 "sccp" => self.enable_sccp = on,
                 "inlining" => self.enable_inlining = on,
@@ -264,7 +269,7 @@ impl CompileOptions {
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
-                         lsr, store-forwarding, dse, phi-removal, sccp, inlining, \
+                         lsr, store-forwarding, dse, ifconv, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
                          loop-rotation, idiom, index-range"
                     ));
@@ -290,6 +295,7 @@ impl CompileOptions {
             enable_fast_regalloc: true,
             enable_store_forwarding: false,
             enable_dse: false,
+            enable_ifconv: false,
             enable_phi_removal: true,
             enable_sccp: false,
             enable_inlining: false,
@@ -318,6 +324,7 @@ impl CompileOptions {
             enable_fast_regalloc: false,
             enable_store_forwarding: true,
             enable_dse: true,
+            enable_ifconv: true,
             enable_phi_removal: true,
             enable_sccp: true,
             enable_inlining: true,
@@ -609,6 +616,12 @@ pub(super) fn run_ir_passes(
         let alias = AliasInfo::new();
         dse::run_dse(func, egraph, &alias);
         crate::verify::verify_stage("dse", func, egraph);
+    }
+
+    // If-conversion: before LICM, so loop detection sees the arms gone, and
+    // before the rewrite, which chooses each `Select`'s machine form.
+    if opts.enable_ifconv && ifconv::run_ifconv(func, egraph) {
+        crate::verify::verify_stage("ifconv", func, egraph);
     }
 
     // Memory idioms: a byte loop that copies or fills becomes a sixteen-byte

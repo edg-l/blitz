@@ -9,7 +9,7 @@ crc32.c	O1	66	234	0	0	18
 dot_product.c	O0	201	1243	50	62	25
 dot_product.c	O1	94	469	4	4	15
 fib_memo.c	O0	284	1273	63	92	55
-fib_memo.c	O1	130	526	1	2	42
+fib_memo.c	O1	129	526	1	2	43
 hash_table.c	O0	400	2244	105	137	68
 hash_table.c	O1	197	762	0	0	43
 loop_nest.c	O0	269	1548	65	94	41
@@ -23,9 +23,9 @@ queens.c	O1	146	565	5	24	26
 sieve.c	O0	147	751	36	49	18
 sieve.c	O1	63	251	0	0	11
 sort_insert.c	O0	312	1778	75	103	50
-sort_insert.c	O1	119	413	0	0	29
+sort_insert.c	O1	118	412	0	0	30
 sort_quick.c	O0	371	1888	90	135	54
-sort_quick.c	O1	133	475	0	0	37
+sort_quick.c	O1	133	477	0	0	39
 strops.c	O0	404	1918	99	138	59
 strops.c	O1	171	592	0	0	44
 struct_walk.c	O0	246	1364	50	99	32

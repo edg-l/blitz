@@ -12,8 +12,8 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   With the references' vectorizers off (`PERF_NOVEC=1`) it is `x1.51` and
   `x1.85`: that is the scalar gap, and the difference is what vectorization
   is worth against each. Read both before attributing a change to either.
-- Every gate green: 1046 Rust tests, 604 lit, 362 differential (no skips, gcc
-  and clang oracles), 25 corpus programs, fuzz `abi` 152, `mixed`/`args`/
+- Every gate green: 1052 Rust tests, 606 lit, 363 differential (no skips, gcc
+  and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
   reproducer names.
@@ -38,12 +38,13 @@ taken before the back-end fixes of 2026-12-19** (forwarding parameters, constant
 remat, folded addresses), which cut `-O1` spills by about half: re-count before
 acting on one.
 
-- **Branch-dense loop arms (P2).** Loop placement keeps a loop's 64-byte lines
-  under the op cache's branch limit where a shift can (`docs/MEASURED.md`), but
-  `state_machine`'s arms -- each `mov eax, K; jmp back` -- hold 10 branches in
-  one line on their own, and no placement clears them. Fewer branches per arm is
-  the fix: tail-duplicating the join into a tiny arm, or a `cmov` where both
-  arms are a constant. `struct_fields` moved `+10%` on a same-count change with
+- **Branch-dense loop arms (P2), `ifconv.plan.md`.** If-conversion turns an
+  innermost branch whose arms only pass the join a constant, a parameter or an
+  earlier load's result into a `cmov`. Next: Phase 2, branch-free forms for
+  constant arms (`c ? 1 : 2` is `2 - c`), so extraction has something to pick
+  besides a `cmov`. Not converted yet: a nested `if`, whose outer arm passes the
+  inner `Select` from behind the inner join -- it needs block merging and a
+  speculation budget, each to be measured. `struct_fields` moved `+10%` on a same-count change with
   no front-end difference, so not every layout swing is this one; read
   `stalled-cycles-frontend` and `ic_oc_mode_switch.oc_ic_mode_switch` beside
   cycles before attributing one.

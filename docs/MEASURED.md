@@ -1261,3 +1261,31 @@ at 32 (control)   branchy_filter 8.6M -> 34K switches, 199M -> 133M cycles
 `state_machine` is the limit of placement: its out-of-line arms (`mov eax, K;
 jmp back`) put 10 branches in one line by themselves, so no shift clears them.
 Fewer branches is the fix there, not a better place for them.
+
+## If-conversion of value-only branches
+
+A branch whose arms do nothing but pass the join a value that already exists --
+a constant, a parameter, an earlier load's or call's result -- becomes one jump
+passing a `Select` (`compile::ifconv`), and isel makes it a `cmov`. Innermost
+`if`s only: the outer arm of a nested one passes the inner `Select`, which is a
+computation, from behind the inner join.
+
+```
+cycles      geomean -0.14%  state_machine -3.8%, the other 23 within noise
+            (pointer_chase +3.7% on byte-identical code: run-to-run spread)
+O1 rows changed, totals: insts -0.41%  bytes -1.22%  spills -5.18%
+            reloads -4.33%  copies +12.1% (a cmov is two-address)
+```
+
+**It exposed an allocator defect, fixed separately.** `args` seed 19 stopped
+compiling: a loop converted to four `cmov`s over 13 loop parameters left the
+colouring a 15-clique (budget 14) while the splitter counted 14. The clique was
+built by coalescing -- function parameter `p0` merged with the parameters of
+several loops into one group of degree 84 -- but the over-budget VReg was a
+singleton, and uncoalescing undid only the merges that built *its* group, so
+the first retry had nothing left to blame. Uncoalescing now widens to every
+group in the clique around an unplaced VReg, and only in the allocator's final
+call: in a probe the splitter gets another round first, which on `pressure`
+seed 22 is 33 copies cheaper than undoing 41 merges. Without if-conversion the
+fix changes nothing on any corpus. The program is `corpus/fixed/args-seed19.c`.
+
