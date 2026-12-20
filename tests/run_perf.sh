@@ -9,6 +9,8 @@
 #   TINYC=path           override the compiler under test
 #   PERF_LEVEL=-O1       the blitz level to measure (default -O1)
 #   PERF_CC="gcc clang"  the reference compilers
+#   PERF_NOVEC=1         reference compilers with their vectorizers off, to
+#                        separate the scalar gap from the vectorization gap
 #   RUNS=5               samples per program; the median is reported
 #   ARGS=100             arguments passed, which is what scales the kernels
 #
@@ -37,8 +39,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROFILE="${PROFILE:-checked}"
 TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-PERF_LEVEL="${PERF_LEVEL:--O1}"
+export PERF_LEVEL="${PERF_LEVEL:--O1}"
 PERF_CC="${PERF_CC:-gcc clang}"
+PERF_NOVEC="${PERF_NOVEC:-0}"
+export PERF_REF_LABEL="-O2"
+[ "$PERF_NOVEC" = 1 ] && PERF_REF_LABEL="-O2 novec"
+
+# The flags that turn a reference compiler's vectorizers off. Each spells it
+# differently, and gcc rejects clang's spelling outright.
+novec_flags() {
+    case "$1" in
+        *clang*) echo "-fno-vectorize -fno-slp-vectorize" ;;
+        *gcc*) echo "-fno-tree-vectorize" ;;
+        *) echo "" ;;
+    esac
+}
 RUNS="${RUNS:-5}"
 ARGS="${ARGS:-100}"
 
@@ -109,7 +124,10 @@ EOF
     printf '%-18s %14s %7.2f' "$name" "$bc" "$(awk -v a="$bi" -v b="$bc" 'BEGIN{print a/b}')"
 
     for cc in $PERF_CC; do
-        if ! "$cc" -O2 -w "$file" -o "$WORK/$cc" >/dev/null 2>&1; then
+        ref_flags="-O2"
+        [ "$PERF_NOVEC" = 1 ] && ref_flags="-O2 $(novec_flags "$cc")"
+        # shellcheck disable=SC2086
+        if ! "$cc" $ref_flags -w "$file" -o "$WORK/$cc" >/dev/null 2>&1; then
             printf ' %10s' "-"
             continue
         fi
@@ -135,7 +153,7 @@ done
 echo
 for cc in $PERF_CC; do
     awk -v cc="$cc" '$1==cc {s += log($2); n++} END {
-        if (n) printf "blitz %s vs %s -O2: x%.3f cycles geomean over %d programs\n", ENVIRON["PERF_LEVEL"], cc, exp(s/n), n
+        if (n) printf "blitz %s vs %s %s: x%.3f cycles geomean over %d programs\n", ENVIRON["PERF_LEVEL"], cc, ENVIRON["PERF_REF_LABEL"], exp(s/n), n
     }' "$WORK/ratios"
 done
 [ "$skipped" -gt 0 ] && echo "($skipped program(s) blitz could not compile, excluded)"

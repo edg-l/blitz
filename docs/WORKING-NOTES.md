@@ -9,6 +9,9 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 - Cycles: `x1.72` against `gcc -O2`, `x2.20` against `clang -O2`, geomean over the
   24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600). Worst:
   `byte_copy` `x6.43`, `matmul_rt` `x3.70`, `state_machine` `x3.53`.
+  With the references' vectorizers off (`PERF_NOVEC=1`) it is `x1.51` and
+  `x1.85`: that is the scalar gap, and the difference is what vectorization
+  is worth against each. Read both before attributing a change to either.
 - Every gate green: 1041 Rust tests, 604 lit, 362 differential (no skips, gcc
   and clang oracles), 25 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
