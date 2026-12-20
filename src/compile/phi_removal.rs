@@ -12,9 +12,9 @@
 //! must therefore be *available* in that block: either its emitter dominates the
 //! block, or the block emits it again. That decision belongs to linearization
 //! and is made nowhere else, which is why the removal hands the reduced CFG back
-//! rather than patching linearization's output. `src/compile/phi_simplify.rs`
-//! tried the patch twice and its module doc records both failures -- the block
-//! read a register only one path had written.
+//! rather than patching linearization's output. Patching it was tried twice, in
+//! a since-deleted `phi_simplify.rs`, and both attempts failed the same way --
+//! the block read a register only one path had written (`docs/REGALLOC.md`).
 //!
 //! # Two tiers
 //!

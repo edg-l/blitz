@@ -41,8 +41,8 @@
 #   <shape>-<seed> <level> pass
 #   <shape>-<seed> <level> fail <kind>
 #
-# The shape is part of the key because one sweep covers all three and seed 1 is
-# a different program in each.
+# The shape is part of the key because one sweep covers every seeded shape and seed
+# 1 is a different program in each.
 #
 # with kind one of no-compile, hang, exit-nonzero, wrong-predicted, wrong-cc, or
 # levels-disagree (recorded against level `both`). compare_ref.sh joins two of

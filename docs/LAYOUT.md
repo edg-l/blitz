@@ -32,6 +32,9 @@ Source (C via tinyc)
   -> Trivial block-parameter removal (both levels; re-extracts and
      linearizes AGAIN over the reduced CFG)
   -> DAG scheduling with barrier groups (effectful op ordering)
+  -> Flags rematerialization (both levels; a comparison re-emitted wherever
+     EFLAGS was written between it and its consumer, before allocation so the
+     compare's operands are live there)
   -> Pressure-driven live-range splitting (-O1 only, and only where the
      coloring below actually fails; remat / slot-spill plan)
   -> Register allocation (-O1: function-scope Chaitin-Briggs coloring with a
@@ -39,12 +42,15 @@ Source (C via tinyc)
      instruction at a time)
   -> Terminator lowering + VReg-to-phys rewrite
   -> Op -> x86 MachInst lowering (X86CmpI and dead-diff X86Sub handled here)
+  -> Peephole (-O1; per block, the terminator's leading instructions as context)
   -> Block layout (a greedy trace: the loop body follows its header, so the
      header's conditional leaves the loop and the fallthrough enters it)
   -> Loop rotation (-O1; the header's test copied onto the back edge, so the
      back edge is the conditional and no unconditional jmp closes the loop)
   -> Dead-instruction removal (-O1; a register write nothing reads, which is
      what address folding leaves behind)
+  -> Loop-header alignment (-O1; padded to 16 bytes, before relaxation so the
+     padding is counted by it)
   -> Branch relaxation
   -> ELF emission
 ```
@@ -59,6 +65,7 @@ Source (C via tinyc)
 - `src/egraph/` -- E-graph, union-find, rewrite rules, cost-based extraction
   - `rewrite.rs` -- `NodeRule` (one node in, the classes it equals out) and `on_create`, which runs every family on a node the moment `EGraph::add` makes its class
   - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in
+  - Rule families, one file each: `algebraic.rs`, `strength.rs`, `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`; `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
   - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
 - `src/schedule/` -- DAG scheduler
 - `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
@@ -85,6 +92,8 @@ Source (C via tinyc)
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
   - `dse.rs` -- Intra-block dead store elimination
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops, loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
+  - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits
+  - `flags_remat.rs` -- Re-emits a comparison wherever its flags would be read after something wrote EFLAGS; `BLITZ_VERIFY` checks the result
   - `barrier.rs` -- Barrier groups, `populate_effectful_operands` (call/load/store arg liveness)
   - `program_point.rs` -- `ProgramPoint` type for range-keyed class/vreg lookups
   - `split.rs` -- Pressure-driven live-range splitting pass
@@ -108,7 +117,13 @@ Source (C via tinyc)
   - `rewrite.rs` -- VReg-to-physical-register rewrite
 - `src/x86/` -- x86-64 encoding: registers, ABI, addressing modes, instruction encoding
 - `src/inline/` -- Function inlining pass
-- `src/emit/` -- ELF binary emission
+- `src/emit/` -- Machine-level passes and ELF emission
+  - `peephole.rs` -- Per-block peephole over the lowered instructions
+  - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding
+  - `align.rs` -- Loop-header padding
+  - `relax.rs` -- Branch relaxation (rel8 vs rel32)
+  - `phi_elim.rs` -- One step of a sequentialized parallel copy
+  - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`)
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)

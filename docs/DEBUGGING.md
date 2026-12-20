@@ -148,7 +148,7 @@ initialiser had been deleted, so there was nothing to perturb.
 ## Traps that cost a session each
 
 **A program that dies has not passed, and its output is not evidence either
-way.** `corpus/open/stack_arg_alignment.c` was filed as a stack-alignment
+way.** `corpus/fixed/stack_arg_alignment.c` was filed as a stack-alignment
 segfault, and it was one. It was also printing 36 where 21 belongs, in a call
 that ran *before* the crash -- stdout is fully buffered when it goes to a pipe,
 so the fault threw away the wrong answer along with everything else, and the

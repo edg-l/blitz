@@ -22,10 +22,11 @@ keywords = ["compiler", "codegen", "x86-64", "egraph", "elf"]
 # toolchain, not assumed: 1.87 fails with E0658 and 1.88 builds.
 rust-version = "1.88"
 
-# The test corpora and the internal design notes are the repository's, not the
-# crate's: 459 files and 2.5MiB of lit programs, generated-program baselines and
-# saved fuzz findings, none of which a consumer builds against. `logo.svg` and
-# `ROADMAP.md` stay, because README.md embeds one and links the other.
+# The test corpora and the design notes are the repository's, not the crate's:
+# lit programs, generated-program baselines, saved fuzz findings and docs/, none
+# of which a consumer builds against. `logo.svg` stays because README.md embeds
+# it; crates.io resolves the README's relative links to docs/ against
+# `repository`, so those need no copy in the package.
 exclude = [
     "tests/",
     "docs/",

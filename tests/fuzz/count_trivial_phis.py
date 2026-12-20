@@ -10,7 +10,7 @@ change to run.
 
 Measured 85-94% redundant across the generated corpus, with one loop header
 carrying 28 parameters of which 4 were real. That is the size of the prize for
-`src/compile/phi_simplify.rs`, and the reason to keep working on it: each redundant
+`src/compile/phi_removal.rs`, and the reason to keep extending it: each redundant
 parameter costs a register-to-register copy per incoming edge per iteration, a
 place in the block's parameter clique, and -- once the splitter routes what cannot
 be coloured -- a store and a reload per iteration for a value nothing reads.
