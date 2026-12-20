@@ -570,9 +570,9 @@ without taking it is picking up work that cannot land.
 ## Known bugs
 
 **Nothing open.** At 400 seeds a shape `mixed`, `args` and `pressure` are all
-400/400, the enumerated `abi` shape is 98/98, the saved corpus is 18 `fixed`
+400/400, the enumerated `abi` shape is 152/152, the saved corpus is 25 `fixed`
 passing with nothing open, and `BLITZ_VERIFY` is green at `1` and `strict` across
-all 566 lit tests.
+all 604 lit tests.
 
 The entry that used to stand here -- a register-sharing violation with no
 behavioural symptom -- was a defect in the verifier's own inputs rather than in
@@ -623,8 +623,8 @@ seconds -- what the other harnesses already cost.
       `regalloc::vregset`), and two coalesce-alias chases (`coalesce::chase_alias`,
       `global_allocator::chase_u32`). Merge each pair.
 - [ ] File sizes, with no evidence of harm attached to any of them:
-      `compile/tests.rs` 3751 lines, `egraph/algebraic.rs` 2289,
-      `compile/mod.rs` 1865. A rule set being long is fine.
+      `compile/tests.rs` 3756 lines, `compile/mod.rs` 2515,
+      `egraph/algebraic.rs` 1749. A rule set being long is fine.
 
 ## Decisions worth not relitigating
 
