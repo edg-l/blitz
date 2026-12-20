@@ -38,13 +38,14 @@ taken before the back-end fixes of 2026-12-19** (forwarding parameters, constant
 remat, folded addresses), which cut `-O1` spills by about half: re-count before
 acting on one.
 
-- **Branch-dense loop arms (P2), `ifconv.plan.md`.** If-conversion turns an
-  innermost branch whose arms only pass the join a constant, a parameter or an
-  earlier load's result into a `cmov`. Next: Phase 2, branch-free forms for
-  constant arms (`c ? 1 : 2` is `2 - c`), so extraction has something to pick
-  besides a `cmov`. Not converted yet: a nested `if`, whose outer arm passes the
-  inner `Select` from behind the inner join -- it needs block merging and a
-  speculation budget, each to be measured. `struct_fields` moved `+10%` on a same-count change with
+- **Branches that only carry a condition (P2), `ifconv.plan.md`.** Innermost
+  value-only branches are `cmov`s and a branch on a materialized condition reads
+  its flags. Next, in order: jump threading at an `&&`/`||` join, which still
+  receives the second test as a value and branches on it again (`sort_search`'s
+  insertion sort); nested `if`s, which need block merging and a speculation
+  budget. The `setcc` form for constant selects lost (`docs/MEASURED.md`) until
+  extraction can tell latency on a dependence chain from work beside it.
+  `struct_fields` moved `+10%` on a same-count change with
   no front-end difference, so not every layout swing is this one; read
   `stalled-cycles-frontend` and `ic_oc_mode_switch.oc_ic_mode_switch` beside
   cycles before attributing one.

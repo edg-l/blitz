@@ -1309,3 +1309,28 @@ is data dependent. Still open: the `&&` join receives the second test as a
 value and branches on it again; jump threading would send each edge to its
 target directly.
 
+## ~~`setcc` arithmetic for a select of two constants~~
+
+`Select(c, K1, K2)` given `K2 + (K1 - K2) * zext(setcc(c))` beside its `cmov`,
+for extraction to choose: `c ? 1 : 0` becomes `setcc; movzx` where the `cmov`
+form loads both constants. Measured on top of the materialized-condition fix:
+
+```
+cycles  geomean +0.21% / +0.17% (3 and 5 rounds)  sort_search +1.46% / +2.71%
+O1 rows changed: insts -2.0%  bytes -4.1%  copies -7.6%
+```
+
+`sort_search` is the only `live` kernel it changes, and statically it is better
+there (bytes -5.2%, reloads 38 -> 35) while running slower. **The cost model
+cannot see why.** Extraction sums per-node costs, so the `cmov` form is charged
+for two constant loads that run off the critical path, while `setcc; movzx`
+sits on it: the `&&` join tests the value right after, and a mispredicted exit
+waits two dependent instructions instead of one. Reopen with a cost that
+distinguishes latency on a dependence chain from work beside it.
+
+Two things it needed that are worth keeping: `asm/carry_mask.c` and two
+`codegen_checks` tests pin `cmov` for a 0/1 select and would move to `setcc`;
+and `isel::carry_mask` follows only the *first* extension node in a class, so
+once a class holds `zext(select)` and `zext(setcc)` it can miss the `sbb` -- it
+has to try every extension.
+
