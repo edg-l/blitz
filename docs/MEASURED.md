@@ -1210,3 +1210,32 @@ argument that coalescing had merged with a stack one (`args-seed26`), and the
 dead-difference `cmp` downgrade missed a split pair's store as a reader
 (`mixed-seed151`).
 
+
+## ~~Aligning loop headers to 32 or 64 bytes~~
+
+Measured against 16 over the 24 `live` kernels, `compare_perf.sh` 3 rounds,
+`LOOP_ALIGN` (`emit::align`, which also aligns functions and `.text`) the only
+change:
+
+```
+32 vs 16  geomean +1.05%  12 faster, 12 slower of 24   branchy_filter +48.7%
+64 vs 16  geomean +0.46%  10 faster, 14 slower of 24   branchy_filter +20.0%
+```
+
+`call_hot` (`-12%`) and `sort_search` (`-7` to `-9%`) gain at both; the rest is
+the coin flip the 16-byte entry above describes, and `branchy_filter` decides
+the geomean.
+
+**`branchy_filter` shows the mechanism, and it is not the header's offset.** The
+code is identical, shifted by `0x20`. At 16 its inner loop (`0x401120` to
+`0x401159`, 22 instructions, 9 of them branches) straddles two 64-byte lines; at
+32 the whole loop lands in the one line `0x401140` to `0x40117f`, and
+`ic_oc_mode_switch.oc_ic_mode_switch` goes `23K -> 183K` and
+`stalled-cycles-frontend` `0.45M -> 1.6M` at the same instruction count. The
+sampled switches sit on the branches in that line. So a loop packed into *one*
+64-byte region runs worse than the same loop spread over two, which reads as a
+per-region op-cache limit (ops or branches per 64-byte region) the loop
+exceeds; the exact Zen 3 limit is not confirmed here.
+
+What to measure next is that density -- branches and macro-ops per 64-byte
+region of a hot loop -- not where the header sits.

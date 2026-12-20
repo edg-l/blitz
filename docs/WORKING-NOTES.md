@@ -41,9 +41,11 @@ acting on one.
   went 24M -> 84M and op-cache-to-I-cache mode switches 4M -> 15M
   (`perf stat -e stalled-cycles-frontend,ic_oc_mode_switch.oc_ic_mode_switch`).
   `struct_fields` moved `+10%` on a same-count change with no front-end
-  difference, so not every swing is this one. Measure what a 32- or 64-byte
-  hot-loop alignment does across `live` before believing any single-kernel
-  cycle swing of this size.
+  difference, so not every swing is this one. 32- and 64-byte header alignment
+  both lose (`docs/MEASURED.md`): packing `branchy_filter`'s loop into one
+  64-byte line multiplies mode switches 8x. Next: measure branches and
+  macro-ops per 64-byte region of each hot loop against its mode switches, and
+  find the Zen 3 per-region limit that decides it.
 
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this

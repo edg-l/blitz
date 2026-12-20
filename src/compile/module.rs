@@ -88,7 +88,7 @@ pub fn compile_module_with_globals(
     for func in functions {
         let obj = compile(func, opts, None)?;
 
-        // Every function starts on a 16-byte boundary.
+        // Every function starts on a `LOOP_ALIGN` boundary.
         //
         // Not a micro-optimization of the entry itself: it is what makes any
         // statement about where code *inside* a function sits mean anything.
@@ -103,7 +103,7 @@ pub fn compile_module_with_globals(
         // alignment entry in `docs/MEASURED.md`. Padding *between* functions cannot
         // affect any distance within one, so it carries none of the ordering
         // hazard that aligning a loop header does.
-        const FUNC_ALIGN: usize = 16;
+        const FUNC_ALIGN: usize = crate::emit::align::LOOP_ALIGN;
         let pad = (FUNC_ALIGN - combined_code.len() % FUNC_ALIGN) % FUNC_ALIGN;
         combined_code.resize(combined_code.len() + pad, 0x90);
 

@@ -3,10 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::x86::inst::{LabelId, MachInst};
 
 /// Loop headers are padded to this boundary.
-const LOOP_ALIGN: usize = 16;
+///
+/// Functions and `.text` are aligned to it as well (`compile::module`,
+/// `emit::object`): a header's offset is only fixed modulo this boundary if
+/// its function's first byte is.
+pub const LOOP_ALIGN: usize = 16;
 
 /// The largest padding worth paying for, in the max-skip form of gcc's
-/// `-falign-loops`. At 15 nothing is ever skipped and every header is aligned.
+/// `-falign-loops`. At `LOOP_ALIGN - 1` nothing is ever skipped and every header is aligned.
 ///
 /// **Capping this was measured twice and the answer inverted.** Against the
 /// code blitz emitted before optimistic coalescing, capping at 8 aligned 54% of
@@ -19,7 +23,7 @@ const LOOP_ALIGN: usize = 16;
 /// priced against the code it pads**, and 7% fewer instructions is enough to
 /// move where the trade lands -- so this is not a number to carry forward
 /// through a change that moves code size. Re-measure it.
-pub const MAX_SKIP: usize = 15;
+pub const MAX_SKIP: usize = LOOP_ALIGN - 1;
 
 /// How many align/relax rounds to run before taking what the last one produced.
 /// Each round only moves an offset when relaxation widened a jump, and widening
@@ -44,12 +48,12 @@ fn offsets(
 }
 
 /// Padding to insert before each loop header, so that the header lands on a
-/// 16-byte boundary in the *encoded* function.
+/// [`LOOP_ALIGN`] boundary in the *encoded* function.
 ///
 /// `prologue_size` is the distance from the function's first byte to the first
 /// instruction of `insts`. The prologue is encoded separately from the
 /// instruction stream and is part of every absolute offset; a function's own
-/// first byte is 16-byte aligned by `compile::module`, which is what makes the
+/// first byte is [`LOOP_ALIGN`]-aligned by `compile::module`, which is what makes the
 /// answer stable at all.
 ///
 /// The result maps a header label to the number of NOP bytes that must precede
