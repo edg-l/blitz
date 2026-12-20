@@ -1,5 +1,6 @@
 use blitzgen::ir::builder::Value;
 use blitzgen::ir::condcode::CondCode;
+use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
@@ -73,6 +74,50 @@ impl<'b> FnCtx<'b> {
         let ir_ty = ty.to_ir_type().unwrap();
         let zero = self.builder.iconst(0, ir_ty);
         self.builder.icmp(CondCode::Ne, val, zero)
+    }
+
+    /// Branch to `then_block` when `sexpr` holds and to `else_block` when it
+    /// does not.
+    ///
+    /// `&&` and `||` lower as control flow here, the way C defines them: the
+    /// right operand runs only on the edge where the left one has not decided,
+    /// and neither operand's truth is ever a value. Lowering them through
+    /// `compile_binop` instead builds a 0/1 result at a join and branches on it
+    /// again, which leaves the backend a join to thread. `!` swaps the targets.
+    /// Anything else is one comparison, or one value tested against zero, from
+    /// [`Self::compile_cond`].
+    pub(super) fn compile_cond_branch(
+        &mut self,
+        sexpr: &SpannedExpr,
+        then_block: BlockId,
+        else_block: BlockId,
+    ) -> Result<(), TinyErr> {
+        match &sexpr.expr {
+            Expr::BinOp {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+            } => {
+                let rhs_block = self.builder.create_block();
+                if matches!(op, BinOp::And) {
+                    self.compile_cond_branch(lhs, rhs_block, else_block)?;
+                } else {
+                    self.compile_cond_branch(lhs, then_block, rhs_block)?;
+                }
+                self.builder.seal_block(rhs_block);
+                self.builder.set_block(rhs_block);
+                self.compile_cond_branch(rhs, then_block, else_block)
+            }
+            Expr::UnaryOp {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => self.compile_cond_branch(inner, else_block, then_block),
+            _ => {
+                let flags = self.compile_cond(sexpr)?;
+                self.builder.branch(flags, then_block, else_block, &[], &[]);
+                Ok(())
+            }
+        }
     }
 
     /// Compile an expression as a branch condition, returning Flags directly.
@@ -939,11 +984,9 @@ impl<'b> FnCtx<'b> {
         then_expr: &SpannedExpr,
         else_expr: &SpannedExpr,
     ) -> Result<(Value, CType), TinyErr> {
-        let flags = self.compile_cond(cond)?;
         let then_block = self.builder.create_block();
         let else_block = self.builder.create_block();
-
-        self.builder.branch(flags, then_block, else_block, &[], &[]);
+        self.compile_cond_branch(cond, then_block, else_block)?;
 
         // Then arm
         self.builder.set_block(then_block);

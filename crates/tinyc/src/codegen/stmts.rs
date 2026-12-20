@@ -412,10 +412,9 @@ fn compile_if(
     then_body: &[Stmt],
     else_body: Option<&[Stmt]>,
 ) -> Result<(), TinyErr> {
-    let flags = ctx.compile_cond(cond)?;
     let then_block = ctx.builder.create_block();
     let else_block = ctx.builder.create_block();
-    ctx.builder.branch(flags, then_block, else_block, &[], &[]);
+    ctx.compile_cond_branch(cond, then_block, else_block)?;
 
     ctx.builder.set_block(then_block);
     ctx.builder.seal_block(then_block);
@@ -456,8 +455,7 @@ fn compile_while(ctx: &mut FnCtx, cond: &SpannedExpr, body: &[Stmt]) -> Result<(
 
     ctx.builder.jump(header_block, &[]);
     ctx.builder.set_block(header_block);
-    let flags = ctx.compile_cond(cond)?;
-    ctx.builder.branch(flags, body_block, exit_block, &[], &[]);
+    ctx.compile_cond_branch(cond, body_block, exit_block)?;
 
     ctx.builder.set_block(body_block);
     ctx.builder.seal_block(body_block);
@@ -491,8 +489,7 @@ fn compile_for(
 
     ctx.builder.jump(header_block, &[]);
     ctx.builder.set_block(header_block);
-    let flags = ctx.compile_cond(cond)?;
-    ctx.builder.branch(flags, body_block, exit_block, &[], &[]);
+    ctx.compile_cond_branch(cond, body_block, exit_block)?;
 
     ctx.builder.set_block(body_block);
     ctx.builder.seal_block(body_block);
@@ -545,9 +542,7 @@ fn compile_do_while(ctx: &mut FnCtx, body: &[Stmt], cond: &SpannedExpr) -> Resul
     body_result?;
     if !ctx.is_terminated() {
         // Evaluate condition: if true, loop back; if false, exit.
-        let flags = ctx.compile_cond(cond)?;
-        ctx.builder
-            .branch(flags, header_block, exit_block, &[], &[]);
+        ctx.compile_cond_branch(cond, header_block, exit_block)?;
     }
 
     ctx.builder.seal_block(header_block);

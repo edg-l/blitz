@@ -1305,9 +1305,8 @@ O1 rows changed: insts -9.3%  bytes -7.2%  copies -13.1%, all 12 better
 ```
 
 `sort_search`'s insertion sort runs `while (j >= 0 && a[j] > key)`, whose exit
-is data dependent. Still open: the `&&` join receives the second test as a
-value and branches on it again; jump threading would send each edge to its
-target directly.
+is data dependent. The `&&` join that remained was fixed where it came from;
+see the next entry.
 
 ## ~~`setcc` arithmetic for a select of two constants~~
 
@@ -1333,4 +1332,25 @@ Two things it needed that are worth keeping: `asm/carry_mask.c` and two
 and `isel::carry_mask` follows only the *first* extension node in a class, so
 once a class holds `zext(select)` and `zext(setcc)` it can miss the `sbb` -- it
 has to try every extension.
+
+## `&&` and `||` in a condition are branches, not a value
+
+tinyc lowered `a && b` the same way in a condition as in `x = a && b`: a join
+receiving `0` or `b` read out, and a branch on the joined value. The backend
+cannot thread that join in general -- its other parameters (`j`, `key`) are named
+directly by the blocks it branches to, so an edge bypassing it leaves them
+unwritten, and fixing that is SSA repair over the e-graph. The shape was the
+frontend's, so the fix is too: `FnCtx::compile_cond_branch` lowers `&&`, `||`
+and `!` as control flow wherever a statement or `?:` branches on a condition,
+as C defines them and as gcc and clang do. A value-context `&&` is unchanged.
+
+```
+cycles      geomean -0.92%  sort_search -18.8% (on top of the entry above)
+O1 rows changed: insts -10.3%  bytes -9.0%  copies -17.2%
+O0 rows changed: insts -11.0%  bytes -11.5%  spills -13.1%
+```
+
+A jump-threading pass was written first and removed: with conditions lowered
+as branches no corpus program reaches it, and the one shape left (`ok = a && b;
+if (ok)`) is the one its parameter rule refuses.
 

@@ -12,7 +12,7 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   With the references' vectorizers off (`PERF_NOVEC=1`) it is `x1.51` and
   `x1.85`: that is the scalar gap, and the difference is what vectorization
   is worth against each. Read both before attributing a change to either.
-- Every gate green: 1055 Rust tests, 608 lit, 364 differential (no skips, gcc
+- Every gate green: 1055 Rust tests, 610 lit, 365 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
@@ -40,10 +40,8 @@ acting on one.
 
 - **Branches that only carry a condition (P2), `ifconv.plan.md`.** Innermost
   value-only branches are `cmov`s and a branch on a materialized condition reads
-  its flags. Next, in order: jump threading at an `&&`/`||` join, which still
-  receives the second test as a value and branches on it again (`sort_search`'s
-  insertion sort); nested `if`s, which need block merging and a speculation
-  budget. The `setcc` form for constant selects lost (`docs/MEASURED.md`) until
+  its flags, and tinyc lowers `&&`/`||` conditions as branches. Next: nested
+  `if`s, which need block merging and a speculation budget. The `setcc` form for constant selects lost (`docs/MEASURED.md`) until
   extraction can tell latency on a dependence chain from work beside it.
   `struct_fields` moved `+10%` on a same-count change with
   no front-end difference, so not every layout swing is this one; read
