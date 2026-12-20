@@ -224,16 +224,33 @@ fn compute_local_liveness(
 ///
 /// Returns a `Vec<u32>` of length `live_sets.len()` where each entry is the
 /// count of live VRegs of that class at that position.
+///
+/// A value this round has already planned to evict is not counted where the
+/// instruction does not read it: the plan leaves it in its slot there, so it
+/// holds no register. The live sets predate the plan, so counting it would
+/// charge every later block for a value it no longer carries, and that block
+/// would evict its own loop's values to pay an excess the plan has already
+/// removed. Where the plan leaves a reload live across a point instead, this
+/// undercounts, and the next round, which measures the schedule the plan
+/// produced, sees it.
 fn compute_pressure_for_class(
     live_sets: &[VRegSet],
     schedule: &[ScheduledInst],
     class_mask: &VRegSet,
+    evicted: &BTreeSet<VReg>,
 ) -> Vec<u32> {
     live_sets
         .iter()
         .enumerate()
         .map(|(i, live)| {
-            let mut n = live.count_in(class_mask);
+            let read_here = schedule.get(i).map_or(&[][..], |inst| &inst.operands[..]);
+            let mut n = live.count_in(class_mask)
+                - evicted
+                    .iter()
+                    .filter(|&&v| {
+                        live.contains(v) && class_mask.contains(v) && !read_here.contains(&v)
+                    })
+                    .count() as u32;
             // Count the definition, not just what is live before it.
             // `interference.rs` makes every def interfere with everything live
             // before it, so the clique the allocator sees here is
@@ -951,8 +968,10 @@ pub(super) fn plan_splits(
             compute_local_liveness(block_idx, schedule, live_out_seed, vreg_count, arg_locs);
 
         // Compute pressure per class.
-        let gpr_pressure = compute_pressure_for_class(&live_sets, schedule, &gpr_mask);
-        let xmm_pressure = compute_pressure_for_class(&live_sets, schedule, &xmm_mask);
+        let gpr_pressure =
+            compute_pressure_for_class(&live_sets, schedule, &gpr_mask, plan_accum.planned_victims);
+        let xmm_pressure =
+            compute_pressure_for_class(&live_sets, schedule, &xmm_mask, plan_accum.planned_victims);
 
         // Build def-site map and call-arg set once per block (shared by both paths).
         let def_inst_map: BTreeMap<VReg, usize> = schedule

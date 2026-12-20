@@ -38,13 +38,21 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Spill traffic in loops, starting with reload reuse** -- `P1`, the largest
-  measured scalar gap. Of the 1207 instructions in the innermost loops of the 24
-  `live` kernels, **224 (19%) are loads and stores at `[rsp+disp]`**, nearly
-  all spill traffic: `call_in_pressure` 110, `sort_search` 34, `accum_pair` 34,
-  `mixed_width` 26. Register copies are next at 162 (13%), spread over every
-  kernel. Census: `python3 tests/loop_census.py target/checked/tinyc
-  tests/lit/live/*.c`.
+1. **Spill traffic in loops** -- `P1`, the largest measured scalar gap. Of the
+  1142 instructions in the innermost loops of the 24 `live` kernels, **160
+  (14%) are loads and stores at `[rsp+disp]`**, nearly all spill traffic;
+  register copies are 171 (15%), spread over every kernel. Census:
+  `python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c`.
+
+  **Next: block-parameter slot routing picks a hot loop's own accumulator.**
+  `byte_copy` (+8% from the parameter removal) keeps a sum in a frame slot in
+  a 256-iteration loop -- load, add, store per iteration -- while values the
+  loop never reads stay in registers. `split::detect_blockparam_slot_routing`
+  runs before the pressure pass and its claims always win, so the victim
+  choice the pressure pass makes by depth and range never gets a say. The
+  pressure pass's own over-eviction across blocks is fixed (`split.rs`,
+  `compute_pressure_for_class`); this is the routing half. `transpose` +3.8%
+  is unexamined.
 
   **Reload reuse in the `-O1` spill pass**, and it has a number.
   `spill::insert_spills` is spill-everywhere by construction: a reload before

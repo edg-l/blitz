@@ -2,11 +2,14 @@
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 0
 // Three levels of inlining: main -> double_it -> add_one -> (leaf)
-// add_one inlined into double_it; first two double_it calls inlined+constfolded.
+// add_one inlined into double_it, and every double_it call inlined and folded:
+// each result is a constant, so each comparison against it folds too and main
+// returns 0 with nothing left to compute.
 // CHECK: function main
 // CHECK-NOT: function add_one
-// CHECK: iconst(12
-// CHECK: iconst(2
+// CHECK-NOT: x86_cmp
+// CHECK: iconst(0
+// CHECK-NOT: x86_cmp
 
 int add_one(int x) { return x + 1; }
 int double_it(int x) { return add_one(x) + add_one(x); }

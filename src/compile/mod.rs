@@ -469,12 +469,6 @@ pub(super) fn run_egraph_and_extract(
     extra_roots: &mut licm::ExtraRoots,
     opts: &CompileOptions,
 ) -> Result<ExtractionOutput, CompileError> {
-    // Before the rules run, so a parameter the meet proves constant is a
-    // constant the rules can fold through rather than an opaque value.
-    if opts.enable_sccp && sccp::run_sccp(func, egraph) {
-        canonicalize_class_refs(func, egraph);
-        crate::verify::verify_stage("sccp", func, egraph);
-    }
     // Before the rules run, so what they added is readable off the pair. No
     // extraction choices exist yet: nothing has a machine form to win with.
     crate::egraph::dump::dump(
@@ -646,6 +640,16 @@ pub(super) fn run_ir_passes(
         idiom::run_idiom(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("idiom", func, egraph);
+    }
+
+    // Parameters that carry one value. Before LICM, which counts every header
+    // parameter as loop-defined: a value the loop carries unchanged is a header
+    // parameter until this runs, and an invariant computed from it is then
+    // recomputed in the body instead of hoisted. Before the rules, so a constant
+    // is one they fold through.
+    if opts.enable_sccp && sccp::run_sccp(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("sccp", func, egraph);
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.
@@ -1078,13 +1082,10 @@ pub fn compile(
     // the graph the allocator colours.
     {
         let flags_classes = crate::regalloc::build_vreg_classes_from_all_blocks(&block_schedules);
-        let mut next = block_schedules
-            .iter()
-            .flatten()
-            .flat_map(|i| std::iter::once(i.dst.0).chain(i.operands.iter().map(|v| v.0)))
-            .max()
-            .map_or(0, |m| m + 1);
-        let n = flags_remat::remat_flags(&mut block_schedules, &flags_classes, &mut next);
+        // The function's own counter: every pass after this one that mints a
+        // VReg -- the splitter's reloads among them -- draws from it, so a VReg
+        // minted here and not recorded there is handed out twice.
+        let n = flags_remat::remat_flags(&mut block_schedules, &flags_classes, &mut next_vreg);
         if n > 0 && crate::trace::is_enabled("sched") && crate::trace::fn_matches(&func.name) {
             eprintln!(
                 "[sched] {}: re-emitted {n} comparison(s) for stale flags",
@@ -1829,12 +1830,15 @@ pub fn compile(
     //
     // LabelIds are block IDs (block.id), which are stable across reordering.
     let layout_order = cfg::block_layout_order(func);
+    let loop_depths = cfg::block_loop_depths(func);
     let n_blocks = func.blocks.len();
     // Extra labels for trampoline code start after the maximum block id + 1.
     let max_block_id = func.blocks.iter().map(|b| b.id).max().unwrap_or(0);
     let mut next_label: LabelId = max_block_id + 1;
     // block_items[i] holds the items for the block at layout_order[i].
     let mut block_items: Vec<Vec<BlockItem>> = Vec::with_capacity(n_blocks);
+    // Edge copies a branch moved out of its block, each behind its own label.
+    let mut out_of_line: Vec<BlockItem> = Vec::new();
 
     for (layout_pos, &block_idx) in layout_order.iter().enumerate() {
         let block = &func.blocks[block_idx];
@@ -2128,6 +2132,8 @@ pub fn compile(
                 &frame_layout,
                 &slots,
                 &block_rewritten,
+                &loop_depths,
+                &mut out_of_line,
             )?
         };
 
@@ -2181,6 +2187,13 @@ pub fn compile(
     } else {
         BTreeMap::new()
     };
+
+    // After the last block, which ends in a `ret` or a `jmp`: nothing falls into
+    // it, and the passes above that read a block's shape -- threading, the
+    // fallthrough jumps, rotation -- see each block without it.
+    if let Some(last) = block_items.last_mut() {
+        last.append(&mut out_of_line);
+    }
 
     // Phase 10: Encoding with branch relaxation.
     //

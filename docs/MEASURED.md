@@ -80,8 +80,19 @@ before any of them looks**: `compile::sccp` meets optimistically over the cycle
 of parameters a loop nest threads a value through, so `n = 24` folds and
 `i * n` becomes two `lea`s. On the generated corpus that is -18% instructions,
 -58% spills and -53% reloads over the 58 changed rows; the `live` kernels hold
-few such constants and only `matmul_rt` changed, within noise. A non-constant
-invariant (`i` in the `k` loop) is still a parameter cycle. And **a scaled index is part of every load and
+few such constants and only `matmul_rt` changed, within noise. **So is any
+other value carried unchanged**: the same pass removes every parameter whose
+incoming values are one value (Braun et al.'s trivial-phi removal), so `i` in
+the `k` loop is the outer loop's value, not a parameter of the inner header.
+Measured with the two changes it needed (the splitter discounting values it
+has already planned to evict, and a branch's one-sided edge copies moved out
+of line), against the build before it, cycles over the 24 `live` kernels:
+**geomean -5.24%**, 16 faster and 8 slower. `mixed_width` -41%, `accum_pair`
+-18%, `sort_search` -16%, `call_in_pressure` -15%, `call_hot` -12%,
+`histogram` -9%; `byte_copy` +8% and `transpose` +3.8% (see the queue).
+Codesize over the changed rows: -9.3% instructions, -45% spills, -43% reloads.
+Running it after LICM instead cost `early_exit` +45%: an invariant read from a
+value that had been a header parameter was recomputed in the body. And **a scaled index is part of every load and
 store's encoding**, so the textbook win is much narrower here than on a
 load/store architecture: `a[i]` costs one `movsxd` and reducing it trades a free
 expression for a live register. What is left is the subscript the addressing

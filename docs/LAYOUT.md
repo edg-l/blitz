@@ -21,11 +21,13 @@ Source (C via tinyc)
      a `Select`, whose machine form the rewrite then chooses)
   -> Memory idiom recognition (-O1; a byte copy or fill loop gets a 16-byte
      vector loop spliced in front of it, the scalar loop left as the tail)
+  -> SCCP (-O1; block parameters whose incoming values are one value, a
+     constant or any other, removed: before LICM, so a value a loop carries
+     unchanged is invariant to it, and again after the rewrite, which then
+     runs again)
   -> LICM (-O1; runs on the raw e-graph, BEFORE the rewrite)
   -> Index range (-O1; a counting loop's index proved non-negative from its
      exit test, recorded as a known-zero sign bit so `sext` becomes `zext`)
-  -> SCCP (-O1; block parameters every predecessor passes one constant,
-     removed before AND after the rewrite, which runs again after the second)
   -> E-graph rewrite (`egraph::build::rebuild_with_rules`: the graph copied
      children first into a fresh one, every rule -- algebraic, strength,
      distributive, isel, addressing, known bits -- running once on each node as

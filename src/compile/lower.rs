@@ -1634,7 +1634,12 @@ pub(super) fn lower_block_pure_ops(
         )
         .map_err(|msg| CompileError {
             phase: "lowering".into(),
-            message: msg,
+            // The instruction's own VRegs name what has no register; the class
+            // map and the allocator's trace answer the rest from them.
+            message: format!(
+                "{msg}: {:?} = {:?}({:?}) has registers {:?}",
+                inst.dst, inst.op, inst.operands, op_regs
+            ),
             location: Some(IrLocation {
                 function: func.name.clone(),
                 block: None,

@@ -1,40 +1,45 @@
-//! Block parameters every predecessor proves constant, removed before saturation.
+//! Block parameters that carry one value, removed before saturation.
 //!
-//! A parameter whose predecessors all pass the same constant *is* that constant:
-//! the meet of the incoming values, where two constants that differ and anything
-//! the analysis cannot prove constant both give up. SSA construction cannot see
-//! that, because it creates a parameter for every variable live across an edge
-//! and decides nothing about the values.
+//! SSA construction creates a parameter for every variable live across an edge
+//! and decides nothing about the values, so most parameters reconcile nothing:
+//! a variable a loop never assigns is a parameter of its header, fed by the
+//! value that entered the loop and by itself on the back edge, and of every
+//! header nested inside it. A parameter whose incoming values are one value,
+//! ignoring itself, *is* that value. When the value is a constant, the rules
+//! then fold through it; when it is any other value, the parameter's uses name
+//! it directly, and the loop no longer carries a copy of it in a parameter the
+//! register allocator must keep in a register and the splitter cannot evict.
 //!
 //! # What it is not
 //!
 //! The *conditional* half of SCCP is missing: an edge a constant branch can
-//! never take still contributes its argument to the meet here, so a parameter
-//! two arms disagree about survives even when one arm is unreachable. The blocks
-//! themselves do go -- `dce`'s constant branch folding removes them -- but that
-//! runs after extraction, too late to feed this.
+//! never take still contributes its argument, so a parameter two arms disagree
+//! about survives even when one arm is unreachable. The blocks themselves do go
+//! -- `dce`'s constant branch folding removes them -- but that runs after
+//! extraction, too late to feed this.
 //!
 //! # Why this removes the parameter rather than merging it
 //!
-//! Merging the parameter's class with the constant's is the obvious form and it
-//! miscompiles. The merged class holds *both* `BlockParam(b, i)` and
-//! `Iconst(k)`, and [`super::cfg::resolve_block_param_vreg`] asks the target
+//! Merging the parameter's class with the value's is the obvious form and it
+//! miscompiles. The merged class holds *both* `BlockParam(b, i)` and the
+//! value's nodes, and [`super::cfg::resolve_block_param_vreg`] asks the target
 //! block's own `BlockParam` first -- so a use inside the block reads the
 //! parameter's register, whose phi copy on the edge sources that same merged
 //! class and therefore copies the register from itself. The register holds
 //! whatever it held before the copy.
 //!
 //! Removing the parameter from the block, from every incoming edge, and from the
-//! e-graph leaves the class holding the constant alone, so there is no second
-//! answer for anything to prefer. That is also why the union is safe here: the
-//! block's own uses still name the parameter's class, and after the removal that
-//! class has the constant's node and nothing else.
+//! e-graph leaves the class holding the value's nodes alone, so there is no
+//! second answer for anything to prefer. That is also why the union is safe
+//! here: the block's own uses still name the parameter's class, and after the
+//! removal that class is the value's.
 //!
 //! # Why it runs before saturation
 //!
 //! The copies are the smaller half. What the removal buys is that the rules then
 //! see a constant where they saw an opaque parameter, so `x * 3 + 1` behind a
-//! parameter every arm passes `7` folds to `22` instead of being computed. After
+//! parameter every arm passes `7` folds to `22` instead of being computed, and
+//! that LICM sees a value carried unchanged through a loop as invariant. After
 //! saturation there is nothing left to fold.
 //!
 //! # Why it needs no acceptance test
@@ -42,12 +47,14 @@
 //! [`super::phi_removal`] removes on the CFG and then checks its own result,
 //! because the class it merges into may be one no block can re-emit -- a
 //! `LoadResult` re-named where its emitter does not dominate mints a second
-//! barrier instruction for one effectful op. A constant is re-emittable
-//! anywhere, at the cost of one instruction, which is the whole of what that
-//! test is protecting. This pass also runs before extraction, so there are no
-//! schedules for it to invalidate.
+//! barrier instruction for one effectful op. This pass never needs a
+//! re-emission: a constant is re-emittable anywhere at the cost of one
+//! instruction, and any other value it renames to dominates every use it
+//! renames (see `find_single_value_params`), so linearization finds it already
+//! emitted. It also runs before extraction, so there are no schedules for it to
+//! invalidate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smallvec::smallvec;
 
@@ -60,27 +67,35 @@ use crate::ir::op::{ClassId, Op, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
 
-/// A parameter position the meet proved constant, and the value it carries.
-struct ConstParam {
+/// What a parameter position the meet resolved stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Proved {
+    Const(i64),
+    /// Every value entering the position is this class.
+    Copy(ClassId),
+}
+
+/// A parameter position the meet resolved, and the value it carries.
+struct ProvedParam {
     block: BlockId,
     pidx: u32,
-    value: i64,
+    value: Proved,
     ty: Type,
 }
 
-/// Remove every block parameter the meet proves constant, to a fixpoint.
+/// Remove every block parameter that carries one value, to a fixpoint.
 ///
 /// Returns whether anything was removed, which is what tells the caller to
 /// canonicalize the CFG's `ClassId`s and re-verify.
 ///
-/// Iterating matters: a removed parameter becomes a constant its own block may
-/// pass on, so a chain of blocks handing one value along collapses one link per
-/// round. The number of parameters is a bound on the rounds -- each round
+/// Iterating matters: the e-graph closes each union under congruence, so once
+/// `p` is `x`, `p + 1` and `x + 1` are one class, and a parameter fed both
+/// becomes one value. The number of parameters bounds the rounds -- each round
 /// removes at least one -- so the loop needs no other cap.
 pub(super) fn run_sccp(func: &mut Function, egraph: &mut EGraph) -> bool {
     let mut changed = false;
     loop {
-        let found = find_constant_params(func, egraph);
+        let found = find_single_value_params(func, egraph);
         if found.is_empty() {
             return changed;
         }
@@ -89,134 +104,164 @@ pub(super) fn run_sccp(func: &mut Function, egraph: &mut EGraph) -> bool {
     }
 }
 
-/// What the analysis knows about one parameter position.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Lattice {
-    /// No incoming value seen yet. Optimistic: a parameter fed only by other
-    /// parameters still at `Unknown` may yet turn out constant.
-    Unknown,
-    Const(i64),
-    /// Two incoming values differ, or one is not provably constant.
-    Varying,
-}
-
-impl Lattice {
-    fn meet(self, other: Lattice) -> Lattice {
-        match (self, other) {
-            (Lattice::Unknown, x) | (x, Lattice::Unknown) => x,
-            (Lattice::Const(a), Lattice::Const(b)) if a == b => Lattice::Const(a),
-            _ => Lattice::Varying,
-        }
-    }
-}
-
-/// Every parameter position whose incoming values meet to one constant.
+/// Every parameter position whose incoming values are one value, ignoring the
+/// parameter itself.
 ///
-/// The meet is optimistic: every position starts [`Lattice::Unknown`], an
-/// argument that is itself a parameter contributes that parameter's current
-/// value, and the values are lowered to a fixpoint. That is what proves a value
-/// carried unchanged through a loop nest -- `n` in `a[i*n + k]` reaches the
-/// innermost header through a cycle of parameters, one per enclosing header,
-/// and each of them is fed by the others on its back edge. A meet that gives up
-/// on any parameter argument proves only the single self-reference
-/// `p = phi(k, p)`, never the cycle.
-fn find_constant_params(func: &Function, egraph: &EGraph) -> Vec<ConstParam> {
+/// This is Braun et al.'s trivial-phi removal (*Simple and Efficient
+/// Construction of Static Single Assignment Form*, CC 2013, section 3.1) run
+/// on the CFG: a parameter whose arguments, after dropping the ones that are
+/// the parameter itself and seeing each argument through the replacements
+/// already made, name exactly one value *is* that value; replacing it can make
+/// another parameter trivial, so it repeats until nothing changes. That is what
+/// reaches a loop nest. `n` in `a[i*n + k]` is a parameter of every enclosing
+/// header, each fed by the next one out and by itself on its back edge; the
+/// innermost is trivial once the next is replaced, and so on out to the value
+/// that entered the nest.
+///
+/// A value is a constant, compared by value since the analysis can prove a
+/// class constant without it holding an `Iconst` node, or a class. A parameter
+/// that is a real merge is still one value to whoever it feeds: `q = phi(p, p)`
+/// is `p` whatever `p` is.
+///
+/// Two positions naming one class are one value, so the arguments of every
+/// position a class names are pooled and the class is replaced only when the
+/// pool is one value.
+///
+/// # Why the replacement dominates its uses
+///
+/// In strict SSA every argument's definition dominates the edge it is passed
+/// on, so a value passed on every edge into a block dominates the block. A
+/// trivial parameter that is fed partly by itself is fed by one outside value
+/// on every path that enters the cycle, and that value's definition dominates
+/// the cycle's blocks by the same argument (Braun et al., Lemma 3.1). So the
+/// uses the replacement renames are all dominated by the value they now name,
+/// and linearization emits it where it always would have.
+fn find_single_value_params(func: &Function, egraph: &EGraph) -> Vec<ProvedParam> {
     let block_param_map = egraph.block_param_classes();
     let entry = func.blocks.first().map(|b| b.id);
 
-    // Positions the analysis may replace: every non-entry block's parameters.
-    // The entry block's are the function's own; no edge supplies them.
-    let mut value: BTreeMap<(BlockId, u32), Lattice> = BTreeMap::new();
-    let mut position_of: BTreeMap<ClassId, Vec<(BlockId, u32)>> = BTreeMap::new();
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Value {
+        Const(i64),
+        Class(ClassId),
+    }
+
+    // The positions a class names, among the parameters the pass may replace:
+    // every non-entry block's. The entry block's are the function's own; no
+    // edge supplies them.
+    let mut positions: BTreeMap<ClassId, Vec<(BlockId, u32)>> = BTreeMap::new();
+    let mut param_ty: BTreeMap<ClassId, Type> = BTreeMap::new();
     for block in &func.blocks {
         if Some(block.id) == entry {
             continue;
         }
-        for pidx in 0..block.param_types.len() as u32 {
-            value.insert((block.id, pidx), Lattice::Unknown);
-            if let Some(&c) = block_param_map.get(&(block.id, pidx)) {
-                position_of
-                    .entry(egraph.find_immutable(c))
+        for (pidx, ty) in block.param_types.iter().enumerate() {
+            if let Some(&c) = block_param_map.get(&(block.id, pidx as u32)) {
+                let c = egraph.find_immutable(c);
+                positions
+                    .entry(c)
                     .or_default()
-                    .push((block.id, pidx));
+                    .push((block.id, pidx as u32));
+                param_ty.insert(c, ty.clone());
             }
         }
     }
 
-    // Every edge argument, resolved once: a constant, a tracked parameter's
-    // class, or something the analysis cannot see into.
-    enum Arg {
-        Const(i64, Type),
-        Param(ClassId),
-        Opaque,
-    }
-    let mut edges: Vec<((BlockId, u32), Arg)> = Vec::new();
-    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
-    let mut arity_ok: BTreeMap<BlockId, bool> = BTreeMap::new();
+    // Every argument each position receives. A block whose predecessors
+    // disagree about its arity is a broken CFG, not something to repair here;
+    // `verify` is where that is reported.
+    let mut incoming: BTreeMap<(BlockId, u32), Vec<ClassId>> = BTreeMap::new();
+    let mut broken: BTreeSet<BlockId> = BTreeSet::new();
     for block in &func.blocks {
         let Some(term) = block.ops.last() else {
             continue;
         };
         for (target, args) in terminator_edges(term) {
-            *pred_count.entry(target).or_insert(0) += 1;
             let classes = args.expect_classes();
             let arity = func
                 .blocks
                 .iter()
                 .find(|b| b.id == target)
                 .map_or(0, |b| b.param_types.len());
-            // An arity the predecessors disagree about is a broken CFG, not
-            // something to repair here; `verify` is where that is reported.
             if classes.len() != arity {
-                arity_ok.insert(target, false);
+                broken.insert(target);
             }
             for (pidx, &arg) in classes.iter().enumerate() {
-                let arg = egraph.find_immutable(arg);
-                let resolved = if let Some((k, ty)) = egraph.get_constant(arg) {
-                    Arg::Const(k, ty)
-                } else if position_of.contains_key(&arg) {
-                    Arg::Param(arg)
-                } else {
-                    Arg::Opaque
-                };
-                edges.push(((target, pidx as u32), resolved));
+                incoming
+                    .entry((target, pidx as u32))
+                    .or_default()
+                    .push(egraph.find_immutable(arg));
             }
         }
     }
 
-    // The value of a parameter class is the meet over every position naming it:
-    // two positions sharing a class are one value.
-    let class_value = |value: &BTreeMap<(BlockId, u32), Lattice>, c: ClassId| {
-        position_of[&c]
-            .iter()
-            .fold(Lattice::Unknown, |acc, pos| acc.meet(value[pos]))
+    let mut replaced: BTreeMap<ClassId, Value> = BTreeMap::new();
+    let resolve = |replaced: &BTreeMap<ClassId, Value>, c: ClassId| -> Value {
+        if let Some((k, _)) = egraph.get_constant(c) {
+            return Value::Const(k);
+        }
+        let mut v = Value::Class(c);
+        while let Value::Class(c) = v
+            && let Some(&next) = replaced.get(&c)
+        {
+            v = next;
+        }
+        v
     };
 
-    // Each round can only lower a position, and the lattice has three levels,
-    // so the loop ends in at most twice the number of positions rounds.
+    // Each round replaces at least one class or ends, so the loop is bounded by
+    // the number of classes.
     loop {
         let mut changed = false;
-        for (key, arg) in &edges {
-            let Some(&current) = value.get(key) else {
+        for (&class, at) in &positions {
+            if replaced.contains_key(&class)
+                || at.iter().any(|(b, _)| broken.contains(b))
+                || at.iter().any(|pos| !incoming.contains_key(pos))
+            {
+                continue;
+            }
+            let mut values: BTreeSet<Value> = BTreeSet::new();
+            for pos in at {
+                for &arg in &incoming[pos] {
+                    values.insert(resolve(&replaced, arg));
+                }
+            }
+            values.remove(&Value::Class(class));
+            let Some(&only) = values.iter().next() else {
                 continue;
             };
-            let target_ty = func
-                .blocks
-                .iter()
-                .find(|b| b.id == key.0)
-                .map(|b| &b.param_types[key.1 as usize]);
-            let incoming = match arg {
-                // The node this mints is unioned with the parameter's class, and
-                // `EGraph::merge` requires the two classes to agree on type.
-                Arg::Const(k, ty) if Some(ty) == target_ty => Lattice::Const(*k),
-                Arg::Const(..) | Arg::Opaque => Lattice::Varying,
-                Arg::Param(c) => class_value(&value, *c),
-            };
-            let met = current.meet(incoming);
-            if met != current {
-                value.insert(*key, met);
-                changed = true;
+            if values.len() != 1 {
+                continue;
             }
+            // `EGraph::merge` requires the two classes to agree on type; a
+            // constant is minted at the parameter's own type.
+            // A class holding anything besides parameters is more than a phi:
+            // the inliner unions a call's result with the parameter the return
+            // value is passed to, so the class holds a `CallResult` node too.
+            // Renaming it to another value would put that node in the other
+            // value's class, where extraction may choose it in blocks no call
+            // dominates. A constant is exempt: it costs nothing, so extraction
+            // always chooses it.
+            if matches!(only, Value::Class(_))
+                && !egraph.classes[class.0 as usize]
+                    .nodes
+                    .iter()
+                    .all(|n| matches!(n.op, Op::Pure(PureOp::BlockParam(..))))
+            {
+                continue;
+            }
+            let ty = &param_ty[&class];
+            let agrees = match only {
+                Value::Const(_) => incoming[&at[0]]
+                    .iter()
+                    .all(|&a| egraph.get_constant(a).is_none_or(|(_, t)| &t == ty)),
+                Value::Class(c) => &egraph.classes[c.0 as usize].ty == ty,
+            };
+            if !agrees {
+                continue;
+            }
+            replaced.insert(class, only);
+            changed = true;
         }
         if !changed {
             break;
@@ -224,82 +269,47 @@ fn find_constant_params(func: &Function, egraph: &EGraph) -> Vec<ConstParam> {
     }
 
     let mut found = Vec::new();
-    for (&(block, pidx), &v) in &value {
-        if pred_count.get(&block).copied().unwrap_or(0) == 0 || arity_ok.get(&block) == Some(&false)
-        {
-            continue;
-        }
-        // A position still `Unknown` is fed only by parameters that are
-        // themselves fed by nothing outside the cycle: no value ever enters it.
-        let Lattice::Const(k) = v else {
-            continue;
+    for (&class, &value) in &replaced {
+        // A class replaced by a class replaced later names the later value.
+        let value = match value {
+            Value::Class(c) => resolve(&replaced, c),
+            konst => konst,
         };
-        let ty = func
-            .blocks
-            .iter()
-            .find(|b| b.id == block)
-            .expect("tracked block")
-            .param_types[pidx as usize]
-            .clone();
-        found.push(ConstParam {
-            block,
-            pidx,
-            value: k,
-            ty,
-        });
-    }
-
-    let param_class = |block: BlockId, pidx: u32| {
-        block_param_map
-            .get(&(block, pidx))
-            .map(|&c| egraph.find_immutable(c))
-    };
-    // Two parameter positions can name one class, and then they are one value:
-    // the union below would put both constants in that class, leaving extraction
-    // to pick one and the analysis to report neither. Positions that share a
-    // class and disagree describe a CFG whose own edges contradict each other,
-    // so none of them is safe to act on.
-    let mut by_class: BTreeMap<ClassId, Vec<usize>> = BTreeMap::new();
-    for (i, p) in found.iter().enumerate() {
-        if let Some(cid) = param_class(p.block, p.pidx) {
-            by_class.entry(cid).or_default().push(i);
+        let proved = match value {
+            Value::Const(k) => Proved::Const(k),
+            Value::Class(c) => Proved::Copy(c),
+        };
+        for &(block, pidx) in &positions[&class] {
+            found.push(ProvedParam {
+                block,
+                pidx,
+                value: proved,
+                ty: param_ty[&class].clone(),
+            });
         }
     }
-    let conflicted: Vec<usize> = by_class
-        .values()
-        .filter(|group| {
-            group.iter().any(|&i| {
-                (found[i].value, &found[i].ty) != (found[group[0]].value, &found[group[0]].ty)
-            })
-        })
-        .flatten()
-        .copied()
-        .collect();
-    let mut idx = 0usize;
-    found.retain(|_| {
-        let keep = !conflicted.contains(&idx);
-        idx += 1;
-        keep
-    });
     found
 }
 
-/// Union each proved parameter with its constant, then drop the position from
-/// the block, from the `BlockParam` nodes, and from every incoming edge.
+/// Union each proved parameter with its value, then drop the position from the
+/// block, from the `BlockParam` nodes, and from every incoming edge.
 ///
-/// The constant is added rather than taken from a predecessor's argument class:
+/// A constant is added rather than taken from a predecessor's argument class:
 /// the analysis can prove a class constant without the class holding an
 /// `Iconst` node, and extraction can only emit a node that exists.
-fn apply(func: &mut Function, egraph: &mut EGraph, found: &[ConstParam]) {
+fn apply(func: &mut Function, egraph: &mut EGraph, found: &[ProvedParam]) {
     let block_param_map = egraph.block_param_classes();
     egraph.under_rule("sccp", |egraph| {
         for p in found {
-            let konst = egraph.add(ENode {
-                op: Op::Pure(PureOp::Iconst(p.value, p.ty.clone())),
-                children: smallvec![],
-            });
+            let value = match p.value {
+                Proved::Const(k) => egraph.add(ENode {
+                    op: Op::Pure(PureOp::Iconst(k, p.ty.clone())),
+                    children: smallvec![],
+                }),
+                Proved::Copy(c) => c,
+            };
             if let Some(&param) = block_param_map.get(&(p.block, p.pidx)) {
-                egraph.merge(param, konst);
+                egraph.merge(param, value);
             }
         }
         true

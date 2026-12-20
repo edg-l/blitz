@@ -8,10 +8,13 @@
 // CHECK-NOT: block_param
 // CHECK: iconst(22
 //
-// Different constants meet to nothing, so the parameter stays and so does the
-// arithmetic that reads it.
+// Different constants meet to nothing: the value is chosen at run time, so
+// the arithmetic that reads it stays. If-conversion turns the diamond into a
+// `cmov` feeding the join's one predecessor, and that parameter is then a copy
+// of the `cmov` and goes, but the multiply is still computed.
 // CHECK-LABEL: function arms_disagree
-// CHECK: block_param
+// CHECK: x86_cmov
+// CHECK: x86_imul_imm(3)
 // CHECK-NOT: iconst(22
 // CHECK-NOT: iconst(28
 __attribute__((noinline))

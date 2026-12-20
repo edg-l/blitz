@@ -178,9 +178,11 @@ fn ir_counted_loop() {
         // CHECK: x86_sub
         // CHECK: proj1
         // CHECK: addr(scale=1, disp=0)
-        // CHECK: branch Slt
-        // CHECK-LABEL: block2(p0: I64):
-        // CHECK: ret
+        // CHECK: branch Slt {{v[0-9]+}} block1(v4, v5) block2()
+        // The exit's one predecessor passes the sum, so its parameter is the
+        // sum and the exit returns it directly.
+        // CHECK-LABEL: block2:
+        // CHECK: ret v4
         // CHECK-LABEL: block3:
         // CHECK: param(0, I64)
         // CHECK: v1 = iconst(0, I64)

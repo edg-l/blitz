@@ -307,6 +307,12 @@ fn ret_value_reg(
 /// `slot_spilled_params` is populated by the splitter's block-param slot routing.
 /// When a jump to `target` has a slot-spilled param at index `k`, `lower_terminator`
 /// emits a `SpillStore`/`XmmSpillStore` before the phi copies instead of a register copy.
+///
+/// `out_of_line` collects code that belongs to this terminator but must not sit
+/// in the block: the caller places it after the function's last block, which
+/// ends in a `ret` or a `jmp`, so it is reached only through its label.
+/// `loop_depths` is [`super::cfg::block_loop_depths`], indexed by block
+/// position, which says which side of a branch that is.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_terminator(
     op: &EffectfulOp,
@@ -324,6 +330,8 @@ pub(super) fn lower_terminator(
     frame_layout: &FrameLayout,
     slots: &SlotAllocator,
     block_schedules: &[Vec<ScheduledInst>],
+    loop_depths: &[u32],
+    out_of_line: &mut Vec<BlockItem>,
 ) -> Result<Vec<BlockItem>, CompileError> {
     match op {
         EffectfulOp::Ret { val } => {
@@ -490,9 +498,53 @@ pub(super) fn lower_terminator(
             // fallthrough -- a loop body laid after its header is reached by a
             // branch that is not taken, and a not-taken branch is nearly free
             // where a taken one costs the iteration a slot.
+            //
+            // A side that is the fallthrough, has no copies, and is deeper in
+            // the loop nest than the other side keeps the not-taken path even
+            // when the other side has copies: those go out of line, behind a
+            // label the `jcc` names. Left inline they would sit between the
+            // branch and the block laid out after it -- a loop body behind its
+            // header's exit copies -- so every iteration would take a branch
+            // over them, and a header ending in a `jmp` is one loop rotation
+            // cannot copy. Depth is what says which side runs more: a latch's
+            // fallthrough is the loop's exit, and its back edge, copies and
+            // all, is the side to keep inline.
+            let depth_of = |id: BlockId| {
+                func.blocks
+                    .iter()
+                    .position(|b| b.id == id)
+                    .map_or(0, |i| loop_depths[i])
+            };
+            let deeper = |a: BlockId, b: BlockId| depth_of(a) > depth_of(b);
             if true_phi.is_empty() && false_phi.is_empty() && true_is_fallthrough {
                 // jcc !cc, false_block; fall through to true_block
                 items.extend(emit_jcc(cc.negated(), *bb_false as LabelId, next_label));
+            } else if true_phi.is_empty() && true_is_fallthrough && deeper(*bb_true, *bb_false) {
+                // jcc !cc, stub; fall through to true_block
+                // stub: [false_phi]; jmp false_block
+                let stub = *next_label;
+                *next_label += 1;
+                items.extend(emit_jcc(cc.negated(), stub, next_label));
+                out_of_line.push(BlockItem::BindLabel(stub));
+                out_of_line.extend(false_phi.into_iter().map(BlockItem::Inst));
+                out_of_line.push(BlockItem::Inst(MachInst::Jmp {
+                    target: *bb_false as LabelId,
+                }));
+            } else if false_phi.is_empty()
+                && false_is_fallthrough
+                && !true_phi.is_empty()
+                && deeper(*bb_false, *bb_true)
+            {
+                // jcc cc, stub; fall through to false_block
+                // stub: [true_phi]; jmp true_block
+                let stub = *next_label;
+                *next_label += 1;
+                items.extend(emit_jcc(cc, stub, next_label));
+                out_of_line.push(BlockItem::BindLabel(stub));
+                out_of_line.extend(true_phi.into_iter().map(BlockItem::Inst));
+                out_of_line.push(BlockItem::Inst(MachInst::Jmp {
+                    target: *bb_true as LabelId,
+                }));
             } else if true_phi.is_empty() {
                 // jcc cc, true_block; [false_phi]; jmp false_block
                 items.extend(emit_jcc(cc, *bb_true as LabelId, next_label));
