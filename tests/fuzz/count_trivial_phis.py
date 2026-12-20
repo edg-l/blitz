@@ -6,7 +6,10 @@ fixpoint since removing one trivial phi can leave another with a single source.
 Reads `--emit-ir` and answers per block, so it costs nothing and needs no compiler
 change to run.
 
-    count_trivial_phis.py prog.c -O1
+    count_trivial_phis.py prog.c [-O0|-O1]
+
+Runs `$TINYC`, default `target/checked/tinyc` under the repository root, the
+binary every harness uses.
 
 Measured 85-94% redundant across the generated corpus, with one loop header
 carrying 28 parameters of which 4 were real. That is the size of the prize for
@@ -16,13 +19,16 @@ place in the block's parameter clique, and -- once the splitter routes what cann
 be coloured -- a store and a reload per iteration for a value nothing reads.
 
 This counts what the *rule* permits, not what is *sound* to remove: one e-class is
-one expression, not one value. See the module doc of `phi_simplify.rs`.
+one expression, not one value. See "Step 2 notes" in `docs/REGALLOC.md`.
 """
-import re, sys, subprocess
+import os, re, sys, subprocess
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TINYC = os.environ.get("TINYC", os.path.join(ROOT, "target", "checked", "tinyc"))
 
 def load(src, opt):
-    out = subprocess.run(["/home/edgar/dev/blitz/target/release/tinyc", opt, "--emit-ir", src],
-                         capture_output=True, text=True).stdout
+    out = subprocess.run([TINYC, opt, "--emit-ir", src],
+                         capture_output=True, text=True, check=True).stdout
     fn = out[out.index("function main"):] if "function main" in out else out
     params = {}   # (block, idx) -> class
     edges = []    # (target, [arg classes])
@@ -36,7 +42,9 @@ def load(src, opt):
         if m:
             types[int(m.group(1))] = [p.split(": ")[1] for p in m.group(2).split(", ")]
             continue
-        for m in re.finditer(r"(?:jump|block) block(\d+)\(([^)]*)\)", line):
+        if not re.match(r"\s*(?:jump|branch) ", line):
+            continue
+        for m in re.finditer(r"\bblock(\d+)\(([^)]*)\)", line):
             args = m.group(2).strip()
             if args:
                 edges.append((int(m.group(1)), [int(a.strip().lstrip("v")) for a in args.split(",")]))
@@ -72,7 +80,9 @@ def analyse(params, edges, types):
                 changed = True
     return trivial
 
-for src, opt in [(sys.argv[1], sys.argv[2])]:
+if len(sys.argv) not in (2, 3):
+    sys.exit(__doc__)
+for src, opt in [(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else "-O1")]:
     params, edges, types = load(src, opt)
     trivial = analyse(params, edges, types)
     blocks = sorted({b for b, _ in params})
