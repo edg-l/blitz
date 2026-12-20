@@ -614,8 +614,9 @@ them.
 **A corpus pinned at the width where it stops failing reports its own width back
 as a pass.** All three shapes read 30/30 while seven programs miscompiled, and
 the `-O1` allocation bug in `fixed/args-seed310.c` needed seed 310 of `args`.
-`run_fuzz.sh` now defaults to 400 seeds of all three shapes, which is 164
-seconds -- what the other harnesses already cost.
+`run_fuzz.sh` now defaults to 400 seeds of each generated shape plus the 152
+enumerated `abi` programs, about 190 seconds -- what the other harnesses
+already cost.
 
 ## Tech debt
 
