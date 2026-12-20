@@ -1,7 +1,7 @@
 # program	level	insts	bytes	spills	reloads	copies
 # corpus: live -- written by tests/run_codesize.sh --update
 accum_pair.c	O0	514	3186	158	185	88
-accum_pair.c	O1	183	849	36	44	16
+accum_pair.c	O1	136	576	8	9	28
 array_stride.c	O0	247	1449	70	85	43
 array_stride.c	O1	76	299	0	0	19
 bitscan.c	O0	442	2789	142	164	65
@@ -9,13 +9,13 @@ bitscan.c	O1	111	421	0	0	29
 branchy_filter.c	O0	371	2319	118	138	56
 branchy_filter.c	O1	91	353	0	0	25
 byte_copy.c	O0	454	2824	131	162	66
-byte_copy.c	O1	194	847	20	23	27
+byte_copy.c	O1	179	793	8	8	36
 call_hot.c	O0	180	868	46	58	39
 call_hot.c	O1	61	248	3	4	14
 call_inlinable.c	O0	180	868	46	58	39
 call_inlinable.c	O1	53	201	0	0	13
 call_in_pressure.c	O0	607	3084	140	183	177
-call_in_pressure.c	O1	224	941	36	54	24
+call_in_pressure.c	O1	193	777	21	30	30
 early_exit.c	O0	333	1958	95	113	64
 early_exit.c	O1	101	422	2	3	18
 float_convert.c	O0	197	1116	51	61	40
@@ -39,7 +39,7 @@ nested_carried.c	O1	89	348	1	2	19
 pointer_chase.c	O0	185	1024	47	61	37
 pointer_chase.c	O1	59	259	0	0	14
 sort_search.c	O0	600	3812	191	220	90
-sort_search.c	O1	186	762	26	31	22
+sort_search.c	O1	163	612	10	11	23
 state_machine.c	O0	508	3276	162	188	61
 state_machine.c	O1	140	563	1	2	36
 struct_fields.c	O0	322	1907	77	130	44

@@ -38,23 +38,26 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Spill traffic in loops** -- `P1`, the largest measured scalar gap. Of the
-  1142 instructions in the innermost loops of the 24 `live` kernels, **160
-  (14%) are loads and stores at `[rsp+disp]`**, nearly all spill traffic;
-  register copies are 171 (15%), spread over every kernel. Census:
+1. **Register copies in loops** -- `P1`, now the largest overhead the census
+  sees. Of the 1049 instructions in the innermost loops of the 24 `live`
+  kernels, **191 (18%) are register-to-register `mov`s** (176 of them 32-bit:
+  copies, and zero extensions of an index), spread over every kernel; loads
+  and stores at `[rsp+disp]` are down to 46 (4%). Census:
   `python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c`.
+  Next: sort the 191 by origin -- a phi copy on a back edge, a two-address
+  op's `mov dst, src_a`, an index zero extension, a byte-register move -- and
+  fix the largest source.
 
-  **Next: block-parameter slot routing picks a hot loop's own accumulator.**
-  `byte_copy` (+8% from the parameter removal) keeps a sum in a frame slot in
-  a 256-iteration loop -- load, add, store per iteration -- while values the
-  loop never reads stay in registers. `split::detect_blockparam_slot_routing`
-  runs before the pressure pass and its claims always win, so the victim
-  choice the pressure pass makes by depth and range never gets a say. The
-  pressure pass's own over-eviction across blocks is fixed (`split.rs`,
-  `compute_pressure_for_class`); this is the routing half. `transpose` +3.8%
-  is unexamined.
+  **Spill traffic**, what is left of it. Block-parameter slot routing now weights a parameter's reads by loop depth
+  and counts what it already routed (`split::detect_blockparam_slot_routing`;
+  `BLITZ_DEBUG=split` names the rule behind each route). `transpose` is +2.4%
+  against the build before parameter removal under `compare_perf.sh` while
+  running 12% fewer instructions, with equal cycles under `perf stat` and
+  instruction-fetch stalls up 30%: placement, not the loop's code.
 
-  **Reload reuse in the `-O1` spill pass**, and it has a number.
+  **Reload reuse in the `-O1` spill pass.** Its numbers below predate the
+  parameter removal, which took most of the traffic they count; re-measure
+  before acting on them.
   `spill::insert_spills` is spill-everywhere by construction: a reload before
   each use, each with a VReg of its own, deduplicated only across the operands
   of one instruction. Scanned off the emitted code -- same slot, same block, no

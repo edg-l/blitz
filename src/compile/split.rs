@@ -1362,8 +1362,15 @@ fn detect_blockparam_slot_routing(
 ) {
     let n_blocks = block_schedules.len();
 
-    // How many times each VReg is read across the whole function, which is what
-    // orders the routing candidates below. Counted once: as a sort key it is
+    // What reloading each VReg would cost, which is what orders the routing
+    // candidates below: every read becomes a reload, and a read runs as often
+    // as its block, so each counts 8 per level of loop nesting around it. A
+    // static count ranks a hot loop's accumulator, read twice inside the loop,
+    // as cheaper to route than a value read five times outside every loop, and
+    // routing the accumulator puts a load and a store in each iteration. Eight
+    // is the trip-count guess, and the order is all that matters: it only has
+    // to make one level outweigh any number of reads a level further out a
+    // function is likely to have. Counted once: as a sort key it is
     // recomputed per comparison, and each count is a scan of every instruction of
     // every block, so a block with 28 parameters re-read the function a hundred
     // times over.
@@ -1378,9 +1385,11 @@ fn detect_blockparam_slot_routing(
     // so `use_blocks` stays sorted and deduplicating means comparing the last
     // entry.
     let vreg_slots = *next_vreg as usize;
-    let mut use_counts: Vec<u32> = vec![0; vreg_slots];
+    let block_depths = super::cfg::block_loop_depths(func);
+    let mut use_counts: Vec<u64> = vec![0; vreg_slots];
     let mut use_blocks: Vec<Vec<usize>> = vec![Vec::new(); vreg_slots];
     for (block_idx, sched) in block_schedules.iter().enumerate() {
+        let weight = 8u64.pow(block_depths.get(block_idx).copied().unwrap_or(0).min(8));
         for inst in sched {
             for &v in &inst.operands {
                 let i = v.0 as usize;
@@ -1388,14 +1397,14 @@ fn detect_blockparam_slot_routing(
                     use_counts.resize(i + 1, 0);
                     use_blocks.resize(i + 1, Vec::new());
                 }
-                use_counts[i] += 1;
+                use_counts[i] = use_counts[i].saturating_add(weight);
                 if use_blocks[i].last() != Some(&block_idx) {
                     use_blocks[i].push(block_idx);
                 }
             }
         }
     }
-    let use_count = |v: VReg| -> u32 { use_counts.get(v.0 as usize).copied().unwrap_or(0) };
+    let use_count = |v: VReg| -> u64 { use_counts.get(v.0 as usize).copied().unwrap_or(0) };
 
     // Build a set of blocks that contain calls.
     let call_blocks: BTreeSet<usize> = (0..n_blocks)
@@ -1537,8 +1546,10 @@ fn detect_blockparam_slot_routing(
             })
     };
 
-    // Which VRegs must leave the register file.
+    // Which VRegs must leave the register file, and for the `split` trace, the
+    // rule and block that first asked for each.
     let mut route: BTreeSet<VReg> = BTreeSet::new();
+    let mut why: BTreeMap<VReg, (&'static str, usize)> = BTreeMap::new();
 
     // An XMM parameter live in a block that contains a call has no colouring at
     // all: every XMM register is caller-saved, so it interferes with the clobber
@@ -1552,6 +1563,8 @@ fn detect_blockparam_slot_routing(
             && routable(vreg, group)
         {
             route.insert(vreg);
+            why.entry(vreg)
+                .or_insert(("XMM live across a call", group.positions[0].2));
         }
     }
 
@@ -1590,8 +1603,8 @@ fn detect_blockparam_slot_routing(
             })
             .filter(|v| !params.contains(v))
             .collect();
-        // Cheapest first: a parameter read fewer times costs fewer reloads to
-        // route. Ties by VReg, so the choice is deterministic.
+        // Cheapest first: the parameter whose reloads would run least often.
+        // Ties by VReg, so the choice is deterministic.
         let mut by_cost: Vec<VReg> = params.iter().copied().collect();
         by_cost.sort_by_key(|&vreg| (use_count(vreg), vreg.0));
         for (class, budget) in [(RegClass::GPR, gpr_budget), (RegClass::XMM, xmm_budget)] {
@@ -1614,6 +1627,7 @@ fn detect_blockparam_slot_routing(
                     break;
                 }
                 if route.insert(*vreg) {
+                    why.insert(*vreg, ("block entry over budget", block_idx));
                     holding -= 1;
                 }
             }
@@ -1699,7 +1713,7 @@ fn detect_blockparam_slot_routing(
                     None => *slot = None,
                 }
             }
-            // Cheapest first: a parameter read fewer times costs fewer reloads.
+            // Cheapest first: the parameters whose reloads would run least often.
             let mut by_cost: Vec<(VReg, BTreeSet<VReg>)> = by_arg
                 .into_iter()
                 .filter_map(|(arg, params)| Some((arg, params?)))
@@ -1709,7 +1723,10 @@ fn detect_blockparam_slot_routing(
                 .collect();
             by_cost.sort_by_key(|(arg, params)| {
                 (
-                    params.iter().map(|p| use_count(*p) as usize).sum::<usize>(),
+                    params
+                        .iter()
+                        .map(|p| use_count(*p))
+                        .fold(0u64, u64::saturating_add),
                     arg.0,
                 )
             });
@@ -1718,7 +1735,11 @@ fn detect_blockparam_slot_routing(
                 if holding <= budget as usize {
                     break;
                 }
-                route.extend(params);
+                for p in params {
+                    if route.insert(p) {
+                        why.insert(p, ("edge arguments over budget", block_idx));
+                    }
+                }
                 holding -= 1;
             }
         }
@@ -1777,6 +1798,24 @@ fn detect_blockparam_slot_routing(
                 if at_point <= budget {
                     continue;
                 }
+                // A parameter routed at an earlier point is in its slot here
+                // unless this instruction reads it, so it no longer holds a
+                // register and is not counted again: the excess is what is left
+                // after it, or every point of one stretch routes another
+                // excess' worth.
+                let read_here = schedule.get(point).map_or(&[][..], |i| &i.operands[..]);
+                let routed_here = live_sets[point]
+                    .iter()
+                    .filter(|v| {
+                        vreg_classes.get(v).copied() == Some(class)
+                            && route.contains(v)
+                            && !read_here.contains(v)
+                    })
+                    .count() as u32;
+                let at_point = at_point.saturating_sub(routed_here);
+                if at_point <= budget {
+                    continue;
+                }
                 // Only where spilling cannot do it. Every value live here that is
                 // not a parameter is one the pressure loop below can spill, so
                 // the excess this rule has to answer for is what is left after
@@ -1809,7 +1848,7 @@ fn detect_blockparam_slot_routing(
                         })
                     })
                     .collect();
-                // Cheapest first: a parameter read fewer times costs fewer reloads.
+                // Cheapest first: the parameter whose reloads would run least often.
                 candidates.sort_by_key(|v| (use_count(*v), v.0));
                 let mut holding = at_point;
                 for vreg in candidates {
@@ -1817,10 +1856,22 @@ fn detect_blockparam_slot_routing(
                         break;
                     }
                     if route.insert(vreg) {
+                        why.insert(vreg, ("live where only parameters can go", block_idx));
                         holding -= 1;
                     }
                 }
             }
+        }
+    }
+
+    if crate::trace::is_enabled("split") && crate::trace::fn_matches(&func.name) {
+        for (vreg, (rule, block_idx)) in &why {
+            tracing::debug!(
+                target: "blitz::split",
+                "[{}] route {vreg:?} (param of block {}) through a slot: {rule} at block {block_idx}",
+                func.name,
+                groups[vreg].positions[0].2,
+            );
         }
     }
 

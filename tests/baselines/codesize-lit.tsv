@@ -683,7 +683,7 @@ regalloc/param_shadow_const_v7.c	O1	77	322	6	6	5
 regalloc/param_shadow_seed13.c	O0	856	5293	203	271	162
 regalloc/param_shadow_seed13.c	O1	220	1073	7	11	37
 regalloc/param_shadow_seed16.c	O0	1775	11361	518	626	237
-regalloc/param_shadow_seed16.c	O1	351	1639	17	17	59
+regalloc/param_shadow_seed16.c	O1	344	1588	11	9	65
 regalloc/param_shadow_seed3.c	O0	3719	25275	1229	1434	365
 regalloc/param_shadow_seed3.c	O1	1000	4420	23	56	199
 regalloc/phi_dest_from_target_schedule.c	O0	798	5484	310	334	41

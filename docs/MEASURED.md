@@ -89,7 +89,12 @@ has already planned to evict, and a branch's one-sided edge copies moved out
 of line), against the build before it, cycles over the 24 `live` kernels:
 **geomean -5.24%**, 16 faster and 8 slower. `mixed_width` -41%, `accum_pair`
 -18%, `sort_search` -16%, `call_in_pressure` -15%, `call_hot` -12%,
-`histogram` -9%; `byte_copy` +8% and `transpose` +3.8% (see the queue).
+`histogram` -9%; `byte_copy` +8% and `transpose` +3.8%. Slot routing then
+stopped choosing hot loops' own parameters (weighting reads by loop depth and
+not re-routing at each point of one over-budget stretch): against the commit
+before, `accum_pair` -16.5%, `sort_search` -10.7%, `byte_copy` -10.3%,
+`call_in_pressure` -3.9%, nothing else changed. Innermost-loop `[rsp+disp]`
+traffic over the 24 kernels went 224 -> 46 across the two.
 Codesize over the changed rows: -9.3% instructions, -45% spills, -43% reloads.
 Running it after LICM instead cost `early_exit` +45%: an invariant read from a
 value that had been a header parameter was recomputed in the body. And **a scaled index is part of every load and
