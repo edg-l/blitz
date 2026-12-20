@@ -173,6 +173,10 @@ pub enum MachOp {
     X86OrI(i32),
     X86XorI(i32),
 
+    /// `neg dst` -- `0 - x` in one instruction; 1 child; produces
+    /// `Pair(childtype, Flags)` with the flags `sub` from zero would set, which
+    /// is how the instruction defines them.
+    X86Neg,
     /// Shift left by immediate count — `shl dst, imm`; 1 child. Free of RCX pressure.
     X86ShlImm(u8),
     /// Logical shift right by immediate count — `shr dst, imm`; 1 child.
@@ -800,6 +804,7 @@ impl Op {
             | Op::Mach(MachOp::X86ShlImm(_))
             | Op::Mach(MachOp::X86ShrImm(_))
             | Op::Mach(MachOp::X86SarImm(_))
+            | Op::Mach(MachOp::X86Neg)
             | Op::Mach(MachOp::X86RolImm(_))
             | Op::Mach(MachOp::X86BtsI(_))
             | Op::Mach(MachOp::X86BtrI(_))
@@ -1276,6 +1281,7 @@ impl Op {
                     | MachOp::X86ShlImm(_)
                     | MachOp::X86ShrImm(_)
                     | MachOp::X86SarImm(_)
+                    | MachOp::X86Neg
                     | MachOp::X86RolImm(_)
                     | MachOp::X86ShldImm(_)
                     | MachOp::X86Bts

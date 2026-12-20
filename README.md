@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/target-x86--64%20SysV-3B82F6?style=flat-square" alt="target: x86-64 SysV">
   <img src="https://img.shields.io/badge/output-ELF%20objects-3B82F6?style=flat-square" alt="output: ELF objects">
   <img src="https://img.shields.io/badge/rust-2024%20edition-7C3AED?style=flat-square" alt="rust 2024 edition">
-  <img src="https://img.shields.io/badge/tests-1055%20unit%20%C2%B7%20610%20lit%20%C2%B7%201352%20fuzz-22C55E?style=flat-square" alt="tests">
+  <img src="https://img.shields.io/badge/tests-1055%20unit%20%C2%B7%20612%20lit%20%C2%B7%201352%20fuzz-22C55E?style=flat-square" alt="tests">
 </sub>
 
 </div>
@@ -148,8 +148,8 @@ where the code lives.
 
 ```console
 $ cargo test --all-targets --workspace   # 1055 unit and codegen tests
-$ bash tests/lit/run_tests.sh            # 610 FileCheck-style tests
-$ bash tests/lit/run_diff.sh             # 365 comparisons: -O0 vs -O1 vs cc
+$ bash tests/lit/run_tests.sh            # 612 FileCheck-style tests
+$ bash tests/lit/run_diff.sh             # 366 comparisons: -O0 vs -O1 vs cc
 $ bash tests/fuzz/run_fuzz.sh            # 1352 random UB-free programs
 $ bash tests/fuzz/run_corpus.sh          # the saved failures, in seconds
 $ bash tests/run_codesize.sh --check     # 1020 rows of code quality, vs baselines

@@ -76,16 +76,16 @@ asm/bit_ops.c	O0	253	1212	67	72	66
 asm/bit_ops.c	O1	90	330	7	7	28
 asm/call_instruction.c	O0	20	82	5	5	4
 asm/call_instruction.c	O1	7	26	0	0	1
-asm/carry_mask.c	O0	199	946	44	57	24
-asm/carry_mask.c	O1	86	399	0	0	20
+asm/carry_mask.c	O0	197	936	44	55	24
+asm/carry_mask.c	O1	84	395	0	0	18
 asm/cmp_zero_test.c	O0	24	100	6	6	2
 asm/cmp_zero_test.c	O1	10	34	0	0	0
 asm/div_instruction.c	O0	20	88	6	6	1
 asm/div_instruction.c	O1	7	29	0	0	1
 asm/double_shift.c	O0	125	587	31	33	17
 asm/double_shift.c	O1	51	228	0	0	12
-asm/fallthrough_jump.c	O0	63	261	17	19	6
-asm/fallthrough_jump.c	O1	22	58	0	0	1
+asm/fallthrough_jump.c	O0	60	240	16	18	6
+asm/fallthrough_jump.c	O1	22	58	0	0	2
 asm/imul.c	O0	20	90	6	6	2
 asm/imul.c	O1	6	29	0	0	1
 asm/imul_general.c	O0	20	90	6	6	2
@@ -102,6 +102,8 @@ asm/lea_mul3.c	O0	19	83	5	6	2
 asm/lea_mul3.c	O1	6	26	0	0	0
 asm/lea_strength.c	O0	18	86	6	6	0
 asm/lea_strength.c	O1	5	27	0	0	0
+asm/negate_is_neg.c	O0	64	253	15	15	18
+asm/negate_is_neg.c	O1	27	93	0	0	11
 asm/ret_instruction.c	O0	4	16	1	1	0
 asm/ret_instruction.c	O1	2	6	0	0	0
 asm/rotate.c	O0	73	287	16	18	18
@@ -128,7 +130,7 @@ basic/return_42.c	O0	4	16	1	1	0
 basic/return_42.c	O1	2	6	0	0	0
 basic/sum.c	O0	29	116	8	9	4
 basic/sum.c	O1	11	28	0	0	1
-basic/ternary.c	O0	84	373	21	25	2
+basic/ternary.c	O0	83	368	21	24	2
 basic/ternary.c	O1	12	35	0	0	0
 bitwise/and.c	O0	4	16	1	1	0
 bitwise/and.c	O1	2	6	0	0	0
@@ -246,8 +248,8 @@ control/nested_while.c	O0	43	178	12	14	6
 control/nested_while.c	O1	19	51	0	0	4
 control/short_circuit_and.c	O0	4	16	1	1	0
 control/short_circuit_and.c	O1	2	3	0	0	0
-control/short_circuit_as_branches.c	O0	191	917	41	52	30
-control/short_circuit_as_branches.c	O1	92	310	0	0	27
+control/short_circuit_as_branches.c	O0	190	912	41	51	30
+control/short_circuit_as_branches.c	O1	92	309	0	0	27
 control/short_circuit_or.c	O0	4	16	1	1	0
 control/short_circuit_or.c	O1	2	3	0	0	0
 control/ternary_and_blocks.c	O0	133	664	35	34	15
@@ -374,7 +376,7 @@ functions/tail_call_other.c	O0	73	312	16	22	13
 functions/tail_call_other.c	O1	32	120	0	0	12
 functions/tail_self_call.c	O0	93	390	19	26	20
 functions/tail_self_call.c	O1	42	147	0	0	16
-functions/ternary_in_printf.c	O0	72	296	15	19	17
+functions/ternary_in_printf.c	O0	69	281	14	18	17
 functions/ternary_in_printf.c	O1	20	86	0	0	7
 functions/three_args.c	O0	30	130	9	9	4
 functions/three_args.c	O1	2	6	0	0	0
@@ -428,7 +430,7 @@ inline/correctness_nested.c	O0	43	191	13	15	4
 inline/correctness_nested.c	O1	13	33	0	0	4
 inline/dead_func_eliminated.c	O0	10	48	3	3	0
 inline/dead_func_eliminated.c	O1	2	6	0	0	0
-inline/inline_branch_in_callee.c	O0	38	150	8	10	8
+inline/inline_branch_in_callee.c	O0	35	135	7	9	8
 inline/inline_branch_in_callee.c	O1	2	6	0	0	0
 inline/inline_callee_with_stack.c	O0	22	96	6	6	2
 inline/inline_callee_with_stack.c	O1	4	15	0	0	0
@@ -436,7 +438,7 @@ inline/inline_chain.c	O0	26	114	7	7	4
 inline/inline_chain.c	O1	2	6	0	0	0
 inline/inline_chain_constfold.c	O0	44	170	10	11	12
 inline/inline_chain_constfold.c	O1	3	9	0	0	0
-inline/inline_conditional_result.c	O0	132	600	28	37	17
+inline/inline_conditional_result.c	O0	129	585	27	36	17
 inline/inline_conditional_result.c	O1	34	95	0	0	2
 inline/inline_cross_block_call_args.c	O0	101	411	22	25	20
 inline/inline_cross_block_call_args.c	O1	29	118	1	1	6
@@ -454,8 +456,8 @@ inline/inline_multi_call.c	O0	65	268	17	18	16
 inline/inline_multi_call.c	O1	2	6	0	0	0
 inline/inline_multi_return.c	O0	106	461	22	31	17
 inline/inline_multi_return.c	O1	50	182	0	0	5
-inline/inline_nested_calls_eflags.c	O0	110	455	21	29	19
-inline/inline_nested_calls_eflags.c	O1	43	227	0	0	9
+inline/inline_nested_calls_eflags.c	O0	107	440	20	28	19
+inline/inline_nested_calls_eflags.c	O1	43	227	0	0	10
 inline/inline_pointer_arg.c	O0	52	233	12	15	1
 inline/inline_pointer_arg.c	O1	17	52	0	0	0
 inline/inline_recursive_kept.c	O0	37	160	8	10	6

@@ -90,6 +90,9 @@ fn alu_x86_op(op: &Op) -> Option<Op> {
 }
 
 /// Add(a,b) -> Proj0(X86Add(a,b)), Sub(a,b) -> Proj0(X86Sub(a,b)), etc.
+///
+/// `Sub(0, x)` is also `Proj0(X86Neg(x))`: `neg` sets the flags `sub` from zero
+/// does, and needs no register holding the zero.
 fn alu(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let mut equal = Equivalents::new();
     if snap.children.len() != 2 {
@@ -115,6 +118,17 @@ fn alu(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     });
 
     equal.push(proj0);
+
+    if snap.op == Op::Pure(PureOp::Sub) && egraph.get_constant(a).is_some_and(|(v, _)| v == 0) {
+        let neg = egraph.add(ENode {
+            op: Op::Mach(MachOp::X86Neg),
+            children: smallvec![b],
+        });
+        equal.push(egraph.add(ENode {
+            op: Op::Pure(PureOp::Proj0),
+            children: smallvec![neg],
+        }));
+    }
     equal
 }
 

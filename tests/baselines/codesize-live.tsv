@@ -4,8 +4,8 @@ accum_pair.c	O0	514	3186	158	185	88
 accum_pair.c	O1	212	1093	41	51	18
 array_stride.c	O0	247	1449	70	85	43
 array_stride.c	O1	76	299	0	0	19
-bitscan.c	O0	443	2797	142	165	65
-bitscan.c	O1	111	423	0	0	26
+bitscan.c	O0	442	2789	142	164	65
+bitscan.c	O1	111	422	0	0	26
 branchy_filter.c	O0	371	2319	118	138	56
 branchy_filter.c	O1	91	395	0	0	24
 byte_copy.c	O0	460	2862	133	164	66

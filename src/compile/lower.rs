@@ -437,6 +437,11 @@ fn lower_op(
             *imm,
             |dst, imm| MachInst::SarRI { size, dst, imm },
         ),
+        Op::Mach(MachOp::X86Neg) => {
+            lower_dst_imm("X86Neg", size, dst_reg, operand_regs, (), |dst, ()| {
+                MachInst::Neg { size, dst }
+            })
+        }
         Op::Mach(MachOp::X86RolImm(imm)) => lower_dst_imm(
             "X86RolImm",
             size,

@@ -153,6 +153,7 @@ impl CostModel {
             Op::Mach(MachOp::X86ShlImm(_))
             | Op::Mach(MachOp::X86ShrImm(_))
             | Op::Mach(MachOp::X86SarImm(_))
+            | Op::Mach(MachOp::X86Neg)
             | Op::Mach(MachOp::X86RolImm(_)) => {
                 CostTuple {
                     latency: 1.0,
