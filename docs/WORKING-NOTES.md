@@ -46,9 +46,15 @@ acting on one.
   `struct_fields` moved `+10%` on a same-count change with no front-end
   difference, so not every swing is this one. 32- and 64-byte header alignment
   both lose (`docs/MEASURED.md`): packing `branchy_filter`'s loop into one
-  64-byte line multiplies mode switches 8x. Next: measure branches and
-  macro-ops per 64-byte region of each hot loop against its mode switches, and
-  find the Zen 3 per-region limit that decides it.
+  64-byte line multiplies mode switches 8x. **Measured over the 24 kernels at
+  16/32/64 alignment (72 binaries): every hot 64-byte line holding 8 branches
+  switches at 0.8-41 per kcycle; every one holding 7 or fewer is at <=0.41.**
+  AMD's Family 19h guide (56665, 2.9.1) gives 64 sets x 8 ways of 8-op entries
+  and OC re-entry only at a branch target, but no per-line entry limit; a line
+  mapping to one set, with each branch target starting an entry, would explain
+  8 branches overflowing it -- inference, not documented. 2.8.3 recommends
+  aligning a hot loop's *end* to a line's last byte. Next: a layout guard that
+  keeps any loop line under 8 branches.
 
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
