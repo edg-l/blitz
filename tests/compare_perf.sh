@@ -3,6 +3,7 @@
 # `live` kernels, kernel by kernel.
 #
 #   bash tests/compare_perf.sh <ref-tinyc> [new-tinyc] [rounds]
+#   KERNELS="hash_mix byte_copy" bash tests/compare_perf.sh ...   # a subset
 #
 # `new-tinyc` defaults to target/$PROFILE/tinyc, `rounds` to 2.  Copy the
 # reference binary somewhere stable first (a build replaces target/ in place).

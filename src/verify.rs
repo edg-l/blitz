@@ -1449,9 +1449,10 @@ pub fn verify_flags_liveness(
     let is_flags = |v: &VReg| classes.get(v) == Some(&RegClass::Flags);
 
     for (b, sched) in block_schedules.iter().enumerate() {
-        // For each live Flags VReg, the index of the instruction that defined
-        // it, and the last index at which anything wrote EFLAGS.
-        let mut def_at: BTreeMap<VReg, usize> = BTreeMap::new();
+        // Where every VReg was defined, and the last index at which anything
+        // wrote EFLAGS. A Flags value is written where its pair's producer ran,
+        // not where the `Proj1` naming it sits: `flags_origin` says which.
+        let mut defs: BTreeMap<VReg, usize> = BTreeMap::new();
         let mut clobbered_at: Option<usize> = None;
 
         for (i, inst) in sched.iter().enumerate() {
@@ -1459,7 +1460,7 @@ pub fn verify_flags_liveness(
                 if !is_flags(op) {
                     continue;
                 }
-                let Some(&def) = def_at.get(op) else {
+                let Some((def, _)) = crate::compile::flags_origin(sched, &defs, *op) else {
                     errors.push(format!(
                         "block {b} inst {i} ({:?}): reads flags {op:?} defined in another block",
                         inst.op
@@ -1480,9 +1481,7 @@ pub fn verify_flags_liveness(
             if crate::compile::flags_writer(&inst.op) {
                 clobbered_at = Some(i);
             }
-            if is_flags(&inst.dst) {
-                def_at.insert(inst.dst, i);
-            }
+            defs.insert(inst.dst, i);
         }
     }
 

@@ -91,25 +91,49 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
     )
 }
 
-/// Re-emit flags-producing instructions so no consumer reads stale flags.
+/// Where the flags `flags` hold were written: the index in `sched` of the
+/// instruction that set EFLAGS, and of the `Proj1` that names them when they
+/// are one half of an ALU pair.
 ///
-/// Returns the number of compares inserted, which is zero for almost every
-/// function: it takes two consumers of one comparison with a flag writer
-/// between them, and a comparison used as a *value* rather than as a branch
-/// condition, since a terminator ends its own block.
+/// The `Proj1` emits no code. It is a name for the pair's flags half, and the
+/// scheduler places it wherever the dependence order allows -- after an
+/// instruction that has since overwritten EFLAGS, if that is where it lands. So
+/// the write is the pair's producer, never the projection, and both this pass
+/// and `verify::verify_flags_liveness` ask here rather than reading the
+/// position of whatever defines the VReg.
+pub(crate) fn flags_origin(
+    sched: &[ScheduledInst],
+    defs: &BTreeMap<VReg, usize>,
+    flags: VReg,
+) -> Option<(usize, Option<usize>)> {
+    let at = *defs.get(&flags)?;
+    if sched[at].op == Op::Pure(PureOp::Proj1) {
+        let pair = *sched[at].operands.first()?;
+        return Some((*defs.get(&pair)?, Some(at)));
+    }
+    Some((at, None))
+}
+
+/// Re-emit the instruction that set each Flags operand's EFLAGS wherever
+/// something else has written EFLAGS since. Returns how many were re-emitted.
 pub(super) fn remat_flags(
     block_schedules: &mut [Vec<ScheduledInst>],
     classes: &BTreeMap<VReg, RegClass>,
     next_vreg: &mut u32,
 ) -> usize {
     let mut inserted = 0;
+    let mut fresh = || {
+        let v = VReg(*next_vreg);
+        *next_vreg += 1;
+        v
+    };
 
     for sched in block_schedules.iter_mut() {
         let mut out: Vec<ScheduledInst> = Vec::with_capacity(sched.len());
-        // The flags-defining instruction for each Flags VReg, and whether
-        // anything has written EFLAGS since it was emitted.
-        let mut def: BTreeMap<VReg, ScheduledInst> = BTreeMap::new();
-        let mut stale: BTreeMap<VReg, bool> = BTreeMap::new();
+        // Where each VReg was defined in `out`, and where EFLAGS was last
+        // written.
+        let mut defs: BTreeMap<VReg, usize> = BTreeMap::new();
+        let mut last_write: Option<usize> = None;
 
         for inst in sched.iter() {
             let mut inst = inst.clone();
@@ -118,40 +142,39 @@ pub(super) fn remat_flags(
                 if classes.get(operand) != Some(&RegClass::Flags) {
                     continue;
                 }
-                if stale.get(operand) != Some(&true) {
-                    continue;
-                }
-                let Some(source) = def.get(operand).cloned() else {
-                    // Defined in another block. Flags are never a block
-                    // parameter, so there is nothing to re-emit from here and
-                    // nothing that produces this shape today.
+                // Defined in another block: flags are never a block parameter,
+                // so there is nothing to re-emit from here.
+                let Some((writer, proj)) = flags_origin(&out, &defs, *operand) else {
                     continue;
                 };
-                let fresh = VReg(*next_vreg);
-                *next_vreg += 1;
-                out.push(ScheduledInst {
-                    op: source.op.clone(),
-                    dst: fresh,
-                    operands: source.operands.clone(),
-                });
-                // The clone is the live definition from here on, so a third
-                // consumer after another clobber re-emits from it rather than
-                // from the original.
-                def.insert(fresh, out[out.len() - 1].clone());
-                stale.insert(fresh, false);
-                *operand = fresh;
+                if last_write.is_none_or(|w| w <= writer) {
+                    continue;
+                }
+                // The writer again, then its projection when the flags are a
+                // pair's half. A writer whose value nothing reads is lowered as
+                // the flags-only form (`cmp` for a dead `sub`).
+                let mut again = out[writer].clone();
+                again.dst = fresh();
+                defs.insert(again.dst, out.len());
+                last_write = Some(out.len());
+                let mut flags = again.dst;
+                out.push(again);
+                if let Some(p) = proj {
+                    let mut name = out[p].clone();
+                    name.operands = vec![flags];
+                    name.dst = fresh();
+                    flags = name.dst;
+                    defs.insert(flags, out.len());
+                    out.push(name);
+                }
+                *operand = flags;
                 inserted += 1;
             }
 
             if writes_flags(&inst.op) {
-                for v in stale.values_mut() {
-                    *v = true;
-                }
+                last_write = Some(out.len());
             }
-            if classes.get(&inst.dst) == Some(&RegClass::Flags) {
-                def.insert(inst.dst, inst.clone());
-                stale.insert(inst.dst, false);
-            }
+            defs.insert(inst.dst, out.len());
             out.push(inst);
         }
 
@@ -159,4 +182,71 @@ pub(super) fn remat_flags(
     }
 
     inserted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::types::Type;
+
+    fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
+        ScheduledInst {
+            op,
+            dst: VReg(dst),
+            operands: operands.iter().map(|&v| VReg(v)).collect(),
+        }
+    }
+
+    /// The scheduler may place the `Proj1` naming a pair's flags after an
+    /// instruction that has since written EFLAGS. The flags were written where
+    /// the pair's producer ran, so the read is stale, and what gets re-emitted
+    /// is the producer -- a bare `Proj1` would compute nothing.
+    #[test]
+    fn flags_named_by_a_late_projection_are_written_by_the_pair() {
+        let mut sched = vec![vec![
+            inst(Op::Pure(PureOp::Param(0, Type::I32)), 0, &[]),
+            inst(Op::Pure(PureOp::Param(1, Type::I32)), 1, &[]),
+            inst(Op::Mach(MachOp::X86Sub), 2, &[0, 1]),
+            inst(Op::Mach(MachOp::X86AddI(1)), 3, &[0]),
+            inst(Op::Pure(PureOp::Proj1), 4, &[2]),
+            inst(
+                Op::Mach(MachOp::X86Cmov(crate::ir::condcode::CondCode::Ne)),
+                5,
+                &[4, 0, 1],
+            ),
+        ]];
+        let classes: BTreeMap<VReg, RegClass> = (0..6)
+            .map(|v| {
+                (
+                    VReg(v),
+                    if v == 4 {
+                        RegClass::Flags
+                    } else {
+                        RegClass::GPR
+                    },
+                )
+            })
+            .collect();
+        let mut next = 6;
+        assert_eq!(remat_flags(&mut sched, &classes, &mut next), 1);
+
+        let out = &sched[0];
+        let cmov = out.last().expect("the cmov");
+        let read = cmov.operands[0];
+        let name = out
+            .iter()
+            .find(|i| i.dst == read)
+            .expect("the flags it reads");
+        assert_eq!(name.op, Op::Pure(PureOp::Proj1));
+        let writer = out
+            .iter()
+            .position(|i| i.dst == name.operands[0])
+            .expect("their writer");
+        assert_eq!(out[writer].op, Op::Mach(MachOp::X86Sub));
+        let add = out.iter().position(|i| i.dst == VReg(3)).expect("the add");
+        assert!(
+            writer > add,
+            "the re-emitted sub must follow the add that clobbered EFLAGS"
+        );
+    }
 }

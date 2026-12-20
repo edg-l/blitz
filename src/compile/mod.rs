@@ -59,7 +59,7 @@ mod effectful;
 use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
-pub(crate) use flags_remat::writes_flags as flags_writer;
+pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
 mod idiom;
 mod indvar;
 mod licm;

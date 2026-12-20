@@ -9,6 +9,8 @@
 #   TINYC=path           override the compiler under test
 #   PERF_LEVEL=-O1       the blitz level to measure (default -O1)
 #   PERF_CC="gcc clang"  the reference compilers
+#   KERNELS="a b"        only these `live` kernels (names without `.c`), for a
+#                        quick check of the ones a change touched
 #   PERF_NOVEC=1         reference compilers with their vectorizers off, to
 #                        separate the scalar gap from the vectorization gap
 #   RUNS=5               samples per program; the median is reported
@@ -110,6 +112,9 @@ printf '\n'
 : > "$WORK/ratios"
 skipped=0
 for file in "$ROOT"/tests/lit/live/*.c; do
+    if [ -n "${KERNELS:-}" ] && ! [[ " $KERNELS " == *" $(basename "$file" .c) "* ]]; then
+        continue
+    fi
     name="$(basename "$file")"
     if ! "$TINYC" "$PERF_LEVEL" "$file" -o "$WORK/blitz" >/dev/null 2>&1; then
         printf '%-18s %14s   (blitz failed to compile it)\n' "$name" "-"
