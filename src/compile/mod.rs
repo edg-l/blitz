@@ -2268,7 +2268,8 @@ pub fn compile(
         }
     };
 
-    // Step 10a2: pad loop headers onto 16-byte boundaries.
+    // Step 10a2: place loop headers: on a `LOOP_ALIGN` boundary, and where no
+    // 64-byte line of the loop holds more branches than the op cache serves.
     //
     // Where a hot loop falls relative to a fetch boundary is otherwise whatever
     // the instruction stream happens to produce, and it is worth up to 20% --
@@ -2282,13 +2283,13 @@ pub fn compile(
     // can do is move a header off the boundary it was just padded to, which
     // `align::loop_header_pads` iterates against.
     if opts.enable_nop_alignment {
-        // A rotated loop is entered at its body: the header runs once as a
-        // guard, so padding it pads a block outside the loop.
-        let headers: std::collections::BTreeSet<LabelId> = cfg::loop_header_blocks(func)
-            .into_iter()
-            .map(|id| id as LabelId)
-            .map(|id| rotated_headers.get(&id).copied().unwrap_or(id))
-            .collect();
+        let loops = loop_spans(
+            func,
+            &layout_order,
+            &label_positions,
+            flat_insts.len(),
+            &rotated_headers,
+        );
         let prologue_size = {
             let mut scratch = Encoder::new();
             emit_prologue(&mut scratch, &frame_layout);
@@ -2297,7 +2298,7 @@ pub fn compile(
         let pads = crate::emit::loop_header_pads(
             &flat_insts,
             &label_positions,
-            &headers,
+            &loops,
             prologue_size,
             &inst_size_for_relax,
         );
@@ -2472,6 +2473,47 @@ pub(crate) enum BlockItem {
 /// the prologue -- and does not need to be: it starts at the function's own
 /// 16-byte-aligned first byte plus the prologue, and a back edge to the entry
 /// block is not a loop header any code generated here produces.
+/// Each natural loop as the flattened stream holds it: the label its back edges
+/// jump to and the instruction ranges of the blocks that run every iteration.
+///
+/// A rotated loop is entered at its body: its header runs once as a guard, so
+/// the header is neither the label to pad nor part of the iteration.
+fn loop_spans(
+    func: &Function,
+    layout_order: &[usize],
+    label_positions: &BTreeMap<LabelId, usize>,
+    inst_count: usize,
+    rotated_headers: &BTreeMap<LabelId, LabelId>,
+) -> Vec<crate::emit::align::LoopSpan> {
+    // A block's label binds at the start of its items, so a block runs from its
+    // own label to the next block's in layout order.
+    let starts: Vec<usize> = layout_order
+        .iter()
+        .map(|&idx| label_positions[&(func.blocks[idx].id as LabelId)])
+        .collect();
+    let mut span = vec![0..0; func.blocks.len()];
+    for (k, &idx) in layout_order.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(inst_count);
+        span[idx] = starts[k]..end;
+    }
+
+    cfg::natural_loops(func)
+        .into_iter()
+        .map(|(header_idx, body)| {
+            let header = func.blocks[header_idx].id as LabelId;
+            let rotated = rotated_headers.get(&header).copied();
+            crate::emit::align::LoopSpan {
+                header: rotated.unwrap_or(header),
+                body: body
+                    .into_iter()
+                    .filter(|&idx| rotated.is_none() || idx != header_idx)
+                    .map(|idx| span[idx].clone())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 fn insert_alignment_nops(
     block_items: &mut [Vec<BlockItem>],
     func: &Function,

@@ -853,26 +853,31 @@ pub(super) fn projection_copy_pairs(block_schedules: &[Vec<ScheduledInst>]) -> V
     pairs
 }
 
-/// The blocks a back edge targets: the loop headers, as the CFG defines them.
+/// Every natural loop, keyed by its header's block index: the header plus every
+/// block that reaches one of its back edges' sources without passing through it.
 ///
 /// A block heads a loop when it dominates one of its own predecessors -- the
 /// standard definition, and the one worth paying a dominator computation for.
 /// Reading a back edge off the *emitted* stream instead calls any backward jump
 /// a loop, which `block_layout_order` produces routinely: for a diamond whose
 /// second arm jumps forward to a join laid before it, and for a rotated loop's
-/// branch out to an exit laid before its body.
-pub(super) fn loop_header_blocks(func: &Function) -> BTreeSet<BlockId> {
+/// branch out to an exit laid before its body. Two back edges to one header are
+/// one loop, so their bodies are unioned.
+pub(super) fn natural_loops(func: &Function) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut bodies: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    if func.blocks.is_empty() {
+        return bodies;
+    }
     let rpo = compute_rpo(func);
     let idom = compute_idom(func, &rpo);
-    let mut headers = BTreeSet::new();
-    for (src, targets) in successor_indices(func).into_iter().enumerate() {
-        for target in targets {
-            if dominates(target, src, &idom) {
-                headers.insert(func.blocks[target].id);
-            }
-        }
+    let preds = predecessor_indices(func);
+    for (src, header) in detect_back_edges(func, &idom) {
+        bodies
+            .entry(header)
+            .or_default()
+            .extend(collect_loop_body(header, src, &preds));
     }
-    headers
+    bodies
 }
 
 /// Detect back edges in the CFG using the dominator tree.
@@ -943,23 +948,8 @@ pub(super) fn collect_loop_body(
 /// the loop, which is a membership question. The spill costs ask how often a
 /// block runs and keep their own estimate -- see [`spill_weight_depths`].
 pub(super) fn block_loop_depths(func: &Function) -> Vec<u32> {
-    let n = func.blocks.len();
-    let mut depth = vec![0u32; n];
-    if n == 0 {
-        return depth;
-    }
-    let rpo = compute_rpo(func);
-    let idom = compute_idom(func, &rpo);
-    let preds = predecessor_indices(func);
-
-    let mut bodies: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (src, header) in detect_back_edges(func, &idom) {
-        bodies
-            .entry(header)
-            .or_default()
-            .extend(collect_loop_body(header, src, &preds));
-    }
-    for body in bodies.values() {
+    let mut depth = vec![0u32; func.blocks.len()];
+    for body in natural_loops(func).values() {
         for &block in body {
             depth[block] += 1;
         }
@@ -1265,8 +1255,9 @@ mod tests {
     /// reading back edges off the emitted stream gets wrong.
     #[test]
     fn only_a_real_back_edge_names_a_loop_header() {
-        assert_eq!(loop_header_blocks(&loop_with_exit()), BTreeSet::from([1]));
-        assert!(loop_header_blocks(&diamond()).is_empty());
+        let headers: Vec<usize> = natural_loops(&loop_with_exit()).into_keys().collect();
+        assert_eq!(headers, vec![1]);
+        assert!(natural_loops(&diamond()).is_empty());
     }
 
     fn idom_of(func: &Function) -> Vec<Option<usize>> {

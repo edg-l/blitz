@@ -7,7 +7,7 @@ array_stride.c	O1	76	299	0	0	19
 bitscan.c	O0	443	2797	142	165	65
 bitscan.c	O1	111	423	0	0	26
 branchy_filter.c	O0	371	2319	118	138	56
-branchy_filter.c	O1	91	347	0	0	24
+branchy_filter.c	O1	91	395	0	0	24
 byte_copy.c	O0	460	2862	133	164	66
 byte_copy.c	O1	206	912	16	21	26
 call_hot.c	O0	180	868	46	58	39
@@ -41,7 +41,7 @@ pointer_chase.c	O1	59	259	0	0	14
 sort_search.c	O0	669	4297	217	252	93
 sort_search.c	O1	221	1023	29	38	25
 state_machine.c	O0	511	3295	163	189	61
-state_machine.c	O1	140	563	0	0	33
+state_machine.c	O1	140	579	0	0	33
 struct_fields.c	O0	322	1907	77	130	44
 struct_fields.c	O1	94	397	2	2	16
 tail_recursion.c	O0	213	913	46	63	53

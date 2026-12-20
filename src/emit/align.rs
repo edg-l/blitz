@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::x86::inst::{LabelId, MachInst};
 
@@ -9,8 +10,10 @@ use crate::x86::inst::{LabelId, MachInst};
 /// its function's first byte is.
 pub const LOOP_ALIGN: usize = 16;
 
-/// The largest padding worth paying for, in the max-skip form of gcc's
-/// `-falign-loops`. At `LOOP_ALIGN - 1` nothing is ever skipped and every header is aligned.
+/// The largest padding worth paying for alignment alone, in the max-skip form
+/// of gcc's `-falign-loops`. At `LOOP_ALIGN - 1` nothing is ever skipped and
+/// every header is aligned. A loop moved off an overflowing op-cache line pads
+/// past this by whole `LOOP_ALIGN` steps; see [`loop_header_pads`].
 ///
 /// **Capping this was measured twice and the answer inverted.** Against the
 /// code blitz emitted before optimistic coalescing, capping at 8 aligned 54% of
@@ -24,6 +27,33 @@ pub const LOOP_ALIGN: usize = 16;
 /// move where the trade lands -- so this is not a number to carry forward
 /// through a change that moves code size. Re-measure it.
 pub const MAX_SKIP: usize = LOOP_ALIGN - 1;
+
+/// The fetch block, and the region an op-cache line is built from: an aligned
+/// 64 bytes on Family 19h (AMD 56665, section 2.8.1.1).
+const FETCH_LINE: usize = 64;
+
+/// A loop's 64-byte line holding this many branches stops being served from the
+/// op cache, and every iteration pays a switch back to fetch-and-decode.
+///
+/// Measured on Zen 3 over the 24 `live` kernels at three header alignments, 72
+/// binaries: every hot line holding 8 branches switched to I-cache mode 0.8 to
+/// 41 times per thousand cycles, and every hot line holding 7 or fewer at most
+/// 0.41. `branchy_filter`'s loop packed into one line cost it `+48.7%` cycles.
+/// AMD 56665, section 2.9.1, documents 64 sets of 8 ways and re-entry to the op
+/// cache only at a branch target, but states no per-line limit; this one is the
+/// measured threshold.
+pub const OC_BRANCHES_PER_LINE: usize = 8;
+
+/// A loop as the instruction stream holds it.
+#[derive(Clone, Debug)]
+pub struct LoopSpan {
+    /// The label the loop's back edges jump to.
+    pub header: LabelId,
+    /// Instruction-index ranges of the blocks that run on every iteration. A
+    /// loop's blocks need not be contiguous: the layout can place an arm after
+    /// the back edge, with a jump back into the body.
+    pub body: Vec<Range<usize>>,
+}
 
 /// How many align/relax rounds to run before taking what the last one produced.
 /// Each round only moves an offset when relaxation widened a jump, and widening
@@ -47,64 +77,108 @@ fn offsets(
     out
 }
 
-/// Padding to insert before each loop header, so that the header lands on a
-/// [`LOOP_ALIGN`] boundary in the *encoded* function.
+/// Padding to insert before each loop header.
+///
+/// Each loop's pad follows two rules:
+///
+/// - its header lands on a [`LOOP_ALIGN`] boundary, if that takes at most
+///   [`MAX_SKIP`] bytes;
+/// - the [`FETCH_LINE`]s its body touches hold as few branches past
+///   [`OC_BRANCHES_PER_LINE`] as any placement allows. Every branch in a line
+///   counts, the loop's own or not: the op cache serves lines, not loops.
+///
+/// The second moves the loop by whole [`LOOP_ALIGN`] steps, so it never undoes
+/// the first, and of equally good placements takes the smallest pad. A loop
+/// whose arms alone overflow a line cannot be fixed by placing it, only
+/// improved, which is why the rule minimizes the excess rather than requiring
+/// none.
 ///
 /// `prologue_size` is the distance from the function's first byte to the first
 /// instruction of `insts`. The prologue is encoded separately from the
 /// instruction stream and is part of every absolute offset; a function's own
-/// first byte is [`LOOP_ALIGN`]-aligned by `compile::module`, which is what makes the
-/// answer stable at all.
+/// first byte is [`LOOP_ALIGN`]-aligned by `compile::module`, which is what makes
+/// the answer stable at all.
 ///
 /// The result maps a header label to the number of NOP bytes that must precede
-/// its binding point. Only labels in the map are padded, and a pad is never
-/// larger than [`MAX_SKIP`].
+/// its binding point.
 ///
 /// **Padding and relaxation each move the other**, so this iterates them.
 /// Inserting bytes can push a jump out of rel8 range, which widens it by 3 or 4
 /// and moves every header after it; re-padding for the new offsets can in turn
 /// widen another jump. The caller must relax the *final* padded stream --
 /// correctness does not rest on this converging, only the quality of the
-/// alignment does.
+/// placement does.
 pub fn loop_header_pads(
     insts: &[MachInst],
     label_positions: &BTreeMap<LabelId, usize>,
-    headers: &BTreeSet<LabelId>,
+    loops: &[LoopSpan],
     prologue_size: usize,
     inst_sizes: &dyn Fn(&MachInst) -> usize,
 ) -> BTreeMap<LabelId, u8> {
-    if headers.is_empty() {
-        return BTreeMap::new();
-    }
-
-    // One header per binding point. Two labels can bind at the same instruction
+    // One loop per binding point. Two labels can bind at the same instruction
     // -- a trampoline label at the top of a block shares its position with the
     // block label -- and padding both would pad twice for one boundary.
-    let mut sites: BTreeMap<usize, LabelId> = BTreeMap::new();
-    for &label in headers {
-        if let Some(&pos) = label_positions.get(&label) {
-            sites.entry(pos).or_insert(label);
+    let mut sites: BTreeMap<usize, LoopSpan> = BTreeMap::new();
+    for l in loops {
+        if let Some(&pos) = label_positions.get(&l.header) {
+            sites
+                .entry(pos)
+                .and_modify(|site| site.body.extend(l.body.iter().cloned()))
+                .or_insert_with(|| l.clone());
         }
+    }
+    if sites.is_empty() {
+        return BTreeMap::new();
     }
 
     let mut pads: BTreeMap<LabelId, u8> = BTreeMap::new();
     for _ in 0..MAX_ROUNDS {
         let padded = apply_pads(insts, label_positions, &pads);
-        let padded_positions = shift_positions(label_positions, insts.len(), &pads);
-        let (_, is_short) = super::relax::relax_branches(&padded, &padded_positions, inst_sizes);
+        let index = padded_indices(label_positions, insts.len(), &pads);
+        let (_, is_short) = super::relax::relax_branches(
+            &padded,
+            &shift_positions(label_positions, insts.len(), &pads),
+            inst_sizes,
+        );
         let offs = offsets(&padded, &is_short, prologue_size, inst_sizes);
 
+        // Each branch by the byte its last byte is at: the BTB and the op
+        // cache place a branch by the line its last byte is in (AMD 56665,
+        // section 2.8.1.2).
+        let branches: Vec<(usize, usize)> = (0..padded.len())
+            .filter(|&i| is_branch(&padded[i]))
+            .map(|i| (i, offs[i + 1] - 1))
+            .collect();
+
         let mut next: BTreeMap<LabelId, u8> = BTreeMap::new();
-        for &label in sites.values() {
-            // This offset already includes the label's own padding, which is in
-            // `padded`. Take it back off to ask where the header would sit
-            // unpadded, or a header that is aligned *because* it was padded
-            // reads as needing nothing and loses its pad next round.
-            let current = pads.get(&label).copied().unwrap_or(0) as usize;
-            let bare = offs[padded_positions[&label]] - current;
-            let want = (LOOP_ALIGN - bare % LOOP_ALIGN) % LOOP_ALIGN;
-            if want > 0 && want <= MAX_SKIP {
-                next.insert(label, want as u8);
+        for (&pos, l) in &sites {
+            // Every offset with this loop's own pad taken out, so each candidate
+            // pad can be tried without re-encoding. The pad is in `padded`, and
+            // a header that is aligned *because* it was padded must not read as
+            // needing nothing, or it loses its pad next round.
+            let header = index[pos];
+            let current = pads.get(&l.header).copied().unwrap_or(0) as usize;
+            let bare = |i: usize, at: usize| Bare {
+                at: if i >= header { at - current } else { at },
+                moves: i >= header,
+            };
+            // A block lies wholly on one side of the header, which starts a
+            // block, so its first instruction says whether the whole block
+            // moves. Its end is where its last instruction ends, not where the
+            // next one starts: a pad may sit between the two.
+            let body: Vec<(Bare, Bare)> = l
+                .body
+                .iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| {
+                    let (first, last) = (index[r.start], index[r.end - 1]);
+                    (bare(first, offs[first]), bare(first, offs[last + 1]))
+                })
+                .collect();
+            let branch_ends: Vec<Bare> = branches.iter().map(|&(i, end)| bare(i, end)).collect();
+            let pad = choose_pad(bare(header, offs[header]).at, &body, &branch_ends);
+            if pad > 0 {
+                next.insert(l.header, pad as u8);
             }
         }
 
@@ -115,6 +189,56 @@ pub fn loop_header_pads(
     }
 
     pads
+}
+
+fn is_branch(inst: &MachInst) -> bool {
+    matches!(inst, MachInst::Jcc { .. } | MachInst::Jmp { .. })
+}
+
+/// A byte offset with one loop's own pad taken out, and whether that pad moves
+/// it: everything from the header on does, everything before it does not.
+#[derive(Clone, Copy, Debug)]
+struct Bare {
+    at: usize,
+    moves: bool,
+}
+
+impl Bare {
+    fn with(self, pad: usize) -> usize {
+        if self.moves { self.at + pad } else { self.at }
+    }
+}
+
+/// The pad for a header at `header` bytes, whose body occupies the byte ranges
+/// `body`, in a stream whose branches end at `branch_ends`. See
+/// [`loop_header_pads`] for the two rules.
+fn choose_pad(header: usize, body: &[(Bare, Bare)], branch_ends: &[Bare]) -> usize {
+    let want = (LOOP_ALIGN - header % LOOP_ALIGN) % LOOP_ALIGN;
+    let align = if want <= MAX_SKIP { want } else { 0 };
+    // Branches past the limit, summed over the lines the body touches.
+    let excess = |pad: usize| -> usize {
+        let lines: BTreeSet<usize> = body
+            .iter()
+            .flat_map(|&(start, end)| {
+                start.with(pad) / FETCH_LINE..=(end.with(pad) - 1) / FETCH_LINE
+            })
+            .collect();
+        let mut per_line: BTreeMap<usize, usize> = BTreeMap::new();
+        for end in branch_ends {
+            let line = end.with(pad) / FETCH_LINE;
+            if lines.contains(&line) {
+                *per_line.entry(line).or_default() += 1;
+            }
+        }
+        per_line
+            .values()
+            .map(|&n| (n + 1).saturating_sub(OC_BRANCHES_PER_LINE))
+            .sum()
+    };
+    (0..FETCH_LINE / LOOP_ALIGN)
+        .map(|step| align + step * LOOP_ALIGN)
+        .min_by_key(|&pad| (excess(pad), pad))
+        .expect("at least one candidate")
 }
 
 /// The instruction stream with each pad inserted immediately before the
@@ -145,32 +269,40 @@ pub fn apply_pads(
     out
 }
 
-/// Label positions after [`apply_pads`] inserted its NOPs.
+/// Where each original instruction index lands after [`apply_pads`]: entry
+/// `i` is the padded index of original instruction `i`, and entry `len` is the
+/// padded length.
 ///
-/// Every label binds *after* the NOPs inserted at or before its position: the
-/// padding belongs to the boundary, so a label sharing a padded position with
-/// the header that owns the pad moves with it.
+/// A pad goes in *before* the instruction at its position, so that instruction
+/// and every label bound there move past it: the padding belongs to the
+/// boundary.
+pub fn padded_indices(
+    label_positions: &BTreeMap<LabelId, usize>,
+    inst_count: usize,
+    pads: &BTreeMap<LabelId, u8>,
+) -> Vec<usize> {
+    let padded_at: BTreeSet<usize> = pads.keys().map(|l| label_positions[l]).collect();
+    let mut running = 0usize;
+    (0..=inst_count)
+        .map(|i| {
+            if padded_at.contains(&i) {
+                running += 1;
+            }
+            i + running
+        })
+        .collect()
+}
+
+/// Label positions after [`apply_pads`] inserted its NOPs.
 pub fn shift_positions(
     label_positions: &BTreeMap<LabelId, usize>,
     inst_count: usize,
     pads: &BTreeMap<LabelId, u8>,
 ) -> BTreeMap<LabelId, usize> {
-    if pads.is_empty() {
-        return label_positions.clone();
-    }
-    let padded_at: BTreeSet<usize> = pads.keys().map(|l| label_positions[l]).collect();
-    // inserted[i] = how many NOPs precede original instruction index i.
-    let mut inserted = vec![0usize; inst_count + 1];
-    let mut running = 0usize;
-    for (i, slot) in inserted.iter_mut().enumerate() {
-        if padded_at.contains(&i) {
-            running += 1;
-        }
-        *slot = running;
-    }
+    let index = padded_indices(label_positions, inst_count, pads);
     label_positions
         .iter()
-        .map(|(&label, &pos)| (label, pos + inserted[pos]))
+        .map(|(&label, &pos)| (label, index[pos]))
         .collect()
 }
 
@@ -191,6 +323,30 @@ mod tests {
         pairs.iter().copied().collect()
     }
 
+    /// One loop headed by `header`, its body the contiguous `body`.
+    fn one_loop(header: LabelId, body: Range<usize>) -> Vec<LoopSpan> {
+        vec![LoopSpan {
+            header,
+            body: vec![body],
+        }]
+    }
+
+    /// `n` pairs of a 4-byte instruction and a short conditional back to
+    /// `header`: 6 bytes a pair under [`size`], branch ends at 6k - 1.
+    fn branchy_body(header: LabelId, n: usize) -> Vec<MachInst> {
+        (0..n)
+            .flat_map(|_| {
+                [
+                    MachInst::Ret,
+                    MachInst::Jcc {
+                        cc: CondCode::Ne,
+                        target: header,
+                    },
+                ]
+            })
+            .collect()
+    }
+
     /// `total` filler instructions, then a backward jump to `label`.
     fn loop_at(label: LabelId, total: usize) -> Vec<MachInst> {
         let mut insts = vec![MachInst::Ret; total];
@@ -206,8 +362,8 @@ mod tests {
         // Prologue 0, four 4-byte instructions, header at 16.
         let insts = loop_at(1, 8);
         let pos = positions(&[(1, 4)]);
-        let headers = BTreeSet::from([1]);
-        let pads = loop_header_pads(&insts, &pos, &headers, 0, &size);
+        let loops = one_loop(1, 4..insts.len());
+        let pads = loop_header_pads(&insts, &pos, &loops, 0, &size);
         assert!(pads.is_empty(), "got {pads:?}");
     }
 
@@ -217,15 +373,15 @@ mod tests {
         // needs nothing with no prologue, and the prologue's own length with one.
         let insts = loop_at(1, 8);
         let pos = positions(&[(1, 4)]);
-        let headers = BTreeSet::from([1]);
-        assert!(loop_header_pads(&insts, &pos, &headers, 0, &size).is_empty());
+        let loops = one_loop(1, 4..insts.len());
+        assert!(loop_header_pads(&insts, &pos, &loops, 0, &size).is_empty());
 
         // A prologue of 8 leaves the header at 24, wanting 8.
-        let pads = loop_header_pads(&insts, &pos, &headers, 8, &size);
+        let pads = loop_header_pads(&insts, &pos, &loops, 8, &size);
         assert_eq!(pads.get(&1), Some(&8), "got {pads:?}");
 
         // And of 4, at 20, wanting 12.
-        let pads = loop_header_pads(&insts, &pos, &headers, 4, &size);
+        let pads = loop_header_pads(&insts, &pos, &loops, 4, &size);
         assert_eq!(pads.get(&1), Some(&12), "got {pads:?}");
     }
 
@@ -235,9 +391,9 @@ mod tests {
         // among them.
         let insts = loop_at(1, 8);
         let pos = positions(&[(1, 4)]);
-        let headers = BTreeSet::from([1]);
+        let loops = one_loop(1, 4..insts.len());
         for prologue in 0..64 {
-            for &pad in loop_header_pads(&insts, &pos, &headers, prologue, &size).values() {
+            for &pad in loop_header_pads(&insts, &pos, &loops, prologue, &size).values() {
                 assert!(pad as usize <= MAX_SKIP, "pad {pad} at prologue {prologue}");
             }
         }
@@ -249,8 +405,8 @@ mod tests {
         // Move it: prologue 10 -> 30, wants 2.
         let insts = loop_at(1, 10);
         let pos = positions(&[(1, 5)]);
-        let headers = BTreeSet::from([1]);
-        let pads = loop_header_pads(&insts, &pos, &headers, 10, &size);
+        let loops = one_loop(1, 5..insts.len());
+        let pads = loop_header_pads(&insts, &pos, &loops, 10, &size);
         assert_eq!(pads.get(&1), Some(&2));
 
         // Verify by re-encoding: the padded stream puts the label at 32.
@@ -266,10 +422,9 @@ mod tests {
         let insts = loop_at(1, 10);
         let mut pos = positions(&[(1, 5)]);
         pos.insert(2, 5);
-        let mut headers = BTreeSet::new();
-        headers.insert(1);
-        headers.insert(2);
-        let pads = loop_header_pads(&insts, &pos, &headers, 10, &size);
+        let mut loops = one_loop(1, 5..insts.len());
+        loops.extend(one_loop(2, 5..insts.len()));
+        let pads = loop_header_pads(&insts, &pos, &loops, 10, &size);
         assert_eq!(pads.len(), 1, "one boundary, one pad: got {pads:?}");
     }
 
@@ -298,9 +453,9 @@ mod tests {
         });
 
         let pos = positions(&[(label_fwd, 32), (label_hdr, hdr_idx)]);
-        let headers = BTreeSet::from([label_hdr]);
+        let loops = one_loop(label_hdr, hdr_idx..insts.len());
 
-        let pads = loop_header_pads(&insts, &pos, &headers, 6, &size);
+        let pads = loop_header_pads(&insts, &pos, &loops, 6, &size);
         let padded = apply_pads(&insts, &pos, &pads);
         let padded_pos = shift_positions(&pos, insts.len(), &pads);
         let (_, is_short) = super::super::relax::relax_branches(&padded, &padded_pos, &size);
@@ -310,5 +465,77 @@ mod tests {
             landed.is_multiple_of(LOOP_ALIGN) || pads.is_empty(),
             "header at {landed}, pads {pads:?}"
         );
+    }
+
+    #[test]
+    fn eight_branches_in_one_line_move_the_loop() {
+        // Eight 6-byte pairs from an aligned header: 48 bytes, all eight branch
+        // ends in line 0. A 16-byte shift still holds them in one line; at 32
+        // five end in line 0 and three in line 1.
+        let insts = branchy_body(1, 8);
+        let pos = positions(&[(1, 0)]);
+        let pads = loop_header_pads(&insts, &pos, &one_loop(1, 0..insts.len()), 0, &size);
+        assert_eq!(pads.get(&1), Some(&32), "got {pads:?}");
+    }
+
+    #[test]
+    fn seven_branches_in_one_line_stay() {
+        let insts = branchy_body(1, 7);
+        let pos = positions(&[(1, 0)]);
+        let pads = loop_header_pads(&insts, &pos, &one_loop(1, 0..insts.len()), 0, &size);
+        assert!(pads.is_empty(), "got {pads:?}");
+    }
+
+    #[test]
+    fn an_arm_laid_after_the_back_edge_counts_toward_its_loop() {
+        // A two-branch body in line 0, filler to byte 128, then an arm of eight
+        // branches filling line 2. The arm's line is one the loop runs through
+        // only if the arm is part of the loop. The arm's branches target its own
+        // start, so they stay short.
+        let mut insts = branchy_body(1, 2);
+        let filler = insts.len();
+        insts.extend(vec![MachInst::Ret; 29]);
+        let arm = insts.len();
+        insts.extend(branchy_body(2, 8));
+        let pos = positions(&[(1, 0), (2, arm)]);
+
+        let body_only = one_loop(1, 0..filler);
+        assert!(loop_header_pads(&insts, &pos, &body_only, 0, &size).is_empty());
+
+        // At 16 the arm still ends all eight branches in line 2; at 32 five
+        // stay and three move to line 3.
+        let with_arm = vec![LoopSpan {
+            header: 1,
+            body: vec![0..filler, arm..insts.len()],
+        }];
+        let pads = loop_header_pads(&insts, &pos, &with_arm, 0, &size);
+        assert_eq!(pads.get(&1), Some(&32), "got {pads:?}");
+    }
+
+    #[test]
+    fn a_line_no_shift_can_clear_takes_the_least_excess() {
+        // Eleven branches within 22 bytes of a header at 4. At pads 12 and 28
+        // all eleven share a line, four past the limit; at 44 eight are in one
+        // line and three in the next, one past; at 60 all eleven again.
+        let moving = |at| Bare { at, moves: true };
+        let body = [(moving(4), moving(26))];
+        let ends: Vec<Bare> = (0..11).map(|k| moving(4 + 2 * k + 1)).collect();
+        assert_eq!(choose_pad(4, &body, &ends), 44);
+    }
+
+    #[test]
+    fn branches_outside_the_loop_count_in_a_line_it_shares() {
+        // Four branches before the header and four in the body, all in line 0:
+        // eight in a line the loop runs from. Moving the loop by 48 takes its
+        // body into line 1 and leaves the four outside behind.
+        let fixed = |at| Bare { at, moves: false };
+        let moving = |at| Bare { at, moves: true };
+        let body = [(moving(16), moving(40))];
+        let mut ends: Vec<Bare> = (0..4).map(|k| fixed(2 + 2 * k)).collect();
+        ends.extend((0..4).map(|k| moving(20 + 4 * k)));
+        let pad = choose_pad(16, &body, &ends);
+        assert!(pad > 0, "eight branches share line 0");
+        // The body's four alone are under the limit wherever they land.
+        assert!(choose_pad(16, &body, &ends[4..]) == 0);
     }
 }

@@ -49,8 +49,10 @@ Source (C via tinyc)
      back edge is the conditional and no unconditional jmp closes the loop)
   -> Dead-instruction removal (-O1; a register write nothing reads, which is
      what address folding leaves behind)
-  -> Loop-header alignment (-O1; padded to 16 bytes, before relaxation so the
-     padding is counted by it)
+  -> Loop placement (-O1; each loop header padded onto a 16-byte boundary,
+     then moved by whole 16-byte steps where that leaves fewer branches past
+     the op cache's limit in the 64-byte lines the loop touches; before
+     relaxation so the padding is counted by it)
   -> Branch relaxation
   -> ELF emission
 ```
@@ -91,7 +93,7 @@ Source (C via tinyc)
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
   - `dse.rs` -- Intra-block dead store elimination
-  - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops, loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
+  - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
   - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits
   - `flags_remat.rs` -- Re-emits a comparison wherever its flags would be read after something wrote EFLAGS; `BLITZ_VERIFY` checks the result
   - `barrier.rs` -- Barrier groups, `populate_effectful_operands` (call/load/store arg liveness)
@@ -120,7 +122,7 @@ Source (C via tinyc)
 - `src/emit/` -- Machine-level passes and ELF emission
   - `peephole.rs` -- Per-block peephole over the lowered instructions
   - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding
-  - `align.rs` -- Loop-header padding
+  - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
   - `object.rs`, `elf.rs` -- Object building and ELF writing

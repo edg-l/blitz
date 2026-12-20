@@ -1237,5 +1237,27 @@ sampled switches sit on the branches in that line. So a loop packed into *one*
 per-region op-cache limit (ops or branches per 64-byte region) the loop
 exceeds; the exact Zen 3 limit is not confirmed here.
 
-What to measure next is that density -- branches and macro-ops per 64-byte
-region of a hot loop -- not where the header sits.
+**Measured, then built.** Over the 72 binaries (24 kernels at 16, 32 and 64),
+every hot 64-byte line holding 8 branches switched at 0.8 to 41 per kcycle and
+every one holding 7 or fewer at 0.41 or less. AMD 56665 (section 2.9.1) gives
+64 sets of 8 ways of 8-op entries and op-cache re-entry only at a branch
+target, but no per-line limit; 8 is the measured one
+(`emit::align::OC_BRANCHES_PER_LINE`).
+
+Loop placement now pads each header onto its 16-byte boundary and then moves
+the loop by whole 16-byte steps to the placement with the fewest branches past
+that limit, summed over the lines the loop's body touches -- every branch in
+those lines, the loop's own or not, since the op cache serves lines. The loop's
+extent comes from `cfg::natural_loops`, so an arm laid after the back edge
+counts.
+
+```
+at 16 (shipped)   geomean -0.23%  branchy_filter -6.2%, the other 23 within 0.6%
+                  .text +3.3% over the 47 changed codesize rows, all padding
+at 32 (control)   branchy_filter 8.6M -> 34K switches, 199M -> 133M cycles
+                  state_machine  2.4M -> 1.1M switches, cycles not better
+```
+
+`state_machine` is the limit of placement: its out-of-line arms (`mov eax, K;
+jmp back`) put 10 branches in one line by themselves, so no shift clears them.
+Fewer branches is the fix there, not a better place for them.

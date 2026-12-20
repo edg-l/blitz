@@ -9,9 +9,7 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::x86::RegClass;
 
-use super::cfg::{
-    collect_loop_body, compute_idom, compute_rpo, detect_back_edges, predecessor_indices,
-};
+use super::cfg::{compute_rpo, natural_loops, predecessor_indices};
 
 /// Extra roots to add to specific blocks during linearization.
 /// Maps block_index -> Vec<ClassId> of invariant classes to emit there.
@@ -28,42 +26,20 @@ pub(super) struct LoopInfo {
 /// Groups back edges by their header block and unions the corresponding loop
 /// bodies. Returns loops sorted by header RPO position (outermost first).
 pub(super) fn detect_loops(func: &Function) -> Vec<LoopInfo> {
-    if func.blocks.is_empty() {
+    let bodies = natural_loops(func);
+    if bodies.is_empty() {
         return vec![];
     }
 
     let rpo = compute_rpo(func);
-    let idom = compute_idom(func, &rpo);
-    let preds = predecessor_indices(func);
-    let back_edges = detect_back_edges(func, &idom);
-
-    if back_edges.is_empty() {
-        return vec![];
-    }
-
-    // Group back edges by header (target of the back edge).
-    let mut header_to_back_edges: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for edge @ (_, tgt) in &back_edges {
-        header_to_back_edges.entry(*tgt).or_default().push(*edge);
-    }
-
-    // Build RPO position map for sorting.
     let mut rpo_pos = vec![0usize; func.blocks.len()];
     for (pos, &idx) in rpo.iter().enumerate() {
         rpo_pos[idx] = pos;
     }
 
-    // Build a LoopInfo for each header.
-    let mut loops: Vec<LoopInfo> = header_to_back_edges
+    let mut loops: Vec<LoopInfo> = bodies
         .into_iter()
-        .map(|(header_idx, edges)| {
-            let mut body = BTreeSet::new();
-            for &(src, _tgt) in &edges {
-                let partial = collect_loop_body(header_idx, src, &preds);
-                body.extend(partial);
-            }
-            LoopInfo { header_idx, body }
-        })
+        .map(|(header_idx, body)| LoopInfo { header_idx, body })
         .collect();
 
     // Sort by RPO position of the header so outermost loops come first.
@@ -546,6 +522,7 @@ pub fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compile::cfg::{collect_loop_body, compute_idom, detect_back_edges};
     use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::ClassId;

@@ -12,15 +12,15 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   With the references' vectorizers off (`PERF_NOVEC=1`) it is `x1.51` and
   `x1.85`: that is the scalar gap, and the difference is what vectorization
   is worth against each. Read both before attributing a change to either.
-- Every gate green: 1041 Rust tests, 604 lit, 362 differential (no skips, gcc
+- Every gate green: 1046 Rust tests, 604 lit, 362 differential (no skips, gcc
   and clang oracles), 25 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
   reproducer names.
 - **Single-kernel cycle swings of 10-50% on this machine are layout until
-  shown otherwise.** Read `stalled-cycles-frontend` and
-  `ic_oc_mode_switch.oc_ic_mode_switch` beside cycles; the first `Next` entry
-  is what removes this.
+  shown otherwise.** Loop placement removes the op-cache share of them where a
+  shift can; read `stalled-cycles-frontend` and
+  `ic_oc_mode_switch.oc_ic_mode_switch` beside cycles for the rest.
 - The e-graph is the instruction selector plus a cleanup rewriter, rewritten
   once per node at creation (`docs/EGRAPH.md`). Iterating to a fixpoint was
   worth 0.39% and is gone.
@@ -38,23 +38,15 @@ taken before the back-end fixes of 2026-12-19** (forwarding parameters, constant
 remat, folded addresses), which cut `-O1` spills by about half: re-count before
 acting on one.
 
-- **Loop placement against Zen 3's op cache (P2).** Header alignment is to 16
-  bytes. Deleting one dead `lea` from `branchy_filter` cost `+33%` cycles with
-  5.5% fewer instructions and unchanged branch misses: front-end stall cycles
-  went 24M -> 84M and op-cache-to-I-cache mode switches 4M -> 15M
-  (`perf stat -e stalled-cycles-frontend,ic_oc_mode_switch.oc_ic_mode_switch`).
-  `struct_fields` moved `+10%` on a same-count change with no front-end
-  difference, so not every swing is this one. 32- and 64-byte header alignment
-  both lose (`docs/MEASURED.md`): packing `branchy_filter`'s loop into one
-  64-byte line multiplies mode switches 8x. **Measured over the 24 kernels at
-  16/32/64 alignment (72 binaries): every hot 64-byte line holding 8 branches
-  switches at 0.8-41 per kcycle; every one holding 7 or fewer is at <=0.41.**
-  AMD's Family 19h guide (56665, 2.9.1) gives 64 sets x 8 ways of 8-op entries
-  and OC re-entry only at a branch target, but no per-line entry limit; a line
-  mapping to one set, with each branch target starting an entry, would explain
-  8 branches overflowing it -- inference, not documented. 2.8.3 recommends
-  aligning a hot loop's *end* to a line's last byte. Next: a layout guard that
-  keeps any loop line under 8 branches.
+- **Branch-dense loop arms (P2).** Loop placement keeps a loop's 64-byte lines
+  under the op cache's branch limit where a shift can (`docs/MEASURED.md`), but
+  `state_machine`'s arms -- each `mov eax, K; jmp back` -- hold 10 branches in
+  one line on their own, and no placement clears them. Fewer branches per arm is
+  the fix: tail-duplicating the join into a tiny arm, or a `cmov` where both
+  arms are a constant. `struct_fields` moved `+10%` on a same-count change with
+  no front-end difference, so not every layout swing is this one; read
+  `stalled-cycles-frontend` and `ic_oc_mode_switch.oc_ic_mode_switch` beside
+  cycles before attributing one.
 
 - **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this

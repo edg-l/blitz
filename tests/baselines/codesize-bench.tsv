@@ -1,7 +1,7 @@
 # program	level	insts	bytes	spills	reloads	copies
 # corpus: bench -- written by tests/run_codesize.sh --update
 binary_search.c	O0	228	1118	63	79	33
-binary_search.c	O1	73	272	0	0	11
+binary_search.c	O1	73	304	0	0	11
 bitcount.c	O0	211	951	51	64	46
 bitcount.c	O1	70	262	0	0	19
 crc32.c	O0	192	908	50	57	39
