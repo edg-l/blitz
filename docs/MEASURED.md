@@ -75,7 +75,13 @@ loop-invariant value threaded through an inner header as a block parameter --
 `licm::is_class_loop_invariant`, whose rule is that every parameter of a
 loop-body block is loop-defined. That rule is right for the recurrence and wrong
 for everything riding beside it, and taking the delegated answer left the pass
-with nothing to reduce anywhere. And **a scaled index is part of every load and
+with nothing to reduce anywhere. **A constant riding beside it is now gone
+before any of them looks**: `compile::sccp` meets optimistically over the cycle
+of parameters a loop nest threads a value through, so `n = 24` folds and
+`i * n` becomes two `lea`s. On the generated corpus that is -18% instructions,
+-58% spills and -53% reloads over the 58 changed rows; the `live` kernels hold
+few such constants and only `matmul_rt` changed, within noise. A non-constant
+invariant (`i` in the `k` loop) is still a parameter cycle. And **a scaled index is part of every load and
 store's encoding**, so the textbook win is much narrower here than on a
 load/store architecture: `a[i]` costs one `movsxd` and reducing it trades a free
 expression for a live register. What is left is the subscript the addressing

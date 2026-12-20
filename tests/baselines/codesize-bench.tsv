@@ -11,7 +11,7 @@ dot_product.c	O1	94	469	4	4	15
 fib_memo.c	O0	262	1166	60	83	52
 fib_memo.c	O1	118	478	1	2	39
 hash_table.c	O0	352	1922	89	117	65
-hash_table.c	O1	141	551	0	0	32
+hash_table.c	O1	138	538	0	0	30
 loop_nest.c	O0	269	1548	65	94	41
 loop_nest.c	O1	99	368	0	0	16
 matmul.c	O0	348	2067	83	132	44

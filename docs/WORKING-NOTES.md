@@ -12,7 +12,7 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   With the references' vectorizers off (`PERF_NOVEC=1`) it is `x1.51` and
   `x1.85`: that is the scalar gap, and the difference is what vectorization
   is worth against each. Read both before attributing a change to either.
-- Every gate green: 1056 Rust tests, 614 lit, 367 differential (no skips, gcc
+- Every gate green: 1056 Rust tests, 616 lit, 368 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no

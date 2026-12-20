@@ -31,7 +31,7 @@ histogram.c	O1	134	511	0	0	18
 int_divide.c	O0	266	1546	74	90	50
 int_divide.c	O1	75	308	0	0	21
 matmul_rt.c	O0	335	2024	94	124	53
-matmul_rt.c	O1	92	374	0	0	18
+matmul_rt.c	O1	89	372	0	0	15
 mixed_width.c	O0	410	2535	124	148	68
 mixed_width.c	O1	146	606	18	24	18
 nested_carried.c	O0	278	1607	76	93	51

@@ -89,90 +89,171 @@ pub(super) fn run_sccp(func: &mut Function, egraph: &mut EGraph) -> bool {
     }
 }
 
+/// What the analysis knows about one parameter position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lattice {
+    /// No incoming value seen yet. Optimistic: a parameter fed only by other
+    /// parameters still at `Unknown` may yet turn out constant.
+    Unknown,
+    Const(i64),
+    /// Two incoming values differ, or one is not provably constant.
+    Varying,
+}
+
+impl Lattice {
+    fn meet(self, other: Lattice) -> Lattice {
+        match (self, other) {
+            (Lattice::Unknown, x) | (x, Lattice::Unknown) => x,
+            (Lattice::Const(a), Lattice::Const(b)) if a == b => Lattice::Const(a),
+            _ => Lattice::Varying,
+        }
+    }
+}
+
 /// Every parameter position whose incoming values meet to one constant.
+///
+/// The meet is optimistic: every position starts [`Lattice::Unknown`], an
+/// argument that is itself a parameter contributes that parameter's current
+/// value, and the values are lowered to a fixpoint. That is what proves a value
+/// carried unchanged through a loop nest -- `n` in `a[i*n + k]` reaches the
+/// innermost header through a cycle of parameters, one per enclosing header,
+/// and each of them is fed by the others on its back edge. A meet that gives up
+/// on any parameter argument proves only the single self-reference
+/// `p = phi(k, p)`, never the cycle.
 fn find_constant_params(func: &Function, egraph: &EGraph) -> Vec<ConstParam> {
-    // Per (target, position): the constants its predecessors pass, and how many
-    // edges supplied a value at all. `None` once any predecessor passes
-    // something the analysis cannot prove constant.
-    let mut incoming: BTreeMap<(BlockId, u32), Option<(i64, Type)>> = BTreeMap::new();
-    let mut self_edges: BTreeMap<(BlockId, u32), usize> = BTreeMap::new();
-    let mut supplied: BTreeMap<(BlockId, u32), usize> = BTreeMap::new();
-    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
-
     let block_param_map = egraph.block_param_classes();
-    let param_class = |block: BlockId, pidx: u32| {
-        block_param_map
-            .get(&(block, pidx))
-            .map(|&c| egraph.find_immutable(c))
-    };
+    let entry = func.blocks.first().map(|b| b.id);
 
+    // Positions the analysis may replace: every non-entry block's parameters.
+    // The entry block's are the function's own; no edge supplies them.
+    let mut value: BTreeMap<(BlockId, u32), Lattice> = BTreeMap::new();
+    let mut position_of: BTreeMap<ClassId, Vec<(BlockId, u32)>> = BTreeMap::new();
+    for block in &func.blocks {
+        if Some(block.id) == entry {
+            continue;
+        }
+        for pidx in 0..block.param_types.len() as u32 {
+            value.insert((block.id, pidx), Lattice::Unknown);
+            if let Some(&c) = block_param_map.get(&(block.id, pidx)) {
+                position_of
+                    .entry(egraph.find_immutable(c))
+                    .or_default()
+                    .push((block.id, pidx));
+            }
+        }
+    }
+
+    // Every edge argument, resolved once: a constant, a tracked parameter's
+    // class, or something the analysis cannot see into.
+    enum Arg {
+        Const(i64, Type),
+        Param(ClassId),
+        Opaque,
+    }
+    let mut edges: Vec<((BlockId, u32), Arg)> = Vec::new();
+    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
+    let mut arity_ok: BTreeMap<BlockId, bool> = BTreeMap::new();
     for block in &func.blocks {
         let Some(term) = block.ops.last() else {
             continue;
         };
         for (target, args) in terminator_edges(term) {
             *pred_count.entry(target).or_insert(0) += 1;
-            for (pidx, &arg) in args.expect_classes().iter().enumerate() {
-                let key = (target, pidx as u32);
+            let classes = args.expect_classes();
+            let arity = func
+                .blocks
+                .iter()
+                .find(|b| b.id == target)
+                .map_or(0, |b| b.param_types.len());
+            // An arity the predecessors disagree about is a broken CFG, not
+            // something to repair here; `verify` is where that is reported.
+            if classes.len() != arity {
+                arity_ok.insert(target, false);
+            }
+            for (pidx, &arg) in classes.iter().enumerate() {
                 let arg = egraph.find_immutable(arg);
-                // An argument that *is* the parameter carries no second opinion:
-                // `p = phi(k, p)` is `k` on entry and `p` thereafter, so the
-                // self-reference constrains nothing. Without this, no
-                // loop-carried constant is ever provable.
-                if param_class(target, pidx as u32) == Some(arg) {
-                    *self_edges.entry(key).or_insert(0) += 1;
-                    continue;
-                }
-                *supplied.entry(key).or_insert(0) += 1;
-                let met = incoming
-                    .entry(key)
-                    .or_insert_with(|| egraph.get_constant(arg));
-                if *met != egraph.get_constant(arg) {
-                    *met = None;
-                }
+                let resolved = if let Some((k, ty)) = egraph.get_constant(arg) {
+                    Arg::Const(k, ty)
+                } else if position_of.contains_key(&arg) {
+                    Arg::Param(arg)
+                } else {
+                    Arg::Opaque
+                };
+                edges.push(((target, pidx as u32), resolved));
             }
         }
     }
 
-    let entry = func.blocks.first().map(|b| b.id);
-    let mut found = Vec::new();
-    for block in &func.blocks {
-        // The entry block's parameters are the function's own: no edge supplies
-        // them and nothing may replace them.
-        if Some(block.id) == entry {
-            continue;
-        }
-        let preds = pred_count.get(&block.id).copied().unwrap_or(0);
-        if preds == 0 {
-            continue;
-        }
-        for pidx in 0..block.param_types.len() as u32 {
-            let key = (block.id, pidx);
-            let supplied = supplied.get(&key).copied().unwrap_or(0);
-            let selfs = self_edges.get(&key).copied().unwrap_or(0);
-            // An arity the predecessors disagree about is a broken CFG, not
-            // something to repair here; `verify` is where that is reported. A
-            // position every edge self-references has no incoming value.
-            if supplied + selfs != preds || supplied == 0 {
-                continue;
-            }
-            let Some(Some((value, ty))) = incoming.get(&key).cloned() else {
+    // The value of a parameter class is the meet over every position naming it:
+    // two positions sharing a class are one value.
+    let class_value = |value: &BTreeMap<(BlockId, u32), Lattice>, c: ClassId| {
+        position_of[&c]
+            .iter()
+            .fold(Lattice::Unknown, |acc, pos| acc.meet(value[pos]))
+    };
+
+    // Each round can only lower a position, and the lattice has three levels,
+    // so the loop ends in at most twice the number of positions rounds.
+    loop {
+        let mut changed = false;
+        for (key, arg) in &edges {
+            let Some(&current) = value.get(key) else {
                 continue;
             };
-            // The node this mints is unioned with the parameter's class, and
-            // `EGraph::merge` requires the two classes to agree on type.
-            if ty != block.param_types[pidx as usize] {
-                continue;
+            let target_ty = func
+                .blocks
+                .iter()
+                .find(|b| b.id == key.0)
+                .map(|b| &b.param_types[key.1 as usize]);
+            let incoming = match arg {
+                // The node this mints is unioned with the parameter's class, and
+                // `EGraph::merge` requires the two classes to agree on type.
+                Arg::Const(k, ty) if Some(ty) == target_ty => Lattice::Const(*k),
+                Arg::Const(..) | Arg::Opaque => Lattice::Varying,
+                Arg::Param(c) => class_value(&value, *c),
+            };
+            let met = current.meet(incoming);
+            if met != current {
+                value.insert(*key, met);
+                changed = true;
             }
-            found.push(ConstParam {
-                block: block.id,
-                pidx,
-                value,
-                ty,
-            });
+        }
+        if !changed {
+            break;
         }
     }
 
+    let mut found = Vec::new();
+    for (&(block, pidx), &v) in &value {
+        if pred_count.get(&block).copied().unwrap_or(0) == 0 || arity_ok.get(&block) == Some(&false)
+        {
+            continue;
+        }
+        // A position still `Unknown` is fed only by parameters that are
+        // themselves fed by nothing outside the cycle: no value ever enters it.
+        let Lattice::Const(k) = v else {
+            continue;
+        };
+        let ty = func
+            .blocks
+            .iter()
+            .find(|b| b.id == block)
+            .expect("tracked block")
+            .param_types[pidx as usize]
+            .clone();
+        found.push(ConstParam {
+            block,
+            pidx,
+            value: k,
+            ty,
+        });
+    }
+
+    let param_class = |block: BlockId, pidx: u32| {
+        block_param_map
+            .get(&(block, pidx))
+            .map(|&c| egraph.find_immutable(c))
+    };
     // Two parameter positions can name one class, and then they are one value:
     // the union below would put both constants in that class, leaving extraction
     // to pick one and the analysis to report neither. Positions that share a
