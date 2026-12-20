@@ -41,8 +41,7 @@ seconds; the full 24 is for the commit.
 1. **Loop strength reduction** -- `P1`, the largest measured scalar gap. In
   `state_machine`'s init loop gcc runs 5 instructions an iteration to blitz's
   10: an `imul` recomputing `i * 41` where gcc adds 41, and an index re-extended
-  per access where gcc walks a pointer. More broadly, Over
-  the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
+  per access where gcc walks a pointer. Over the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
   (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
   96 index sign-extensions, 36 invariant multiplies. It concentrates on the
   kernels the cycle ranking cannot otherwise explain -- `state_machine` 32%
