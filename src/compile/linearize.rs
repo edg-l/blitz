@@ -86,16 +86,28 @@ fn addr_fold(extraction: &ExtractionResult, class: ClassId) -> Option<AddrFold> 
     let Op::Pure(PureOp::Addr { scale, disp }) = node.op else {
         return None;
     };
-    let base_class = *node.children.first()?;
-    let base = match extraction.choices.get(&base_class).map(|n| &n.op) {
-        Some(Op::Pseudo(PseudoOp::StackAddr(slot))) => FoldBase::StackSlot(*slot),
-        _ => FoldBase::Class(base_class),
+    let stack_slot = |c: ClassId| match extraction.choices.get(&c).map(|n| &n.op) {
+        Some(Op::Pseudo(PseudoOp::StackAddr(slot))) => Some(*slot),
+        _ => None,
     };
-    let index = node
+    let mut base_class = *node.children.first()?;
+    let mut index = node
         .children
         .get(1)
         .copied()
         .filter(|&c| c != ClassId::NONE && scale != 0);
+    // At scale 1 base and index are interchangeable, and only the base can be a
+    // stack slot folded into the frame register's displacement -- an index
+    // holding one needs a register for `rsp + offset`, recomputed wherever the
+    // access is.
+    if scale == 1
+        && let Some(i) = index
+        && stack_slot(base_class).is_none()
+        && stack_slot(i).is_some()
+    {
+        (base_class, index) = (i, Some(base_class));
+    }
+    let base = stack_slot(base_class).map_or(FoldBase::Class(base_class), FoldBase::StackSlot);
     Some(AddrFold {
         base,
         index,

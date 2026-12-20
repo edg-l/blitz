@@ -112,6 +112,8 @@ asm/shift_mask.c	O0	92	357	23	26	26
 asm/shift_mask.c	O1	32	109	2	2	11
 asm/shl_strength.c	O0	15	65	4	4	2
 asm/shl_strength.c	O1	5	24	0	0	1
+asm/stack_slot_index_folds.c	O0	80	379	20	25	13
+asm/stack_slot_index_folds.c	O1	25	110	0	0	2
 asm/store_imm.c	O0	38	172	10	13	2
 asm/store_imm.c	O1	6	34	0	0	0
 asm/struct_field_disp.c	O0	26	123	7	9	1
@@ -412,8 +414,8 @@ globals/multiple_globals.c	O0	46	201	13	15	5
 globals/multiple_globals.c	O1	9	43	0	0	0
 idiom/byte_copy.c	O0	109	550	27	36	15
 idiom/byte_copy.c	O1	52	231	0	0	10
-idiom/byte_copy_tail.c	O0	250	1440	62	86	29
-idiom/byte_copy_tail.c	O1	126	510	0	0	29
+idiom/byte_copy_tail.c	O0	247	1418	61	85	29
+idiom/byte_copy_tail.c	O1	125	497	0	0	29
 idiom/byte_fill.c	O0	106	520	27	33	15
 idiom/byte_fill.c	O1	73	291	0	0	15
 inline/chain_three_deep.c	O0	71	313	15	17	10

@@ -572,7 +572,7 @@ without taking it is picking up work that cannot land.
 **Nothing open.** At 400 seeds a shape `mixed`, `args` and `pressure` are all
 400/400, the enumerated `abi` shape is 152/152, the saved corpus is 26 `fixed`
 passing with nothing open, and `BLITZ_VERIFY` is green at `1` and `strict` across
-all 612 lit tests.
+all 614 lit tests.
 
 The entry that used to stand here -- a register-sharing violation with no
 behavioural symptom -- was a defect in the verifier's own inputs rather than in

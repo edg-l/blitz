@@ -8,8 +8,8 @@ bitscan.c	O0	442	2789	142	164	65
 bitscan.c	O1	111	422	0	0	26
 branchy_filter.c	O0	371	2319	118	138	56
 branchy_filter.c	O1	91	395	0	0	24
-byte_copy.c	O0	460	2862	133	164	66
-byte_copy.c	O1	206	912	16	21	26
+byte_copy.c	O0	454	2824	131	162	66
+byte_copy.c	O1	204	912	16	21	26
 call_hot.c	O0	180	868	46	58	39
 call_hot.c	O1	60	236	2	4	12
 call_inlinable.c	O0	180	868	46	58	39
@@ -40,8 +40,8 @@ pointer_chase.c	O0	185	1024	47	61	37
 pointer_chase.c	O1	59	259	0	0	14
 sort_search.c	O0	600	3808	191	220	90
 sort_search.c	O1	206	943	28	35	22
-state_machine.c	O0	511	3295	163	189	61
-state_machine.c	O1	139	563	0	0	35
+state_machine.c	O0	508	3276	162	188	61
+state_machine.c	O1	138	547	0	0	35
 struct_fields.c	O0	322	1907	77	130	44
 struct_fields.c	O1	94	397	2	2	16
 tail_recursion.c	O0	213	913	46	63	53
