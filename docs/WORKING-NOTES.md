@@ -38,11 +38,11 @@ taken before the back-end fixes of 2026-12-19** (forwarding parameters, constant
 remat, folded addresses), which cut `-O1` spills by about half: re-count before
 acting on one.
 
-- **Branches that only carry a condition (P2), `ifconv.plan.md`.** Innermost
-  value-only branches are `cmov`s and a branch on a materialized condition reads
-  its flags, and tinyc lowers `&&`/`||` conditions as branches. Next: nested
-  `if`s, which need block merging and a speculation budget. The `setcc` form for constant selects lost (`docs/MEASURED.md`) until
-  extraction can tell latency on a dependence chain from work beside it.
+- **`state_machine` is instruction count, not branches (P1).** Against
+  `gcc -O2 -fno-tree-vectorize`: 1046M instructions to 470M, 305M cycles to
+  101M, with branch misses 0.85M to 0.43M and no `cmov` in gcc's code. So more
+  if-conversion (nested `if`s, which would need block merging and a speculation
+  budget) cannot close it; find where the extra 576M instructions are first.
   `struct_fields` moved `+10%` on a same-count change with
   no front-end difference, so not every layout swing is this one; read
   `stalled-cycles-frontend` and `ic_oc_mode_switch.oc_ic_mode_switch` beside
