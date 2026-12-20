@@ -13,6 +13,9 @@ Source (C via tinyc)
   -> DCE pass 1 (both levels; unreachable block elimination after inlining)
   -> Store-to-load / load-to-load forwarding (-O1; intra-block)
   -> Dead store elimination (-O1; intra-block)
+  -> Branch on a materialized condition (-O1; a branch testing `select(c, 1,
+     0)` against zero, as a frontend builds `x = a < b; if (x)` and `&&`,
+     reads `c` itself)
   -> If-conversion (-O1; a branch whose arms only pass the join a constant,
      a parameter or an earlier load's or call's result becomes a jump passing
      a `Select`, whose machine form the rewrite then chooses)
@@ -96,6 +99,7 @@ Source (C via tinyc)
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
   - `dse.rs` -- Intra-block dead store elimination
+  - `branch_cond.rs` -- A branch on a condition read out as a value branches on the condition; the polarity rule is `egraph::algebraic::tested_condition`, shared with the rule that unwinds the same shape as a value
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
   - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits

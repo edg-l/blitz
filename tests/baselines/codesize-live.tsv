@@ -38,8 +38,8 @@ nested_carried.c	O0	278	1607	76	93	51
 nested_carried.c	O1	83	331	0	0	18
 pointer_chase.c	O0	185	1024	47	61	37
 pointer_chase.c	O1	59	259	0	0	14
-sort_search.c	O0	669	4297	217	252	93
-sort_search.c	O1	221	1023	29	38	25
+sort_search.c	O0	662	4255	216	249	92
+sort_search.c	O1	213	995	29	38	23
 state_machine.c	O0	511	3295	163	189	61
 state_machine.c	O1	139	563	0	0	35
 struct_fields.c	O0	322	1907	77	130	44

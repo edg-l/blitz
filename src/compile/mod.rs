@@ -44,6 +44,7 @@ use barrier::{
 };
 mod canon;
 use canon::canonicalize_class_refs;
+mod branch_cond;
 pub(crate) mod cfg;
 mod ifconv;
 mod linearize;
@@ -149,6 +150,9 @@ pub struct CompileOptions {
     /// A branch whose arms only choose the value a join receives becomes a
     /// `Select`; see `compile::ifconv`.
     pub enable_ifconv: bool,
+    /// A branch on a condition read out as a value branches on the condition;
+    /// see `compile::branch_cond`.
+    pub enable_branch_cond: bool,
     /// Remove block parameters whose predecessors all pass one VReg, and
     /// linearize again over the reduced CFG.
     ///
@@ -255,6 +259,7 @@ impl CompileOptions {
                 "store-forwarding" => self.enable_store_forwarding = on,
                 "dse" => self.enable_dse = on,
                 "ifconv" => self.enable_ifconv = on,
+                "branch-cond" => self.enable_branch_cond = on,
                 "phi-removal" => self.enable_phi_removal = on,
                 "sccp" => self.enable_sccp = on,
                 "inlining" => self.enable_inlining = on,
@@ -269,7 +274,7 @@ impl CompileOptions {
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
-                         lsr, store-forwarding, dse, ifconv, phi-removal, sccp, inlining, \
+                         lsr, store-forwarding, dse, branch-cond, ifconv, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
                          loop-rotation, idiom, index-range"
                     ));
@@ -296,6 +301,7 @@ impl CompileOptions {
             enable_store_forwarding: false,
             enable_dse: false,
             enable_ifconv: false,
+            enable_branch_cond: false,
             enable_phi_removal: true,
             enable_sccp: false,
             enable_inlining: false,
@@ -325,6 +331,7 @@ impl CompileOptions {
             enable_store_forwarding: true,
             enable_dse: true,
             enable_ifconv: true,
+            enable_branch_cond: true,
             enable_phi_removal: true,
             enable_sccp: true,
             enable_inlining: true,
@@ -616,6 +623,12 @@ pub(super) fn run_ir_passes(
         let alias = AliasInfo::new();
         dse::run_dse(func, egraph, &alias);
         crate::verify::verify_stage("dse", func, egraph);
+    }
+
+    // A branch on a materialized condition reads the condition. Before
+    // if-conversion, so the branches it judges are the real ones.
+    if opts.enable_branch_cond && branch_cond::run_branch_cond(func, egraph) {
+        crate::verify::verify_stage("branch-cond", func, egraph);
     }
 
     // If-conversion: before LICM, so loop detection sees the arms gone, and

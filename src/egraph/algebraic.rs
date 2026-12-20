@@ -9,7 +9,7 @@ use crate::ir::types::Type;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn make_iconst(egraph: &mut EGraph, val: i64, ty: Type) -> ClassId {
+pub(crate) fn make_iconst(egraph: &mut EGraph, val: i64, ty: Type) -> ClassId {
     egraph.add(ENode {
         op: Op::Pure(PureOp::Iconst(val, ty)),
         children: smallvec![],
@@ -19,7 +19,7 @@ fn make_iconst(egraph: &mut EGraph, val: i64, ty: Type) -> ClassId {
 /// Mask a constant value to the type's bit width and sign-extend from the top bit,
 /// so that i64 representation stays consistent with the narrower type.
 /// For 64-bit types (or non-integer types), returns `val` unchanged.
-fn mask_to_type(val: i64, ty: &Type) -> i64 {
+pub(crate) fn mask_to_type(val: i64, ty: &Type) -> i64 {
     if !ty.is_integer() {
         return val;
     }
@@ -56,6 +56,10 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("div_identity", div_identity),
     ("select_same_arms", select_same_arms),
     ("comparison_select_folding", comparison_select_folding),
+    (
+        "select_of_materialized_condition",
+        select_of_materialized_condition,
+    ),
     ("extension_folding", extension_folding),
     ("complement", complement),
     ("demorgan", demorgan),
@@ -528,6 +532,81 @@ fn select_same_arms(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     } else {
         smallvec![]
     }
+}
+
+// ── Materialized conditions ──────────────────────────────────────────────────
+
+/// The flags and condition a test of `cond` under `cc` really decides, when
+/// that test only reads back a condition: `cond` compares a `select` of two
+/// constants, one zero and one not, against zero (or is such a select itself,
+/// which a branch on a bare integer tests with `Ne`).
+///
+/// The select's arms say which way round the value encodes its condition, and
+/// `cc` says which way round the test reads the value. The test holds when the
+/// value is nonzero under `Ne` and zero under `Eq`; the value is nonzero exactly
+/// when the select's condition holds if its true arm is the nonzero one. So the
+/// answer is the select's condition or its negation. Arms that are both zero or
+/// both nonzero make the test constant, which is not this function's to decide.
+pub(crate) fn tested_condition(
+    egraph: &EGraph,
+    cond: ClassId,
+    cc: CondCode,
+) -> Option<(ClassId, CondCode)> {
+    let holds_when_nonzero = match cc {
+        CondCode::Ne => true,
+        CondCode::Eq => false,
+        _ => return None,
+    };
+    let is_zero = |c: ClassId| egraph.get_constant(c).is_some_and(|(v, _)| v == 0);
+    let canon = egraph.unionfind.find_immutable(cond);
+    let class = egraph.class(canon);
+    let value = if class.ty == Type::Flags {
+        class.nodes.iter().find_map(|node| match node.op {
+            Op::Pure(PureOp::Icmp(_)) if is_zero(node.children[1]) => Some(node.children[0]),
+            Op::Pure(PureOp::Icmp(_)) if is_zero(node.children[0]) => Some(node.children[1]),
+            _ => None,
+        })?
+    } else if class.ty.is_integer() {
+        cond
+    } else {
+        return None;
+    };
+    let canon = egraph.unionfind.find_immutable(value);
+    egraph.class(canon).nodes.iter().find_map(|node| {
+        let Op::Pure(PureOp::Select(sel_cc)) = node.op else {
+            return None;
+        };
+        let t = egraph.get_constant(node.children[1])?.0;
+        let f = egraph.get_constant(node.children[2])?.0;
+        if (t != 0) == (f != 0) {
+            return None;
+        }
+        let cc = if (t != 0) == holds_when_nonzero {
+            sel_cc
+        } else {
+            sel_cc.negated()
+        };
+        Some((node.children[0], cc))
+    })
+}
+
+/// `Select(cc, test, a, b)` where `test` only reads back a condition is
+/// `Select(cc', flags, a, b)` on that condition's own flags: `(x < y) != 0 ? a
+/// : b` is `x < y ? a : b`. See [`tested_condition`].
+fn select_of_materialized_condition(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Select(cc)) = snap.op else {
+        return smallvec![];
+    };
+    if snap.children.len() != 3 {
+        return smallvec![];
+    }
+    let Some((flags, cc)) = tested_condition(egraph, snap.children[0], cc) else {
+        return smallvec![];
+    };
+    smallvec![egraph.add(ENode {
+        op: Op::Pure(PureOp::Select(cc)),
+        children: smallvec![flags, snap.children[1], snap.children[2]],
+    })]
 }
 
 // ── Comparison-select folding ────────────────────────────────────────────────

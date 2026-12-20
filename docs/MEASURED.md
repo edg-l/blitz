@@ -1289,3 +1289,23 @@ call: in a probe the splitter gets another round first, which on `pressure`
 seed 22 is 33 copies cheaper than undoing 41 merges. Without if-conversion the
 fix changes nothing on any corpus. The program is `corpus/fixed/args-seed19.c`.
 
+## A branch on a materialized condition
+
+C has no boolean type, so `x = a < b; if (x)` and every `&&`/`||` operand reach
+the IR as `select(a < b, 1, 0)` tested against zero: `setl; movzx; test; jne`
+between the compare and the branch, on the path a mispredict waits for.
+`compile::branch_cond` points such a branch at the select's own flags, and an
+algebraic rule (`select_of_materialized_condition`) does the same where the
+tested value feeds another select, so `(a < b) != 0 ? 1 : 0` is one `setcc`.
+Both use `egraph::algebraic::tested_condition` for the polarity.
+
+```
+cycles      geomean -1.04%  sort_search -19.5%, nothing slower past noise
+O1 rows changed: insts -9.3%  bytes -7.2%  copies -13.1%, all 12 better
+```
+
+`sort_search`'s insertion sort runs `while (j >= 0 && a[j] > key)`, whose exit
+is data dependent. Still open: the `&&` join receives the second test as a
+value and branches on it again; jump threading would send each edge to its
+target directly.
+
