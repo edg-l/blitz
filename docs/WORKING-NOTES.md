@@ -38,7 +38,46 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Loop strength reduction** -- `P1`, the largest measured scalar gap. In
+1. **Spill traffic in loops, starting with reload reuse** -- `P1`, the largest
+  measured scalar gap. Of the 1207 instructions in the innermost loops of the 24
+  `live` kernels, **224 (19%) are loads and stores at `[rsp+disp]`**, nearly
+  all spill traffic: `call_in_pressure` 110, `sort_search` 34, `accum_pair` 34,
+  `mixed_width` 26. Register copies are next at 162 (13%), spread over every
+  kernel. Census: `python3 tests/loop_census.py target/checked/tinyc
+  tests/lit/live/*.c`.
+
+  **Reload reuse in the `-O1` spill pass**, and it has a number.
+  `spill::insert_spills` is spill-everywhere by construction: a reload before
+  each use, each with a VReg of its own, deduplicated only across the operands
+  of one instruction. Scanned off the emitted code -- same slot, same block, no
+  store and no branch between -- that is **118 reloads across the 24 `live`
+  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
+  upper bound: the scan does not track clobbers, so some sites are real. The
+  two kernels with the heaviest traffic relative to their size are
+  `sort_search`, **59% of whose 377 instructions are spill or reload** at
+  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
+  gap vectorization does not explain.
+
+2. **If-conversion's speculation budget** -- `P1`, written and parked in
+  `git stash` ("ifconv speculation budget"). An arm may make up to one cheap
+  pure operation unconditional, and what both arms pass costs nothing. Measured
+  at budget 1 against master: **`hash_mix` -61%** (6.9M branch misses to 0.13M,
+  its `if (h & 1) odd++` is a coin flip), but **`byte_copy` +40%** and
+  `histogram` +4.5%. Both losses are one shape: the selected value feeds a loop's
+  exit test (`byte_copy`'s `i = 256` on a difference) or a load address
+  (`histogram`'s bucket), so a branch the predictor ran ahead of becomes a
+  data dependence on two loads. Next: refuse a conversion whose selected value
+  reaches the join loop's exit condition or a memory address, re-measure, ship.
+  The `setcc` form for constant selects lost for the related reason that
+  extraction sums costs instead of seeing the critical path (`docs/MEASURED.md`).
+
+3. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
+  45 of the 1207 innermost-loop instructions (26 `movsxd`, 16 multiplies by a
+  constant, 3 frame `lea`s), and the pass fires in `struct_fields` alone; the
+  frame-index fold and SCCP's loop-nest constants took the rest. What remains
+  is index widening (a 32-bit index promoted to a 64-bit induction variable
+  kills the `movsxd` and the zero-extending copies) and the exit-test rewrite
+  below. The history of the entry follows. In
   `state_machine`'s init loop gcc runs 5 instructions an iteration to blitz's
   10: an `imul` recomputing `i * 41` where gcc adds 41, and an index re-extended
   per access where gcc walks a pointer. Over the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
@@ -65,31 +104,6 @@ seconds; the full 24 is for the commit.
     tried and reverted at `+3.68%` cycles; see `docs/MEASURED.md`. The update and
     the parameter it feeds are the same storage, so the fix is that they share a
     register, which is coalescing's question and not extraction's.
-
-2. **If-conversion's speculation budget** -- `P1`, written and parked in
-  `git stash` ("ifconv speculation budget"). An arm may make up to one cheap
-  pure operation unconditional, and what both arms pass costs nothing. Measured
-  at budget 1 against master: **`hash_mix` -61%** (6.9M branch misses to 0.13M,
-  its `if (h & 1) odd++` is a coin flip), but **`byte_copy` +40%** and
-  `histogram` +4.5%. Both losses are one shape: the selected value feeds a loop's
-  exit test (`byte_copy`'s `i = 256` on a difference) or a load address
-  (`histogram`'s bucket), so a branch the predictor ran ahead of becomes a
-  data dependence on two loads. Next: refuse a conversion whose selected value
-  reaches the join loop's exit condition or a memory address, re-measure, ship.
-  The `setcc` form for constant selects lost for the related reason that
-  extraction sums costs instead of seeing the critical path (`docs/MEASURED.md`).
-
-3. **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
-  `spill::insert_spills` is spill-everywhere by construction: a reload before
-  each use, each with a VReg of its own, deduplicated only across the operands
-  of one instruction. Scanned off the emitted code -- same slot, same block, no
-  store and no branch between -- that is **118 reloads across the 24 `live`
-  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
-  upper bound: the scan does not track clobbers, so some sites are real. The
-  two kernels with the heaviest traffic relative to their size are
-  `sort_search`, **59% of whose 377 instructions are spill or reload** at
-  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
-  gap vectorization does not explain.
 
 4. **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this

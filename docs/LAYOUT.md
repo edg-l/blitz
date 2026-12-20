@@ -151,6 +151,7 @@ Source (C via tinyc)
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies against `tests/baselines/` |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |
+| `tests/loop_census.py` | What the innermost loops spend instructions on: spills, copies, index arithmetic |
 | `tests/profile.sh` | Where compile time goes |
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
