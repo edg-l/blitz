@@ -32,23 +32,67 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Next
 
-The queue, top to bottom. Each entry names its tier from Priorities in
-`docs/ROADMAP.md` rather than restating it. **Counts in the later entries were
-taken before the back-end fixes of 2026-12-19** (forwarding parameters, constant
-remat, folded addresses), which cut `-O1` spills by about half: re-count before
-acting on one.
+The queue, top to bottom, biggest measured gap first. Each entry names its tier
+from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
+`run_identity.sh` names them, then
+`KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
+seconds; the full 24 is for the commit.
 
-- **`state_machine` is instruction count, not branches (P1).** Against
-  `gcc -O2 -fno-tree-vectorize`: 1046M instructions to 470M, 305M cycles to
-  101M, with branch misses 0.85M to 0.43M and no `cmov` in gcc's code. So more
-  if-conversion (nested `if`s, which would need block merging and a speculation
-  budget) cannot close it; find where the extra 576M instructions are first.
-  `struct_fields` moved `+10%` on a same-count change with
-  no front-end difference, so not every layout swing is this one; read
-  `stalled-cycles-frontend` and `ic_oc_mode_switch.oc_ic_mode_switch` beside
-  cycles before attributing one.
+1. **Loop strength reduction** -- `P1`, the largest measured scalar gap. In
+  `state_machine`'s init loop gcc runs 5 instructions an iteration to blitz's
+  10: an `imul` recomputing `i * 41` where gcc adds 41, and an index re-extended
+  per access where gcc walks a pointer. More broadly, Over
+  the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
+  (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
+  96 index sign-extensions, 36 invariant multiplies. It concentrates on the
+  kernels the cycle ranking cannot otherwise explain -- `state_machine` 32%
+  (`x3.48`), `matmul_rt` 25% (`x3.70`), `nested_carried` 20%, `transpose` 17%.
+  `matmul_rt`'s `k` loop is the worked example: 19 instructions of which `i*n`,
+  `&a` and `&b` are invariant and two `movslq` and one `imul` are
+  strength-reducible, against `gcc`'s 7 with pointer induction variables.
+  **It is not a perfect predictor and the exceptions matter**: `histogram` is
+  21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
+  spill traffic instead. **Do not reach for a hoist to collect this** -- three
+  routes that move the computation have been measured and all three lose.
+  **The pass is written** (`compile::lsr`, `BLITZ_PASSES=+lsr`) and it loses
+  too; what is left to do is the two things below it that make its argument
+  true, in this order:
+  - **Linear function test replacement.** The pointer replaces nothing while
+    the loop's bound is still tested against the index, so both are carried and
+    the register the claim above says is free is not. Compare the pointer
+    against a limit computed in the preheader and the index dies.
+  - **A register for the pointer's update.** `p + 4` emits `lea` and a copy
+    where `add r, 4` would do. **Do not fix this in the cost model** -- that was
+    tried and reverted at `+3.68%` cycles; see `docs/MEASURED.md`. The update and
+    the parameter it feeds are the same storage, so the fix is that they share a
+    register, which is coalescing's question and not extraction's.
 
-- **Vectorization, starting at the memcpy shapes** -- **previously
+2. **If-conversion's speculation budget** -- `P1`, written and parked in
+  `git stash` ("ifconv speculation budget"). An arm may make up to one cheap
+  pure operation unconditional, and what both arms pass costs nothing. Measured
+  at budget 1 against master: **`hash_mix` -61%** (6.9M branch misses to 0.13M,
+  its `if (h & 1) odd++` is a coin flip), but **`byte_copy` +40%** and
+  `histogram` +4.5%. Both losses are one shape: the selected value feeds a loop's
+  exit test (`byte_copy`'s `i = 256` on a difference) or a load address
+  (`histogram`'s bucket), so a branch the predictor ran ahead of becomes a
+  data dependence on two loads. Next: refuse a conversion whose selected value
+  reaches the join loop's exit condition or a memory address, re-measure, ship.
+  The `setcc` form for constant selects lost for the related reason that
+  extraction sums costs instead of seeing the critical path (`docs/MEASURED.md`).
+
+3. **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
+  `spill::insert_spills` is spill-everywhere by construction: a reload before
+  each use, each with a VReg of its own, deduplicated only across the operands
+  of one instruction. Scanned off the emitted code -- same slot, same block, no
+  store and no branch between -- that is **118 reloads across the 24 `live`
+  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
+  upper bound: the scan does not track clobbers, so some sites are real. The
+  two kernels with the heaviest traffic relative to their size are
+  `sort_search`, **59% of whose 377 instructions are spill or reload** at
+  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
+  gap vectorization does not explain.
+
+4. **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
   document. **`Type::V128` exists and a load or store of one lowers to
   `movdqu`, and one spills and reloads whole**; nothing produces one yet, and
@@ -78,49 +122,16 @@ acting on one.
   architectural on x86-64**, so this is the single-target thesis rather than an
   exception to it. It unblocks nothing else, which is why it is second.
 
-- **Pressure-aware extraction** (`aegraph.plan.md`, local), the novel part of
-  the acyclic e-graph. Rules fire once per node as the graph is rebuilt
-  (`egraph::build`); exact use counts were tried and lose (`docs/MEASURED.md`).
-  Next: an exact-extraction oracle to bound greedy's gap, then a pressure term
-  in extraction, then retest the reassociation rules that lost `+1.45%` to
-  pressure. CFG passes recording aliases instead of merging is deferred.
-- **Loop strength reduction** -- `P1`, and **it now has its measurement**. Over
-  the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
-  (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
-  96 index sign-extensions, 36 invariant multiplies. It concentrates on the
-  kernels the cycle ranking cannot otherwise explain -- `state_machine` 32%
-  (`x3.48`), `matmul_rt` 25% (`x3.70`), `nested_carried` 20%, `transpose` 17%.
-  `matmul_rt`'s `k` loop is the worked example: 19 instructions of which `i*n`,
-  `&a` and `&b` are invariant and two `movslq` and one `imul` are
-  strength-reducible, against `gcc`'s 7 with pointer induction variables.
-  **It is not a perfect predictor and the exceptions matter**: `histogram` is
-  21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
-  spill traffic instead. **Do not reach for a hoist to collect this** -- three
-  routes that move the computation have been measured and all three lose.
-  **The pass is written** (`compile::lsr`, `BLITZ_PASSES=+lsr`) and it loses
-  too; what is left to do is the two things below it that make its argument
-  true, in this order:
-  - **Linear function test replacement.** The pointer replaces nothing while
-    the loop's bound is still tested against the index, so both are carried and
-    the register the claim above says is free is not. Compare the pointer
-    against a limit computed in the preheader and the index dies.
-  - **A register for the pointer's update.** `p + 4` emits `lea` and a copy
-    where `add r, 4` would do. **Do not fix this in the cost model** -- that was
-    tried and reverted at `+3.68%` cycles; see `docs/MEASURED.md`. The update and
-    the parameter it feeds are the same storage, so the fix is that they share a
-    register, which is coalescing's question and not extraction's.
-- **Reload reuse in the `-O1` spill pass** -- `P1`, and it has a number.
-  `spill::insert_spills` is spill-everywhere by construction: a reload before
-  each use, each with a VReg of its own, deduplicated only across the operands
-  of one instruction. Scanned off the emitted code -- same slot, same block, no
-  store and no branch between -- that is **118 reloads across the 24 `live`
-  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
-  upper bound: the scan does not track clobbers, so some sites are real. The
-  two kernels with the heaviest traffic relative to their size are
-  `sort_search`, **59% of whose 377 instructions are spill or reload** at
-  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
-  gap vectorization does not explain.
-- **What is left of the copies** -- `P1`, much smaller than it was, and **the
+5. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
+  e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
+  exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
+  exact-extraction oracle (LP via glpk/cbc if installed, else brute force on
+  small functions) to bound greedy's gap; a pressure term; a cost that tells
+  latency on a dependence chain from work beside it, which is what the `setcc`
+  experiment needed; then retest the reassociation rules that lost `+1.45%`.
+  CFG passes recording aliases instead of merging stays deferred.
+
+6. **What is left of the copies** -- `P1`, much smaller than it was, and **the
   two-address share of it is now measured and is not worth having**. blitz emits
   385 register-to-register moves in 2138 `bench` instructions against
   `gcc -O2`'s 429 in 2388, so the headline gap is closed; `BLITZ_DEBUG=stats`
@@ -129,19 +140,13 @@ acting on one.
   instruction selection's -- see `docs/MEASURED.md` before pricing a copy
   at anything.
 
-Below the first, **no open entry has a measurement**, which is the state to
-read this document in. `P1` is ordered by argument, and **`P2` is where the
-single-target thesis pays off**, though half of it is unreachable until tinyc
-grows builtins -- see the note there.
-
-The argument this paragraph used to make is gone and worth not repeating: it
-said the temptation is to start on GVN or LSR because they are the recognizable
-names, and that neither is where blitz is losing, because the whole instruction
-gap to gcc was copies. **The copies are closed** -- blitz emits 385 in 2138
-`bench` instructions against `gcc -O2`'s 429 in 2388 -- and **the GVN item was
-closed by discovering it did not exist**, since the e-graph is function-wide.
-So there is no longer a measured gap pointing anywhere in particular, which is
-exactly why the open `P1` entries need counting before they need code.
+7. **Small, each measured or seen once:** a zeroing loop gcc turns into
+  `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte
+  store, which the store's truncation makes redundant; a 32-bit value
+  zero-extended by `mov` for an index when its producer already cleared the
+  upper half; a 64-bit store of a small constant through a register
+  (`tests/lit/asm/store_imm.c`); the splitter may still pick an ALU pair VReg as
+  a victim (correct, possibly wasteful).
 
 **Do not start in the register allocator, the splitter, or the block-parameter
 machinery without reading `docs/REGALLOC.md` first.** It is the record of what
