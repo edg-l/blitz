@@ -175,19 +175,25 @@ impl Parser {
     }
 
     /// Returns true if the current token starts a type specifier.
-    fn peek_is_type(&self) -> bool {
+    /// Whether `tok` begins a type name: a type specifier keyword or `struct`.
+    fn starts_type(tok: &Token) -> bool {
         matches!(
-            self.peek(),
+            tok,
             Token::Void
                 | Token::Char
                 | Token::Short
                 | Token::Int
                 | Token::Long
+                | Token::Signed
                 | Token::Unsigned
                 | Token::Float
                 | Token::Double
                 | Token::Struct
         )
+    }
+
+    fn peek_is_type(&self) -> bool {
+        Self::starts_type(self.peek())
     }
 
     /// Parse zero or more `[N]` array dimension suffixes, wrapping `ty` in CType::Array.
@@ -220,91 +226,159 @@ impl Parser {
     }
 
     /// Parse a type specifier, advancing past all consumed tokens.
+    /// A type name: base specifiers, then any `*`s and array dimensions, as a
+    /// cast, `sizeof` or a parameter writes it.
     fn parse_type(&mut self) -> Result<CType, TinyErr> {
-        let base = match self.peek().clone() {
-            Token::Void => {
-                self.advance();
-                CType::Void
-            }
-            Token::Char => {
-                self.advance();
-                CType::Char
-            }
-            Token::Short => {
-                self.advance();
-                CType::Short
-            }
-            Token::Int => {
-                self.advance();
-                CType::Int
-            }
-            Token::Long => {
-                self.advance();
-                CType::Long
-            }
-            Token::Float => {
-                self.advance();
-                CType::Float
-            }
-            Token::Double => {
-                self.advance();
-                CType::Double
-            }
-            Token::Struct => {
-                self.advance();
-                let name_tok = self.advance().clone();
-                match &name_tok.token {
-                    Token::Ident(s) => CType::Struct(s.clone()),
-                    other => {
-                        return Err(TinyErr {
-                            line: name_tok.span.line,
-                            col: name_tok.span.col,
-                            msg: format!("expected struct name, got {other:?}"),
-                        });
-                    }
-                }
-            }
-            Token::Unsigned => {
-                self.advance();
-                match self.peek() {
-                    Token::Char => {
-                        self.advance();
-                        CType::UChar
-                    }
-                    Token::Short => {
-                        self.advance();
-                        CType::UShort
-                    }
-                    Token::Int => {
-                        self.advance();
-                        CType::UInt
-                    }
-                    Token::Long => {
-                        self.advance();
-                        CType::ULong
-                    }
-                    // Bare `unsigned` == `unsigned int` per C standard.
-                    _ => CType::UInt,
-                }
-            }
-            other => {
-                let span = *self.span();
-                return Err(TinyErr {
-                    line: span.line,
-                    col: span.col,
-                    msg: format!("expected type, got {other:?}"),
-                });
-            }
-        };
-
-        // Consume trailing `*` tokens to build pointer types.
-        let mut ty = base;
+        let mut ty = self.parse_base_type()?;
         while self.at(Token::Star) {
             self.advance();
             ty = CType::Ptr(Box::new(ty));
         }
         // Parse array dimensions in type context (e.g. sizeof(int[10]))
-        let ty = self.parse_array_dims(ty)?;
+        self.parse_array_dims(ty)
+    }
+
+    /// The specifiers a declaration shares between its declarators: `struct
+    /// S` or a run of arithmetic specifiers. The `*`s belong to each
+    /// declarator, not to this (C17 6.7.6): `int *p, q` declares one pointer.
+    fn parse_base_type(&mut self) -> Result<CType, TinyErr> {
+        let base = if self.at(Token::Struct) {
+            self.advance();
+            let name_tok = self.advance().clone();
+            match &name_tok.token {
+                Token::Ident(s) => CType::Struct(s.clone()),
+                other => {
+                    return Err(TinyErr {
+                        line: name_tok.span.line,
+                        col: name_tok.span.col,
+                        msg: format!("expected struct name, got {other:?}"),
+                    });
+                }
+            }
+        } else {
+            self.parse_arithmetic_specifiers()?
+        };
+        Ok(base)
+    }
+
+    /// A local declaration with one or more declarators, through its `;`
+    /// (C17 6.7): `int a = 1, *p = &a, buf[4];`. Each declarator becomes a
+    /// `VarDecl` of its own, in order, so each initializer sees the names
+    /// declared before it. An initializer is an assignment-expression, so the
+    /// comma between declarators is never taken for the comma operator.
+    fn parse_declaration(&mut self) -> Result<Vec<Stmt>, TinyErr> {
+        let base = self.parse_base_type()?;
+        let mut decls = Vec::new();
+        loop {
+            let span = *self.span();
+            let mut ty = base.clone();
+            while self.at(Token::Star) {
+                self.advance();
+                ty = CType::Ptr(Box::new(ty));
+            }
+            let name = self.expect_ident("variable name")?;
+            let ty = self.parse_array_dims(ty)?;
+            if ty == CType::Void {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: format!("variable '{name}' has type void"),
+                });
+            }
+            let init = if self.at(Token::Assign) {
+                if ty.is_array() {
+                    let at = *self.span();
+                    return Err(TinyErr {
+                        line: at.line,
+                        col: at.col,
+                        msg: "array initializers are not supported".into(),
+                    });
+                }
+                self.advance();
+                Some(self.parse_assignment_expr()?)
+            } else {
+                None
+            };
+            decls.push(Stmt::VarDecl {
+                ty,
+                name,
+                init,
+                span,
+            });
+            if !self.at(Token::Comma) {
+                break;
+            }
+            self.advance();
+        }
+        self.expect(Token::Semi)?;
+        Ok(decls)
+    }
+
+    /// Read a run of type specifier keywords and name the type they denote.
+    ///
+    /// C17 6.7.2p2 makes a type a multiset of specifiers, in any order:
+    /// `long unsigned int` is `unsigned long`, `short int` is `short`, a bare
+    /// `signed` is `int`. `long long` is 64 bits here, the same as `long`.
+    fn parse_arithmetic_specifiers(&mut self) -> Result<CType, TinyErr> {
+        let span = *self.span();
+        let (mut void, mut char, mut short, mut int, mut long) = (0, 0, 0, 0, 0);
+        let (mut signed, mut unsigned, mut float, mut double) = (0, 0, 0, 0);
+        loop {
+            let count = match self.peek() {
+                Token::Void => &mut void,
+                Token::Char => &mut char,
+                Token::Short => &mut short,
+                Token::Int => &mut int,
+                Token::Long => &mut long,
+                Token::Signed => &mut signed,
+                Token::Unsigned => &mut unsigned,
+                Token::Float => &mut float,
+                Token::Double => &mut double,
+                _ => break,
+            };
+            *count += 1;
+            self.advance();
+        }
+        let ty = match (
+            void,
+            char,
+            short,
+            int,
+            long,
+            signed + unsigned,
+            float,
+            double,
+        ) {
+            (0, 0, 0, 0, 0, 0, 0, 0) => {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: format!("expected type, got {:?}", self.peek()),
+                });
+            }
+            (1, 0, 0, 0, 0, 0, 0, 0) => Some(CType::Void),
+            (0, 0, 0, 0, 0, 0, 1, 0) => Some(CType::Float),
+            (0, 0, 0, 0, 0, 0, 0, 1) => Some(CType::Double),
+            (0, 1, 0, 0, 0, 0 | 1, 0, 0) => Some(CType::Char),
+            (0, 0, 1, 0 | 1, 0, 0 | 1, 0, 0) => Some(CType::Short),
+            (0, 0, 0, 0 | 1, 0, 0 | 1, 0, 0) => Some(CType::Int),
+            (0, 0, 0, 0 | 1, 1 | 2, 0 | 1, 0, 0) => Some(CType::Long),
+            _ => None,
+        };
+        let ty = match (ty, unsigned) {
+            (Some(ty), 0) => ty,
+            (Some(CType::Char), 1) => CType::UChar,
+            (Some(CType::Short), 1) => CType::UShort,
+            (Some(CType::Int), 1) => CType::UInt,
+            (Some(CType::Long), 1) => CType::ULong,
+            _ => {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: "invalid or unsupported combination of type specifiers".into(),
+                });
+            }
+        };
         Ok(ty)
     }
 
@@ -497,7 +571,11 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut stmts = Vec::new();
         while !self.at(Token::RBrace) {
-            stmts.push(self.parse_stmt()?);
+            if self.peek_is_type() {
+                stmts.extend(self.parse_declaration()?);
+            } else {
+                stmts.push(self.parse_stmt()?);
+            }
         }
         self.expect(Token::RBrace)?;
         Ok(stmts)
@@ -514,17 +592,16 @@ impl Parser {
         self.expect(Token::LParen)?;
 
         // init: variable declaration, expression statement, or empty
-        let init = if self.at(Token::Semi) {
+        let mut init = if self.at(Token::Semi) {
             self.advance();
-            None
+            Vec::new()
         } else if self.peek_is_type() {
-            let stmt = self.parse_stmt()?; // parses VarDecl including trailing `;`
-            Some(stmt)
+            self.parse_declaration()?
         } else {
             let e_span = *self.span();
             let e = self.parse_expr()?;
             self.expect(Token::Semi)?;
-            Some(Stmt::ExprStmt(e, e_span))
+            vec![Stmt::ExprStmt(e, e_span)]
         };
 
         // cond: expression or empty (infinite loop)
@@ -554,9 +631,11 @@ impl Parser {
             body,
             span: for_span,
         };
-        Ok(match init {
-            Some(init) => Stmt::Block(vec![init, for_stmt], for_span),
-            None => for_stmt,
+        Ok(if init.is_empty() {
+            for_stmt
+        } else {
+            init.push(for_stmt);
+            Stmt::Block(init, for_span)
         })
     }
 
@@ -589,40 +668,6 @@ impl Parser {
         if self.at(Token::For) {
             return self.parse_for();
         }
-        // Check for type-started variable declaration first.
-        if self.peek_is_type() {
-            let ty = self.parse_type()?;
-            let name = self.expect_ident("variable name")?;
-            // Parse array dimensions: e.g. `int arr[3][4]`
-            let ty = self.parse_array_dims(ty)?;
-            if ty.is_array() && self.at(Token::Assign) {
-                let span = *self.span();
-                return Err(TinyErr {
-                    line: span.line,
-                    col: span.col,
-                    msg: "array initializers are not supported".into(),
-                });
-            }
-            if self.at(Token::Semi) {
-                self.advance();
-                return Ok(Stmt::VarDecl {
-                    ty,
-                    name,
-                    init: None,
-                    span: stmt_span,
-                });
-            }
-            self.expect(Token::Assign)?;
-            let init = self.parse_expr()?;
-            self.expect(Token::Semi)?;
-            return Ok(Stmt::VarDecl {
-                ty,
-                name,
-                init: Some(init),
-                span: stmt_span,
-            });
-        }
-
         match self.peek().clone() {
             Token::Break => {
                 let break_span = *self.span();
@@ -655,7 +700,13 @@ impl Parser {
                 let then_body = self.parse_block()?;
                 let else_body = if self.at(Token::Else) {
                     self.advance();
-                    Some(self.parse_block()?)
+                    // `else if`: the else branch is the `if` statement itself.
+                    // Every other body still needs its braces.
+                    if self.at(Token::If) {
+                        Some(vec![self.parse_stmt()?])
+                    } else {
+                        Some(self.parse_block()?)
+                    }
                 } else {
                     None
                 };
@@ -1030,19 +1081,10 @@ impl Parser {
             }
             Token::LParen => {
                 // Disambiguate: `(type)expr` (cast) vs `(expr)` (grouping).
-                let next_is_type = self.pos + 1 < self.tokens.len()
-                    && matches!(
-                        self.tokens[self.pos + 1].token,
-                        Token::Void
-                            | Token::Char
-                            | Token::Short
-                            | Token::Int
-                            | Token::Long
-                            | Token::Unsigned
-                            | Token::Float
-                            | Token::Double
-                            | Token::Struct
-                    );
+                let next_is_type = self
+                    .tokens
+                    .get(self.pos + 1)
+                    .is_some_and(|t| Self::starts_type(&t.token));
                 if next_is_type {
                     self.advance(); // consume '('
                     let ty = self.parse_type()?;

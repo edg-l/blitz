@@ -124,6 +124,8 @@ asm/xor_zero.c	O0	4	16	1	1	0
 asm/xor_zero.c	O1	2	3	0	0	0
 asm/xor_zero_not.c	O0	4	16	1	1	0
 asm/xor_zero_not.c	O1	2	3	0	0	0
+basic/declarations.c	O0	244	1399	66	64	37
+basic/declarations.c	O1	95	385	0	0	25
 basic/fib.c	O0	41	169	8	11	10
 basic/fib.c	O1	17	86	0	0	6
 basic/gcd.c	O0	46	192	13	16	5

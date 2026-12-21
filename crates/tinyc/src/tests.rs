@@ -1537,3 +1537,24 @@ fn test_parameter_list_errors() {
     let declared = compile_source("int f(int, long); int main() { return 0; }");
     assert!(declared.is_ok());
 }
+
+/// Specifier combinations C17 6.7.2p2 has no type for are diagnosed, as is a
+/// `void` variable.
+#[test]
+fn test_invalid_type_specifiers() {
+    for ty in [
+        "unsigned float",
+        "long char",
+        "short long",
+        "signed unsigned",
+        "long double",
+        "int int",
+        "long long long",
+    ] {
+        let src = format!("int main() {{ {ty} x; return 0; }}");
+        let e = compile_source(&src).expect_err(ty);
+        assert!(e.msg.contains("type specifiers"), "{ty}: {}", e.msg);
+    }
+    let void_var = compile_source("int main() { void x; return 0; }");
+    assert!(void_var.unwrap_err().msg.contains("type void"));
+}
