@@ -4,16 +4,13 @@ use std::ops::Range;
 use crate::x86::inst::{LabelId, MachInst};
 
 /// Loop headers are padded to this boundary.
-///
-/// Functions and `.text` are aligned to it as well (`compile::module`,
-/// `emit::object`): a header's offset is only fixed modulo this boundary if
-/// its function's first byte is.
 pub const LOOP_ALIGN: usize = 16;
 
 /// The largest padding worth paying for alignment alone, in the max-skip form
 /// of gcc's `-falign-loops`. At `LOOP_ALIGN - 1` nothing is ever skipped and
-/// every header is aligned. A loop moved off an overflowing op-cache line pads
-/// past this by whole `LOOP_ALIGN` steps; see [`loop_header_pads`].
+/// every header is aligned. A loop moved off an overflowing op-cache line, or
+/// into one line from across two, pads past this by whole `LOOP_ALIGN` steps;
+/// see [`loop_header_pads`].
 ///
 /// **Capping this was measured twice and the answer inverted.** Against the
 /// code blitz emitted before optimistic coalescing, capping at 8 aligned 54% of
@@ -30,7 +27,14 @@ pub const MAX_SKIP: usize = LOOP_ALIGN - 1;
 
 /// The fetch block, and the region an op-cache line is built from: an aligned
 /// 64 bytes on Family 19h (AMD 56665, section 2.8.1.1).
-const FETCH_LINE: usize = 64;
+///
+/// Functions and `.text` are aligned to it (`compile::module`,
+/// `emit::object`), because every placement here reasons in offsets from the
+/// function's first byte: those name a line only when that byte starts one.
+/// Aligned to 16 instead, a function at 32 mod 64 had every line this pass
+/// computed off by half a line, and a loop it moved "into one line" landed
+/// across two.
+pub const FETCH_LINE: usize = 64;
 
 /// A loop's 64-byte line holding this many branches stops being served from the
 /// op cache, and every iteration pays a switch back to fetch-and-decode.
@@ -79,16 +83,24 @@ fn offsets(
 
 /// Padding to insert before each loop header.
 ///
-/// Each loop's pad follows two rules:
+/// Each loop's pad follows three rules, each deciding only among placements
+/// the one before it left equal:
 ///
 /// - its header lands on a [`LOOP_ALIGN`] boundary, if that takes at most
 ///   [`MAX_SKIP`] bytes;
 /// - the [`FETCH_LINE`]s its body touches hold as few branches past
 ///   [`OC_BRANCHES_PER_LINE`] as any placement allows. Every branch in a line
-///   counts, the loop's own or not: the op cache serves lines, not loops.
+///   counts, the loop's own or not: the op cache serves lines, not loops;
+/// - a body small enough for one [`FETCH_LINE`] lands in one. Each line is an
+///   op-cache line delivered per iteration, so such a loop straddling two is
+///   fetch-bound at twice the cost: `array_stride`'s 21-byte loop, moved from
+///   `0x10` into a line to `0x30` across one, ran 13% slower with identical
+///   code. A larger body touches several lines wherever it goes, and moving it
+///   for one line fewer shifts every loop nested in it: `call_hot`'s call loop
+///   was pushed across a line that way and ran 14% slower.
 ///
-/// The second moves the loop by whole [`LOOP_ALIGN`] steps, so it never undoes
-/// the first, and of equally good placements takes the smallest pad. A loop
+/// The last two move the loop by whole [`LOOP_ALIGN`] steps, so they never undo
+/// the first, and of equally good placements the smallest pad wins. A loop
 /// whose arms alone overflow a line cannot be fixed by placing it, only
 /// improved, which is why the rule minimizes the excess rather than requiring
 /// none.
@@ -235,9 +247,25 @@ fn choose_pad(header: usize, body: &[(Bare, Bare)], branch_ends: &[Bare]) -> usi
             .map(|&n| (n + 1).saturating_sub(OC_BRANCHES_PER_LINE))
             .sum()
     };
+    let fits_a_line = body
+        .iter()
+        .map(|(start, end)| end.at - start.at)
+        .sum::<usize>()
+        <= FETCH_LINE;
+    let straddles = |pad: usize| -> bool {
+        fits_a_line
+            && body
+                .iter()
+                .flat_map(|&(start, end)| {
+                    start.with(pad) / FETCH_LINE..=(end.with(pad) - 1) / FETCH_LINE
+                })
+                .collect::<BTreeSet<usize>>()
+                .len()
+                > 1
+    };
     (0..FETCH_LINE / LOOP_ALIGN)
         .map(|step| align + step * LOOP_ALIGN)
-        .min_by_key(|&pad| (excess(pad), pad))
+        .min_by_key(|&pad| (excess(pad), straddles(pad), pad))
         .expect("at least one candidate")
 }
 
@@ -386,15 +414,19 @@ mod tests {
     }
 
     #[test]
-    fn no_pad_exceeds_max_skip() {
+    fn no_alignment_pad_exceeds_max_skip() {
         // Every distance from a boundary, so the widest pad the rule can want is
-        // among them.
+        // among them. A pad is the alignment, at most `MAX_SKIP`, plus whole
+        // `LOOP_ALIGN` steps that move the loop to a better line.
         let insts = loop_at(1, 8);
         let pos = positions(&[(1, 4)]);
         let loops = one_loop(1, 4..insts.len());
         for prologue in 0..64 {
             for &pad in loop_header_pads(&insts, &pos, &loops, prologue, &size).values() {
-                assert!(pad as usize <= MAX_SKIP, "pad {pad} at prologue {prologue}");
+                assert!(
+                    pad as usize % LOOP_ALIGN <= MAX_SKIP && (pad as usize) < FETCH_LINE,
+                    "pad {pad} at prologue {prologue}"
+                );
             }
         }
     }
@@ -521,6 +553,21 @@ mod tests {
         let body = [(moving(4), moving(26))];
         let ends: Vec<Bare> = (0..11).map(|k| moving(4 + 2 * k + 1)).collect();
         assert_eq!(choose_pad(4, &body, &ends), 44);
+    }
+
+    #[test]
+    fn a_loop_that_fits_one_line_is_not_left_across_two() {
+        // A 21-byte loop with two branches, its header at 48: aligned there it
+        // runs to 69 and straddles lines 0 and 1. Padding 16 puts it at 64..85,
+        // inside line 1, and no placement has any branch excess to weigh.
+        let moving = |at| Bare { at, moves: true };
+        let body = [(moving(48), moving(69))];
+        let ends = vec![moving(56), moving(68)];
+        assert_eq!(choose_pad(48, &body, &ends), 16);
+        // Already inside one line, it stays put.
+        let body = [(moving(16), moving(37))];
+        let ends = vec![moving(24), moving(36)];
+        assert_eq!(choose_pad(16, &body, &ends), 0);
     }
 
     #[test]

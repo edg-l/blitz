@@ -543,7 +543,7 @@ impl ObjectFile {
                 sh_size: offsets.text_len as u64,
                 sh_link: 0,
                 sh_info: 0,
-                sh_addralign: super::align::LOOP_ALIGN as u64,
+                sh_addralign: super::align::FETCH_LINE as u64,
                 sh_entsize: 0,
             }
             .to_bytes(),
