@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use smallvec::smallvec;
 
+use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
@@ -415,7 +416,14 @@ impl FunctionBuilder {
     }
 
     /// Sign-extend an integer to a wider type.
+    ///
+    /// A conversion of a constant is the constant, here and in [`Self::zext`]
+    /// and [`Self::trunc`]: the loop passes read a counter's step before any
+    /// rule runs, and `long i; i + 1` widens its `1`.
     pub fn sext(&mut self, val: Value, target: Type) -> Value {
+        if let Some((k, _)) = self.egraph.get_constant(val.0) {
+            return self.iconst(k, target);
+        }
         let node = ENode {
             op: Op::Pure(PureOp::Sext(target)),
             children: smallvec![val.0],
@@ -425,6 +433,11 @@ impl FunctionBuilder {
 
     /// Zero-extend an integer to a wider type.
     pub fn zext(&mut self, val: Value, target: Type) -> Value {
+        if let Some((k, from)) = self.egraph.get_constant(val.0) {
+            let zeros = 64 - from.bit_width();
+            let k = ((k as u64) << zeros >> zeros) as i64;
+            return self.iconst(mask_to_type(k, &target), target);
+        }
         let node = ENode {
             op: Op::Pure(PureOp::Zext(target)),
             children: smallvec![val.0],
@@ -434,6 +447,9 @@ impl FunctionBuilder {
 
     /// Truncate an integer to a narrower type, discarding the high bits.
     pub fn trunc(&mut self, val: Value, target: Type) -> Value {
+        if let Some((k, _)) = self.egraph.get_constant(val.0) {
+            return self.iconst(mask_to_type(k, &target), target);
+        }
         let node = ENode {
             op: Op::Pure(PureOp::Trunc(target)),
             children: smallvec![val.0],

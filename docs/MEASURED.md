@@ -8,6 +8,19 @@ new measurement that beats it. Open work is in
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Conversions of a constant, folded as the IR is built
+
+`long i; i + 1` held its step as `sext(iconst 1)`. Nothing folds that before the
+rewrite, and the loop passes run before it, so no 64-bit counter was a counter:
+strength reduction, the vectorizer and the index-range proof all skipped the
+loop. `FunctionBuilder`'s `sext`, `zext` and `trunc` now return the constant.
+An `int` array summed over a `long` counter vectorizes where it was scalar.
+
+The `live` kernels count in `int` and moved within noise; `byte_copy` stores its
+zero bytes as immediates and holds one register fewer. The `index` fuzz shape
+draws `int`, `long` and `short` counters, since those loops had never reached the
+passes before.
+
 ## A multiple of the counter as a running sum
 
 `i * 7` read as a value cost `shl; sub`, a copy and their latency every

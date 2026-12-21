@@ -125,7 +125,7 @@ asm/xor_zero.c	O1	2	3	0	0	0
 asm/xor_zero_not.c	O0	4	16	1	1	0
 asm/xor_zero_not.c	O1	2	3	0	0	0
 basic/declarations.c	O0	270	1512	69	76	44
-basic/declarations.c	O1	95	383	0	0	24
+basic/declarations.c	O1	99	399	0	0	27
 basic/fib.c	O0	51	213	11	15	11
 basic/fib.c	O1	17	76	0	0	6
 basic/gcd.c	O0	52	222	15	18	6
@@ -331,7 +331,7 @@ csurface/shifts_variable.c	O1	87	324	0	0	27
 csurface/short_circuit.c	O0	405	2149	95	136	67
 csurface/short_circuit.c	O1	66	262	0	0	26
 csurface/struct_layout.c	O0	129	638	26	34	33
-csurface/struct_layout.c	O1	47	220	0	0	15
+csurface/struct_layout.c	O1	48	223	0	0	16
 csurface/structs.c	O0	541	2918	116	175	98
 csurface/structs.c	O1	114	503	0	0	24
 dce/branch_fold_comparison.c	O0	4	16	1	1	0
@@ -411,7 +411,7 @@ float/pointer_write.c	O1	5	27	0	0	0
 float/pointer_write_f32.c	O0	17	94	4	4	0
 float/pointer_write_f32.c	O1	5	24	0	0	0
 float/unsigned_conversions.c	O0	866	5012	205	259	169
-float/unsigned_conversions.c	O1	273	1125	4	6	53
+float/unsigned_conversions.c	O1	273	1136	4	6	53
 float/variadic_al_register.c	O0	27	133	7	6	3
 float/variadic_al_register.c	O1	9	43	0	0	0
 functions/call_arg_remat_bug.c	O0	144	712	26	42	24
@@ -654,10 +654,10 @@ operators/comma_side_effects.c	O0	30	129	8	6	6
 operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	42	168	10	14	3
 operators/comma_ternary.c	O1	2	3	0	0	0
-operators/lvalues.c	O0	636	3543	136	192	129
+operators/lvalues.c	O0	630	3510	135	190	127
 operators/lvalues.c	O1	210	842	3	13	54
 operators/ternary_result_type.c	O0	261	1530	70	78	27
-operators/ternary_result_type.c	O1	92	401	0	0	20
+operators/ternary_result_type.c	O1	88	394	0	0	17
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11
 optimization/carry_stored_value.c	O0	789	4483	182	263	160
@@ -688,10 +688,12 @@ optimization/known_bits.c	O0	73	323	17	21	8
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
+optimization/long_counter.c	O0	290	1432	74	86	55
+optimization/long_counter.c	O1	112	456	0	0	23
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
 optimization/lsr_exit_test.c	O1	197	714	2	8	28
 optimization/lsr_running_sum.c	O0	466	1970	117	137	99
-optimization/lsr_running_sum.c	O1	154	480	0	0	45
+optimization/lsr_running_sum.c	O1	155	512	0	0	45
 optimization/memory_update.c	O0	363	1814	87	112	66
 optimization/memory_update.c	O1	85	315	0	0	27
 optimization/return_tail_duplicated.c	O0	119	508	28	34	28
@@ -713,7 +715,7 @@ optimization/vectorize_against_counter.c	O1	190	757	2	6	34
 optimization/vectorize_dependence.c	O0	433	1837	99	131	93
 optimization/vectorize_dependence.c	O1	263	1126	4	12	45
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
-optimization/vectorize_descending.c	O1	229	1057	0	0	39
+optimization/vectorize_descending.c	O1	230	1057	0	0	39
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	260	1062	0	0	59
 optimization/vectorize_mul32.c	O0	349	1751	87	106	68

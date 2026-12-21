@@ -3,7 +3,7 @@
 
 What `gen_c.py` seldom builds and the vectorizer has to get right: arrays read
 and written against the loop's counter as well as with it, at strides, from
-counters that go up or down, in place and between arrays, as copies and as
+counters of three widths that go up or down, in place and between arrays, as copies and as
 reductions. The arrays are locals, and functions hand them on in tail position,
 where the callee must not outlive the frame it was given a pointer into.
 
@@ -32,9 +32,10 @@ class Gen:
         lo = r.choice([0, 0, 1, 3])
         hi = lo + step * r.choice([3, 4, 7, 8, 9, 12, 15, 16, 24])
         hi = min(hi, N)
+        ty = r.choice(["int", "int", "int", "long", "long", "short"])
         if r.random() < 0.65:
-            return (f"for (int i = {lo}; i < {hi}; i = i + {step})", range(lo, hi, step))
-        return (f"for (int i = {hi - 1}; i >= {lo}; i = i - {step})",
+            return (f"for ({ty} i = {lo}; i < {hi}; i = i + {step})", range(lo, hi, step))
+        return (f"for ({ty} i = {hi - 1}; i >= {lo}; i = i - {step})",
                 range(hi - 1, lo - 1, -step))
 
     def subscript(self, values):
@@ -64,8 +65,10 @@ class Gen:
                 a = r.choice(arrays)
                 text, f = self.subscript(values)
                 return f"{a}[{text}]", lambda i, e, a=a, f=f: e[a][f(i)]
+            k = r.choice([3, 6, 7, 11, 23])
             return r.choice([
                 ("i", lambda i, e: i),
+                (f"i * {k}", lambda i, e: i * k),
                 ("x", lambda i, e: e["x"]),
                 ("7", lambda i, e: 7),
             ])

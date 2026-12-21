@@ -43,12 +43,7 @@ then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
 in seconds; the full 24 is for the commit. Finished items are deleted from this
 file, not ticked.
 
-1. **Constant conversions folded where the IR is built.** `long i; i + 1` holds
-  its step as `sext(iconst 1)`, which `EGraph::get_constant` does not see before
-  the rewrite, so no loop pass recognizes a 64-bit counter: strength reduction,
-  the vectorizer and the non-negative index proof all skip the loop. The `live`
-  kernels count in `int` and hide it.
-  Then **value ranges**: a mask dropped because its operand cannot reach it
+1. **Value ranges**: a mask dropped because its operand cannot reach it
   (`((i & 255) * 3 + s) & 1023` with `s <= 63` in `call_inlinable`, about 3%),
   which needs an upper bound beside the known bits. It comes before the
   experiment below because the rules read such facts, so more forms become
@@ -100,9 +95,7 @@ file, not ticked.
   `a + b` arm); `compile::carry` proves its
   preheader load safe only inside a stack slot, so an array behind a pointer
   keeps reloading what it stored (guard the first load with the loop's own
-  entry test instead); `byte_copy`'s
-  init loop stores each zero byte from a register it clears first
-  (`xor al,al; mov [..],al`) where `mov byte [..],0` needs none; a zeroing loop gcc turns into
+  entry test instead); a zeroing loop gcc turns into
   `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte
   store, which the store's truncation makes redundant; a 32-bit value
   zero-extended by `mov` for an index when its producer already cleared the

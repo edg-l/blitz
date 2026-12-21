@@ -20,7 +20,7 @@ fn make_iconst(egraph: &mut EGraph, val: i64, ty: Type) -> ClassId {
 /// Mask a constant value to the type's bit width and sign-extend from the top bit,
 /// so that i64 representation stays consistent with the narrower type.
 /// For 64-bit types (or non-integer types), returns `val` unchanged.
-fn mask_to_type(val: i64, ty: &Type) -> i64 {
+pub(crate) fn mask_to_type(val: i64, ty: &Type) -> i64 {
     if !ty.is_integer() {
         return val;
     }
