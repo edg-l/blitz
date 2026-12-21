@@ -128,7 +128,6 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Mach(MachOp::X86Mulsd) => "x86_mulsd".into(),
         Op::Mach(MachOp::X86Divsd) => "x86_divsd".into(),
         Op::Mach(MachOp::X86Sqrtsd) => "x86_sqrtsd".into(),
-        Op::Mach(MachOp::X86Punpcklqdq) => "x86_punpcklqdq".into(),
         Op::Mach(MachOp::X86Sse(sse)) => sse.name(),
         Op::Pure(PureOp::Vec(v)) => v.to_string(),
 

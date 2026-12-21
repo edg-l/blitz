@@ -19,8 +19,9 @@ Source (C via tinyc)
   -> If-conversion (-O1; a branch whose arms only pass the join a constant,
      a parameter or an earlier load's or call's result becomes a jump passing
      a `Select`, whose machine form the rewrite then chooses)
-  -> Memory idiom recognition (-O1; a byte copy or fill loop gets a 16-byte
-     vector loop spliced in front of it, the scalar loop left as the tail)
+  -> Vectorization (-O1; a counted loop whose stores are lane-wise gets a
+     16-byte vector loop spliced in front of it, the scalar loop left as the
+     tail)
   -> SCCP (-O1; block parameters whose incoming values are one value, a
      constant or any other, removed: before LICM, so a value a loop carries
      unchanged is invariant to it, and again after the rewrite, which then
@@ -69,13 +70,13 @@ Source (C via tinyc)
 
 ## Source
 
-- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, and
+- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `vector.rs` (`Lanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
   `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
   | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args)
 - `src/egraph/` -- E-graph, union-find, rewrite rules, cost-based extraction
   - `rewrite.rs` -- `NodeRule` (one node in, the classes it equals out) and `on_create`, which runs every family on a node the moment `EGraph::add` makes its class
   - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in
-  - Rule families, one file each: `algebraic.rs`, `strength.rs`, `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`; `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
+  - Rule families, one file each: `algebraic.rs`, `strength.rs`, `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`, and `vector.rs` (lane algebra, a constant multiply as shifts and adds, and SSE2 selection); `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
   - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
 - `src/schedule/` -- DAG scheduler
 - `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
@@ -88,15 +89,16 @@ Source (C via tinyc)
     advances and by how much, which predecessor is outside it, what each
     parameter is on entry, how far an address moves per iteration, and which
     header parameters are never negative (`record_nonnegative_indices`, from
-    the exit test -- known bits alone cannot see it). Shared by `lsr`, `idiom`
+    the exit test -- known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
-  - `idiom.rs` -- Memory idioms: a unit-stride `I8` copy or fill loop with
-    constant bounds becomes a `V128` loop **spliced in front of** the original,
-    which is then the scalar tail. That shape is why the tail is free, why a
-    trip count below 16 needs no special case, and why there is no over-read --
-    the last vector iteration starts at `vec_end - 16` and touches only bytes
-    the scalar loop touched, so no buffer size is ever consulted. Before LICM,
-    so a fill's lane broadcast is hoisted to the preheader
+  - `vectorize.rs` -- Counted loops a vector at a time: a loop whose body is a
+    straight-line chain storing `a[i] = f(...)` at a unit stride, every `f`
+    lane-wise in the store's width (counter, invariants, constants, unit-stride
+    loads; add, sub, mul, and/or/xor, shl, truncation and extension), becomes a
+    `V128` loop **spliced in front of** the original, which is then the scalar
+    tail -- why the tail is free, why a short trip count needs no case, and why
+    there is no over-read. It builds `VecOp` nodes and leaves the instructions
+    to the e-graph. Before LICM, so splats of invariants are hoisted
   - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. **Off at every level** (`BLITZ_PASSES=+lsr`); correct and a measured loss until the loop's bound is tested against the pointer. See ROADMAP
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding

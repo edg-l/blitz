@@ -33,8 +33,24 @@ struct BlitzDebugConfig {
 
 /// Every valid `BLITZ_DEBUG` category. `all` enables the lot.
 const CATEGORIES: [&str; 18] = [
-    "sched", "liveness", "regalloc", "asm", "licm", "lsr", "egraph", "dce", "alias", "split",
-    "phi", "coalesce", "slots", "stats", "paramsrc", "merges", "idiom", "indvar",
+    "sched",
+    "liveness",
+    "regalloc",
+    "asm",
+    "licm",
+    "lsr",
+    "egraph",
+    "dce",
+    "alias",
+    "split",
+    "phi",
+    "coalesce",
+    "slots",
+    "stats",
+    "paramsrc",
+    "merges",
+    "vectorize",
+    "indvar",
 ];
 
 fn start_time() -> &'static Instant {

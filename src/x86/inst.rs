@@ -545,15 +545,6 @@ pub enum MachInst {
         addr: Addr,
         src: Operand,
     },
-    /// `punpcklqdq` -- the low quadword of each operand, interleaved.
-    ///
-    /// Two-address: `dst` supplies the low half of the result and `src` the
-    /// high half. With one register named twice it broadcasts a quadword to
-    /// both lanes, which is the last step of filling a vector from a scalar.
-    PunpcklqdqRR {
-        dst: Operand,
-        src: Operand,
-    },
     MovssRR {
         dst: Operand,
         src: Operand,
@@ -751,7 +742,6 @@ impl MachInst {
             MachInst::MovsxDR { dst, .. } => collect(&[dst]),
             MachInst::MovsdRR { dst, .. } => collect(&[dst]),
             MachInst::MovdquRR { dst, .. } => collect(&[dst]),
-            MachInst::PunpcklqdqRR { dst, .. } => collect(&[dst]),
             MachInst::MovapsRR { dst, .. } => collect(&[dst]),
             MachInst::PxorRR { dst, .. } => collect(&[dst]),
             MachInst::SseRR { dst, .. }
@@ -873,7 +863,6 @@ impl MachInst {
             MachInst::MovsxDR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovdquRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::PunpcklqdqRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::MovapsRR { dst: _, src } => collect(&[src]),
             MachInst::PxorRR { dst, src } => collect(&[dst, src]),
             MachInst::SseRR { dst, src, .. } => collect(&[dst, src]),

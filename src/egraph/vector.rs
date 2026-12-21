@@ -18,6 +18,7 @@ use crate::ir::vector::{Lanes, SseOp, VecOp};
 
 /// The pure-level equalities, run with the other algebraic families.
 pub(crate) const RULES: &[(&str, NodeRule)] = &[
+    ("vec_identity", identity),
     ("vec_splat_const", splat_const),
     ("vec_mul_const", mul_const),
     ("vec_byte_shift", byte_shift),
@@ -49,6 +50,44 @@ fn uniform_lane(egraph: &EGraph, class: ClassId, lanes: Lanes) -> Option<u64> {
         }
         _ => None,
     })
+}
+
+/// The constant a class holds, if it holds one.
+fn const_bits(egraph: &EGraph, class: ClassId) -> Option<u128> {
+    let class = egraph.find_immutable(class);
+    egraph.class(class).nodes.iter().find_map(|n| match n.op {
+        Op::Pure(PureOp::Vec(VecOp::Const(bits))) => Some(bits),
+        _ => None,
+    })
+}
+
+/// An operand that leaves the other unchanged, or decides the result alone:
+/// `x & ~0` and `x | 0`, `x ^ 0`, `x + 0`, `x - 0` are `x`, and `x & 0` is
+/// zero. The mask is the common case -- `(..) & 255` stored to a byte is the
+/// identity in byte lanes, where the scalar code needed it.
+fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(ref v)) = snap.op else {
+        return smallvec![];
+    };
+    if snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let (a, b) = (snap.children[0], snap.children[1]);
+    let (ka, kb) = (const_bits(egraph, a), const_bits(egraph, b));
+    let commutes = !matches!(v, VecOp::Sub(_));
+    // `x op k`, with `k` on either side for the ops that commute.
+    let (x, k) = match (ka, kb) {
+        (_, Some(k)) => (a, k),
+        (Some(k), None) if commutes => (b, k),
+        _ => return smallvec![],
+    };
+    match (v, k) {
+        (VecOp::And, u128::MAX) | (VecOp::Or | VecOp::Xor | VecOp::Add(_) | VecOp::Sub(_), 0) => {
+            smallvec![x]
+        }
+        (VecOp::And, 0) => smallvec![vec_node(egraph, VecOp::Const(0), &[])],
+        _ => smallvec![],
+    }
 }
 
 /// `splat(k)` for a constant `k` is the constant vector with `k` in every lane.

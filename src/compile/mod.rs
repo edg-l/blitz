@@ -61,11 +61,11 @@ use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
 pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
-mod idiom;
 mod indvar;
 mod licm;
 pub(crate) mod lower;
 mod lsr;
+mod vectorize;
 use lower::lower_block_pure_ops;
 mod precolor;
 pub(crate) mod pressure;
@@ -126,6 +126,11 @@ pub struct CompileOptions {
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.
     pub enable_dce: bool,
+    /// Do counted loops a vector at a time (`compile::vectorize`).
+    pub enable_vectorize: bool,
+    /// Prove counting loops' indices non-negative from their exit tests, so a
+    /// sign extension of one becomes a zero extension.
+    pub enable_index_range: bool,
     /// Put every value in a frame slot and borrow registers one instruction at
     /// a time (`regalloc::fast`), instead of the Chaitin-Briggs colouring
     /// allocator.
@@ -138,11 +143,6 @@ pub struct CompileOptions {
     /// instruction has no use for -- worth 1.41x on a 6048-line input.
     ///
     /// `BLITZ_PASSES=-fast-regalloc` puts `-O0` back on the colouring path.
-    /// Recognize a byte copy or fill loop and do it sixteen bytes at a time.
-    pub enable_idiom: bool,
-    /// Prove counting loops' indices non-negative from their exit tests, so a
-    /// sign extension of one becomes a zero extension.
-    pub enable_index_range: bool,
     pub enable_fast_regalloc: bool,
     /// Order each block with the list scheduler. Off, a block keeps the order
     /// linearization emitted it in (`schedule::scheduler::schedule_in_order`):
@@ -284,7 +284,7 @@ impl CompileOptions {
                 "tail-calls" => self.enable_tail_calls = on,
                 "dead-insts" => self.enable_dead_insts = on,
                 "peephole" => self.enable_peephole = on,
-                "idiom" => self.enable_idiom = on,
+                "vectorize" => self.enable_vectorize = on,
                 "index-range" => self.enable_index_range = on,
                 "fast-regalloc" => self.enable_fast_regalloc = on,
                 "list-sched" => self.enable_list_scheduling = on,
@@ -315,7 +315,7 @@ impl CompileOptions {
             enable_licm: false,
             enable_lsr: false,
             enable_dce: false,
-            enable_idiom: false,
+            enable_vectorize: false,
             enable_index_range: false,
             enable_fast_regalloc: true,
             enable_list_scheduling: false,
@@ -347,7 +347,7 @@ impl CompileOptions {
             enable_licm: true,
             enable_lsr: false,
             enable_dce: true,
-            enable_idiom: true,
+            enable_vectorize: true,
             enable_index_range: true,
             enable_fast_regalloc: false,
             enable_list_scheduling: true,
@@ -693,15 +693,15 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("ifconv", func, egraph);
     }
 
-    // Memory idioms: a byte loop that copies or fills becomes a sixteen-byte
-    // one. Before LICM, so the broadcast a fill needs is hoisted out of the
-    // vector loop like any other invariant, and before saturation for the same
-    // reason LICM is -- what it leaves behind is plain address arithmetic the
-    // rules then fold into the addressing modes around it.
-    if opts.enable_idiom {
-        idiom::run_idiom(func, egraph);
+    // Counted loops a vector at a time. Before LICM, so a splat of an
+    // invariant is hoisted out of the vector loop like any other invariant, and
+    // before the rewrite for the same reason LICM is: the rules then choose the
+    // SSE2 forms of every lane op, and fold what is left of the address
+    // arithmetic into the addressing modes around it.
+    if opts.enable_vectorize {
+        vectorize::run_vectorize(func, egraph);
         canonicalize_class_refs(func, egraph);
-        crate::verify::verify_stage("idiom", func, egraph);
+        crate::verify::verify_stage("vectorize", func, egraph);
     }
 
     // Parameters that carry one value. Before LICM, which counts every header

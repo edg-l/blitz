@@ -8,6 +8,47 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Vectorized init loops, and loop placement in real lines
+
+`compile::vectorize` does a counted loop sixteen bytes at a time when every
+store is `a[i] = f(...)` at a unit stride and `f` is lane-wise in the store's
+width. It took every init loop of the seven kernels `gcc` vectorizes, in byte,
+word and dword lanes; reductions, the reverse copy and strided fields are
+refused and stay queued.
+
+```
+cycles, 24 live kernels against the build before it, min of 5 interleaved
+  geomean -8.31%   faster 17, slower 7, worst +1.22% (float_reduce, code unchanged)
+  state_machine -45.1%  byte_copy -41.8%  array_stride -28.6%  transpose -16.6%
+  mixed_width -14.7%  branchy_filter -7.9%  accum_pair -5.7%  histogram -4.8%
+```
+
+**The vectorizer alone measured `-6.39%` with three kernels slower, and none
+of the three was the vector loop's fault.** `array_stride` ran 22% fewer
+instructions and 10% more cycles. Store-to-load forwarding was the first
+suspect -- sixteen-byte stores read back as four-byte loads -- and the counters
+cleared it: `ls_bad_status2.stli_other` 3150 against 3894 over 150M cycles.
+Op-cache mode switches were flat too. The cause was the reading loop's
+position: byte-identical code that sat in one 64-byte line at `0x401110` sat
+across two at `0x401170`, so each iteration fetched two op-cache lines for a
+loop whose only carried dependence is a one-cycle add.
+
+Two fixes in `emit::align`, each found by the previous one going wrong:
+
+- **A body that fits a line is placed in one** (`choose_pad`'s third key, after
+  branch excess). Applied to every loop it moved an enclosing loop for one line
+  fewer and pushed `call_hot`'s call loop across a line, `+14%`; restricted to
+  bodies of at most 64 bytes, that went away.
+- **Functions and `.text` are aligned to 64, not 16.** The pass reasons in
+  offsets from the function's first byte, which name a line only if that byte
+  starts one. `call_hot`'s `main` began at 32 mod 64, so every line the pass
+  computed -- for this rule and for the op-cache branch limit before it -- was
+  half a line off, and a loop it placed "in one line" landed across two.
+
+The static cost is the transform's shape: over the changed codesize rows
+instructions rise about 30%, a vector loop spliced in front of each scalar
+loop that stays as its tail.
+
 ## ~~A two-address cost model~~
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is

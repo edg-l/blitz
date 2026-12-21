@@ -1106,25 +1106,6 @@ fn lower_op(
             FpWidth::F64,
         ),
         Op::Mach(MachOp::X86Sse(sse)) => lower_sse(sse, dst_reg, operand_regs),
-        Op::Mach(MachOp::X86Punpcklqdq) => {
-            let dst = get_dst("X86Punpcklqdq", dst_reg)?;
-            let src = get_op("X86Punpcklqdq", operand_regs, 0)?;
-            // Two-address at the machine level and one-address in the IR, so
-            // the value moves into the destination first where the allocator
-            // did not put it there.
-            let mut insts = Vec::new();
-            if dst != src {
-                insts.push(MachInst::MovdquRR {
-                    dst: Operand::Reg(dst),
-                    src: Operand::Reg(src),
-                });
-            }
-            insts.push(MachInst::PunpcklqdqRR {
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(dst),
-            });
-            Ok(insts)
-        }
         Op::Mach(MachOp::X86Sqrtsd) => {
             let dst = get_dst("X86Sqrtsd", dst_reg)?;
             let src = get_op("X86Sqrtsd", operand_regs, 0)?;

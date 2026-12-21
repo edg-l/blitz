@@ -62,7 +62,8 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
         // `lea` computes an address without touching flags, which is most of
         // why it is worth selecting. `cmov` and `setcc` read them and write
         // none. The SSE arithmetic and conversions leave EFLAGS alone --
-        // `ucomis[ds]` is the exception and is absent here on purpose.
+        // `ucomis[ds]` is the exception and is absent here on purpose. No SSE2
+    // integer instruction writes them either.
         | Op::Mach(
             MachOp::X86Lea2
                 | MachOp::X86Lea3 { .. }
@@ -87,7 +88,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | MachOp::X86Cvttss2si(..)
                 | MachOp::X86Cvtsd2ss
                 | MachOp::X86Cvtss2sd
-                | MachOp::X86Punpcklqdq
+                | MachOp::X86Sse(_)
         )
     )
 }

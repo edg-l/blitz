@@ -1,0 +1,742 @@
+//! Counted loops done a vector at a time.
+//!
+//! One shape, which the byte copy and the byte fill are both cases of: a loop
+//! whose body is a straight-line chain of blocks, whose only effects are stores
+//! `a[i] = f(...)` at a unit stride, and where every `f` is built from the
+//! counter, values the loop does not change, constants and loads at the same
+//! stride. Each store becomes a store of sixteen bytes, its value the same
+//! expression over lanes ([`Translator`]): the counter is an induction vector,
+//! an invariant is splatted, an operation is its lane-wise `VecOp`. Which
+//! instructions compute that is left to the e-graph -- a multiply by a constant
+//! becomes shifts and adds there, a splat a short shuffle chain -- so this pass
+//! decides only *whether* the loop can be done in lanes.
+//!
+//! # Computing in the store's width
+//!
+//! A store keeps only its element's low bits, and the operations accepted here
+//! -- add, sub, mul, and, or, xor, a left shift, truncation and extension from
+//! at least that width -- are the ones whose low bits depend only on their
+//! operands' low bits. So `bytes[i] = (i * 17 + seed) & 255` is computed in
+//! byte lanes from the start, sixteen per instruction, and no lane is ever
+//! widened or narrowed. A right shift or a division would let high bits reach
+//! low ones, and refuses the loop.
+//!
+//! # The rewrite leaves the original loop alone
+//!
+//! A vector loop is spliced in front of it and the scalar one runs whatever is
+//! left:
+//!
+//! ```text
+//! vec_end = init + ((limit - init) / L) * L      // L lanes per vector
+//!
+//! preheader:  jump vec_header(..., init, ..., ind0)
+//! vec_header: branch Slt (vec_i < vec_end) -> vec_body / header(..., vec_i, ...)
+//! vec_body:   store V128 [a + vec_i * size], f(lanes)
+//!             jump vec_header(..., vec_i + L, ..., ind + splat(L))
+//! ```
+//!
+//! `ind` is the induction vector `{i, i+1, ..., i+L-1}`, a `V128` parameter of
+//! the vector header alone, built once from constants and stepped by one add.
+//! The **scalar tail is free**: the original header still tests `i < limit`
+//! and receives `vec_end`. A trip count **below a vector** needs no case:
+//! `vec_end == init` and control falls into the untouched loop. There is **no
+//! over-read**: the last vector iteration ends where the scalar loop would
+//! have stepped past it.
+//!
+//! # Why it runs before LICM
+//!
+//! A splat of an invariant is loop-invariant work that belongs in the
+//! preheader, and running first is what lets LICM put it there.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use smallvec::smallvec;
+
+use crate::egraph::{EGraph, ENode};
+use crate::ir::condcode::CondCode;
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::function::{BasicBlock, Function};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::types::Type;
+use crate::ir::vector::{Lanes, VecOp};
+
+use super::alias::AliasInfo;
+use super::indvar::{
+    HeaderEdges, InductionVar, affine_step, header_edges, induction_vars, is_invariant,
+    rebuild_at_entry, single_node,
+};
+use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
+
+/// Vectorize every loop that has the shape. Returns how many were.
+pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
+    let trace = crate::trace::is_enabled("vectorize") && crate::trace::fn_matches(&func.name);
+    let alias = AliasInfo::new();
+    let mut count = 0usize;
+
+    // Innermost first: `detect_loops` orders headers by RPO position, so a
+    // nested loop's header follows the one containing it. The loops are
+    // re-detected whenever a block was added -- a rewrite adds two, and
+    // `header_edges` can insert a preheader before the loop is refused -- and
+    // only then, since nothing else here changes a block.
+    let mut done = BTreeSet::new();
+    let mut loops = detect_loops(func);
+    while let Some(loop_info) = loops
+        .iter()
+        .rev()
+        .find(|l| !done.contains(&func.blocks[l.header_idx].id))
+        .cloned()
+    {
+        done.insert(func.blocks[loop_info.header_idx].id);
+        let blocks_before = func.blocks.len();
+        match vectorize_loop(func, egraph, &loop_info, &alias) {
+            Ok((vec_header, done_how)) => {
+                // The vector loop it made is a loop too, and already done.
+                done.insert(vec_header);
+                count += 1;
+                if trace {
+                    eprintln!("[vectorize] fn={}: {done_how}", func.name);
+                }
+            }
+            Err(why) => {
+                if trace {
+                    eprintln!(
+                        "[vectorize] fn={}: b{} not vectorized: {why}",
+                        func.name, func.blocks[loop_info.header_idx].id
+                    );
+                }
+            }
+        }
+        if func.blocks.len() != blocks_before {
+            loops = detect_loops(func);
+        }
+    }
+    count
+}
+
+/// The loop's counter: the one header parameter that moves, stepped by one,
+/// tested against a constant and entered at a constant.
+///
+/// The others are carried, not counted -- a bound, a base, an invariant. The
+/// vector loop takes the same parameter list so it can hand every one of them
+/// back on the way into the scalar loop.
+struct Counter {
+    class: ClassId,
+    ty: Type,
+    /// Which header parameter it is.
+    param_idx: usize,
+    init: i64,
+    limit: i64,
+}
+
+/// A store the body makes, and the lane shape its element gives.
+struct LaneStore {
+    addr: ClassId,
+    val: ClassId,
+    lanes: Lanes,
+}
+
+/// The body's effects in the order they run, and its stores, if the loop has
+/// the shape.
+///
+/// The body is a chain: from the header's taken successor, unconditional jumps
+/// lead block by block back to the header, every block on the way in the loop
+/// and taking no parameters, and the chain covers the whole loop. A frontend's
+/// `for` is three such blocks -- test, body, increment. Anything that branches
+/// is control flow inside the loop, and a store under an `if` is not a store
+/// every lane makes.
+fn body_of(
+    func: &Function,
+    loop_info: &LoopInfo,
+) -> Result<(Vec<EffectfulOp>, Vec<LaneStore>), String> {
+    let header = &func.blocks[loop_info.header_idx];
+    if header.ops.len() != 1 {
+        return Err("the header does more than test the counter".into());
+    }
+    let Some(EffectfulOp::Branch { bb_true, .. }) = header.ops.last() else {
+        return Err("the header does not end in a branch".into());
+    };
+    let mut effects = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut at = *bb_true;
+    while at != header.id {
+        let idx = func
+            .blocks
+            .iter()
+            .position(|b| b.id == at)
+            .ok_or("a jump to a block that does not exist")?;
+        let block = &func.blocks[idx];
+        if !loop_info.body.contains(&idx) || !visited.insert(idx) || !block.param_types.is_empty() {
+            return Err("the body is not one straight-line chain of blocks".into());
+        }
+        let Some(EffectfulOp::Jump { target, .. }) = block.ops.last() else {
+            return Err("the body branches".into());
+        };
+        effects.extend(block.ops[..block.ops.len() - 1].iter().cloned());
+        at = *target;
+    }
+    if visited.len() + 1 != loop_info.body.len() {
+        return Err("the loop has blocks off the body's chain".into());
+    }
+
+    let mut stores = Vec::new();
+    for op in &effects {
+        match op {
+            EffectfulOp::Store { addr, val, ty } => {
+                let lanes = Lanes::of(ty).ok_or_else(|| format!("a {ty:?} store"))?;
+                stores.push(LaneStore {
+                    addr: addr.class(),
+                    val: val.class(),
+                    lanes,
+                });
+            }
+            EffectfulOp::Load { .. } => {}
+            other => return Err(format!("the body has a {other:?}")),
+        }
+    }
+    if stores.is_empty() {
+        return Err("the body stores nothing".into());
+    }
+    if stores.iter().any(|s| s.lanes != stores[0].lanes) {
+        return Err("stores of different widths, which no one vector step covers".into());
+    }
+    Ok((effects, stores))
+}
+
+fn vectorize_loop(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    alias: &AliasInfo,
+) -> Result<(BlockId, String), String> {
+    // The entry block has no predecessor outside the loop, so there is nowhere
+    // to enter a vector loop from.
+    if loop_info.header_idx == 0 {
+        return Err("the loop is the entry block".into());
+    }
+    // Shape first: `header_edges` can insert a preheader, and that is wasted
+    // on a loop refused for its body.
+    body_of(func, loop_info)?;
+    let edges = header_edges(func, egraph, loop_info).ok_or("no single preheader")?;
+    let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
+        .ok_or("no counter stepped by one between constants")?;
+    let (effects, stores) = body_of(func, loop_info)?;
+    let lanes = stores[0].lanes;
+    let elem_bytes = i64::from(lanes.lane_bits() / 8);
+
+    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
+        .into_iter()
+        .map(|iv| (iv.class, iv.step))
+        .collect();
+    let iv = InductionVar {
+        class: counter.class,
+        param_idx: counter.param_idx,
+        step: 1,
+    };
+    let mut inv_cache = HashMap::new();
+    let mut step_cache = HashMap::new();
+    let mut unit_stride = |c: ClassId, egraph: &EGraph| {
+        affine_step(
+            egraph,
+            c,
+            &iv,
+            &param_steps,
+            &loop_defined,
+            &mut inv_cache,
+            &mut step_cache,
+            0,
+        ) == Some(elem_bytes)
+    };
+
+    // Every address moves one element per iteration, and the stores never
+    // overlap one another: sixteen bytes at a time is a different answer from
+    // one element at a time when they do.
+    for s in &stores {
+        if !unit_stride(s.addr, egraph) {
+            return Err("a store whose address does not step one element".into());
+        }
+    }
+    for (i, a) in stores.iter().enumerate() {
+        for b in &stores[i + 1..] {
+            if alias.may_alias(a.addr, b.addr, egraph) {
+                return Err("two stores that may overlap".into());
+            }
+        }
+    }
+    // Loads at the same stride: each reads either exactly the element its own
+    // iteration stores, or memory no store touches.
+    let loads: BTreeMap<ClassId, ClassId> = effects
+        .iter()
+        .filter_map(|op| match op {
+            EffectfulOp::Load { addr, result, ty } if Lanes::of(ty) == Some(lanes) => Some((
+                egraph.unionfind.find_immutable(result.class()),
+                addr.class(),
+            )),
+            _ => None,
+        })
+        .collect();
+    for &addr in loads.values() {
+        if !unit_stride(addr, egraph) {
+            return Err("a load whose address does not step one element".into());
+        }
+        let canon = egraph.unionfind.find_immutable(addr);
+        for s in &stores {
+            let same = egraph.unionfind.find_immutable(s.addr) == canon;
+            if !same && alias.may_alias(addr, s.addr, egraph) {
+                return Err("a load that may read what another iteration stores".into());
+            }
+        }
+    }
+
+    // At least one whole vector, or the vector loop is a test nothing passes.
+    let per_vector = i64::from(lanes.count());
+    let iterations = counter
+        .limit
+        .checked_sub(counter.init)
+        .filter(|&n| n >= per_vector)
+        .ok_or("fewer iterations than one vector holds")?;
+    let vec_end = counter.init + (iterations / per_vector) * per_vector;
+
+    let header_id = func.blocks[loop_info.header_idx].id;
+    let (vec_header, spliced) = splice(
+        func,
+        egraph,
+        loop_info,
+        &edges,
+        &counter,
+        &stores,
+        &loads,
+        &param_steps,
+        &loop_defined,
+        vec_end,
+    )?;
+    Ok((
+        vec_header,
+        format!(
+            "b{header_id}: {} store(s) in {lanes:?} lanes, iterations {}..{} vectorized \
+             to {vec_end}{}",
+            stores.len(),
+            counter.init,
+            counter.limit,
+            if spliced {
+                ", with an induction vector"
+            } else {
+                ""
+            },
+        ),
+    ))
+}
+
+/// The single header parameter the loop counts on, with the constants bounding
+/// it.
+fn counter_of(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+    preheader_idx: usize,
+) -> Option<Counter> {
+    let header = &func.blocks[loop_info.header_idx];
+
+    // Every parameter is either the counter or something the loop carries
+    // unchanged. One that is neither -- an accumulator, a second index -- is a
+    // recurrence the vector loop would have to reproduce, and it does not.
+    let ivs = induction_vars(func, egraph, loop_info);
+    if ivs.len() != header.param_types.len() {
+        return None;
+    }
+    if ivs.iter().filter(|iv| iv.step != 0).count() != 1 {
+        return None;
+    }
+    let iv = ivs.iter().find(|iv| iv.step == 1)?;
+    let param_idx = iv.param_idx;
+    let ty = header.param_types[param_idx].clone();
+
+    // `i < limit`, with the body on the taken side.
+    let EffectfulOp::Branch {
+        cond,
+        cc,
+        bb_true,
+        bb_false,
+        true_args,
+        false_args,
+    } = header.ops.last()?
+    else {
+        return None;
+    };
+    if *cc != CondCode::Slt {
+        return None;
+    }
+    // The test holds on the way into the loop and fails on the way out, which
+    // is what makes `limit` below the end of the range rather than the start.
+    let body_idx = func.blocks.iter().position(|b| b.id == *bb_true)?;
+    if !loop_info.body.contains(&body_idx)
+        || loop_info
+            .body
+            .iter()
+            .any(|&i| func.blocks[i].id == *bb_false)
+    {
+        return None;
+    }
+    // A block the header passes arguments to has parameters of its own, which
+    // the vector loop's own exit edge would then have to supply.
+    if true_args.class_ids().count() != 0 || false_args.class_ids().count() != 0 {
+        return None;
+    }
+
+    let node = single_node(egraph, cond.class())?;
+    if !matches!(node.op, Op::Pure(PureOp::Icmp(CondCode::Slt))) {
+        return None;
+    }
+    let lhs = egraph.unionfind.find_immutable(node.children[0]);
+    if lhs != iv.class {
+        return None;
+    }
+    let (limit, _) = egraph.get_constant(node.children[1])?;
+
+    // The value the loop starts at, which fixes where the vector iterations end.
+    let init_class = match func.blocks[preheader_idx].ops.last()? {
+        EffectfulOp::Jump { args, .. } => args.class_ids().nth(param_idx)?,
+        _ => return None,
+    };
+    let (init, _) = egraph.get_constant(init_class)?;
+
+    Some(Counter {
+        class: iv.class,
+        ty,
+        param_idx,
+        init,
+        limit,
+    })
+}
+
+/// A scalar value of the body, said over lanes.
+///
+/// `of` answers with the vector whose lane `k` is the scalar's value at
+/// iteration `i + k`, or `None` when the expression holds something that is
+/// not lane-wise in the store's width (see the module docs). Loads become
+/// vector loads appended to `effects`, in the order the body made them.
+struct Translator<'a> {
+    lanes: Lanes,
+    counter: ClassId,
+    /// The vector header's induction vector, `{i, ..., i+L-1}`.
+    induction: ClassId,
+    used_induction: bool,
+    /// The scalar header's parameters, as the vector header's.
+    substitution: &'a BTreeMap<ClassId, ClassId>,
+    /// Each load the body makes: its result class and its address.
+    loads: &'a BTreeMap<ClassId, ClassId>,
+    param_steps: &'a BTreeMap<ClassId, i64>,
+    loop_defined: &'a BTreeSet<ClassId>,
+    invariant_cache: HashMap<ClassId, bool>,
+    rebuild_memo: HashMap<ClassId, Option<ClassId>>,
+    memo: HashMap<ClassId, Option<ClassId>>,
+    effects: Vec<EffectfulOp>,
+}
+
+impl Translator<'_> {
+    fn vec(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::Vec(op)),
+            children: children.iter().copied().collect(),
+        })
+    }
+
+    /// `c` in the vector header's terms, for a value the vector body names
+    /// directly (an address, an invariant).
+    fn scalar(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
+        rebuild_at_entry(egraph, c, self.substitution, &mut self.rebuild_memo)
+    }
+
+    fn of(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
+        let c = egraph.unionfind.find_immutable(c);
+        if let Some(&done) = self.memo.get(&c) {
+            return done;
+        }
+        let result = self.translate(egraph, c);
+        self.memo.insert(c, result);
+        result
+    }
+
+    fn translate(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
+        let lanes = self.lanes;
+        let ty = egraph.class(c).ty.clone();
+        // Narrower than a lane, the value's low bits are not the lane's.
+        if !ty.is_integer() || ty.bit_width() < lanes.lane_bits() {
+            return None;
+        }
+        if c == self.counter {
+            self.used_induction = true;
+            return Some(self.induction);
+        }
+        if let Some((k, _)) = egraph.get_constant(c) {
+            return Some(Self::vec(egraph, VecOp::Const(lanes.splat_bits(k)), &[]));
+        }
+        if let Some(&addr) = self.loads.get(&c) {
+            let addr = self.scalar(egraph, addr)?;
+            let uid = fresh_uid(egraph);
+            let result = egraph.add(ENode {
+                op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
+                children: smallvec![],
+            });
+            self.effects.push(EffectfulOp::Load {
+                addr: EffOperand::Class(addr),
+                ty: Type::V128,
+                result: EffOperand::Class(result),
+            });
+            return Some(result);
+        }
+        if is_invariant(
+            egraph,
+            c,
+            self.param_steps,
+            self.loop_defined,
+            &mut self.invariant_cache,
+        ) {
+            let scalar = self.scalar(egraph, c)?;
+            return Some(Self::vec(egraph, VecOp::Splat(lanes), &[scalar]));
+        }
+
+        let node = single_node(egraph, c)?.clone();
+        let child = |k: usize| node.children[k];
+        let binary = match node.op {
+            Op::Pure(PureOp::Add) => Some(VecOp::Add(lanes)),
+            Op::Pure(PureOp::Sub) => Some(VecOp::Sub(lanes)),
+            Op::Pure(PureOp::And) => Some(VecOp::And),
+            Op::Pure(PureOp::Or) => Some(VecOp::Or),
+            Op::Pure(PureOp::Xor) => Some(VecOp::Xor),
+            // SSE2 multiplies only 16-bit lanes; any other width needs a
+            // constant factor, which the e-graph turns into shifts and adds.
+            Op::Pure(PureOp::Mul)
+                if lanes == Lanes::I16x8
+                    || egraph.get_constant(child(0)).is_some()
+                    || egraph.get_constant(child(1)).is_some() =>
+            {
+                Some(VecOp::Mul(lanes))
+            }
+            _ => None,
+        };
+        if let Some(op) = binary {
+            let a = self.of(egraph, child(0))?;
+            let b = self.of(egraph, child(1))?;
+            return Some(Self::vec(egraph, op, &[a, b]));
+        }
+        match node.op {
+            Op::Pure(PureOp::Shl) => {
+                let (n, _) = egraph.get_constant(child(1))?;
+                let n = u32::try_from(n).ok()?;
+                if n >= lanes.lane_bits() {
+                    return Some(Self::vec(egraph, VecOp::Const(0), &[]));
+                }
+                let a = self.of(egraph, child(0))?;
+                Some(Self::vec(egraph, VecOp::Shl(lanes, n as u8), &[a]))
+            }
+            // The lane is the low bits of the result, which a truncation or
+            // an extension from at least the lane's width leaves alone. A
+            // narrower operand fails the width check on the recursion.
+            Op::Pure(PureOp::Trunc(_) | PureOp::Sext(_) | PureOp::Zext(_)) => {
+                self.of(egraph, child(0))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Put a vector loop between the preheader and the header. Returns the vector
+/// header's id and whether it carries an induction vector.
+#[allow(clippy::too_many_arguments)]
+fn splice(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    edges: &HeaderEdges,
+    counter: &Counter,
+    stores: &[LaneStore],
+    loads: &BTreeMap<ClassId, ClassId>,
+    param_steps: &BTreeMap<ClassId, i64>,
+    loop_defined: &BTreeSet<ClassId>,
+    vec_end: i64,
+) -> Result<(BlockId, bool), String> {
+    let lanes = stores[0].lanes;
+    let header_id = func.blocks[loop_info.header_idx].id;
+    let mut param_types = func.blocks[loop_info.header_idx].param_types.clone();
+    let scalar_arity = param_types.len();
+    let vec_header_id = func.fresh_block_id();
+    let vec_body_id = func.fresh_block_id();
+
+    // The vector header states the scalar one's parameters, so its exit edge
+    // can hand every one of them back, and one more: the induction vector.
+    let mut vec_params: Vec<ClassId> = param_types
+        .iter()
+        .enumerate()
+        .map(|(idx, ty)| {
+            egraph.add(ENode {
+                op: Op::Pure(PureOp::BlockParam(vec_header_id, idx as u32, ty.clone())),
+                children: smallvec![],
+            })
+        })
+        .collect();
+    let induction = egraph.add(ENode {
+        op: Op::Pure(PureOp::BlockParam(
+            vec_header_id,
+            scalar_arity as u32,
+            Type::V128,
+        )),
+        children: smallvec![],
+    });
+    let substitution: BTreeMap<ClassId, ClassId> = (0..scalar_arity)
+        .filter_map(|idx| {
+            egraph
+                .block_param_class(header_id, idx as u32)
+                .map(|scalar| (scalar, vec_params[idx]))
+        })
+        .collect();
+    let mut tr = Translator {
+        lanes,
+        counter: counter.class,
+        induction,
+        used_induction: false,
+        substitution: &substitution,
+        loads,
+        param_steps,
+        loop_defined,
+        invariant_cache: HashMap::new(),
+        rebuild_memo: HashMap::new(),
+        memo: HashMap::new(),
+        effects: Vec::new(),
+    };
+
+    // Each store's value over lanes, then its address in the vector header's
+    // terms. The loads a value needs are emitted ahead of every store, which is
+    // the order the scalar body had them in: a load reads memory no store here
+    // touches, or the element its own store writes after it.
+    let mut vec_stores = Vec::new();
+    for s in stores {
+        let val = tr
+            .of(egraph, s.val)
+            .ok_or("a stored value that is not lane-wise")?;
+        let addr = tr
+            .scalar(egraph, s.addr)
+            .ok_or("an address not in the header's terms")?;
+        vec_stores.push(EffectfulOp::Store {
+            addr: EffOperand::Class(addr),
+            val: EffOperand::Class(val),
+            ty: Type::V128,
+        });
+    }
+    let used_induction = tr.used_induction;
+    let mut body_ops = tr.effects;
+    body_ops.extend(vec_stores);
+
+    // `vec_i < vec_end`, leaving for the scalar loop when it does not hold.
+    let vec_i = vec_params[counter.param_idx];
+    let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::Iconst(v, ty.clone())),
+            children: smallvec![],
+        })
+    };
+    let end = constant(egraph, vec_end, &counter.ty);
+    let cond = egraph.add(ENode {
+        op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
+        children: smallvec![vec_i, end],
+    });
+    let per_vector = i64::from(lanes.count());
+    let stride = constant(egraph, per_vector, &counter.ty);
+    let next = egraph.add(ENode {
+        op: Op::Pure(PureOp::Add),
+        children: smallvec![vec_i, stride],
+    });
+    let mut back_args = vec_params.clone();
+    back_args[counter.param_idx] = next;
+
+    // The induction vector starts at `{init, init+1, ...}`, a constant, and
+    // steps by `L` in every lane.
+    let mut preheader_extra = Vec::new();
+    if used_induction {
+        param_types.push(Type::V128);
+        let start = lanes_add(lanes, lanes.splat_bits(counter.init), lanes.iota_bits());
+        preheader_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
+        let step = Translator::vec(egraph, VecOp::Const(lanes.splat_bits(per_vector)), &[]);
+        back_args.push(Translator::vec(
+            egraph,
+            VecOp::Add(lanes),
+            &[induction, step],
+        ));
+        vec_params.push(induction);
+    }
+
+    let mut vec_header = BasicBlock::new(vec_header_id, param_types);
+    vec_header.ops.push(EffectfulOp::Branch {
+        cond: EffOperand::Class(cond),
+        cc: CondCode::Slt,
+        bb_true: vec_body_id,
+        bb_false: header_id,
+        true_args: TermArgs::Classes(vec![]),
+        false_args: TermArgs::Classes(vec_params[..scalar_arity].to_vec()),
+    });
+    let mut vec_body = BasicBlock::new(vec_body_id, vec![]);
+    vec_body.ops.extend(body_ops);
+    vec_body.ops.push(EffectfulOp::Jump {
+        target: vec_header_id,
+        args: TermArgs::Classes(back_args),
+    });
+
+    // The preheader entered the scalar loop; it now enters the vector one with
+    // the same values and the induction vector's start, and the vector loop's
+    // exit enters the scalar one.
+    match func.blocks[edges.preheader_idx].ops.last_mut() {
+        Some(EffectfulOp::Jump { target, args }) if *target == header_id => {
+            *target = vec_header_id;
+            let mut entry: Vec<ClassId> = args.class_ids().collect();
+            entry.extend(preheader_extra);
+            *args = TermArgs::Classes(entry);
+        }
+        _ => return Err("the preheader does not jump to the header".into()),
+    }
+
+    func.blocks.push(vec_header);
+    func.blocks.push(vec_body);
+    Ok((vec_header_id, used_induction))
+}
+
+/// Two constant vectors added lane by lane, wrapping in each lane.
+fn lanes_add(lanes: Lanes, a: u128, b: u128) -> u128 {
+    let bits = lanes.lane_bits();
+    let mask = (1u128 << bits) - 1;
+    (0..lanes.count()).fold(0, |acc, i| {
+        let shift = i * bits;
+        let lane = ((a >> shift) + (b >> shift)) & mask;
+        acc | (lane << shift)
+    })
+}
+
+/// A load-result id no other placeholder in the graph holds.
+fn fresh_uid(egraph: &EGraph) -> u32 {
+    let mut max = 0u32;
+    for class in &egraph.classes {
+        for node in &class.nodes {
+            if let Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, _)) = node.op
+            {
+                max = max.max(uid);
+            }
+        }
+    }
+    max + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lanes_add_wraps_each_lane_alone() {
+        // 0xFF + 1 in a byte lane is 0 and carries nothing into the next lane.
+        assert_eq!(lanes_add(Lanes::I8x16, 0xFF, 1), 0);
+        let start = lanes_add(
+            Lanes::I32x4,
+            Lanes::I32x4.splat_bits(5),
+            Lanes::I32x4.iota_bits(),
+        );
+        assert_eq!(start, 0x0000_0008_0000_0007_0000_0006_0000_0005);
+    }
+}

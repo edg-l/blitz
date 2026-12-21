@@ -652,9 +652,6 @@ impl Encoder {
                     &crate::x86::inst::vconst_symbol(*bits),
                 );
             }
-            MachInst::PunpcklqdqRR { dst, src } => {
-                self.encode_punpcklqdq_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
             MachInst::MovsdRR { dst, src } => {
                 self.encode_movsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
             }

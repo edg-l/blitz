@@ -44,28 +44,22 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Vectorization** -- worth 13.7% of the `gcc` geomean (`x1.50` against
-  `x1.32` with the references' vectorizers off), the largest single item.
-  `gcc -fopt-info-vec` names the loops, and two shapes carry it: **affine init
-  stores** `a[i] = f(i, inv)`, in all 7 kernels it vectorizes (`byte_copy`,
-  `matmul_rt`, `nested_carried`, `array_stride`, `transpose`, `struct_fields`,
-  `mixed_width`), and **add reductions** `sum += g(a[i], i)` (`byte_copy` with
-  a u8 widening, `nested_carried`, `array_stride` at stride 2, `transpose`).
-  Out of scope: `matmul_rt`'s inner product, which `gcc` vectorizes across `j`.
-  The plan is `vectorize.plan.md`: lane-wise ops as e-graph nodes with SSE2
-  isel, then a counted-loop vectorizer for single-block loops with constant
-  bounds. Baseline x86-64 first, as `gcc`/`clang` default; v2/v3/v4 and
-  `native` follow as target levels.
-  - **Done**: `Type::V128` loads and stores (`movdqu`), spills whole, and crosses
-    a block edge -- a phi copy moves the whole register with `movaps` and an XMM
-    copy cycle breaks by swapping with three `pxor`s
-    (`compile::tests::e2e_vector_block_params_rotate_at_both_levels`). The byte
-    copy and fill are recognized (`compile::idiom`, `BLITZ_PASSES=-idiom`).
-  - **Not recognized yet**: the backward byte copy (step -1), every reduction,
-    and every init loop.
+1. **Vectorization: reductions next** -- the init loops are done
+  (`compile::vectorize`, `-8.31%` geomean, `docs/MEASURED.md`). Left of the
+  13.7% `gcc`'s vectorizer was worth: **add reductions** `sum += g(a[i], i)`
+  (`byte_copy` with a u8 widening via `psadbw`, `nested_carried`,
+  `array_stride` at stride 2, `transpose` with a non-constant multiply), the
+  **reverse byte copy** (step -1, `byte_copy`), and `struct_fields`' strided
+  fields. Out of scope: `matmul_rt`'s inner product, which `gcc` vectorizes
+  across `j`. Plan and order: `vectorize.plan.md`. A reduction carries its
+  accumulator as a `V128` header parameter (supported) and sums it
+  horizontally at the exit with `Shuffle32` and `Extract0`. Baseline x86-64
+  first; v2/v3/v4 and `native` follow as target levels.
   - **Not a general loop vectorizer**: no dependence analysis beyond what the
-    two shapes need. SSE2 is architectural on x86-64, so this is the
-    single-target thesis rather than an exception to it.
+    shapes need. SSE2 is architectural on x86-64, so this is the single-target
+    thesis rather than an exception to it.
+  - **Re-measure after every vector change with the whole 24**: the regressions
+    the first version showed were all loop placement, not vector code.
 
 2. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
   34 of the 1022 innermost-loop instructions (19 `movsxd`, 15 multiplies by a
