@@ -43,7 +43,7 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Vectorizer redesign** -- `P1`, approved; phases 3-4 left, in
+1. **Vectorizer redesign** -- `P1`, approved; phase 4 left, in
   `vectorize.plan.md` (untracked). Legality is already one rule,
   `compile::dependence::window_conflict`. `compile::vectorize` grew as a list of shapes
   (unit-stride stores, add-sums, descending counters, a stride-2 special
@@ -51,10 +51,7 @@ seconds; the full 24 is for the commit.
   machinery, retiring each shape-specific check as its phase lands, every
   phase measured on the whole 24 and gated. The gap it is for: `x1.216`
   against gcc, `x1.061` with gcc's vectorizer off.
-  1. **Interleaved access groups**: accesses a constant apart at a common
-     stride load whole vectors and shuffle. Replaces the stride-2 case and
-     covers `struct_fields` (`x1.53`; gcc vectorizes its record loops).
-  2. **The 32-bit lane multiply** SSE2 lacks, `pmuludq` on even and odd lanes
+  1. **The 32-bit lane multiply** SSE2 lacks, `pmuludq` on even and odd lanes
      plus `pshufd`, as e-graph rules: `transpose`'s
      `b[i] * ((i & 3) + 1)` (`x1.47`).
   Outer-loop vectorization (`matmul_rt`, `x2.26`, gcc vectorizes across `j`)

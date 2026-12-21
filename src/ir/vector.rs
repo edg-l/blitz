@@ -121,6 +121,16 @@ pub enum VecOp {
     /// The sum of each adjacent pair of 16-bit lanes, sign-extended, in a
     /// 32-bit lane: `pmaddwd` against a vector of ones.
     SumWordPairs,
+    /// The even-numbered lanes of the first operand, then those of the second:
+    /// `{a0, a2, ..., b0, b2, ...}`.
+    Evens(Lanes),
+    /// The odd-numbered lanes of the first operand, then those of the second.
+    Odds(Lanes),
+    /// The low halves of the two operands, lane by lane alternately:
+    /// `{a0, b0, a1, b1, ...}`.
+    InterleaveLow(Lanes),
+    /// The high halves, alternately: `{a(n/2), b(n/2), ...}`.
+    InterleaveHigh(Lanes),
 }
 
 impl VecOp {
@@ -153,7 +163,16 @@ impl VecOp {
                 );
                 Type::V128
             }
-            VecOp::Add(_) | VecOp::Sub(_) | VecOp::Mul(_) | VecOp::And | VecOp::Or | VecOp::Xor => {
+            VecOp::Add(_)
+            | VecOp::Sub(_)
+            | VecOp::Mul(_)
+            | VecOp::And
+            | VecOp::Or
+            | VecOp::Xor
+            | VecOp::Evens(_)
+            | VecOp::Odds(_)
+            | VecOp::InterleaveLow(_)
+            | VecOp::InterleaveHigh(_) => {
                 expect(2);
                 all_v128();
                 Type::V128
@@ -211,6 +230,11 @@ pub enum SseOp {
     /// `pmaddwd`: each 16-bit lane multiplied by the other operand's, signed,
     /// and adjacent products summed into a 32-bit lane.
     Pmaddwd,
+    /// `punpckh{bw,wd,dq,qdq}`: interleave the two operands' high halves.
+    Punpckh(Lanes),
+    /// `shufps` by an immediate: lanes 0 and 1 from the first operand, 2 and 3
+    /// from the second.
+    Shufps(u8),
 }
 
 impl SseOp {
@@ -226,7 +250,9 @@ impl SseOp {
             | SseOp::Pxor
             | SseOp::Psadbw
             | SseOp::Pmaddwd
-            | SseOp::Punpckl(_) => 2,
+            | SseOp::Punpckl(_)
+            | SseOp::Punpckh(_)
+            | SseOp::Shufps(_) => 2,
             SseOp::PsllI(..)
             | SseOp::PsrlI(..)
             | SseOp::PsraI(..)
@@ -286,7 +312,7 @@ impl SseOp {
             SseOp::Pmullw => (3.0, 0.5, 4.0),
             SseOp::Psadbw => (3.0, 1.0, 4.0),
             SseOp::Pmaddwd => (3.0, 0.5, 4.0),
-            SseOp::Punpckl(_) => (1.0, 0.5, 4.0),
+            SseOp::Punpckl(_) | SseOp::Punpckh(_) | SseOp::Shufps(_) => (1.0, 0.5, 4.0),
             SseOp::PsllI(..) | SseOp::PsrlI(..) | SseOp::PsraI(..) => (1.0, 0.5, 5.0),
             SseOp::Pshufd(_) => (1.0, 0.5, 5.0),
             SseOp::FromGpr(_) | SseOp::ToGpr(_) => (3.0, 1.0, 4.0),
@@ -306,6 +332,8 @@ impl SseOp {
             SseOp::Psadbw => "x86_psadbw".into(),
             SseOp::Pmaddwd => "x86_pmaddwd".into(),
             SseOp::Punpckl(l) => format!("x86_punpckl{}", unpack_suffix(*l)),
+            SseOp::Punpckh(l) => format!("x86_punpckh{}", unpack_suffix(*l)),
+            SseOp::Shufps(imm) => format!("x86_shufps(0x{imm:02x})"),
             SseOp::PsllI(l, n) => format!("x86_psll{}({n})", l.suffix()),
             SseOp::PsrlI(l, n) => format!("x86_psrl{}({n})", l.suffix()),
             SseOp::PsraI(l, n) => format!("x86_psra{}({n})", l.suffix()),
@@ -343,6 +371,10 @@ impl std::fmt::Display for VecOp {
             VecOp::Sar(l, n) => write!(f, "vsar.{l:?}({n})"),
             VecOp::SumBytes => write!(f, "vsumbytes"),
             VecOp::SumWordPairs => write!(f, "vsumwordpairs"),
+            VecOp::Evens(l) => write!(f, "vevens{}", l.suffix()),
+            VecOp::Odds(l) => write!(f, "vodds{}", l.suffix()),
+            VecOp::InterleaveLow(l) => write!(f, "vinterleavelo{}", l.suffix()),
+            VecOp::InterleaveHigh(l) => write!(f, "vinterleavehi{}", l.suffix()),
             VecOp::Shuffle32(imm) => write!(f, "vshuffle32(0x{imm:02x})"),
             VecOp::Extract0(l) => write!(f, "vextract0.{l:?}"),
         }

@@ -92,9 +92,11 @@ Source (C via tinyc)
     the exit test -- known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
   - `vectorize.rs` -- Counted loops a vector at a time: a loop whose body is a
-    straight-line chain storing `a[i] = f(...)` at a unit stride, every `f`
-    lane-wise in the store's width (counter, invariants, constants, unit-stride
-    loads; add, sub, mul, and/or/xor, shl, truncation and extension), becomes a
+    straight-line chain storing `a[i] = f(...)` and reducing `p = p op g`,
+    every value lane-wise in the store's width (counter, invariants,
+    constants, loads; add, sub, mul, and/or/xor, shl, truncation and
+    extension), with accesses grouped into records (fields of one stride,
+    de-interleaved by even/odd lane picks), becomes a
     `V128` loop **spliced in front of** the original, which is then the scalar
     tail -- why the tail is free, why a short trip count needs no case, and why
     there is no over-read. It builds `VecOp` nodes and leaves the instructions

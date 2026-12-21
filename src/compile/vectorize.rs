@@ -1,10 +1,10 @@
 //! Counted loops done a vector at a time.
 //!
 //! One shape, which the byte copy and the byte fill are both cases of: a loop
-//! whose body is a straight-line chain of blocks, whose only effects are stores
-//! `a[i] = f(...)` at a unit stride, and where every `f` is built from the
-//! counter, values the loop does not change, constants and loads at the same
-//! stride. Each store becomes a store of sixteen bytes, its value the same
+//! whose body is a straight-line chain of blocks, whose only effects are loads
+//! and stores `a[i] = f(...)` stepping a whole number of elements, and where
+//! every `f` is built from the counter, values the loop does not change,
+//! constants and those loads. Each store becomes a store of sixteen bytes, its value the same
 //! expression over lanes ([`Translator`]): the counter is an induction vector,
 //! an invariant is splatted, an operation is its lane-wise `VecOp`. Which
 //! instructions compute that is left to the e-graph -- a multiply by a constant
@@ -20,6 +20,15 @@
 //! sum modulo 2^16, and the mask is applied once, to the folded total. A sum
 //! of narrower elements is summed into wider lanes by the instruction for it:
 //! `psadbw` for bytes, `pmaddwd` for sign-extended 16-bit values.
+//!
+//! # Records
+//!
+//! Accesses to one base at one stride whose offsets fit inside the stride are
+//! fields of one record ([`Group`]): `recs[i].a` and `recs[i].total` with a
+//! 16-byte `Rec`, or `a[2*i]` alone. Four records are four whole vectors, split
+//! into one vector per field by even and odd lane picks and joined back the
+//! same way when every field is stored; a store to only some fields writes
+//! each lane to its own record. A unit-stride access is a record of one field.
 //!
 //! Whether the loads and stores may run a vector's worth of iterations at once
 //! is one rule, [`window_conflict`]: the vector body keeps the scalar body's
@@ -56,7 +65,9 @@
 //! and receives `vec_end`. A trip count **below a vector** needs no case:
 //! `vec_end == init` and control falls into the untouched loop. There is **no
 //! over-read**: the last vector iteration ends where the scalar loop would
-//! have stepped past it.
+//! have stepped past it. A record whose highest field is not its last reads
+//! those fields in the record after, so for one the vector loop leaves the
+//! last iteration to the scalar loop, whose accesses bound what it read.
 //!
 //! # Why it runs before LICM
 //!
@@ -158,13 +169,72 @@ impl Counter {
     }
 }
 
-/// A store the body makes, and the lane shape its element gives.
-struct LaneStore {
-    addr: ClassId,
-    val: ClassId,
-    lanes: Lanes,
+/// Accesses of one base at one stride whose offsets fit inside one stride: a
+/// record of `fields` lane-sized elements, of which the members are some. A
+/// unit-stride access is a group of one field.
+///
+/// One vector iteration covers a record per lane in `fields` whole vectors
+/// from the lowest member's address. [`deinterleave`] turns those into one
+/// vector per field and [`interleave`] turns fields back into memory order.
+struct Group {
+    is_store: bool,
+    fields: usize,
+    /// The lowest member's address, where the group's vectors start.
+    start: ClassId,
+    members: Vec<Member>,
+}
+
+struct Member {
     /// Where it is among the body's effects.
     position: usize,
+    field: usize,
+    addr: ClassId,
+    /// A load's result, or the value a store writes.
+    value: ClassId,
+}
+
+impl Group {
+    /// Whether every field has exactly one member, so the group's vectors are
+    /// read or written whole.
+    fn is_whole(&self) -> bool {
+        let fields: BTreeSet<usize> = self.members.iter().map(|m| m.field).collect();
+        self.members.len() == self.fields && fields.len() == self.fields
+    }
+
+    /// Where its vector accesses go among the body's effects: a load group's
+    /// at its first member, ahead of every use, a store group's at its last,
+    /// once every field's value exists.
+    fn position(&self) -> usize {
+        let positions = self.members.iter().map(|m| m.position);
+        if self.is_store {
+            positions.max()
+        } else {
+            positions.min()
+        }
+        .expect("a group has a member")
+    }
+
+    /// Whether its vectors read past its last member's element in the last
+    /// record: the fields above the highest member, read in the record after.
+    fn over_reads(&self) -> bool {
+        let top = self.members.iter().map(|m| m.field).max();
+        !self.is_store && top.is_some_and(|f| f + 1 < self.fields)
+    }
+}
+
+/// Everything the analysis settled, for [`splice`] to build from.
+struct Plan {
+    counter: Counter,
+    lanes: Lanes,
+    /// Iterations one vector iteration covers: one per lane.
+    per_vector: i64,
+    groups: Vec<Group>,
+    reductions: Vec<Reduction>,
+    param_steps: BTreeMap<ClassId, i64>,
+    loop_defined: BTreeSet<ClassId>,
+    /// The counter value the vector loop runs while it is below (counting up)
+    /// or at or above (counting down).
+    vec_bound: i64,
 }
 
 /// A header parameter the loop only combines into: `p = p op g` on the back
@@ -175,12 +245,21 @@ struct Reduction {
     param_idx: usize,
     ty: Type,
     combine: Combine,
-    addend: ClassId,
+    /// `g`, as the operands the step combines into `p`.
+    terms: Vec<Term>,
     /// The constant each step's result is masked with, `p = (p op g) & mask`:
     /// for a sum, all ones below some bit, which makes it a sum modulo a power
     /// of two. Applied once, to the folded total.
     mask: Option<ClassId>,
     kind: ReductionKind,
+}
+
+/// One operand a reduction's step combines into `p`, and whether a sum
+/// subtracts it.
+#[derive(Clone, Copy)]
+struct Term {
+    class: ClassId,
+    negated: bool,
 }
 
 /// The operation a reduction combines with.
@@ -264,31 +343,70 @@ impl Reduction {
             ReductionKind::Words => Lanes::I32x4,
         }
     }
-
-    /// Whether the lanes it reads are narrower than its accumulator's, so a
-    /// vector of them is summed into fewer, wider lanes.
-    fn widens(&self) -> bool {
-        !matches!(self.kind, ReductionKind::Lanes(_))
-    }
 }
 
-/// `c` as `p op g`, with `g` the operand that is not `p`.
-fn step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, ClassId)> {
-    let node = single_node(egraph, c)?;
-    let combine = Combine::of(&node.op)?;
-    let [a, b] = [node.children[0], node.children[1]].map(|k| egraph.unionfind.find_immutable(k));
-    match (a == p, b == p) {
-        (true, false) => Some((combine, b)),
-        (false, true) => Some((combine, a)),
-        _ => None,
+/// `c` as `p op g`: a tree of one operation holding `p` once, and for a sum
+/// subtractions that do not subtract `p`, with `g` the other leaves. So
+/// `(p + a) - b` is `p + a - b`, which `p = p + a - b` in a loop body is.
+fn step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, Vec<Term>)> {
+    struct Chain<'a> {
+        egraph: &'a EGraph,
+        p: ClassId,
+        combine: Combine,
+        terms: Vec<Term>,
+        found: u32,
     }
+    impl Chain<'_> {
+        fn collect(&mut self, c: ClassId, negated: bool, depth: u32) -> Option<()> {
+            let c = self.egraph.unionfind.find_immutable(c);
+            if c == self.p {
+                self.found += 1;
+                return (!negated).then_some(());
+            }
+            let node = single_node(self.egraph, c).filter(|_| depth < 8);
+            let subtracts = match node.map(|n| &n.op) {
+                Some(op) if Combine::of(op) == Some(self.combine) => Some(false),
+                Some(Op::Pure(PureOp::Sub)) if self.combine == Combine::Add => Some(true),
+                _ => None,
+            };
+            match (node, subtracts) {
+                (Some(n), Some(subtracts)) => {
+                    let [a, b] = [n.children[0], n.children[1]];
+                    self.collect(a, negated, depth + 1)?;
+                    self.collect(b, negated ^ subtracts, depth + 1)
+                }
+                _ => {
+                    self.terms.push(Term { class: c, negated });
+                    Some(())
+                }
+            }
+        }
+    }
+    let node = single_node(egraph, c)?;
+    let combine = match node.op {
+        Op::Pure(PureOp::Sub) => Combine::Add,
+        ref op => Combine::of(op)?,
+    };
+    let mut chain = Chain {
+        egraph,
+        p,
+        combine,
+        terms: Vec::new(),
+        found: 0,
+    };
+    chain.collect(c, false, 0)?;
+    (chain.found == 1 && !chain.terms.is_empty()).then_some((combine, chain.terms))
 }
 
 /// `c` as `(p op g) & mask` with `mask` a constant that commutes with
 /// combining by `op`: any constant for a bitwise op, which works bit by bit, and
 /// for a sum the low `k` bits, since the sum's low bits depend only on the
 /// operands' low bits.
-fn masked_step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, ClassId, ClassId)> {
+fn masked_step_of(
+    egraph: &EGraph,
+    p: ClassId,
+    c: ClassId,
+) -> Option<(Combine, Vec<Term>, ClassId)> {
     let node = single_node(egraph, c)?;
     if node.op != Op::Pure(PureOp::And) {
         return None;
@@ -299,9 +417,9 @@ fn masked_step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, C
         (Some((v, _)), None) => (b, a, v),
         _ => return None,
     };
-    let (combine, addend) = step_of(egraph, p, inner)?;
+    let (combine, terms) = step_of(egraph, p, inner)?;
     let low_bits = value == -1 || (value > 0 && (value as u64 + 1).is_power_of_two());
-    (combine != Combine::Add || low_bits).then_some((combine, addend, mask))
+    (combine != Combine::Add || low_bits).then_some((combine, terms, mask))
 }
 
 /// Every header parameter that is neither the counter nor carried unchanged,
@@ -328,10 +446,10 @@ fn reductions_of(
             .block_param_class(header.id, param_idx as u32)
             .ok_or("a header parameter with no class")?;
         let back = header_arg(func, latch, header.id, param_idx).ok_or("no back-edge value")?;
-        let (combine, addend, mask) =
+        let (combine, terms, mask) =
             match (step_of(egraph, p, back), masked_step_of(egraph, p, back)) {
-                (Some((combine, addend)), _) => (combine, addend, None),
-                (None, Some((combine, addend, mask))) => (combine, addend, Some(mask)),
+                (Some((combine, terms)), _) => (combine, terms, None),
+                (None, Some((combine, terms, mask))) => (combine, terms, Some(mask)),
                 (None, None) => {
                     let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
                     return Err(format!(
@@ -344,9 +462,18 @@ fn reductions_of(
         if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
             return Err("a reduction narrower than 32 bits".into());
         }
-        // A sum of narrower elements is summed into wider lanes by the
+        // A sum of one narrower element is summed into wider lanes by the
         // instruction made for it, whatever the accumulator's width.
-        let extended = single_node(egraph, addend).and_then(|n| {
+        let single = match terms[..] {
+            [
+                Term {
+                    class,
+                    negated: false,
+                },
+            ] => Some(class),
+            _ => None,
+        };
+        let extended = single.and_then(|t| single_node(egraph, t)).and_then(|n| {
             let &[narrow] = &n.children[..] else {
                 return None;
             };
@@ -362,15 +489,21 @@ fn reductions_of(
                 _ => None,
             }
         });
-        let (addend, kind) = match extended {
-            Some(widening) if combine == Combine::Add => widening,
-            _ => (addend, ReductionKind::Lanes(lanes)),
+        let (terms, kind) = match extended {
+            Some((narrow, kind)) if combine == Combine::Add => (
+                vec![Term {
+                    class: narrow,
+                    negated: false,
+                }],
+                kind,
+            ),
+            _ => (terms, ReductionKind::Lanes(lanes)),
         };
         out.push(Reduction {
             param_idx,
             ty: ty.clone(),
             combine,
-            addend,
+            terms,
             mask,
             kind,
         });
@@ -378,8 +511,8 @@ fn reductions_of(
     Ok(out)
 }
 
-/// The body's effects in the order they run, and its stores, if the loop has
-/// the shape.
+/// The body's effects in the order they run, if the loop has the shape: loads
+/// and stores of integers alone.
 ///
 /// The body is a chain: from the header's taken successor, unconditional jumps
 /// lead block by block back to the header, every block on the way in the loop
@@ -387,10 +520,7 @@ fn reductions_of(
 /// `for` is three such blocks -- test, body, increment. Anything that branches
 /// is control flow inside the loop, and a store under an `if` is not a store
 /// every lane makes.
-fn body_of(
-    func: &Function,
-    loop_info: &LoopInfo,
-) -> Result<(Vec<EffectfulOp>, Vec<LaneStore>), String> {
+fn body_of(func: &Function, loop_info: &LoopInfo) -> Result<Vec<EffectfulOp>, String> {
     let header = &func.blocks[loop_info.header_idx];
     if header.ops.len() != 1 {
         return Err("the header does more than test the counter".into());
@@ -421,23 +551,140 @@ fn body_of(
         return Err("the loop has blocks off the body's chain".into());
     }
 
-    let mut stores = Vec::new();
-    for (position, op) in effects.iter().enumerate() {
+    for op in &effects {
         match op {
-            EffectfulOp::Store { addr, val, ty } => {
-                let lanes = Lanes::of(ty).ok_or_else(|| format!("a {ty:?} store"))?;
-                stores.push(LaneStore {
-                    addr: addr.class(),
-                    val: val.class(),
-                    lanes,
-                    position,
-                });
+            EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
+                return Err(format!("a {ty:?} store"));
             }
-            EffectfulOp::Load { .. } => {}
+            EffectfulOp::Store { .. } | EffectfulOp::Load { .. } => {}
             other => return Err(format!("the body has a {other:?}")),
         }
     }
-    Ok((effects, stores))
+    Ok(effects)
+}
+
+/// The body's lane-typed loads and stores as [`Group`]s, or why they cannot be
+/// read and written a vector at a time.
+fn groups_of(
+    effects: &[EffectfulOp],
+    accesses: &[Access],
+    iv: &InductionVar,
+    lanes: Lanes,
+) -> Result<Vec<Group>, String> {
+    let elem = i64::from(lanes.lane_bits() / 8);
+    // The interleaves the lane permutations reach: halving by even and odd
+    // lanes, as many times as a vector has lanes to halve.
+    let max_fields = match lanes {
+        Lanes::I32x4 => 4,
+        Lanes::I64x2 => 2,
+        Lanes::I8x16 | Lanes::I16x8 => 1,
+    };
+    let mut groups = Vec::new();
+    type Key = (bool, BTreeMap<ClassId, i64>, i64);
+    let mut streams: BTreeMap<Key, Vec<(i64, Member)>> = BTreeMap::new();
+    for (position, op) in effects.iter().enumerate() {
+        let (is_store, value, ty) = match op {
+            EffectfulOp::Load { result, ty, .. } => (false, result.class(), ty),
+            EffectfulOp::Store { val, ty, .. } => (true, val.class(), ty),
+            _ => unreachable!("`body_of` admits only loads and stores"),
+        };
+        if Lanes::of(ty) != Some(lanes) {
+            continue;
+        }
+        let kind = if is_store { "store" } else { "load" };
+        let access = &accesses[position];
+        let form = access
+            .form
+            .as_ref()
+            .ok_or_else(|| format!("a {kind} address not linear in the counter"))?;
+        let step = access
+            .per_iteration(iv)
+            .ok_or_else(|| format!("a {kind} address not linear in the counter"))?;
+        if step == 0 || step % elem != 0 {
+            return Err(format!(
+                "a {kind} stepping {step} bytes, not a whole number of elements"
+            ));
+        }
+        let fields = (step.unsigned_abs() / elem.unsigned_abs()) as usize;
+        let member = Member {
+            position,
+            field: 0,
+            addr: access.addr,
+            value,
+        };
+        if fields == 1 {
+            groups.push(Group {
+                is_store,
+                fields,
+                start: access.addr,
+                members: vec![member],
+            });
+            continue;
+        }
+        if step < 0 || fields > max_fields || !fields.is_power_of_two() {
+            return Err(format!(
+                "a {kind} stepping {step} bytes, which no interleave of {lanes:?} lanes covers"
+            ));
+        }
+        let mut invariant = form.terms.clone();
+        invariant.remove(&iv.class);
+        streams
+            .entry((is_store, invariant, step))
+            .or_default()
+            .push((form.constant, member));
+    }
+    for ((is_store, _, step), mut members) in streams {
+        let low = members
+            .iter()
+            .map(|&(k, _)| k)
+            .min()
+            .expect("a stream has a member");
+        let start = members
+            .iter()
+            .find(|&&(k, _)| k == low)
+            .map(|(_, m)| m.addr)
+            .expect("the lowest member");
+        for (k, member) in &mut members {
+            let offset = *k - low;
+            if offset >= step || offset % elem != 0 {
+                return Err("accesses of one stream that are not fields of one record".into());
+            }
+            member.field = (offset / elem) as usize;
+        }
+        groups.push(Group {
+            is_store,
+            fields: (step / elem) as usize,
+            start,
+            members: members.into_iter().map(|(_, m)| m).collect(),
+        });
+    }
+    Ok(groups)
+}
+
+/// Why a group's vector accesses cannot take its one position, or `None`.
+///
+/// A load group reads every field at its first member, so no store may run
+/// between its members: the vector order would then read a field before a
+/// store the scalar order read it after. A whole store group writes every
+/// field at its last member, so nothing may run between its members.
+fn group_moves(group: &Group, effects: &[EffectfulOp]) -> Option<&'static str> {
+    if group.fields == 1 || (group.is_store && !group.is_whole()) {
+        return None;
+    }
+    let positions: BTreeSet<usize> = group.members.iter().map(|m| m.position).collect();
+    let (first, last) = (*positions.first()?, *positions.last()?);
+    let between = (first + 1..last).filter(|p| !positions.contains(p));
+    if group.is_store {
+        between
+            .into_iter()
+            .next()
+            .map(|_| "an access between two stores of one interleaved record")
+    } else {
+        between
+            .into_iter()
+            .find(|&p| matches!(effects[p], EffectfulOp::Store { .. }))
+            .map(|_| "a store between two loads of one interleaved record")
+    }
 }
 
 fn vectorize_loop(
@@ -457,34 +704,35 @@ fn vectorize_loop(
     let edges = header_edges(func, egraph, loop_info).ok_or("no single preheader")?;
     let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
         .ok_or("no counter stepped by one between constants")?;
-    let (effects, stores) = body_of(func, loop_info)?;
+    let effects = body_of(func, loop_info)?;
     let reductions = reductions_of(func, egraph, loop_info)?;
-    if stores.is_empty() && reductions.is_empty() {
-        return Err("the body neither stores nor sums".into());
+    let store_lanes: Vec<Lanes> = effects
+        .iter()
+        .filter_map(|op| match op {
+            EffectfulOp::Store { ty, .. } => Lanes::of(ty),
+            _ => None,
+        })
+        .collect();
+    if store_lanes.is_empty() && reductions.is_empty() {
+        return Err("the body neither stores nor reduces".into());
     }
     // One vector iteration has to cover the same iterations for every store
-    // and every sum, which fixes the lane width the whole body is said in.
-    let per_vectors: BTreeSet<u32> = stores
+    // and every reduction, which fixes the lane width the whole body is said in.
+    let per_vectors: BTreeSet<u32> = store_lanes
         .iter()
-        .map(|s| s.lanes.count())
+        .map(|l| l.count())
         .chain(reductions.iter().map(Reduction::per_vector))
         .collect();
     let [per_vector] = per_vectors.into_iter().collect::<Vec<_>>()[..] else {
-        return Err("stores or sums of different widths, which no one vector step covers".into());
+        return Err(
+            "stores or reductions of different widths, which no one vector step covers".into(),
+        );
     };
     let lanes = Lanes::ALL
         .into_iter()
         .find(|l| l.count() == per_vector)
         .expect("a count some lane width has");
-    let elem_bytes = i64::from(lanes.lane_bits() / 8);
-    // Elements per iteration. At 2 only a sum of loads is done: a vector is
-    // read whole and every lane summed, and the fold at the exit takes the even
-    // lanes alone. A store would be a scatter, and a byte sum's `psadbw` sums
-    // every byte it is given.
-    let stride = counter.step.abs();
-    if stride == 2 && (!stores.is_empty() || reductions.iter().any(Reduction::widens)) {
-        return Err("a stride-2 loop that does more than sum loads".into());
-    }
+    let per_vector = i64::from(per_vector);
 
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
@@ -521,87 +769,63 @@ fn vectorize_loop(
         })
         .collect();
 
-    // A vector access covers one element per lane, so every store and every
-    // load in the lane width moves one element per iteration.
-    let element_steps =
-        |position: usize| accesses[position].per_iteration(&iv) == Some(elem_bytes * counter.step);
-    if stores.iter().any(|s| !element_steps(s.position)) {
-        return Err("a store whose address does not step one element".into());
+    let groups = groups_of(&effects, &accesses, &iv, lanes)?;
+    if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
+        return Err(why.into());
     }
-    let loads: BTreeMap<ClassId, (ClassId, usize)> = effects
-        .iter()
-        .enumerate()
-        .filter_map(|(position, op)| match op {
-            EffectfulOp::Load { addr, result, ty } if Lanes::of(ty) == Some(lanes) => Some((
-                egraph.unionfind.find_immutable(result.class()),
-                (addr.class(), position),
-            )),
-            _ => None,
-        })
-        .collect();
-    if loads
-        .values()
-        .any(|&(_, position)| !element_steps(position))
-    {
-        return Err("a load whose address does not step one element".into());
-    }
-
-    // Iterations per vector: a vector holds `L` elements, `stride` apart.
-    let per_vector = i64::from(per_vector) / stride;
     if let Some(conflict) = window_conflict(&accesses, &iv, per_vector, alias, egraph) {
         return Err(format!("{conflict}"));
     }
 
     // At least one whole vector, or the vector loop is a test nothing passes.
+    let stride = counter.step.abs();
     let (lo, hi) = counter.range();
     let iterations = (hi - lo + stride - 1) / stride;
-    // At stride 2 a vector reads one element past the iteration it ends on,
-    // and on the last iteration that element can be past the array: leave it
-    // to the scalar loop.
-    let vectorizable = if stride == 2 {
-        iterations - 1
-    } else {
-        iterations
-    };
+    // A group that reads past its last member reads into the record after the
+    // last iteration, which can be past the array: leave that iteration to the
+    // scalar loop, whose own accesses then bound everything a vector read.
+    let vectorizable = iterations - i64::from(groups.iter().any(Group::over_reads));
     if vectorizable < per_vector {
         return Err("fewer iterations than one vector holds".into());
     }
     let whole = (vectorizable / per_vector) * per_vector;
     // Where the vector loop stops: below this the counter has no whole vector
-    // left. Counting up, a vector at `v` covers `v..v+L` and runs while
-    // `v < lo + whole * stride`. Counting down it covers `v-L+1..=v` and runs
-    // while `v >= hi - whole + L - 1`. Either way the counter it leaves with
-    // is the scalar loop's next `i`.
+    // left. Counting up, a vector at `v` covers `v..v+L*stride` and runs while
+    // `v < lo + whole * stride`. Counting down (by one) it covers `v-L+1..=v`
+    // and runs while `v >= hi - whole + L - 1`. Either way the counter it
+    // leaves with is the scalar loop's next `i`.
     let vec_bound = if counter.step > 0 {
         lo + whole * stride
     } else {
         hi - whole + per_vector - 1
     };
-
-    let header_id = func.blocks[loop_info.header_idx].id;
-    let (vec_header, spliced) = splice(
-        func,
-        egraph,
-        loop_info,
-        &edges,
-        &counter,
+    let stores = groups
+        .iter()
+        .filter(|g| g.is_store)
+        .map(|g| g.members.len())
+        .sum::<usize>();
+    let interleaved = groups.iter().filter(|g| g.fields > 1).count();
+    let step = counter.step;
+    let plan = Plan {
+        counter,
         lanes,
         per_vector,
-        &stores,
-        &reductions,
-        &loads,
-        &param_steps,
-        &loop_defined,
+        groups,
+        reductions,
+        param_steps,
+        loop_defined,
         vec_bound,
-    )?;
+    };
+
+    let header_id = func.blocks[loop_info.header_idx].id;
+    let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
     Ok((
         vec_header,
         format!(
-            "b{header_id}: {} store(s) and {} reduction(s) in {lanes:?} lanes, elements {lo}..{hi} \
-             stepping {}, {whole} iterations vectorized{}",
-            stores.len(),
-            reductions.len(),
-            counter.step,
+            "b{header_id}: {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
+             {interleaved} interleaved record(s), elements {lo}..{hi} stepping {step}, \
+             {whole} iterations vectorized{}",
+            plan.reductions.len(),
             if spliced {
                 ", with an induction vector"
             } else {
@@ -710,16 +934,20 @@ struct Translator<'a> {
     used_induction: bool,
     /// The scalar header's parameters, as the vector header's.
     substitution: &'a BTreeMap<ClassId, ClassId>,
-    /// Each load the body makes: its result class, its address and where it is
-    /// among the body's effects.
-    loads: &'a BTreeMap<ClassId, (ClassId, usize)>,
+    groups: &'a [Group],
+    /// Each lane-typed load the body makes, by result class: its group and
+    /// field.
+    loads: BTreeMap<ClassId, (usize, usize)>,
+    /// Each load group's field vectors, once a value needed one.
+    group_fields: HashMap<usize, Vec<ClassId>>,
     param_steps: &'a BTreeMap<ClassId, i64>,
     loop_defined: &'a BTreeSet<ClassId>,
     invariant_cache: HashMap<ClassId, bool>,
     rebuild_memo: HashMap<ClassId, Option<ClassId>>,
     memo: HashMap<ClassId, Option<ClassId>>,
-    /// The vector loads, each with its scalar load's position in the body.
-    effects: Vec<(usize, EffectfulOp)>,
+    /// The vector loads, each keyed by its group's position in the body and
+    /// its place among the group's vectors.
+    effects: Vec<((usize, usize), EffectfulOp)>,
 }
 
 impl Translator<'_> {
@@ -740,6 +968,39 @@ impl Translator<'_> {
             self.loop_defined,
             &mut self.rebuild_memo,
         )
+    }
+
+    /// A load group's field vectors: its whole vectors read in memory order
+    /// at the group's position, then de-interleaved.
+    fn fields_of(&mut self, egraph: &mut EGraph, group: usize) -> Option<Vec<ClassId>> {
+        if let Some(done) = self.group_fields.get(&group) {
+            return Some(done.clone());
+        }
+        let g = &self.groups[group];
+        let (count, position, start) = (g.fields, g.position(), g.start);
+        let start = self.scalar(egraph, start)?;
+        let vectors: Vec<ClassId> = (0..count)
+            .map(|j| {
+                let addr = offset(egraph, start, 16 * j as i64);
+                let uid = egraph.fresh_effect_uid();
+                let result = egraph.add(ENode {
+                    op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
+                    children: smallvec![],
+                });
+                self.effects.push((
+                    (position, j),
+                    EffectfulOp::Load {
+                        addr: EffOperand::Class(addr),
+                        ty: Type::V128,
+                        result: EffOperand::Class(result),
+                    },
+                ));
+                result
+            })
+            .collect();
+        let fields = deinterleave(egraph, self.lanes, vectors);
+        self.group_fields.insert(group, fields.clone());
+        Some(fields)
     }
 
     fn of(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
@@ -766,22 +1027,8 @@ impl Translator<'_> {
         if let Some((k, _)) = egraph.get_constant(c) {
             return Some(Self::vec(egraph, VecOp::Const(lanes.splat_bits(k)), &[]));
         }
-        if let Some(&(addr, position)) = self.loads.get(&c) {
-            let addr = self.scalar(egraph, addr)?;
-            let uid = egraph.fresh_effect_uid();
-            let result = egraph.add(ENode {
-                op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
-                children: smallvec![],
-            });
-            self.effects.push((
-                position,
-                EffectfulOp::Load {
-                    addr: EffOperand::Class(addr),
-                    ty: Type::V128,
-                    result: EffOperand::Class(result),
-                },
-            ));
-            return Some(result);
+        if let Some(&(group, field)) = self.loads.get(&c) {
+            return self.fields_of(egraph, group).map(|fields| fields[field]);
         }
         if is_invariant(
             egraph,
@@ -854,16 +1101,18 @@ fn splice(
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     edges: &HeaderEdges,
-    counter: &Counter,
-    lanes: Lanes,
-    per_vector: i64,
-    stores: &[LaneStore],
-    reductions: &[Reduction],
-    loads: &BTreeMap<ClassId, (ClassId, usize)>,
-    param_steps: &BTreeMap<ClassId, i64>,
-    loop_defined: &BTreeSet<ClassId>,
-    vec_bound: i64,
+    plan: &Plan,
 ) -> Result<(BlockId, bool), String> {
+    let Plan {
+        ref counter,
+        lanes,
+        per_vector,
+        ref groups,
+        ref reductions,
+        ref param_steps,
+        ref loop_defined,
+        vec_bound,
+    } = *plan;
     let header_id = func.blocks[loop_info.header_idx].id;
     let scalar_types = func.blocks[loop_info.header_idx].param_types.clone();
     let scalar_arity = scalar_types.len();
@@ -915,13 +1164,21 @@ fn splice(
                 .map(|scalar| (scalar, vec))
         })
         .collect();
+    let mut loads = BTreeMap::new();
+    for (k, g) in groups.iter().enumerate().filter(|(_, g)| !g.is_store) {
+        for m in &g.members {
+            loads.insert(egraph.unionfind.find_immutable(m.value), (k, m.field));
+        }
+    }
     let mut tr = Translator {
         lanes,
         counter: counter.class,
         induction,
         used_induction: false,
         substitution: &substitution,
+        groups,
         loads,
+        group_fields: HashMap::new(),
         param_steps,
         loop_defined,
         invariant_cache: HashMap::new(),
@@ -930,33 +1187,72 @@ fn splice(
         effects: Vec::new(),
     };
 
-    // Each store's value over lanes, then its address in the vector header's
-    // terms. Every vector access takes its scalar one's place in the body, the
-    // order `dependence::window_conflict` proved a window may run in.
+    // Each store group's values over lanes, then its addresses in the vector
+    // header's terms. Every vector access takes its group's place in the body,
+    // the order `dependence::window_conflict` proved a window may run in.
     let mut vec_stores = Vec::new();
-    for s in stores {
-        let val = tr
-            .of(egraph, s.val)
-            .ok_or("a stored value that is not lane-wise")?;
-        let addr = tr
-            .scalar(egraph, s.addr)
-            .ok_or("an address not in the header's terms")?;
-        vec_stores.push((
-            s.position,
-            EffectfulOp::Store {
-                addr: EffOperand::Class(addr),
-                val: EffOperand::Class(val),
-                ty: Type::V128,
-            },
-        ));
+    for g in groups.iter().filter(|g| g.is_store) {
+        let mut values = Vec::new();
+        for m in &g.members {
+            let val = tr
+                .of(egraph, m.value)
+                .ok_or("a stored value that is not lane-wise")?;
+            let addr = tr
+                .scalar(egraph, m.addr)
+                .ok_or("an address not in the header's terms")?;
+            values.push((m, val, addr));
+        }
+        let store = |addr, val, ty| EffectfulOp::Store {
+            addr: EffOperand::Class(addr),
+            val: EffOperand::Class(val),
+            ty,
+        };
+        if g.fields == 1 || g.is_whole() {
+            // Whole vectors: the fields interleaved back into memory order.
+            let mut fields = vec![values[0].1; g.fields];
+            for &(m, val, _) in &values {
+                fields[m.field] = val;
+            }
+            let start = tr
+                .scalar(egraph, g.start)
+                .ok_or("an address not in the header's terms")?;
+            for (j, v) in interleave(egraph, lanes, fields).into_iter().enumerate() {
+                let addr = offset(egraph, start, 16 * j as i64);
+                vec_stores.push(((g.position(), j), store(addr, v, Type::V128)));
+            }
+        } else {
+            // Some fields alone: each lane to its own record, in place.
+            let record = (g.fields as i64) * i64::from(lanes.lane_bits() / 8);
+            for &(m, val, addr) in &values {
+                for k in 0..lanes.count() as usize {
+                    let lane = lane_of(egraph, lanes, val, k);
+                    let addr = offset(egraph, addr, record * k as i64);
+                    vec_stores.push(((m.position, k), store(addr, lane, lanes.lane_type())));
+                }
+            }
+        }
     }
     // Each reduction's next accumulator: this vector's worth of the addend,
     // combined lane by lane, or summed into wider lanes first.
     let mut next_accs = Vec::new();
     for (k, r) in reductions.iter().enumerate() {
-        let addend = tr
-            .of(egraph, r.addend)
-            .ok_or("a reduced value that is not lane-wise")?;
+        let acc_lanes = r.acc_lanes();
+        let mut addend = None;
+        for t in &r.terms {
+            let v = tr
+                .of(egraph, t.class)
+                .ok_or("a reduced value that is not lane-wise")?;
+            addend = Some(match (addend, t.negated) {
+                (None, false) => v,
+                (None, true) => {
+                    let zero = Translator::vec(egraph, VecOp::Const(0), &[]);
+                    Translator::vec(egraph, VecOp::Sub(acc_lanes), &[zero, v])
+                }
+                (Some(a), false) => Translator::vec(egraph, r.combine.lanes(acc_lanes), &[a, v]),
+                (Some(a), true) => Translator::vec(egraph, VecOp::Sub(acc_lanes), &[a, v]),
+            });
+        }
+        let addend = addend.expect("a step combines at least one term");
         let addend = match r.kind {
             ReductionKind::Lanes(_) => addend,
             ReductionKind::Bytes => Translator::vec(egraph, VecOp::SumBytes, &[addend]),
@@ -975,7 +1271,7 @@ fn splice(
     }
     let mut placed = tr.effects;
     placed.extend(vec_stores);
-    placed.sort_by_key(|&(position, _)| position);
+    placed.sort_by_key(|&(key, _)| key);
     let body_ops: Vec<EffectfulOp> = placed.into_iter().map(|(_, op)| op).collect();
 
     // `vec_i < bound` counting up, `vec_i >= bound` counting down, leaving for
@@ -1048,7 +1344,6 @@ fn splice(
                 egraph,
                 r.combine,
                 r.acc_lanes(),
-                counter.step.abs() == 2,
                 exit_params[scalar_arity + k],
             );
             let total = if egraph.class(total).ty == r.ty {
@@ -1119,17 +1414,10 @@ fn splice(
     Ok((vec_header_id, used_induction))
 }
 
-/// Every lane of `v` combined by `combine`, or its even lanes alone, as a
-/// scalar of the lane type: fold the high half onto the low with a dword
-/// shuffle, until one lane holds it. The even lanes are what is left before the
-/// last fold, which would combine each odd lane with its even neighbour.
-fn horizontal(
-    egraph: &mut EGraph,
-    combine: Combine,
-    lanes: Lanes,
-    even_only: bool,
-    v: ClassId,
-) -> ClassId {
+/// Every lane of `v` combined by `combine`, as a scalar of the lane type:
+/// fold the high half onto the low with a dword shuffle, until one lane holds
+/// it.
+fn horizontal(egraph: &mut EGraph, combine: Combine, lanes: Lanes, v: ClassId) -> ClassId {
     // `0x4E` swaps the two quadwords; `0xB1` swaps the dwords within each.
     let shuffles: &[u8] = match lanes {
         Lanes::I64x2 => &[0x4E],
@@ -1138,13 +1426,91 @@ fn horizontal(
             unreachable!("reductions_of admits only 32- and 64-bit accumulators")
         }
     };
-    let shuffles = &shuffles[..shuffles.len() - usize::from(even_only)];
     let mut acc = v;
     for &imm in shuffles {
         let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);
         acc = Translator::vec(egraph, combine.lanes(lanes), &[acc, swapped]);
     }
     Translator::vec(egraph, VecOp::Extract0(lanes), &[acc])
+}
+
+/// Lane `k` of `v` as a scalar of the lane type: shuffled down to lane 0 by
+/// the dwords it occupies, then extracted.
+fn lane_of(egraph: &mut EGraph, lanes: Lanes, v: ClassId, k: usize) -> ClassId {
+    let moved = match lanes {
+        _ if k == 0 => v,
+        Lanes::I32x4 => Translator::vec(egraph, VecOp::Shuffle32(k as u8), &[v]),
+        Lanes::I64x2 => {
+            let low = (2 * k) as u8;
+            Translator::vec(egraph, VecOp::Shuffle32(low | (low + 1) << 2), &[v])
+        }
+        Lanes::I8x16 | Lanes::I16x8 => {
+            unreachable!("groups_of interleaves only 32- and 64-bit lanes")
+        }
+    };
+    Translator::vec(egraph, VecOp::Extract0(lanes), &[moved])
+}
+
+/// `addr + bytes`, or `addr` itself at zero.
+fn offset(egraph: &mut EGraph, addr: ClassId, bytes: i64) -> ClassId {
+    if bytes == 0 {
+        return addr;
+    }
+    let ty = egraph.class(addr).ty.clone();
+    let k = egraph.add(ENode {
+        op: Op::Pure(PureOp::Iconst(bytes, ty)),
+        children: smallvec![],
+    });
+    egraph.add(ENode {
+        op: Op::Pure(PureOp::Add),
+        children: smallvec![addr, k],
+    })
+}
+
+/// `fields` vectors holding a record per lane, in memory order, as one vector
+/// per field: split into even and odd lanes pairwise, which halves the
+/// interleave, until each vector holds one field. Field `2m` is the `m`th of
+/// the evens' fields, `2m + 1` of the odds'.
+fn deinterleave(egraph: &mut EGraph, lanes: Lanes, vectors: Vec<ClassId>) -> Vec<ClassId> {
+    if vectors.len() == 1 {
+        return vectors;
+    }
+    let pick = |egraph: &mut EGraph, op: VecOp| -> Vec<ClassId> {
+        vectors
+            .chunks(2)
+            .map(|pair| Translator::vec(egraph, op.clone(), pair))
+            .collect()
+    };
+    let evens = pick(egraph, VecOp::Evens(lanes));
+    let odds = pick(egraph, VecOp::Odds(lanes));
+    let evens = deinterleave(egraph, lanes, evens);
+    let odds = deinterleave(egraph, lanes, odds);
+    evens
+        .into_iter()
+        .zip(odds)
+        .flat_map(|(e, o)| [e, o])
+        .collect()
+}
+
+/// The inverse of [`deinterleave`]: one vector per field, as the vectors that
+/// hold a record per lane in memory order.
+fn interleave(egraph: &mut EGraph, lanes: Lanes, fields: Vec<ClassId>) -> Vec<ClassId> {
+    if fields.len() == 1 {
+        return fields;
+    }
+    let (evens, odds): (Vec<_>, Vec<_>) = fields.chunks(2).map(|p| (p[0], p[1])).unzip();
+    let evens = interleave(egraph, lanes, evens);
+    let odds = interleave(egraph, lanes, odds);
+    evens
+        .into_iter()
+        .zip(odds)
+        .flat_map(|(e, o)| {
+            [
+                Translator::vec(egraph, VecOp::InterleaveLow(lanes), &[e, o]),
+                Translator::vec(egraph, VecOp::InterleaveHigh(lanes), &[e, o]),
+            ]
+        })
+        .collect()
 }
 
 /// Two constant vectors added lane by lane, wrapping in each lane.

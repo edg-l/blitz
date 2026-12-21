@@ -3678,6 +3678,40 @@ fn e2e_vector_ops_match_scalar_reference() {
             t,
             "i",
         );
+        push(
+            "interleavelo",
+            VecOp::InterleaveLow(lanes),
+            Shape::Binary,
+            t,
+            &format!("i % 2 ? (({t}*)b)[i / 2] : (({t}*)a)[i / 2]"),
+        );
+        push(
+            "interleavehi",
+            VecOp::InterleaveHigh(lanes),
+            Shape::Binary,
+            t,
+            &format!(
+                "i % 2 ? (({t}*)b)[{h} + i / 2] : (({t}*)a)[{h} + i / 2]",
+                h = lanes.count() / 2
+            ),
+        );
+        if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
+            let h = lanes.count() / 2;
+            for (name, op, odd) in [
+                ("evens", VecOp::Evens(lanes), 0),
+                ("odds", VecOp::Odds(lanes), 1),
+            ] {
+                push(
+                    name,
+                    op,
+                    Shape::Binary,
+                    t,
+                    &format!(
+                        "i < {h} ? (({t}*)a)[2 * i + {odd}] : (({t}*)b)[2 * (i - {h}) + {odd}]"
+                    ),
+                );
+            }
+        }
         if matches!(lanes, Lanes::I16x8 | Lanes::I32x4) {
             push(
                 "sar",

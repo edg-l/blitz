@@ -192,6 +192,13 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::Shr(l, n) if l != Lanes::I8x16 => one(SseOp::PsrlI(l, n)),
         VecOp::Sar(l @ (Lanes::I16x8 | Lanes::I32x4), n) => one(SseOp::PsraI(l, n)),
         VecOp::Shuffle32(imm) => one(SseOp::Pshufd(imm)),
+        // `0x88` picks lanes 0 and 2 of each operand, `0xDD` lanes 1 and 3.
+        VecOp::Evens(Lanes::I32x4) => two(SseOp::Shufps(0x88)),
+        VecOp::Odds(Lanes::I32x4) => two(SseOp::Shufps(0xDD)),
+        VecOp::Evens(Lanes::I64x2) => two(SseOp::Punpckl(Lanes::I64x2)),
+        VecOp::Odds(Lanes::I64x2) => two(SseOp::Punpckh(Lanes::I64x2)),
+        VecOp::InterleaveLow(l) => two(SseOp::Punpckl(l)),
+        VecOp::InterleaveHigh(l) => two(SseOp::Punpckh(l)),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
         _ => None,
     };

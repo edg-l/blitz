@@ -8,6 +8,31 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Records: interleaved loads and stores
+
+`vectorize::groups_of` groups a loop's accesses by base and stride: offsets
+inside one stride are fields of one record. Four records are read as four
+whole vectors and split into fields by even/odd lane picks (`shufps 0x88/0xDD`
+for 32-bit lanes, `punpck{l,h}qdq` for 64-bit), and joined back with
+`punpckl/h` when every field is stored; a store to some fields writes each lane
+to its record with `pshufd` + `movd`, as gcc does. The stride-2 special case
+(sum the even lanes at the exit) is gone: `a[2*i]` is a record of two fields
+with one read. A reduction's step is now any chain of its operation holding
+`p` once, so `s = s + a - b` and `s = s + x + y` are recognized.
+
+```
+cycles      geomean -1.19%  struct_fields -23.1%  array_stride -1.5%
+            (24 kernels, 5 rounds; the other 22 emit the same code)
+codesize    struct_fields O1 insts 83 -> 153, struct_walk 79 -> 148
+```
+
+Over-read: a record whose highest accessed field is not its last reads the
+rest in the record after, so the vector loop leaves the last iteration to the
+scalar loop. Refused, by design: a store between two loads of one record (the
+record is read whole at its first load) and anything between the stores of
+one whole record (written whole at its last). `tests/lit/optimization/
+vectorize_records.c`.
+
 ## Reductions over add, and, or, xor, and masked steps
 
 `vectorize::reductions_of` recognizes `p = p op g` for any of the four

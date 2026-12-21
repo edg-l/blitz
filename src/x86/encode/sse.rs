@@ -106,9 +106,19 @@ impl Encoder {
         self.emit_byte(imm);
     }
 
-    /// A two-register SSE2 integer op: `66 0F op /r`.
+    /// A two-register SSE op: `[prefix] 0F op /r [ib]`.
     pub fn encode_sse_binary(&mut self, op: crate::x86::inst::SseBinary, dst: Reg, src: Reg) {
-        self.encode_sse_rr(0x66, op.opcode(), dst, src);
+        let (d, s) = (dst.hw_enc(), src.hw_enc());
+        if let Some(prefix) = op.prefix() {
+            self.emit_byte(prefix);
+        }
+        self.maybe_emit_rex(false, d, 0, s);
+        self.emit_byte(0x0F);
+        self.emit_byte(op.opcode());
+        self.emit_modrm(0b11, d, s);
+        if let Some(imm) = op.imm() {
+            self.emit_byte(imm);
+        }
     }
 
     /// `pshufd xmm, xmm, imm`: `66 0F 70 /r ib`.

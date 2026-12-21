@@ -10,8 +10,9 @@ use super::reg::Reg;
 pub type LabelId = u32;
 pub type Symbol = String;
 
-/// A two-register SSE2 integer instruction, `dst = dst op src`. Each is
-/// `66 0F op /r`; only the opcode byte differs.
+/// A two-register SSE instruction, `dst = dst op src`: `66 0F op /r` for the
+/// SSE2 integer ops, and `0F C6 /r ib` for `shufps`, which carries an
+/// immediate and no prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseBinary {
     Padd(Lanes),
@@ -23,10 +24,31 @@ pub enum SseBinary {
     Psadbw,
     Punpckl(Lanes),
     Pmaddwd,
+    /// `punpckh{bw,wd,dq,qdq}`: interleave the two operands' high halves.
+    Punpckh(Lanes),
+    /// `shufps dst, src, imm`: lanes 0 and 1 from `dst`, 2 and 3 from `src`,
+    /// each picked by two bits of `imm`.
+    Shufps(u8),
 }
 
 impl SseBinary {
-    /// The opcode byte after `66 0F`.
+    /// The mandatory prefix before `0F`, if any.
+    pub fn prefix(self) -> Option<u8> {
+        match self {
+            SseBinary::Shufps(_) => None,
+            _ => Some(0x66),
+        }
+    }
+
+    /// The immediate after the ModRM byte, if any.
+    pub fn imm(self) -> Option<u8> {
+        match self {
+            SseBinary::Shufps(imm) => Some(imm),
+            _ => None,
+        }
+    }
+
+    /// The opcode byte after `0F`.
     pub fn opcode(self) -> u8 {
         match self {
             SseBinary::Padd(Lanes::I8x16) => 0xFC,
@@ -47,6 +69,11 @@ impl SseBinary {
             SseBinary::Punpckl(Lanes::I32x4) => 0x62,
             SseBinary::Punpckl(Lanes::I64x2) => 0x6C,
             SseBinary::Pmaddwd => 0xF5,
+            SseBinary::Punpckh(Lanes::I8x16) => 0x68,
+            SseBinary::Punpckh(Lanes::I16x8) => 0x69,
+            SseBinary::Punpckh(Lanes::I32x4) => 0x6A,
+            SseBinary::Punpckh(Lanes::I64x2) => 0x6D,
+            SseBinary::Shufps(_) => 0xC6,
         }
     }
 }
