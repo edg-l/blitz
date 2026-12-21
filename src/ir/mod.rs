@@ -7,6 +7,7 @@ pub mod op;
 pub mod print;
 pub mod types;
 pub mod variable;
+pub mod vector;
 
 pub use builder::{BuildError, FunctionBuilder, Value};
 pub use condcode::CondCode;

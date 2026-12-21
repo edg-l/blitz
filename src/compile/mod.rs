@@ -2562,6 +2562,7 @@ pub fn compile(
 
     // Collect externals (symbols referenced by call instructions).
     let externals: Vec<String> = collect_externals(func);
+    let rodata = vector_constants(&flat_insts);
 
     Ok(ObjectFile {
         code: encoder.buf,
@@ -2573,8 +2574,28 @@ pub fn compile(
         }],
         externals,
         globals: vec![],
-        rodata: vec![],
+        rodata,
     })
+}
+
+/// The `.rodata` entry for every vector constant the instructions load, once
+/// each, under the name `x86::inst::vconst_symbol` gives the load's relocation.
+fn vector_constants(insts: &[MachInst]) -> Vec<crate::emit::object::GlobalInfo> {
+    let bits: BTreeSet<u128> = insts
+        .iter()
+        .filter_map(|inst| match inst {
+            MachInst::MovdquConst { bits, .. } => Some(*bits),
+            _ => None,
+        })
+        .collect();
+    bits.into_iter()
+        .map(|bits| crate::emit::object::GlobalInfo {
+            name: crate::x86::inst::vconst_symbol(bits),
+            size: 16,
+            align: 16,
+            init: Some(bits.to_le_bytes().to_vec()),
+        })
+        .collect()
 }
 
 mod ir_print;

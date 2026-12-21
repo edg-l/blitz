@@ -1,0 +1,200 @@
+//! Rewrite rules for lane-wise vector values (`ir::vector`).
+//!
+//! Two kinds, as for scalars. [`RULES`] states equalities between pure vector
+//! values -- the forms SSE2 lacks written as forms it has: a multiply by a
+//! constant as shifts and adds, a byte shift as a word shift and a mask, a splat
+//! of a constant as a constant. [`isel`] gives each pure op the SSE2
+//! instruction that computes it. Extraction then chooses among every form a
+//! class holds by the cost model, which is the point of stating them as
+//! equalities rather than lowering one fixed sequence.
+
+use smallvec::smallvec;
+
+use crate::egraph::egraph::{EGraph, NodeSnap};
+use crate::egraph::enode::ENode;
+use crate::egraph::rewrite::{Equivalents, NodeRule};
+use crate::ir::op::{ClassId, MachOp, Op, PureOp};
+use crate::ir::vector::{Lanes, SseOp, VecOp};
+
+/// The pure-level equalities, run with the other algebraic families.
+pub(crate) const RULES: &[(&str, NodeRule)] = &[
+    ("vec_splat_const", splat_const),
+    ("vec_mul_const", mul_const),
+    ("vec_byte_shift", byte_shift),
+];
+
+fn vec_node(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
+    egraph.add(ENode {
+        op: Op::Pure(PureOp::Vec(op)),
+        children: children.iter().copied().collect(),
+    })
+}
+
+fn sse_node(egraph: &mut EGraph, op: SseOp, children: &[ClassId]) -> ClassId {
+    egraph.add(ENode {
+        op: Op::Mach(MachOp::X86Sse(op)),
+        children: children.iter().copied().collect(),
+    })
+}
+
+/// The one value every lane of `class` holds, if it is a constant whose lanes
+/// (as `lanes` divides it) are all equal.
+fn uniform_lane(egraph: &EGraph, class: ClassId, lanes: Lanes) -> Option<u64> {
+    let class = egraph.find_immutable(class);
+    egraph.class(class).nodes.iter().find_map(|n| match n.op {
+        Op::Pure(PureOp::Vec(VecOp::Const(bits))) => {
+            let mask = (1u128 << lanes.lane_bits()) - 1;
+            let lane = bits & mask;
+            (lanes.splat_bits(lane as i64) == bits).then_some(lane as u64)
+        }
+        _ => None,
+    })
+}
+
+/// `splat(k)` for a constant `k` is the constant vector with `k` in every lane.
+fn splat_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(VecOp::Splat(lanes))) = snap.op else {
+        return smallvec![];
+    };
+    match egraph.get_constant(snap.children[0]) {
+        Some((k, _)) => smallvec![vec_node(egraph, VecOp::Const(lanes.splat_bits(k)), &[])],
+        None => smallvec![],
+    }
+}
+
+/// `x << n` in `lanes`, with the forms SSE2 has: a shift by an immediate for
+/// words and wider, and `n` doublings for bytes, which have no shift.
+fn shl_by(egraph: &mut EGraph, x: ClassId, lanes: Lanes, n: u32) -> ClassId {
+    if n == 0 {
+        return x;
+    }
+    if lanes == Lanes::I8x16 {
+        let mut acc = x;
+        for _ in 0..n {
+            acc = vec_node(egraph, VecOp::Add(lanes), &[acc, acc]);
+        }
+        acc
+    } else {
+        vec_node(egraph, VecOp::Shl(lanes, n as u8), &[x])
+    }
+}
+
+/// `x * k` for a constant `k` in every lane, as the sum of `x << b` for each
+/// set bit `b` of `k`: SSE2 multiplies only 16-bit lanes, and a shift and an
+/// add are one cycle each where `pmullw` is three. Both forms stay in the class
+/// for 16-bit lanes and extraction weighs them.
+fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(VecOp::Mul(lanes))) = snap.op else {
+        return smallvec![];
+    };
+    let (a, b) = (snap.children[0], snap.children[1]);
+    let (x, k) = match (
+        uniform_lane(egraph, b, lanes),
+        uniform_lane(egraph, a, lanes),
+    ) {
+        (Some(k), _) => (a, k),
+        (None, Some(k)) => (b, k),
+        (None, None) => return smallvec![],
+    };
+    if k == 0 {
+        return smallvec![vec_node(egraph, VecOp::Const(0), &[])];
+    }
+    let mut terms = (0..lanes.lane_bits())
+        .filter(|bit| k >> bit & 1 == 1)
+        .map(|bit| shl_by(egraph, x, lanes, bit))
+        .collect::<Vec<_>>()
+        .into_iter();
+    let first = terms.next().expect("k is non-zero");
+    let sum = terms.fold(first, |acc, t| {
+        vec_node(egraph, VecOp::Add(lanes), &[acc, t])
+    });
+    smallvec![sum]
+}
+
+/// A byte shift, which SSE2 lacks, as the word shift that moves the same bits
+/// and a mask clearing what crossed from the neighbouring byte.
+fn byte_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let (wide, keep) = match snap.op {
+        Op::Pure(PureOp::Vec(VecOp::Shl(Lanes::I8x16, n))) if n < 8 => {
+            (VecOp::Shl(Lanes::I16x8, n), 0xFFu8 << n)
+        }
+        Op::Pure(PureOp::Vec(VecOp::Shr(Lanes::I8x16, n))) if n < 8 => {
+            (VecOp::Shr(Lanes::I16x8, n), 0xFFu8 >> n)
+        }
+        _ => return smallvec![],
+    };
+    let shifted = vec_node(egraph, wide, &[snap.children[0]]);
+    let mask = vec_node(
+        egraph,
+        VecOp::Const(Lanes::I8x16.splat_bits(i64::from(keep))),
+        &[],
+    );
+    smallvec![vec_node(egraph, VecOp::And, &[shifted, mask])]
+}
+
+/// Instruction selection for a pure vector op: the SSE2 instruction, or for a
+/// splat the short chain that builds one.
+pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(ref v)) = snap.op else {
+        return smallvec![];
+    };
+    let c = &snap.children;
+    let one = |op| Some((op, 1usize));
+    let two = |op| Some((op, 2usize));
+    let direct = match *v {
+        VecOp::Const(bits) => Some((SseOp::Const(bits), 0)),
+        VecOp::Add(l) => two(SseOp::Padd(l)),
+        VecOp::Sub(l) => two(SseOp::Psub(l)),
+        VecOp::Mul(Lanes::I16x8) => two(SseOp::Pmullw),
+        VecOp::And => two(SseOp::Pand),
+        VecOp::Or => two(SseOp::Por),
+        VecOp::Xor => two(SseOp::Pxor),
+        VecOp::Shl(l, n) if l != Lanes::I8x16 => one(SseOp::PsllI(l, n)),
+        VecOp::Shr(l, n) if l != Lanes::I8x16 => one(SseOp::PsrlI(l, n)),
+        VecOp::Sar(l @ (Lanes::I16x8 | Lanes::I32x4), n) => one(SseOp::PsraI(l, n)),
+        VecOp::Shuffle32(imm) => one(SseOp::Pshufd(imm)),
+        VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
+        _ => None,
+    };
+    if let Some((op, arity)) = direct {
+        return smallvec![sse_node(egraph, op, &c[..arity])];
+    }
+    match *v {
+        VecOp::SumBytes => {
+            let zero = vec_node(egraph, VecOp::Const(0), &[]);
+            smallvec![sse_node(egraph, SseOp::Psadbw, &[c[0], zero])]
+        }
+        VecOp::Splat(lanes) => smallvec![splat(egraph, lanes, c[0])],
+        // A multiply SSE2 has no instruction for, or a shift it lacks: no
+        // machine form here. The algebraic rules above give the ones with a
+        // constant operand another form; anything else is left without one,
+        // and the vectorizer does not build it.
+        _ => smallvec![],
+    }
+}
+
+/// `scalar` in every lane: into lane 0 with `movd`/`movq`, then doubled out by
+/// unpacking with itself until a dword or qword holds copies, then `pshufd`
+/// across the four dwords.
+fn splat(egraph: &mut EGraph, lanes: Lanes, scalar: ClassId) -> ClassId {
+    let into = if lanes == Lanes::I64x2 {
+        Lanes::I64x2
+    } else {
+        Lanes::I32x4
+    };
+    let mut v = sse_node(egraph, SseOp::FromGpr(into), &[scalar]);
+    let unpacks: &[Lanes] = match lanes {
+        Lanes::I8x16 => &[Lanes::I8x16, Lanes::I16x8],
+        Lanes::I16x8 => &[Lanes::I16x8],
+        Lanes::I32x4 => &[],
+        Lanes::I64x2 => &[Lanes::I64x2],
+    };
+    for &u in unpacks {
+        v = sse_node(egraph, SseOp::Punpckl(u), &[v, v]);
+    }
+    if lanes == Lanes::I64x2 {
+        v
+    } else {
+        sse_node(egraph, SseOp::Pshufd(0), &[v])
+    }
+}

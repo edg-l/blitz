@@ -597,6 +597,16 @@ impl FunctionBuilder {
         self.add_node(node)
     }
 
+    /// A lane-wise operation on `V128` values (`ir::vector::VecOp`), with
+    /// `args` in the order the op names them.
+    pub fn vec(&mut self, op: crate::ir::vector::VecOp, args: &[Value]) -> Value {
+        let node = ENode {
+            op: Op::Pure(PureOp::Vec(op)),
+            children: args.iter().map(|v| v.0).collect(),
+        };
+        self.add_node(node)
+    }
+
     /// Square root of a float.
     pub fn fsqrt(&mut self, val: Value) -> Value {
         let node = ENode {

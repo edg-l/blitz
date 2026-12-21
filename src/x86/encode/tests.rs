@@ -1162,3 +1162,75 @@ fn pxor_rr_low_and_extended_registers() {
     e.encode_pxor_rr(Reg::XMM9, Reg::XMM10);
     check(&e.buf, &[0x66, 0x45, 0x0F, 0xEF, 0xCA]);
 }
+
+// SSE2 integer instructions, bytes from GNU `as` ───────────────────────────
+
+#[test]
+fn sse2_integer_encodings_match_the_assembler() {
+    use crate::ir::vector::Lanes;
+    use crate::x86::inst::{SseBinary, SseShift};
+
+    let bin = |op, dst, src| {
+        let mut e = enc();
+        e.encode_sse_binary(op, dst, src);
+        e.buf
+    };
+    // paddd xmm1, xmm9: REX.B for the extended source.
+    check(
+        &bin(SseBinary::Padd(Lanes::I32x4), Reg::XMM1, Reg::XMM9),
+        &[0x66, 0x41, 0x0F, 0xFE, 0xC9],
+    );
+    check(
+        &bin(SseBinary::Psub(Lanes::I8x16), Reg::XMM10, Reg::XMM2),
+        &[0x66, 0x44, 0x0F, 0xF8, 0xD2],
+    );
+    check(
+        &bin(SseBinary::Punpckl(Lanes::I8x16), Reg::XMM3, Reg::XMM3),
+        &[0x66, 0x0F, 0x60, 0xDB],
+    );
+    check(
+        &bin(SseBinary::Psadbw, Reg::XMM11, Reg::XMM12),
+        &[0x66, 0x45, 0x0F, 0xF6, 0xDC],
+    );
+
+    let shift = |op, lanes, dst, imm| {
+        let mut e = enc();
+        e.encode_sse_shift_imm(op, lanes, dst, imm);
+        e.buf
+    };
+    check(
+        &shift(SseShift::Left, Lanes::I16x8, Reg::XMM1, 3),
+        &[0x66, 0x0F, 0x71, 0xF1, 0x03],
+    );
+    check(
+        &shift(SseShift::RightLogical, Lanes::I32x4, Reg::XMM9, 5),
+        &[0x66, 0x41, 0x0F, 0x72, 0xD1, 0x05],
+    );
+    check(
+        &shift(SseShift::RightArith, Lanes::I16x8, Reg::XMM14, 2),
+        &[0x66, 0x41, 0x0F, 0x71, 0xE6, 0x02],
+    );
+    check(
+        &shift(SseShift::Left, Lanes::I64x2, Reg::XMM2, 7),
+        &[0x66, 0x0F, 0x73, 0xF2, 0x07],
+    );
+
+    let mut e = enc();
+    e.encode_pshufd(Reg::XMM4, Reg::XMM13, 0x1B);
+    check(&e.buf, &[0x66, 0x41, 0x0F, 0x70, 0xE5, 0x1B]);
+
+    let mut e = enc();
+    e.encode_movd_to_xmm(Reg::XMM2, Reg::R9);
+    check(&e.buf, &[0x66, 0x41, 0x0F, 0x6E, 0xD1]);
+    let mut e = enc();
+    e.encode_movd_from_xmm(Reg::RAX, Reg::XMM10);
+    check(&e.buf, &[0x66, 0x44, 0x0F, 0x7E, 0xD0]);
+
+    // movdqu xmm11, [rip + sym]: a four-byte displacement the relocation fills.
+    let mut e = enc();
+    e.encode_movdqu_rip(Reg::XMM11, ".Lv128.x");
+    check(&e.buf, &[0xF3, 0x44, 0x0F, 0x6F, 0x1D, 0, 0, 0, 0]);
+    assert_eq!(e.relocations.len(), 1);
+    assert_eq!(e.relocations[0].offset, 5);
+    assert_eq!(e.relocations[0].addend, -4);
+}

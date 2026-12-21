@@ -1,6 +1,7 @@
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
 use crate::ir::types::Type;
+use crate::ir::vector::Lanes;
 
 use super::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use super::addr::Addr;
@@ -8,6 +9,70 @@ use super::reg::Reg;
 
 pub type LabelId = u32;
 pub type Symbol = String;
+
+/// A two-register SSE2 integer instruction, `dst = dst op src`. Each is
+/// `66 0F op /r`; only the opcode byte differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseBinary {
+    Padd(Lanes),
+    Psub(Lanes),
+    Pmullw,
+    Pand,
+    Por,
+    Pxor,
+    Psadbw,
+    Punpckl(Lanes),
+}
+
+impl SseBinary {
+    /// The opcode byte after `66 0F`.
+    pub fn opcode(self) -> u8 {
+        match self {
+            SseBinary::Padd(Lanes::I8x16) => 0xFC,
+            SseBinary::Padd(Lanes::I16x8) => 0xFD,
+            SseBinary::Padd(Lanes::I32x4) => 0xFE,
+            SseBinary::Padd(Lanes::I64x2) => 0xD4,
+            SseBinary::Psub(Lanes::I8x16) => 0xF8,
+            SseBinary::Psub(Lanes::I16x8) => 0xF9,
+            SseBinary::Psub(Lanes::I32x4) => 0xFA,
+            SseBinary::Psub(Lanes::I64x2) => 0xFB,
+            SseBinary::Pmullw => 0xD5,
+            SseBinary::Pand => 0xDB,
+            SseBinary::Por => 0xEB,
+            SseBinary::Pxor => 0xEF,
+            SseBinary::Psadbw => 0xF6,
+            SseBinary::Punpckl(Lanes::I8x16) => 0x60,
+            SseBinary::Punpckl(Lanes::I16x8) => 0x61,
+            SseBinary::Punpckl(Lanes::I32x4) => 0x62,
+            SseBinary::Punpckl(Lanes::I64x2) => 0x6C,
+        }
+    }
+}
+
+/// Which way an SSE2 lane shift by an immediate goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseShift {
+    Left,
+    RightLogical,
+    RightArith,
+}
+
+impl SseShift {
+    /// The ModRM reg field that selects the shift in `66 0F 71/72/73 /n ib`.
+    pub fn modrm_ext(self) -> u8 {
+        match self {
+            SseShift::Left => 6,
+            SseShift::RightLogical => 2,
+            SseShift::RightArith => 4,
+        }
+    }
+}
+
+/// The `.rodata` symbol holding a 16-byte vector constant. Named by its value,
+/// so every function that needs one constant shares one entry.
+pub fn vconst_symbol(bits: u128) -> String {
+    format!(".Lv128.{bits:032x}")
+}
 
 /// Operand size for width-dependent x86-64 instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +497,41 @@ pub enum MachInst {
         dst: Operand,
         src: Operand,
     },
+    /// A two-register SSE2 integer instruction (`SseBinary`).
+    SseRR {
+        op: SseBinary,
+        dst: Operand,
+        src: Operand,
+    },
+    /// `psll`/`psrl`/`psra` by an immediate, in place. `lanes` is not `I8x16`,
+    /// and not `I64x2` for an arithmetic shift: SSE2 has neither.
+    SseShiftI {
+        op: SseShift,
+        lanes: Lanes,
+        dst: Operand,
+        imm: u8,
+    },
+    /// `pshufd dst, src, imm`.
+    Pshufd {
+        dst: Operand,
+        src: Operand,
+        imm: u8,
+    },
+    /// `movd xmm, r32`: the low 32 bits into lane 0, the rest zeroed.
+    MovdToXmm {
+        dst: Operand,
+        src: Operand,
+    },
+    /// `movd r32, xmm`: lane 0's low 32 bits.
+    MovdFromXmm {
+        dst: Operand,
+        src: Operand,
+    },
+    /// `movdqu xmm, [rip + vconst_symbol(bits)]`.
+    MovdquConst {
+        dst: Operand,
+        bits: u128,
+    },
     /// `movdqu` -- a whole XMM register to or from memory or another register.
     MovdquRR {
         dst: Operand,
@@ -654,6 +754,12 @@ impl MachInst {
             MachInst::PunpcklqdqRR { dst, .. } => collect(&[dst]),
             MachInst::MovapsRR { dst, .. } => collect(&[dst]),
             MachInst::PxorRR { dst, .. } => collect(&[dst]),
+            MachInst::SseRR { dst, .. }
+            | MachInst::SseShiftI { dst, .. }
+            | MachInst::Pshufd { dst, .. }
+            | MachInst::MovdToXmm { dst, .. }
+            | MachInst::MovdFromXmm { dst, .. }
+            | MachInst::MovdquConst { dst, .. } => collect(&[dst]),
             MachInst::MovssRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtsdRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtssRR { dst, .. } => collect(&[dst]),
@@ -770,6 +876,12 @@ impl MachInst {
             MachInst::PunpcklqdqRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::MovapsRR { dst: _, src } => collect(&[src]),
             MachInst::PxorRR { dst, src } => collect(&[dst, src]),
+            MachInst::SseRR { dst, src, .. } => collect(&[dst, src]),
+            MachInst::SseShiftI { dst, .. } => collect(&[dst]),
+            MachInst::Pshufd { src, .. }
+            | MachInst::MovdToXmm { src, .. }
+            | MachInst::MovdFromXmm { src, .. } => collect(&[src]),
+            MachInst::MovdquConst { .. } => Vec::new(),
             MachInst::MovssRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtssRR { dst: _, src, .. } => collect(&[src]),

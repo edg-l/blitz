@@ -273,6 +273,9 @@ impl AliasInfo {
             | Op::Mach(MachOp::X86Sqrtss)
             | Op::Mach(MachOp::X86Punpcklqdq) => AddrBase::Unknown,
 
+            // Vectors are never addresses.
+            Op::Pure(PureOp::Vec(_)) | Op::Mach(MachOp::X86Sse(_)) => AddrBase::Unknown,
+
             // x86 FP conversion
             Op::Mach(MachOp::X86Cvtsi2sd(_))
             | Op::Mach(MachOp::X86Cvtsi2ss(_))

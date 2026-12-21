@@ -3839,3 +3839,228 @@ fn e2e_vector_block_params_rotate_at_both_levels() {
         }
     }
 }
+
+// Every lane-wise vector op against a C reference, at both levels. One
+// function per case loads `a` and `b`, applies the op and stores the result to
+// `out`; the C side computes the same lanes with scalar code and compares all
+// sixteen bytes. That covers each lane width, both shift directions, the forms
+// SSE2 lacks and the rules supply (a byte shift, a multiply by a constant), a
+// splat, a lane extract, `psadbw`, and a constant loaded from `.rodata`.
+#[test]
+fn e2e_vector_ops_match_scalar_reference() {
+    use crate::ir::vector::{Lanes, VecOp};
+
+    enum Shape {
+        /// `out = op(a, b)`.
+        Binary,
+        /// `out = op(a)`.
+        Unary,
+        /// `out = op(a, constant)`, the constant built in the function.
+        WithConst(u128),
+        /// `out = op(x)` for a scalar argument `x`.
+        Splat,
+        /// `*out = op(a)`, a scalar.
+        Extract,
+        /// `out = op()`.
+        Nullary,
+    }
+    struct Case {
+        name: String,
+        op: VecOp,
+        shape: Shape,
+        /// The C lane type, and the expression giving each lane of the result
+        /// from lanes `x` of `a` and `y` of `b` (or the splatted `s`).
+        c_type: &'static str,
+        c_lane: String,
+    }
+    fn c_type(lanes: Lanes, signed: bool) -> &'static str {
+        match (lanes, signed) {
+            (Lanes::I8x16, false) => "uint8_t",
+            (Lanes::I16x8, false) => "uint16_t",
+            (Lanes::I32x4, false) => "uint32_t",
+            (Lanes::I64x2, false) => "uint64_t",
+            (Lanes::I8x16, true) => "int8_t",
+            (Lanes::I16x8, true) => "int16_t",
+            (Lanes::I32x4, true) => "int32_t",
+            (Lanes::I64x2, true) => "int64_t",
+        }
+    }
+
+    let mut cases: Vec<Case> = Vec::new();
+    for lanes in Lanes::ALL {
+        let t = c_type(lanes, false);
+        let n = lanes.lane_bits();
+        let mut push = |name: &str, op: VecOp, shape: Shape, c_type: &'static str, lane: &str| {
+            cases.push(Case {
+                name: format!("{name}_{n}"),
+                op,
+                shape,
+                c_type,
+                c_lane: lane.to_string(),
+            });
+        };
+        push("add", VecOp::Add(lanes), Shape::Binary, t, "x + y");
+        push("sub", VecOp::Sub(lanes), Shape::Binary, t, "x - y");
+        push("shl", VecOp::Shl(lanes, 3), Shape::Unary, t, "x << 3");
+        push("shr", VecOp::Shr(lanes, 3), Shape::Unary, t, "x >> 3");
+        push(
+            "mulk",
+            VecOp::Mul(lanes),
+            Shape::WithConst(lanes.splat_bits(313)),
+            t,
+            "x * (uint64_t)313",
+        );
+        push("splat", VecOp::Splat(lanes), Shape::Splat, t, "s");
+        push("extract", VecOp::Extract0(lanes), Shape::Extract, t, "x");
+        push(
+            "iota",
+            VecOp::Const(lanes.iota_bits()),
+            Shape::Nullary,
+            t,
+            "i",
+        );
+        if matches!(lanes, Lanes::I16x8 | Lanes::I32x4) {
+            push(
+                "sar",
+                VecOp::Sar(lanes, 3),
+                Shape::Unary,
+                c_type(lanes, true),
+                "x >> 3",
+            );
+        }
+    }
+    for (name, op, lane) in [
+        ("and", VecOp::And, "x & y"),
+        ("or", VecOp::Or, "x | y"),
+        ("xor", VecOp::Xor, "x ^ y"),
+    ] {
+        cases.push(Case {
+            name: name.into(),
+            op,
+            shape: Shape::Binary,
+            c_type: "uint32_t",
+            c_lane: lane.into(),
+        });
+    }
+    cases.push(Case {
+        name: "mul_16".into(),
+        op: VecOp::Mul(Lanes::I16x8),
+        shape: Shape::Binary,
+        c_type: "uint16_t",
+        c_lane: "x * y".into(),
+    });
+    // Lane i of the result is lane 3 - i of the operand.
+    cases.push(Case {
+        name: "shuffle".into(),
+        op: VecOp::Shuffle32(0x1B),
+        shape: Shape::Unary,
+        c_type: "uint32_t",
+        c_lane: "((uint32_t*)a)[3 - i]".into(),
+    });
+    // Each 64-bit lane holds the sum of its half's eight bytes.
+    cases.push(Case {
+        name: "sumbytes".into(),
+        op: VecOp::SumBytes,
+        shape: Shape::Unary,
+        c_type: "uint64_t",
+        c_lane: "sum8(a + 8 * i)".into(),
+    });
+
+    let ptr = Type::I64;
+    let mut functions = Vec::new();
+    let mut c = String::from(
+        "#include <stdint.h>\n#include <string.h>\n\
+         static uint64_t sum8(const uint8_t* p) { uint64_t s = 0; \
+         for (int k = 0; k < 8; k++) s += p[k]; return s; }\n",
+    );
+    let mut calls = String::new();
+    for (idx, case) in cases.iter().enumerate() {
+        let fname = format!("vop_{}", case.name);
+        let mut b = match case.shape {
+            Shape::Splat => FunctionBuilder::new(&fname, &[Type::I64, ptr.clone()], &[]),
+            _ => FunctionBuilder::new(&fname, &[ptr.clone(), ptr.clone(), ptr.clone()], &[]),
+        };
+        let p = b.params().to_vec();
+        match case.shape {
+            Shape::Binary => {
+                let (va, vb) = (b.load(p[0], Type::V128), b.load(p[1], Type::V128));
+                let r = b.vec(case.op.clone(), &[va, vb]);
+                b.store(p[2], r);
+            }
+            Shape::Unary | Shape::Extract => {
+                let va = b.load(p[0], Type::V128);
+                let r = b.vec(case.op.clone(), &[va]);
+                b.store(p[2], r);
+            }
+            Shape::WithConst(bits) => {
+                let va = b.load(p[0], Type::V128);
+                let k = b.vec(VecOp::Const(bits), &[]);
+                let r = b.vec(case.op.clone(), &[va, k]);
+                b.store(p[2], r);
+            }
+            Shape::Splat => {
+                let r = b.vec(case.op.clone(), &[p[0]]);
+                b.store(p[1], r);
+            }
+            Shape::Nullary => {
+                let r = b.vec(case.op.clone(), &[]);
+                b.store(p[2], r);
+            }
+        }
+        b.ret(None);
+        functions.push(b.finalize().unwrap_or_else(|e| panic!("{fname}: {e:?}")));
+
+        let t = case.c_type;
+        let lanes = if matches!(case.shape, Shape::Extract) {
+            "1".to_string()
+        } else {
+            format!("16 / sizeof({t})")
+        };
+        let call = match case.shape {
+            Shape::Splat => format!(
+                "void {fname}(int64_t, void*);\n\
+                 static int check_{idx}(const uint8_t* a, const uint8_t* b) {{ (void)a; (void)b; \
+                 uint8_t out[16] = {{0}}, want[16] = {{0}}; int64_t s = -0x123456789abcdefLL; \
+                 {fname}(s, out); for (int i = 0; i < {lanes}; i++) (({t}*)want)[i] = ({t})({lane}); \
+                 return memcmp(out, want, 16) != 0; }}\n",
+                lane = case.c_lane
+            ),
+            _ => format!(
+                "void {fname}(const void*, const void*, void*);\n\
+                 static int check_{idx}(const uint8_t* a, const uint8_t* b) {{ \
+                 uint8_t out[16] = {{0}}, want[16] = {{0}}; {fname}(a, b, out); \
+                 for (int i = 0; i < {lanes}; i++) {{ {t} x = (({t}*)a)[i], y = (({t}*)b)[i]; \
+                 (void)x; (void)y; (({t}*)want)[i] = ({t})({lane}); }} \
+                 return memcmp(out, want, 16) != 0; }}\n",
+                lane = case.c_lane
+            ),
+        };
+        c.push_str(&call);
+        calls.push_str(&format!(
+            "    if (check_{idx}(a, b)) {{ printf(\"%s\\n\", \"{}\"); return 1; }}\n",
+            case.name
+        ));
+    }
+    c.push_str("#include <stdio.h>\nint main(void) {\n    uint8_t a[16], b[16];\n");
+    c.push_str("    for (int j = 0; j < 16; j++) { a[j] = (uint8_t)(j * 37 + 11); b[j] = (uint8_t)(j * 91 + 200); }\n");
+    c.push_str(&calls);
+    c.push_str("    return 0;\n}\n");
+
+    for (level, opts) in [("o0", CompileOptions::o0()), ("o1", CompileOptions::o1())] {
+        let obj = compile_module(
+            cases
+                .iter()
+                .zip(&functions)
+                .map(|(_, f)| f.clone())
+                .collect(),
+            &opts,
+        )
+        .unwrap_or_else(|e| panic!("{level}: {e:?}"));
+        if let Some(code) = link_and_run_obj(&format!("vec_ops_{level}"), &obj, &c) {
+            assert_eq!(
+                code, 0,
+                "{level}: a vector op disagreed with the C reference"
+            );
+        }
+    }
+}

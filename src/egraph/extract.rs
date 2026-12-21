@@ -448,6 +448,11 @@ pub enum ExtractPolicy {
     /// rule's alternative. The second implementation of extraction: no cost
     /// model, and none of the rewrites' results unless nothing else is legal,
     /// so a rewrite that changes a value is a difference against `Cheapest`.
+    ///
+    /// Creation order holds until `EGraph::rebuild` runs, which sorts every
+    /// class's nodes by `ENode`'s derived `Ord`, and so by the order `Op`'s
+    /// variants are declared in. A variant added mid-enum therefore changes
+    /// which node is first in classes that never hold it: add new ones last.
     FirstLegal,
 }
 

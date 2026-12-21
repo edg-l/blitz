@@ -626,6 +626,32 @@ impl Encoder {
             MachInst::PxorRR { dst, src } => {
                 self.encode_pxor_rr(Self::expect_reg(dst), Self::expect_reg(src));
             }
+            MachInst::SseRR { op, dst, src } => {
+                self.encode_sse_binary(*op, Self::expect_reg(dst), Self::expect_reg(src));
+            }
+            MachInst::SseShiftI {
+                op,
+                lanes,
+                dst,
+                imm,
+            } => {
+                self.encode_sse_shift_imm(*op, *lanes, Self::expect_reg(dst), *imm);
+            }
+            MachInst::Pshufd { dst, src, imm } => {
+                self.encode_pshufd(Self::expect_reg(dst), Self::expect_reg(src), *imm);
+            }
+            MachInst::MovdToXmm { dst, src } => {
+                self.encode_movd_to_xmm(Self::expect_reg(dst), Self::expect_reg(src));
+            }
+            MachInst::MovdFromXmm { dst, src } => {
+                self.encode_movd_from_xmm(Self::expect_reg(dst), Self::expect_reg(src));
+            }
+            MachInst::MovdquConst { dst, bits } => {
+                self.encode_movdqu_rip(
+                    Self::expect_reg(dst),
+                    &crate::x86::inst::vconst_symbol(*bits),
+                );
+            }
             MachInst::PunpcklqdqRR { dst, src } => {
                 self.encode_punpcklqdq_rr(Self::expect_reg(dst), Self::expect_reg(src));
             }

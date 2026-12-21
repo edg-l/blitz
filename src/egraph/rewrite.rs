@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
-use crate::egraph::{addr_mode, algebraic, distributive, isel, known_bits, strength};
+use crate::egraph::{addr_mode, algebraic, distributive, isel, known_bits, strength, vector};
 use crate::ir::op::ClassId;
 
 /// The classes a node's value equals, as a rule found them.
@@ -24,6 +24,7 @@ const FAMILIES: &[&[(&str, NodeRule)]] = &[
     algebraic::RULES,
     strength::RULES,
     distributive::RULES,
+    vector::RULES,
     isel::RULES,
     addr_mode::RULES,
     known_bits::RULES,

@@ -80,6 +80,72 @@ impl Encoder {
         self.emit_modrm(0b11, d, s);
     }
 
+    /// `psll`/`psrl`/`psra` by an immediate: `66 0F 71|72|73 /n ib`, the opcode
+    /// naming the lane width and the ModRM reg field the direction.
+    pub fn encode_sse_shift_imm(
+        &mut self,
+        op: crate::x86::inst::SseShift,
+        lanes: crate::ir::vector::Lanes,
+        dst: Reg,
+        imm: u8,
+    ) {
+        use crate::ir::vector::Lanes;
+        use crate::x86::inst::SseShift;
+        let opcode = match (lanes, op) {
+            (Lanes::I16x8, _) => 0x71,
+            (Lanes::I32x4, _) => 0x72,
+            (Lanes::I64x2, SseShift::Left | SseShift::RightLogical) => 0x73,
+            _ => unreachable!("SSE2 has no {op:?} shift for {lanes:?}"),
+        };
+        let d = dst.hw_enc();
+        self.emit_byte(0x66);
+        self.maybe_emit_rex(false, 0, 0, d);
+        self.emit_byte(0x0F);
+        self.emit_byte(opcode);
+        self.emit_modrm(0b11, op.modrm_ext(), d);
+        self.emit_byte(imm);
+    }
+
+    /// A two-register SSE2 integer op: `66 0F op /r`.
+    pub fn encode_sse_binary(&mut self, op: crate::x86::inst::SseBinary, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0x66, op.opcode(), dst, src);
+    }
+
+    /// `pshufd xmm, xmm, imm`: `66 0F 70 /r ib`.
+    pub fn encode_pshufd(&mut self, dst: Reg, src: Reg, imm: u8) {
+        self.encode_sse_rr(0x66, 0x70, dst, src);
+        self.emit_byte(imm);
+    }
+
+    /// `movd xmm, r32`: `66 0F 6E /r`, reg = xmm, rm = gpr.
+    pub fn encode_movd_to_xmm(&mut self, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0x66, 0x6E, dst, src);
+    }
+
+    /// `movd r32, xmm`: `66 0F 7E /r`, reg = xmm, rm = gpr.
+    pub fn encode_movd_from_xmm(&mut self, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0x66, 0x7E, src, dst);
+    }
+
+    /// `movdqu xmm, [rip + symbol]`: `F3 0F 6F /r` with ModRM rm=101 and a
+    /// PC-relative displacement the linker fills.
+    pub fn encode_movdqu_rip(&mut self, dst: Reg, symbol: &str) {
+        let d = dst.hw_enc();
+        self.emit_byte(0xF3);
+        self.maybe_emit_rex(false, d, 0, 0);
+        self.emit_byte(0x0F);
+        self.emit_byte(0x6F);
+        self.emit_modrm(0b00, d, 5);
+        let offset = self.buf.len();
+        self.emit_le32(0);
+        self.relocations.push(super::Reloc {
+            offset,
+            kind: super::RelocKind::PC32,
+            symbol: symbol.to_string(),
+            addend: -4,
+        });
+    }
+
     /// `pxor xmm, xmm`: `66 0F EF /r`.
     pub fn encode_pxor_rr(&mut self, dst: Reg, src: Reg) {
         self.encode_sse_rr(0x66, 0xEF, dst, src);

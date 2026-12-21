@@ -24,6 +24,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("fp", fp),
     ("conv", conv),
     ("div", div),
+    ("vector", super::vector::isel),
 ];
 
 /// SDiv(a,b) -> Proj0(X86Idiv(a,b))

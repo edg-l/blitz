@@ -1,5 +1,6 @@
 use crate::ir::condcode::CondCode;
 use crate::ir::types::Type;
+pub use crate::ir::vector::{SseOp, VecOp};
 use crate::x86::reg::RegClass;
 
 /// Opaque identifier for an e-class.
@@ -117,6 +118,10 @@ pub enum PureOp {
         scale: u8,
         disp: i32,
     },
+
+    /// A lane-wise operation on a `V128` (`ir::vector`). Last, for the reason
+    /// `MachOp::X86Sse` is.
+    Vec(VecOp),
 }
 
 /// x86-64 machine operations: what instruction selection produces and what
@@ -370,6 +375,12 @@ pub enum MachOp {
         from: Type,
         to: Type,
     },
+
+    /// One SSE2 instruction on a `V128` (`ir::vector::SseOp`). Last, because
+    /// a class's nodes are ordered by `Op`'s derived `Ord` and `-O0` extracts
+    /// the first legal one: a variant declared mid-enum reorders every op after
+    /// it and changes code that has no vector in it.
+    X86Sse(SseOp),
 }
 
 /// Schedule-level pseudo operations.
@@ -502,6 +513,16 @@ impl Op {
     /// Panics on type mismatches or wrong child counts.
     pub fn result_type(&self, child_types: &[Type]) -> Type {
         match self {
+            Op::Pure(PureOp::Vec(v)) => v.result_type(child_types),
+            Op::Mach(MachOp::X86Sse(sse)) => {
+                assert_eq!(
+                    child_types.len(),
+                    sse.arity(),
+                    "{self:?} takes {} operand(s), got {child_types:?}",
+                    sse.arity()
+                );
+                sse.result_type()
+            }
             // ── Arithmetic (binary, same integer type) ────────────────────────
             Op::Pure(PureOp::Add)
             | Op::Pure(PureOp::Sub)
@@ -1273,6 +1294,9 @@ impl Op {
     /// is destructive means a copy nobody planned, or a copy planned and never
     /// emitted.
     pub fn two_address_src(&self) -> Option<usize> {
+        if let Op::Mach(MachOp::X86Sse(sse)) = self {
+            return sse.is_two_address().then_some(0);
+        }
         matches!(
             self,
             Op::Mach(
@@ -1325,10 +1349,13 @@ impl Op {
     /// liveness -- so without it, which of `add(a, b)` and `add(b, a)` won a cost
     /// tie decided whether a copy was emitted.
     pub fn commutes(&self) -> bool {
-        matches!(
-            self,
-            Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor)
-        )
+        match self {
+            Op::Mach(MachOp::X86Sse(sse)) => sse.commutes(),
+            _ => matches!(
+                self,
+                Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor)
+            ),
+        }
     }
 
     /// Whether this op's result *is* the flags, rather than a value in a
@@ -1378,6 +1405,9 @@ impl Op {
             | Op::Pure(PureOp::Fconst(_, _))
             // XMM spill reloads produce XMM values
             | Op::Pseudo(PseudoOp::XmmSpillLoad(_)) => true,
+            // A vector op's result is a vector unless it extracts a lane.
+            Op::Pure(PureOp::Vec(v)) => !matches!(v, VecOp::Extract0(_)),
+            Op::Mach(MachOp::X86Sse(sse)) => sse.result_type() == Type::V128,
             // Block parameters (phi destinations) with float types
             Op::Pure(PureOp::BlockParam(_, _, ty)) => ty.reg_class() == RegClass::XMM,
             // Call results with float return types
@@ -1416,6 +1446,8 @@ impl Op {
                 | Op::Mach(MachOp::X86UcomisdCc(_))
                 | Op::Mach(MachOp::X86UcomissCc(_))
                 | Op::Mach(MachOp::X86Bitcast { .. })
+                | Op::Pure(PureOp::Vec(VecOp::Splat(_) | VecOp::Extract0(_)))
+                | Op::Mach(MachOp::X86Sse(SseOp::FromGpr(_) | SseOp::ToGpr(_)))
         )
     }
 
@@ -1436,6 +1468,10 @@ impl Op {
             | Op::Mach(MachOp::X86UcomissCc(_)) => RegClass::XMM,
             // movq between the classes: the source is whichever side `from` is.
             Op::Mach(MachOp::X86Bitcast { from, .. }) => from.reg_class(),
+            // A splat reads a scalar; a lane extract reads the vector.
+            Op::Pure(PureOp::Vec(VecOp::Splat(_)))
+            | Op::Mach(MachOp::X86Sse(SseOp::FromGpr(_))) => RegClass::GPR,
+            Op::Pure(PureOp::Vec(_)) | Op::Mach(MachOp::X86Sse(_)) => RegClass::XMM,
             // A load's operands are its address -- the folded `Addr`, and the
             // base and index the barrier repeats for liveness -- so they are
             // GPR however the loaded value is classed. This is the one op whose

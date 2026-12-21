@@ -1,0 +1,355 @@
+//! Lane-wise operations on a `V128`.
+//!
+//! [`Type::V128`] is 128 bits with no element type; every operation that cares
+//! how the bits divide says so with a [`Lanes`]. Two layers, as for scalars:
+//! [`VecOp`] is what a value *is* (`PureOp::Vec`), which the e-graph's rules
+//! rewrite, and [`SseOp`] is one SSE2 instruction (`MachOp::X86Sse`), which
+//! instruction selection chooses. SSE2 is architectural on x86-64, so nothing
+//! here needs a CPU check.
+//!
+//! The primitives are small on purpose. A splat or a horizontal sum is several
+//! instructions, and the middle of one needs a second XMM register; built from
+//! these ops in the IR, the allocator provides it, and every step is a node the
+//! rules and extraction can see.
+
+use crate::ir::types::Type;
+
+/// How an operation divides a `V128` into lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Lanes {
+    I8x16,
+    I16x8,
+    I32x4,
+    I64x2,
+}
+
+impl Lanes {
+    pub const ALL: [Lanes; 4] = [Lanes::I8x16, Lanes::I16x8, Lanes::I32x4, Lanes::I64x2];
+
+    pub fn lane_bits(self) -> u32 {
+        match self {
+            Lanes::I8x16 => 8,
+            Lanes::I16x8 => 16,
+            Lanes::I32x4 => 32,
+            Lanes::I64x2 => 64,
+        }
+    }
+
+    pub fn count(self) -> u32 {
+        128 / self.lane_bits()
+    }
+
+    /// The scalar type one lane holds.
+    pub fn lane_type(self) -> Type {
+        match self {
+            Lanes::I8x16 => Type::I8,
+            Lanes::I16x8 => Type::I16,
+            Lanes::I32x4 => Type::I32,
+            Lanes::I64x2 => Type::I64,
+        }
+    }
+
+    /// The lanes a scalar integer type fills a vector with.
+    pub fn of(ty: &Type) -> Option<Lanes> {
+        match ty {
+            Type::I8 => Some(Lanes::I8x16),
+            Type::I16 => Some(Lanes::I16x8),
+            Type::I32 => Some(Lanes::I32x4),
+            Type::I64 => Some(Lanes::I64x2),
+            _ => None,
+        }
+    }
+
+    /// `b`, `w`, `d`, `q`: the suffix SSE mnemonics give the lane width.
+    pub fn suffix(self) -> char {
+        match self {
+            Lanes::I8x16 => 'b',
+            Lanes::I16x8 => 'w',
+            Lanes::I32x4 => 'd',
+            Lanes::I64x2 => 'q',
+        }
+    }
+
+    /// The value of a constant vector with every lane `v`, truncated to the
+    /// lane width.
+    pub fn splat_bits(self, v: i64) -> u128 {
+        let bits = self.lane_bits();
+        let lane = (v as u128) & ((1u128 << bits) - 1);
+        (0..self.count()).fold(0, |acc, i| acc | (lane << (i * bits)))
+    }
+
+    /// `{0, 1, 2, ...}`: the offset of each lane from the first, which an
+    /// induction variable splatted across a vector needs added.
+    pub fn iota_bits(self) -> u128 {
+        let bits = self.lane_bits();
+        (0..self.count()).fold(0, |acc, i| acc | ((i as u128) << (i * bits)))
+    }
+}
+
+/// A lane-wise vector value, before instruction selection.
+///
+/// Operands are `V128` unless a variant says otherwise. Arithmetic wraps per
+/// lane, as the scalar ops wrap per value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VecOp {
+    /// A constant; lane 0 is the low bits.
+    Const(u128),
+    /// Every lane the scalar operand, truncated to the lane width. The operand
+    /// is an integer of the lane's width or wider.
+    Splat(Lanes),
+    Add(Lanes),
+    Sub(Lanes),
+    /// The low half of each lane's product.
+    Mul(Lanes),
+    And,
+    Or,
+    Xor,
+    /// Each lane shifted left by the amount.
+    Shl(Lanes, u8),
+    /// Each lane shifted right, filling with zeros.
+    Shr(Lanes, u8),
+    /// Each lane shifted right, filling with its sign.
+    Sar(Lanes, u8),
+    /// The sum of each half's eight bytes, zero-extended, in that half's 64-bit
+    /// lane: `psadbw` against zero.
+    SumBytes,
+    /// The four dwords rearranged: lane `i` of the result is lane
+    /// `(imm >> 2*i) & 3` of the operand. `pshufd`.
+    Shuffle32(u8),
+    /// Lane 0 as a scalar of the lane type.
+    Extract0(Lanes),
+}
+
+impl VecOp {
+    /// The type this op produces from its operands' types, checking them.
+    pub fn result_type(&self, child_types: &[Type]) -> Type {
+        let expect = |n: usize| {
+            assert_eq!(
+                child_types.len(),
+                n,
+                "{self:?} takes {n} operand(s), got {child_types:?}"
+            );
+        };
+        let all_v128 = || {
+            assert!(
+                child_types.iter().all(|t| *t == Type::V128),
+                "{self:?} takes V128 operands, got {child_types:?}"
+            );
+        };
+        match self {
+            VecOp::Const(_) => {
+                expect(0);
+                Type::V128
+            }
+            VecOp::Splat(lanes) => {
+                expect(1);
+                assert!(
+                    child_types[0].is_integer() && child_types[0].bit_width() >= lanes.lane_bits(),
+                    "{self:?} takes an integer at least a lane wide, got {:?}",
+                    child_types[0]
+                );
+                Type::V128
+            }
+            VecOp::Add(_) | VecOp::Sub(_) | VecOp::Mul(_) | VecOp::And | VecOp::Or | VecOp::Xor => {
+                expect(2);
+                all_v128();
+                Type::V128
+            }
+            VecOp::Shl(..)
+            | VecOp::Shr(..)
+            | VecOp::Sar(..)
+            | VecOp::SumBytes
+            | VecOp::Shuffle32(_) => {
+                expect(1);
+                all_v128();
+                Type::V128
+            }
+            VecOp::Extract0(lanes) => {
+                expect(1);
+                all_v128();
+                lanes.lane_type()
+            }
+        }
+    }
+}
+
+/// One SSE2 instruction, as instruction selection chooses it.
+///
+/// The two-operand forms are two-address (`dst = dst op src`), as every
+/// legacy-encoded SSE instruction is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SseOp {
+    /// `movdqu` from a 16-byte constant in `.rodata`.
+    Const(u128),
+    Padd(Lanes),
+    Psub(Lanes),
+    /// `pmullw`: the only lane multiply SSE2 has.
+    Pmullw,
+    Pand,
+    Por,
+    Pxor,
+    /// `psadbw`: against the second operand, which is zero when this is a sum.
+    Psadbw,
+    /// `punpckl{bw,wd,dq,qdq}`: interleave the two operands' low halves.
+    Punpckl(Lanes),
+    /// `psll{w,d,q}` by an immediate. No byte form exists.
+    PsllI(Lanes, u8),
+    /// `psrl{w,d,q}` by an immediate.
+    PsrlI(Lanes, u8),
+    /// `psra{w,d}` by an immediate.
+    PsraI(Lanes, u8),
+    /// `pshufd` by an immediate; not two-address.
+    Pshufd(u8),
+    /// `movd`/`movq` from a GPR into lane 0, zeroing the rest.
+    FromGpr(Lanes),
+    /// `movd`/`movq` from lane 0 into a GPR.
+    ToGpr(Lanes),
+}
+
+impl SseOp {
+    /// How many operands it reads.
+    pub fn arity(&self) -> usize {
+        match self {
+            SseOp::Const(_) => 0,
+            SseOp::Padd(_)
+            | SseOp::Psub(_)
+            | SseOp::Pmullw
+            | SseOp::Pand
+            | SseOp::Por
+            | SseOp::Pxor
+            | SseOp::Psadbw
+            | SseOp::Punpckl(_) => 2,
+            SseOp::PsllI(..)
+            | SseOp::PsrlI(..)
+            | SseOp::PsraI(..)
+            | SseOp::Pshufd(_)
+            | SseOp::FromGpr(_)
+            | SseOp::ToGpr(_) => 1,
+        }
+    }
+
+    /// Whether the result overwrites operand 0, as `dst = dst op src`. The
+    /// one-operand shifts are two-address too: `psllw xmm, imm` shifts in
+    /// place.
+    pub fn is_two_address(&self) -> bool {
+        !matches!(
+            self,
+            SseOp::Const(_) | SseOp::Pshufd(_) | SseOp::FromGpr(_) | SseOp::ToGpr(_)
+        )
+    }
+
+    /// Whether the two operands may trade places.
+    pub fn commutes(&self) -> bool {
+        matches!(
+            self,
+            SseOp::Padd(_) | SseOp::Pmullw | SseOp::Pand | SseOp::Por | SseOp::Pxor | SseOp::Psadbw
+        )
+    }
+
+    /// The type of the result.
+    pub fn result_type(&self) -> Type {
+        match self {
+            SseOp::ToGpr(lanes) => lanes.lane_type(),
+            _ => Type::V128,
+        }
+    }
+
+    /// The register class the operands are read from, where it differs from
+    /// the result's: `movd` into a vector reads a GPR, and out of one writes it.
+    pub fn reads_gpr(&self) -> bool {
+        matches!(self, SseOp::FromGpr(_))
+    }
+
+    /// `(latency, reciprocal throughput, encoded bytes)` on Zen 3, for the
+    /// cost model. The constant is a load from `.rodata`: L1 latency, and a
+    /// RIP-relative operand's four displacement bytes.
+    pub fn cost(&self) -> (f64, f64, f64) {
+        match self {
+            SseOp::Const(_) => (4.0, 0.5, 8.0),
+            SseOp::Padd(_) | SseOp::Psub(_) | SseOp::Pand | SseOp::Por | SseOp::Pxor => {
+                (1.0, 0.33, 4.0)
+            }
+            SseOp::Pmullw => (3.0, 0.5, 4.0),
+            SseOp::Psadbw => (3.0, 1.0, 4.0),
+            SseOp::Punpckl(_) => (1.0, 0.5, 4.0),
+            SseOp::PsllI(..) | SseOp::PsrlI(..) | SseOp::PsraI(..) => (1.0, 0.5, 5.0),
+            SseOp::Pshufd(_) => (1.0, 0.5, 5.0),
+            SseOp::FromGpr(_) | SseOp::ToGpr(_) => (3.0, 1.0, 4.0),
+        }
+    }
+
+    /// The mnemonic, for IR dumps.
+    pub fn name(&self) -> String {
+        match self {
+            SseOp::Const(bits) => format!("x86_vconst(0x{bits:032x})"),
+            SseOp::Padd(l) => format!("x86_padd{}", l.suffix()),
+            SseOp::Psub(l) => format!("x86_psub{}", l.suffix()),
+            SseOp::Pmullw => "x86_pmullw".into(),
+            SseOp::Pand => "x86_pand".into(),
+            SseOp::Por => "x86_por".into(),
+            SseOp::Pxor => "x86_pxor".into(),
+            SseOp::Psadbw => "x86_psadbw".into(),
+            SseOp::Punpckl(l) => format!("x86_punpckl{}", unpack_suffix(*l)),
+            SseOp::PsllI(l, n) => format!("x86_psll{}({n})", l.suffix()),
+            SseOp::PsrlI(l, n) => format!("x86_psrl{}({n})", l.suffix()),
+            SseOp::PsraI(l, n) => format!("x86_psra{}({n})", l.suffix()),
+            SseOp::Pshufd(imm) => format!("x86_pshufd(0x{imm:02x})"),
+            SseOp::FromGpr(l) => format!("x86_movd_to_xmm({:?})", l.lane_type()),
+            SseOp::ToGpr(l) => format!("x86_movd_from_xmm({:?})", l.lane_type()),
+        }
+    }
+}
+
+/// `bw`, `wd`, `dq`, `qdq`: an unpack names the width it interleaves and the
+/// width that results.
+pub fn unpack_suffix(lanes: Lanes) -> &'static str {
+    match lanes {
+        Lanes::I8x16 => "bw",
+        Lanes::I16x8 => "wd",
+        Lanes::I32x4 => "dq",
+        Lanes::I64x2 => "qdq",
+    }
+}
+
+impl std::fmt::Display for VecOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VecOp::Const(bits) => write!(f, "vconst(0x{bits:032x})"),
+            VecOp::Splat(l) => write!(f, "vsplat.{l:?}"),
+            VecOp::Add(l) => write!(f, "vadd.{l:?}"),
+            VecOp::Sub(l) => write!(f, "vsub.{l:?}"),
+            VecOp::Mul(l) => write!(f, "vmul.{l:?}"),
+            VecOp::And => write!(f, "vand"),
+            VecOp::Or => write!(f, "vor"),
+            VecOp::Xor => write!(f, "vxor"),
+            VecOp::Shl(l, n) => write!(f, "vshl.{l:?}({n})"),
+            VecOp::Shr(l, n) => write!(f, "vshr.{l:?}({n})"),
+            VecOp::Sar(l, n) => write!(f, "vsar.{l:?}({n})"),
+            VecOp::SumBytes => write!(f, "vsumbytes"),
+            VecOp::Shuffle32(imm) => write!(f, "vshuffle32(0x{imm:02x})"),
+            VecOp::Extract0(l) => write!(f, "vextract0.{l:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splat_and_iota_bits_put_lane_zero_low() {
+        assert_eq!(Lanes::I32x4.splat_bits(-1), u128::MAX);
+        assert_eq!(
+            Lanes::I16x8.splat_bits(0x1_0005),
+            0x0005_0005_0005_0005_0005_0005_0005_0005
+        );
+        assert_eq!(
+            Lanes::I32x4.iota_bits(),
+            0x0000_0003_0000_0002_0000_0001_0000_0000
+        );
+        assert_eq!(
+            Lanes::I8x16.iota_bits(),
+            0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100
+        );
+    }
+}

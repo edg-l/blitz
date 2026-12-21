@@ -5,6 +5,7 @@ use crate::ir::condcode::CondCode;
 use crate::ir::function::Function;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
+use crate::ir::vector::{Lanes, SseOp};
 use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
 use crate::regalloc::spill::{
@@ -13,7 +14,7 @@ use crate::regalloc::spill::{
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, FrameLayout};
 use crate::x86::addr::Addr;
-use crate::x86::inst::{MachInst, OpSize, Operand};
+use crate::x86::inst::{MachInst, OpSize, Operand, SseBinary, SseShift};
 use crate::x86::reg::{Reg, RegClass};
 
 use super::{CompileError, IrLocation};
@@ -284,6 +285,120 @@ fn lower_fp_binary(
     }
     insts.push(mk(Operand::Reg(dst), Operand::Reg(src_b)));
     Ok(insts)
+}
+
+/// The instructions for one SSE2 op.
+///
+/// A two-address op whose result did not get operand 0's register copies it in
+/// first with `movaps`. The allocator lets the result share operand 1's
+/// register only when the op commutes (`interference::build_interference_into`),
+/// and then the operands are swapped; any other overlap with operand 1 would be
+/// read after the copy overwrote it, so it is refused rather than emitted.
+fn lower_sse(
+    sse: &SseOp,
+    dst_reg: Option<Reg>,
+    operand_regs: &[Option<Reg>],
+) -> Result<Vec<MachInst>, String> {
+    let name = sse.name();
+    let dst = get_dst(&name, dst_reg)?;
+    let reg = Operand::Reg;
+    let binary = match *sse {
+        SseOp::Padd(l) => Some(SseBinary::Padd(l)),
+        SseOp::Psub(l) => Some(SseBinary::Psub(l)),
+        SseOp::Pmullw => Some(SseBinary::Pmullw),
+        SseOp::Pand => Some(SseBinary::Pand),
+        SseOp::Por => Some(SseBinary::Por),
+        SseOp::Pxor => Some(SseBinary::Pxor),
+        SseOp::Psadbw => Some(SseBinary::Psadbw),
+        SseOp::Punpckl(l) => Some(SseBinary::Punpckl(l)),
+        _ => None,
+    };
+    if let Some(op) = binary {
+        let a = get_op(&name, operand_regs, 0)?;
+        let b = get_op(&name, operand_regs, 1)?;
+        let (a, b) = if dst == b && dst != a {
+            if !sse.commutes() {
+                return Err(format!(
+                    "{name}: the result shares operand 1's register {b:?}, which the copy of \
+                     operand 0 would overwrite before the instruction reads it"
+                ));
+            }
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let mut insts = Vec::new();
+        if dst != a {
+            insts.push(MachInst::MovapsRR {
+                dst: reg(dst),
+                src: reg(a),
+            });
+        }
+        insts.push(MachInst::SseRR {
+            op,
+            dst: reg(dst),
+            src: reg(b),
+        });
+        return Ok(insts);
+    }
+    let src = || get_op(&name, operand_regs, 0);
+    Ok(match *sse {
+        SseOp::Const(bits) => vec![MachInst::MovdquConst {
+            dst: reg(dst),
+            bits,
+        }],
+        SseOp::PsllI(lanes, imm) | SseOp::PsrlI(lanes, imm) | SseOp::PsraI(lanes, imm) => {
+            let op = match sse {
+                SseOp::PsllI(..) => SseShift::Left,
+                SseOp::PsrlI(..) => SseShift::RightLogical,
+                _ => SseShift::RightArith,
+            };
+            let a = src()?;
+            let mut insts = Vec::new();
+            if dst != a {
+                insts.push(MachInst::MovapsRR {
+                    dst: reg(dst),
+                    src: reg(a),
+                });
+            }
+            insts.push(MachInst::SseShiftI {
+                op,
+                lanes,
+                dst: reg(dst),
+                imm,
+            });
+            insts
+        }
+        SseOp::Pshufd(imm) => vec![MachInst::Pshufd {
+            dst: reg(dst),
+            src: reg(src()?),
+            imm,
+        }],
+        SseOp::FromGpr(Lanes::I64x2) => vec![MachInst::MovqToXmm {
+            dst: reg(dst),
+            src: reg(src()?),
+        }],
+        SseOp::FromGpr(_) => vec![MachInst::MovdToXmm {
+            dst: reg(dst),
+            src: reg(src()?),
+        }],
+        SseOp::ToGpr(Lanes::I64x2) => vec![MachInst::MovqFromXmm {
+            dst: reg(dst),
+            src: reg(src()?),
+        }],
+        SseOp::ToGpr(_) => vec![MachInst::MovdFromXmm {
+            dst: reg(dst),
+            src: reg(src()?),
+        }],
+        SseOp::Padd(_)
+        | SseOp::Psub(_)
+        | SseOp::Pmullw
+        | SseOp::Pand
+        | SseOp::Por
+        | SseOp::Pxor
+        | SseOp::Psadbw
+        | SseOp::Punpckl(_) => unreachable!("handled as a binary op above"),
+    })
 }
 
 /// Convert a single Op to a sequence of MachInsts.
@@ -990,6 +1105,7 @@ fn lower_op(
             |dst, src| MachInst::DivsdRR { dst, src },
             FpWidth::F64,
         ),
+        Op::Mach(MachOp::X86Sse(sse)) => lower_sse(sse, dst_reg, operand_regs),
         Op::Mach(MachOp::X86Punpcklqdq) => {
             let dst = get_dst("X86Punpcklqdq", dst_reg)?;
             let src = get_op("X86Punpcklqdq", operand_regs, 0)?;

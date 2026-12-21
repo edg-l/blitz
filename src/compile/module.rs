@@ -84,6 +84,7 @@ pub fn compile_module_with_globals(
     let mut combined_relocs = Vec::new();
     let mut combined_funcs: Vec<FunctionInfo> = Vec::new();
     let mut combined_externals: Vec<String> = Vec::new();
+    let mut rodata = rodata;
 
     for func in functions {
         let obj = compile(func, opts, None)?;
@@ -121,6 +122,14 @@ pub fn compile_module_with_globals(
         }
 
         combined_code.extend_from_slice(&obj.code);
+
+        // A function's vector constants, named by value: one entry however many
+        // functions load it.
+        for constant in obj.rodata {
+            if !rodata.iter().any(|r| r.name == constant.name) {
+                rodata.push(constant);
+            }
+        }
 
         // Collect unique externals, excluding global variable names.
         for ext in obj.externals {

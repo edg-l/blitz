@@ -329,6 +329,16 @@ impl CostModel {
             }
             .weighted(),
 
+            Op::Mach(MachOp::X86Sse(sse)) => {
+                let (latency, throughput, size) = sse.cost();
+                CostTuple {
+                    latency,
+                    throughput,
+                    size,
+                }
+                .weighted()
+            }
+
             // A lane shuffle: one port, one cycle, four bytes.
             Op::Mach(MachOp::X86Punpcklqdq) => CostTuple {
                 latency: 1.0,

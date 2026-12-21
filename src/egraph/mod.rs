@@ -14,6 +14,7 @@ pub mod known_bits;
 pub mod rewrite;
 pub mod strength;
 pub mod unionfind;
+pub mod vector;
 
 pub use cost::CostModel;
 pub use eclass::EClass;

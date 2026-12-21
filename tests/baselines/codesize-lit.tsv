@@ -15,7 +15,7 @@ alias/forward_across_struct_field.c	O1	5	23	0	0	0
 alias/forward_three_loads.c	O0	40	168	11	14	4
 alias/forward_three_loads.c	O1	6	19	0	0	0
 alias/load_to_load_forward.c	O0	27	115	7	9	2
-alias/load_to_load_forward.c	O1	5	17	0	0	0
+alias/load_to_load_forward.c	O1	5	16	0	0	0
 alias/store_to_load_forward.c	O0	38	166	10	11	4
 alias/store_to_load_forward.c	O1	4	14	0	0	0
 arithmetic/add_i32.c	O0	4	16	1	1	0
@@ -281,7 +281,7 @@ csurface/block_scope.c	O1	74	277	0	0	24
 csurface/call_arguments.c	O0	387	2100	107	107	69
 csurface/call_arguments.c	O1	67	308	0	0	11
 csurface/call_conversions.c	O0	487	2851	136	139	65
-csurface/call_conversions.c	O1	147	678	8	15	30
+csurface/call_conversions.c	O1	139	646	8	15	22
 csurface/casts.c	O0	157	747	33	32	43
 csurface/casts.c	O1	78	323	0	0	29
 csurface/chars_strings.c	O0	237	1174	58	58	50
@@ -295,7 +295,7 @@ csurface/division_signs.c	O1	78	324	0	0	34
 csurface/float_arithmetic.c	O0	390	2294	98	107	56
 csurface/float_arithmetic.c	O1	161	796	3	5	24
 csurface/float_compare_nan.c	O0	365	2033	71	114	48
-csurface/float_compare_nan.c	O1	229	1058	2	16	36
+csurface/float_compare_nan.c	O1	228	1058	2	16	35
 csurface/float_conversions.c	O0	291	1787	74	73	45
 csurface/float_conversions.c	O1	121	575	0	0	23
 csurface/float_edges.c	O0	394	2396	99	114	51
@@ -389,9 +389,9 @@ float/load_mixed_int_float.c	O1	17	78	0	0	0
 float/load_multiblock.c	O0	22	116	5	5	0
 float/load_multiblock.c	O1	11	51	0	0	0
 float/nan_branch_conditions.c	O0	217	1134	46	52	7
-float/nan_branch_conditions.c	O1	93	450	0	0	1
+float/nan_branch_conditions.c	O1	92	446	0	0	0
 float/nan_comparisons.c	O0	276	1541	46	90	15
-float/nan_comparisons.c	O1	100	447	0	0	1
+float/nan_comparisons.c	O1	99	443	0	0	0
 float/negation_ieee.c	O0	117	688	22	35	8
 float/negation_ieee.c	O1	59	238	0	0	7
 float/pointer_arg.c	O0	18	101	5	5	0
@@ -747,7 +747,7 @@ regalloc/entry_param_stack_scratch.c	O1	139	749	9	9	5
 regalloc/float_sum_guard_seed23.c	O0	1821	11691	574	674	208
 regalloc/float_sum_guard_seed23.c	O1	457	2138	19	29	72
 regalloc/folded_addr_under_pressure.c	O0	1359	8235	340	464	238
-regalloc/folded_addr_under_pressure.c	O1	252	1141	6	6	36
+regalloc/folded_addr_under_pressure.c	O1	251	1137	6	6	35
 regalloc/high_pressure_with_calls.c	O0	41	172	10	9	9
 regalloc/high_pressure_with_calls.c	O1	15	51	0	0	4
 regalloc/loop_carried_terms_collapse.c	O0	348	1893	86	110	62
@@ -759,9 +759,9 @@ regalloc/loop_latch_param_passthrough.c	O1	161	785	6	6	36
 regalloc/many_cross_block_values.c	O0	143	735	41	47	25
 regalloc/many_cross_block_values.c	O1	33	102	0	0	5
 regalloc/mixed_pressure_seed12.c	O0	1377	8330	365	477	223
-regalloc/mixed_pressure_seed12.c	O1	289	1215	9	14	51
+regalloc/mixed_pressure_seed12.c	O1	288	1215	9	14	50
 regalloc/multi_block_param_group.c	O0	1701	10678	412	591	305
-regalloc/multi_block_param_group.c	O1	369	2119	22	40	48
+regalloc/multi_block_param_group.c	O1	367	2111	22	40	46
 regalloc/nested_loops_deep_pressure.c	O0	101	457	26	33	15
 regalloc/nested_loops_deep_pressure.c	O1	30	127	0	0	5
 regalloc/param_shadow_const_v7.c	O0	964	5963	302	344	127
@@ -771,7 +771,7 @@ regalloc/param_shadow_seed13.c	O1	220	1073	7	11	37
 regalloc/param_shadow_seed16.c	O0	2040	12949	591	730	272
 regalloc/param_shadow_seed16.c	O1	340	1581	7	7	60
 regalloc/param_shadow_seed3.c	O0	4128	27742	1348	1590	417
-regalloc/param_shadow_seed3.c	O1	998	4426	24	57	196
+regalloc/param_shadow_seed3.c	O1	995	4413	24	57	193
 regalloc/phi_dest_from_target_schedule.c	O0	896	6110	342	368	54
 regalloc/phi_dest_from_target_schedule.c	O1	133	488	0	0	17
 regalloc/projection_shares_pair_register.c	O0	50	205	13	16	9
@@ -795,7 +795,7 @@ regalloc/split_passthrough_xmm.c	O1	15	71	0	0	2
 regalloc/split_xmm_across_call_shadow.c	O0	37	194	9	9	5
 regalloc/split_xmm_across_call_shadow.c	O1	20	102	1	2	3
 regalloc/verify_register_sharing_xmm12.c	O0	1515	9270	352	505	279
-regalloc/verify_register_sharing_xmm12.c	O1	393	2067	15	24	58
+regalloc/verify_register_sharing_xmm12.c	O1	392	2063	15	24	57
 regalloc/xmm_loop_crossing.c	O0	68	342	19	20	6
 regalloc/xmm_loop_crossing.c	O1	32	161	3	4	2
 regalloc/xmm_pressure_mixed_calls.c	O0	73	347	20	18	10
