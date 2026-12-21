@@ -230,10 +230,16 @@ pub fn build_interference_into(
     // register no copy is emitted, and the instruction reads the register
     // before it writes it, so both reads see `x`.
     //
-    // A commutative op (`Op::commutes`) is the one widening: its second operand
+    // A commutative op (`Op::commutes`) widens this: its second operand
     // qualifies when the first does not, because lowering then swaps them and
     // emits `op dst, operands[0]` with no copy -- nothing reads `dst` before the
     // instruction writes it.
+    //
+    // A one-instruction op that reads all its operands first
+    // (`Op::reads_operands_before_writing`: `lea`, `movsx`, `movzx`) widens it
+    // to every operand that dies here, since no copy into `dst` precedes the
+    // read. Two of them dying together still interfere with each other, so
+    // the colourer gives the result at most one of their registers.
     let div_dsts = crate::compile::lower::division_dst_vregs(insts);
     for (i, inst) in insts.iter().enumerate() {
         if inst.op.has_no_result() {
@@ -249,19 +255,29 @@ pub fn build_interference_into(
             &liveness.live_out
         };
         let dies_here = |v: &&VReg| !live_after.contains(v.0 as usize);
-        let commuted = inst.op.commutes().then_some(1);
-        let reusable = result_shares_operand(inst, &div_dsts)
-            .into_iter()
-            .chain(commuted)
-            .filter_map(|k| inst.operands.get(k))
-            .find(dies_here)
-            .map(|v| v.0 as usize);
+        let reusable: Vec<usize> = if inst.op.reads_operands_before_writing() {
+            inst.operands
+                .iter()
+                .filter(dies_here)
+                .map(|v| v.0 as usize)
+                .collect()
+        } else {
+            let commuted = inst.op.commutes().then_some(1);
+            result_shares_operand(inst, &div_dsts)
+                .into_iter()
+                .chain(commuted)
+                .filter_map(|k| inst.operands.get(k))
+                .find(dies_here)
+                .map(|v| v.0 as usize)
+                .into_iter()
+                .collect()
+        };
         let dst_class = graph.reg_class[dst_idx];
         for live_idx in &liveness.live_at[i] {
             if live_idx < graph.num_vregs
                 && graph.reg_class[live_idx] == dst_class
                 && live_idx != dst_idx
-                && Some(live_idx) != reusable
+                && !reusable.contains(&live_idx)
             {
                 graph.add_edge(dst_idx, live_idx);
             }

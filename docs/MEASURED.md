@@ -8,6 +8,47 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Two-address results coalesced with their operand
+
+`lower.rs` emits `mov dst, operand` before every two-address op whose result
+did not get its first operand's register. The colourer was asked for that
+register by a hint, which it can take only from a VReg already coloured; its
+order is the graph's elimination order, so whether the copy existed came down
+to which of the two the order reached first. Making the hint go both ways
+helped (1460 innermost-loop instructions against 1469) and was still a
+lottery: a change that freed interference edges reshuffled the order and cost
+`accum_pair` 4.8%.
+
+`allocate_global` now hands the coalescer every `(operand, result)` pair the
+two-address ops name, after the phi copies, so the two become one VReg where
+they do not interfere and the copy cannot exist. Three things had assumed it
+never would:
+
+- **Two pins in one group.** A phi copy never joined values pinned to
+  different registers; `acc + n` joins `n` in RDI to the `acc` it flows back
+  into in RSI. `coalesce` takes the pinned VRegs and refuses such a merge
+  (`sum_to` returned garbage without it).
+- **One definition per VReg in lowering.** The projections lowered with their
+  division were recorded by result VReg and every instruction with that
+  result skipped, so `i % 13 + 1` merged with the remainder lost its `+ 1`.
+  They are recorded by position now.
+- **"Is the result read" by VReg.** A flags-only `sub` merged with its operand
+  looked read and lost its `cmp` form. A result nothing reads is not offered
+  for a merge; it needs no register.
+
+The interference rule also lets a `lea`, `movsx` or `movzx` result take any
+operand that dies at it (`Op::reads_operands_before_writing`), which is what
+makes a pointer stepped as `p + 128` around a loop share `p`'s register.
+
+```
+O1 codesize over changed rows: copies -20.5%, insts -4.2%, bytes -3.6%,
+  spills -18.5%, reloads -11.9%
+innermost-loop instructions over the 24 live kernels: 1469 -> 1408
+cycles, 24 live kernels, min of 5 interleaved
+  geomean -1.28%   faster 16, slower 8, worst pointer_chase +1.8% (its noise)
+  hash_mix -8.6%  sort_search -5.6%  early_exit -5.6%  state_machine -4.4%
+```
+
 ## A scalar SSE result merged into its register's old contents
 
 `cvtsi2sd`, `cvtsi2ss`, `sqrtsd`, `sqrtss`, `cvtsd2ss` and `cvtss2sd` write

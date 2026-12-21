@@ -855,8 +855,8 @@ fn asm_combined_sr_addr() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // CHECK: lea    rcx,[rdi+rdi*2]
-        // CHECK-NEXT: lea    rax,[rsi+rcx*1]
+        // CHECK: lea    {{r[a-z0-9]+}},[rdi+rdi*2]
+        // CHECK-NEXT: lea    rax,[rsi+{{r[a-z0-9]+}}*1]
         // CHECK-NEXT: ret
         ",
     );

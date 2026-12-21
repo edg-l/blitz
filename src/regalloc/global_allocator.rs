@@ -884,7 +884,11 @@ fn run_phase3(
             .map(|(src, dst)| (src.0 as usize, dst.0 as usize))
             .filter(|&(src, dst)| src < phase2.graph.num_vregs && dst < phase2.graph.num_vregs)
             .collect();
-        coalesce(&phase2.graph, &pairs, coalesce_deny)
+        let fixed: BTreeMap<usize, Reg> = precolors
+            .iter()
+            .map(|&(v, reg)| (v.0 as usize, reg))
+            .collect();
+        coalesce(&phase2.graph, &pairs, &fixed, coalesce_deny)
     } else {
         Default::default()
     };
@@ -1577,13 +1581,69 @@ fn format_overshoot(
     out
 }
 
-/// Which VRegs want the colour of an operand, from the two-address ops.
+/// The two-address ops' results paired with the operand each wants to share a
+/// register with, as `(operand, result)` copy pairs for coalescing.
+///
+/// `lower.rs` emits `mov dst, operand` for every such op whose result did not
+/// get that operand's register, a copy created after allocation that nothing
+/// downstream can remove. A colour hint asks for the register only if the
+/// operand happens to be coloured first, so whether the copy exists turned on
+/// the colouring order, and any change to the graph reshuffled it. Merged
+/// here, the two are one VReg and the copy cannot exist. Nothing is forced:
+/// an operand still live after the op interferes with its result
+/// (`interference::build_interference_into`), so the coalescer declines the
+/// pair, and a merge a failed colouring blames is undone like any other.
+/// A commutative op offers its second operand too; once the first is merged
+/// the second interferes with the group and is declined.
+///
+/// A result nothing reads as a value is left alone: it needs no register to
+/// share, and lowering emits `sub` with a dead difference as a flags-only
+/// `cmp`, which it can tell only while the result is a VReg of its own. The
+/// schedules are still one definition per VReg here, so a VReg no instruction
+/// reads is a value no instruction reads.
+fn two_address_pairs(block_schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, VReg)> {
+    let value_read: BTreeSet<VReg> = block_schedules
+        .iter()
+        .flatten()
+        .filter(|i| !matches!(i.op, Op::Pure(PureOp::Proj1)))
+        .flat_map(|i| i.operands.iter().copied())
+        .collect();
+    let mut pairs = Vec::new();
+    for block in block_schedules {
+        let div_dsts = crate::compile::lower::division_dst_vregs(block);
+        for inst in block {
+            if !value_read.contains(&inst.dst) {
+                continue;
+            }
+            let Some(idx) = super::interference::result_shares_operand(inst, &div_dsts) else {
+                continue;
+            };
+            let second = inst.op.commutes().then_some(1);
+            for k in std::iter::once(idx).chain(second) {
+                if let Some(&src) = inst.operands.get(k)
+                    && src != inst.dst
+                {
+                    pairs.push((src, inst.dst));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Which VRegs want to share a colour, from the two-address ops.
 ///
 /// See [`super::coloring::ColorHints`]: `lower.rs` emits `mov dst, operand[0]`
 /// for every op in [`Op::two_address_src`] whose result did not get its first
 /// operand's register, and that copy is created after allocation, so nothing
 /// downstream can remove it. Built from the post-coalesce lists, so the VRegs
 /// named here are the ones the graph is coloured over.
+///
+/// The hint goes both ways. The colourer takes a hint only from a VReg already
+/// coloured, and its order is the graph's elimination order, not the
+/// program's, so the result is as likely to be coloured before its operand as
+/// after. A one-way hint then saves the copy or not by which of the two the
+/// order reaches first.
 fn two_address_hints(per_block_insts: &[Vec<ScheduledInst>]) -> super::coloring::ColorHints {
     let mut hints: super::coloring::ColorHints = BTreeMap::new();
     for block in per_block_insts {
@@ -1601,6 +1661,10 @@ fn two_address_hints(per_block_insts: &[Vec<ScheduledInst>]) -> super::coloring:
                         .entry(inst.dst.0 as usize)
                         .or_default()
                         .push(src.0 as usize);
+                    hints
+                        .entry(src.0 as usize)
+                        .or_default()
+                        .push(inst.dst.0 as usize);
                 }
             }
         }
@@ -1685,6 +1749,16 @@ pub fn allocate_global(
     /// function is simply reported as not fitting. Each attempt denies at least
     /// one merge, and the corpus has never needed a third.
     const MAX_UNCOALESCE_ATTEMPTS: usize = 4;
+
+    // The phi copies first, then the two-address pairs: a merge only ever
+    // makes the next one harder, and an edge copy is the one lowering cannot
+    // fold into an instruction.
+    let copy_pairs: Vec<(VReg, VReg)> = copy_pairs
+        .iter()
+        .copied()
+        .chain(two_address_pairs(block_schedules))
+        .collect();
+    let copy_pairs = copy_pairs.as_slice();
 
     let mut deny: BTreeSet<(usize, usize)> = BTreeSet::new();
     let slot_mark = slots.count();
@@ -2570,6 +2644,7 @@ mod tests {
     use super::*;
     use crate::ir::op::Op;
     use crate::ir::types::Type;
+    use crate::regalloc::Assignment;
     use crate::regalloc::global_liveness::compute_global_liveness;
 
     // ── Test helpers ──────────────────────────────────────────────────────────
@@ -2831,7 +2906,7 @@ mod tests {
 
         // Apply coalescing with copy pair (v0, v1).
         let pairs = [(0usize, 1usize)]; // v0 is src, v1 is dst
-        let coalesced = coalesce(&phase2.graph, &pairs, &BTreeSet::new());
+        let coalesced = coalesce(&phase2.graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
 
         // At least one merge should occur since v0 and v1 don't interfere.
         assert!(
@@ -3357,6 +3432,16 @@ mod tests {
     //
     // Block 0: v0 = iconst, v1 = iconst, v2 = add(v0, v1)
     // Block 1: v3 = use(v2)
+    /// Where `v` lives, following coalescing to the VReg it was merged into:
+    /// only the representatives of merged groups are in `assignment`.
+    fn assignment_of(result: &GlobalRegAllocResult, v: VReg) -> Option<Assignment> {
+        let mut v = v;
+        while let Some(&into) = result.coalesce_aliases.get(&v) {
+            v = into;
+        }
+        result.assignment.get(&v).copied()
+    }
+
     #[test]
     fn low_pressure_no_spill_roundtrips() {
         let block_schedules = vec![
@@ -3384,8 +3469,8 @@ mod tests {
         );
         for idx in 0u32..=3 {
             assert!(
-                result.assignment.contains_key(&VReg(idx)),
-                "vreg_to_reg must contain VReg v{idx}"
+                assignment_of(&result, VReg(idx)).is_some(),
+                "VReg v{idx}, or the VReg it was coalesced into, must be assigned"
             );
         }
         // The schedules should be unchanged (no spill/reload instructions).
@@ -3459,11 +3544,9 @@ mod tests {
         // Must not panic (already verified by not crashing).
         // XMM VReg v1 must have a physical XMM register (no call on the path
         // means XMM phantoms are never injected -> v1 is freely assignable).
-        assert!(
-            result.assignment.contains_key(&VReg(1)),
-            "XMM VReg v1 must have a physical register assignment when no call is on the path"
-        );
-        let assigned_reg = result.assignment[&VReg(1)].reg().unwrap();
+        let assigned_reg = assignment_of(&result, VReg(1))
+            .and_then(|a| a.reg())
+            .expect("XMM VReg v1 must have a register when no call is on the path");
         assert!(
             assigned_reg.is_xmm(),
             "XMM VReg v1 must be assigned an XMM register, got {assigned_reg:?}"

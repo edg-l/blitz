@@ -1262,6 +1262,32 @@ impl Op {
         matches!(self, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)))
     }
 
+    /// Whether this op lowers to one instruction that reads every operand
+    /// before it writes its result, so the result may take the register of any
+    /// operand that dies at it.
+    ///
+    /// `lea` is three-address: `lea rax, [rax + 128]` is one instruction that
+    /// reads `rax` and then writes it. Without this the allocator gives the
+    /// result an edge to every value live before it, operands included, and a
+    /// pointer stepped as `p + 128` around a loop can never share `p`'s
+    /// register, which costs a copy on every back edge. A two-address op is
+    /// the other case and has its own rule ([`Op::two_address_src`]): lowering
+    /// writes its result with a copy from the first operand before the
+    /// instruction reads the second, so only the first qualifies there.
+    pub fn reads_operands_before_writing(&self) -> bool {
+        matches!(
+            self,
+            Op::Pure(PureOp::Addr { .. })
+                | Op::Mach(
+                    MachOp::X86Lea2
+                        | MachOp::X86Lea3 { .. }
+                        | MachOp::X86Lea4 { .. }
+                        | MachOp::X86Movsx { .. }
+                        | MachOp::X86Movzx { .. }
+                )
+        )
+    }
+
     /// The operand index this op's result must share a register with, if any.
     ///
     /// x86 ALU and SSE arithmetic is two-address: `add dst, src` reads and

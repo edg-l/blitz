@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::interference::InterferenceGraph;
 use crate::egraph::extract::VReg;
 use crate::regalloc::interference::VRegSet;
-use crate::x86::reg::RegClass;
+use crate::x86::reg::{Reg, RegClass};
 
 /// Follow a coalescing alias chain to the VReg that survived the merge.
 ///
@@ -54,9 +54,19 @@ pub fn chase_alias(mut vreg: VReg, coalesce_aliases: &BTreeMap<VReg, VReg>) -> V
 ///
 /// Returns a list of `(merged_into, merged_from)` pairs: the `merged_from`
 /// VReg should be treated as an alias for `merged_into` everywhere.
+///
+/// `fixed` is the VRegs an ABI or an instruction's encoding pins to one
+/// register (parameters, call arguments and results, a shift's count, a
+/// division's operands). Two groups pinned to different registers are never
+/// merged: they do not interfere -- that is why they could be -- but the merged
+/// group can hold only one register, and the colourer keeps one pin and
+/// silently drops the other. A phi copy almost never joins two pinned values;
+/// a two-address pair does, as `acc + n` joining `n` in RDI to the `acc` it
+/// flows back into in RSI.
 pub fn coalesce(
     graph: &InterferenceGraph,
     copy_pairs: &[(usize, usize)], // (src, dst) VReg indices
+    fixed: &BTreeMap<usize, Reg>,
     deny: &std::collections::BTreeSet<(usize, usize)>,
 ) -> Vec<(usize, usize)> {
     let mut merged: Vec<(usize, usize)> = Vec::new();
@@ -74,6 +84,8 @@ pub fn coalesce(
     // learned about v6's interference with v9 and the second coalesce
     // succeeds incorrectly.
     let mut adj: Vec<VRegSet> = graph.adj.clone();
+    // Each group's pinned register, kept on its representative.
+    let mut pinned: BTreeMap<usize, Reg> = fixed.clone();
 
     let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
         while parent[x] != x {
@@ -125,6 +137,17 @@ pub fn coalesce(
             // and interference only ever grows as groups merge.
             if adj[src_root].contains(dst_root) || adj[dst_root].contains(src_root) {
                 *why.entry("groups interfere").or_default() += 1;
+                if crate::trace::is_enabled("coalesce") {
+                    // Whether the copy's own endpoints overlap, or only what
+                    // earlier merges put in their groups: the first is the
+                    // program's live ranges, the second is the merge order.
+                    tracing::debug!(
+                        target: "blitz::coalesce",
+                        "decline copy (v{src}, v{dst}): groups v{src_root}/v{dst_root} interfere; \
+                         endpoints_interfere={}",
+                        graph.adj[src].contains(dst),
+                    );
+                }
                 continue;
             }
 
@@ -141,6 +164,13 @@ pub fn coalesce(
             // comparison's result where the other value has to be.
             if graph.reg_class[src_root] == RegClass::Flags {
                 *why.entry("flags").or_default() += 1;
+                continue;
+            }
+
+            if let (Some(a), Some(b)) = (pinned.get(&src_root), pinned.get(&dst_root))
+                && a != b
+            {
+                *why.entry("pinned to different registers").or_default() += 1;
                 continue;
             }
             if crate::trace::is_enabled("coalesce") {
@@ -174,6 +204,9 @@ pub fn coalesce(
                 adj[n_root].insert(src_root);
             }
             adj[dst_root].clear();
+            if let Some(reg) = pinned.remove(&dst_root) {
+                pinned.insert(src_root, reg);
+            }
             parent[dst_root] = src_root;
             merged.push((src_root, dst_root));
         }
@@ -219,7 +252,7 @@ mod tests {
         let graph = make_graph(3, &[(0, 2)]); // v0--v2 interfere; v1 is isolated
         // Copy pair: v1 -> v0 (src=1, dst=0). They don't interfere.
         let pairs = [(1, 0)];
-        let result = coalesce(&graph, &pairs, &BTreeSet::new());
+        let result = coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
         assert_eq!(result.len(), 1, "one coalescing merge expected");
         // Either (0,1) or (1,0) depending on merge direction.
         let (into, from) = result[0];
@@ -235,7 +268,7 @@ mod tests {
         // v5 and v3 interfere.
         let graph = make_graph(6, &[(3, 5)]);
         let pairs = [(3, 5)]; // copy pair between interfering VRegs
-        let result = coalesce(&graph, &pairs, &BTreeSet::new());
+        let result = coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
         assert!(result.is_empty(), "interfering pair must not be coalesced");
     }
 
@@ -244,7 +277,7 @@ mod tests {
     fn multiple_non_interfering_coalesced() {
         let graph = make_graph(4, &[]);
         let pairs = [(0, 1), (2, 3)];
-        let result = coalesce(&graph, &pairs, &BTreeSet::new());
+        let result = coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
         assert_eq!(result.len(), 2);
     }
 
@@ -258,7 +291,10 @@ mod tests {
         // both have degree 3, which is what the Briggs test used to refuse on.
         let graph = make_graph(6, &[(0, 2), (1, 3), (2, 4), (2, 5), (3, 4), (3, 5)]);
         let pairs = [(0, 1)];
-        assert_eq!(coalesce(&graph, &pairs, &BTreeSet::new()).len(), 1);
+        assert_eq!(
+            coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new()).len(),
+            1
+        );
     }
 
     // The denylist is how a failed colouring takes a merge back.
@@ -268,7 +304,7 @@ mod tests {
         let pairs = [(1, 0)];
         let deny: BTreeSet<(usize, usize)> = [(1, 0)].into_iter().collect();
         assert!(
-            coalesce(&graph, &pairs, &deny).is_empty(),
+            coalesce(&graph, &pairs, &BTreeMap::new(), &deny).is_empty(),
             "a denied pair must survive as a copy"
         );
     }
@@ -279,6 +315,6 @@ mod tests {
         let graph = make_graph(4, &[]);
         let pairs = [(0, 1), (2, 3)];
         let deny: BTreeSet<(usize, usize)> = [(0, 1)].into_iter().collect();
-        assert_eq!(coalesce(&graph, &pairs, &deny).len(), 1);
+        assert_eq!(coalesce(&graph, &pairs, &BTreeMap::new(), &deny).len(), 1);
     }
 }
