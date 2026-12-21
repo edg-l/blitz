@@ -1034,6 +1034,18 @@ fn verify_spill_slots(
         }
     };
 
+    // The eight-byte cells an access starting at `slot` covers. A slot is
+    // eight bytes, and a `V128` lives in two consecutive ones that `movdqu`
+    // reads or writes at once: counting only the first, a copy of the second
+    // cell looked like a read of a slot nothing stored.
+    let cells = |inst: &MachInst, slot: i32| -> std::ops::Range<i32> {
+        let n = match inst {
+            MachInst::MovdquRM { .. } | MachInst::MovdquMR { .. } => 2,
+            _ => 1,
+        };
+        slot..slot + 8 * n
+    };
+
     let leaders = block_leaders(insts, labels);
     let (blocks, succs) = build_cfg(insts, labels, &leaders);
     let mut entry_state: Vec<Option<BTreeSet<i32>>> = vec![None; blocks.len()];
@@ -1055,7 +1067,7 @@ fn verify_spill_slots(
                     && let Some(addr) = insts[i].mem_store_addr()
                     && let Some(slot) = slot_of(addr, drift)
                 {
-                    out.insert(slot);
+                    out.extend(cells(&insts[i], slot).step_by(8));
                 }
                 match rsp_delta(&insts[i]) {
                     Some(d) => drift += d,
@@ -1087,18 +1099,20 @@ fn verify_spill_slots(
             if tracked
                 && let Some(addr) = insts[i].mem_load_addr()
                 && let Some(slot) = slot_of(addr, drift)
-                && !written.contains(&slot)
+                && let Some(unwritten) = cells(&insts[i], slot)
+                    .step_by(8)
+                    .find(|c| !written.contains(c))
             {
                 errors.push(format!(
                     "inst {i}: reloads spill slot at {:?}{:+} on a path where nothing stored it: {:?}",
-                    spill_base, slot, insts[i]
+                    spill_base, unwritten, insts[i]
                 ));
             }
             if tracked
                 && let Some(addr) = insts[i].mem_store_addr()
                 && let Some(slot) = slot_of(addr, drift)
             {
-                written.insert(slot);
+                written.extend(cells(&insts[i], slot).step_by(8));
             }
             match rsp_delta(&insts[i]) {
                 Some(d) => drift += d,
