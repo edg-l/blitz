@@ -8,6 +8,33 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A stored value carried to the next iteration's load
+
+`compile::carry` turns a load of what the previous iteration stored into a
+header parameter: the back edges pass the store's value, the preheader passes
+one load of the first iteration's location. `nested_carried`'s
+`grid[i] = (grid[i] + grid[i-1] + carry) & 1023` reloaded `grid[i - 1]` right
+after storing it, which put a store-to-load forward on every iteration's
+dependence chain; `gcc` keeps it in a register, which is what its vectorizer
+flag buys on that kernel (147M cycles without, 89M with).
+
+It holds when the load's address is the store's one step back as linear forms
+in one counter, the store dominates every back edge, no call and no other
+store that may alias the load is in the loop, and the preheader's load is
+proved inside one stack slot -- it runs even when the loop does not.
+`tests/lit/optimization/carry_stored_value.c` covers both directions, a
+conditional store and an aliasing one (both kept), and a loop that runs zero
+times at one argc.
+
+```
+cycles, 24 live kernels against the build before, min of 5 interleaved
+  nested_carried -41.0%; everything else within noise
+```
+
+**Not done yet**: an array behind a pointer. The seed load is proved safe only
+for a stack slot; a pointer argument's array would need its first iteration's
+load guarded by the loop's own entry test instead.
+
 ## A preheader with one entry passes its values through
 
 LICM's `insert_preheader` gave every new preheader parameters mirroring the

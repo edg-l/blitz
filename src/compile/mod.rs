@@ -58,6 +58,7 @@ use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
 pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
+mod carry;
 mod indvar;
 mod licm;
 pub(crate) mod lower;
@@ -117,6 +118,9 @@ pub struct CompileOptions {
     /// loop carries, before e-graph optimization. On at -O1; `docs/MEASURED.md`
     /// has the measurement.
     pub enable_lsr: bool,
+    /// Keep a value a loop stores in a register for the next iteration's load
+    /// of it, instead of reloading it (`compile::carry`).
+    pub enable_carry: bool,
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.
     pub enable_dce: bool,
@@ -267,6 +271,7 @@ impl CompileOptions {
             match name {
                 "licm" => self.enable_licm = on,
                 "lsr" => self.enable_lsr = on,
+                "carry" => self.enable_carry = on,
                 "dce" => self.enable_dce = on,
                 "store-forwarding" => self.enable_store_forwarding = on,
                 "dse" => self.enable_dse = on,
@@ -308,6 +313,7 @@ impl CompileOptions {
             force_frame_pointer: false,
             enable_licm: false,
             enable_lsr: false,
+            enable_carry: false,
             enable_dce: false,
             enable_vectorize: false,
             enable_index_range: false,
@@ -340,6 +346,7 @@ impl CompileOptions {
             force_frame_pointer: false,
             enable_licm: true,
             enable_lsr: true,
+            enable_carry: true,
             enable_dce: true,
             enable_vectorize: true,
             enable_index_range: true,
@@ -717,6 +724,14 @@ pub(super) fn run_ir_passes(
     } else {
         Default::default()
     };
+
+    // A load of what the previous iteration stored takes the stored value from
+    // a register. After LICM, whose preheaders it seeds from, and before LSR,
+    // which would otherwise turn the dropped load's address into a pointer.
+    if opts.enable_carry && carry::run_carry(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("carry", func, egraph);
+    }
 
     // Loop strength reduction: an address recomputed from the induction
     // variable becomes a pointer the loop carries. Before saturation for the

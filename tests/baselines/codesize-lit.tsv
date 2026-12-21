@@ -658,6 +658,8 @@ operators/ternary_result_type.c	O0	261	1530	70	78	27
 operators/ternary_result_type.c	O1	102	442	1	7	21
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11
+optimization/carry_stored_value.c	O0	789	4483	182	263	160
+optimization/carry_stored_value.c	O1	238	1010	5	17	30
 optimization/cmp_const_lhs.c	O0	63	254	16	17	10
 optimization/cmp_const_lhs.c	O1	22	72	0	0	5
 optimization/comparison_fold.c	O0	37	142	7	13	3

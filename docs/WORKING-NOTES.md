@@ -13,7 +13,7 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   `byte_copy` is `x0.76` against clang. `PERF_NOVEC=1` (the references'
   vectorizers off) gives the scalar gap: `x1.061` and `x1.301`. Read both
   before attributing a change to either.
-- Every gate green: 1070 Rust tests, 716 lit, 417 differential (no skips, gcc
+- Every gate green: 1071 Rust tests, 718 lit, 418 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
@@ -69,7 +69,10 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-3. **Small, each measured or seen once:** `byte_copy`'s
+3. **Small, each measured or seen once:** `compile::carry` proves its
+  preheader load safe only inside a stack slot, so an array behind a pointer
+  keeps reloading what it stored (guard the first load with the loop's own
+  entry test instead); `byte_copy`'s
   init loop stores each zero byte from a register it clears first
   (`xor al,al; mov [..],al`) where `mov byte [..],0` needs none; a zeroing loop gcc turns into
   `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte

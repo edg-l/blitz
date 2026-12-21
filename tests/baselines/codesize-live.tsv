@@ -35,7 +35,7 @@ matmul_rt.c	O1	128	597	3	5	12
 mixed_width.c	O0	511	3109	153	178	83
 mixed_width.c	O1	150	644	1	2	24
 nested_carried.c	O0	418	2407	110	139	81
-nested_carried.c	O1	123	488	2	3	24
+nested_carried.c	O1	122	509	1	2	24
 pointer_chase.c	O0	288	1612	75	90	57
 pointer_chase.c	O1	88	435	0	0	21
 sort_search.c	O0	785	4890	235	287	126
