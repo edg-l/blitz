@@ -61,6 +61,8 @@ Source (C via tinyc)
      header's conditional leaves the loop and the fallthrough enters it)
   -> Loop rotation (-O1; the header's test copied onto the back edge, so the
      back edge is the conditional and no unconditional jmp closes the loop)
+  -> Return-tail duplication (-O1; a jump to a short block that returns becomes
+     a copy of it)
   -> Dead-instruction removal (-O1; a register write nothing reads, which is
      what address folding leaves behind)
   -> Loop placement (-O1; each loop header padded onto a 16-byte boundary,

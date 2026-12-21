@@ -539,15 +539,14 @@ fn asm_diamond_branch() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // One arm falls through into the join and the other jumps to it, which
-        // is the least a diamond can cost. Nothing here is a loop, so the join
-        // takes no alignment padding even though a backward jump reaches it.
+        // One arm falls through into the join and the other, laid out of line,
+        // ends in its own copy of the join's return.
         // CHECK: cmp    {{[a-z0-9]+}},{{[a-z0-9]+}}
         // CHECK: jg
         // CHECK: lea    rax,[{{[a-z0-9]+}}+0x1]
         // CHECK-NEXT: ret
         // CHECK: lea    rax,[{{[a-z0-9]+}}+0x1]
-        // CHECK-NEXT: jmp
+        // CHECK-NEXT: ret
         ",
     );
 }

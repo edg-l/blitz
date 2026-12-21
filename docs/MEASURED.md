@@ -1889,3 +1889,19 @@ call_hot -28%   branchy_filter -4 to -5%   mixed_width +4.6%   call_inlinable +1
 ```
 
 `call_inlinable` is the same function inlined. Not landed.
+
+
+## Return-tail duplication
+
+An arm laid out of line jumped back to a join holding an instruction or two and
+the return. `terminator::duplicate_return_tails` copies the join over that jump
+when it comes to 16 bytes or less, epilogue included.
+
+```
+cycles      call_hot -12.1% (9 rounds); the other 23 kernels emit the same code
+call_hot    instructions -9.36M  taken branches -9.36M  mispredictions equal
+O1 rows changed, totals: insts +0.67%  bytes +1.94%
+```
+
+One jump fewer per call that takes the arm, and nothing else changes: the
+function still branches where gcc uses a `cmov`.

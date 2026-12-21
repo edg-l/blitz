@@ -16,6 +16,7 @@ use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FP_RETURN_REG, FrameLayout, GPR_RETURN_REG};
 use crate::x86::addr::Addr;
+use crate::x86::encode::inst_size;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
@@ -134,6 +135,55 @@ pub(super) fn thread_branches(
 
         if !changed {
             break;
+        }
+    }
+}
+
+/// The most bytes a function's way out may take and still be copied over a jump
+/// to it, the epilogue included. A copy costs its size less the jump's two
+/// bytes in instruction cache; sixteen is one fetch window.
+const MAX_RETURN_TAIL_BYTES: usize = 16;
+
+/// Replace a jump to a short block that returns with a copy of that block.
+///
+/// The arm of a branch that is laid out of line has nothing to fall into, so it
+/// jumps back to where the arms join. When all that is left there is an
+/// instruction or two and the return, the copy saves a taken branch on that
+/// path and each arm's `ret` follows straight from its own code.
+///
+/// `epilogue_size` is what a `Ret` comes to in this function, frame teardown
+/// and callee-saved restores included.
+pub(super) fn duplicate_return_tails(
+    block_items: &mut [Vec<BlockItem>],
+    func: &Function,
+    layout_order: &[usize],
+    epilogue_size: usize,
+) {
+    let mut tails: BTreeMap<LabelId, Vec<MachInst>> = BTreeMap::new();
+    for (items, &block) in block_items.iter().zip(layout_order) {
+        let insts: Option<Vec<MachInst>> = items
+            .iter()
+            .map(|item| match item {
+                BlockItem::Inst(MachInst::Jmp { .. } | MachInst::Jcc { .. }) => None,
+                BlockItem::Inst(inst) => Some(inst.clone()),
+                BlockItem::BindLabel(_) => None,
+            })
+            .collect();
+        let Some(insts) = insts else { continue };
+        let Some((MachInst::Ret, body)) = insts.split_last() else {
+            continue;
+        };
+        let size = body.iter().map(inst_size).sum::<usize>() + epilogue_size;
+        if size <= MAX_RETURN_TAIL_BYTES {
+            tails.insert(func.blocks[block].id as LabelId, insts);
+        }
+    }
+    for items in block_items {
+        if let Some(BlockItem::Inst(MachInst::Jmp { target })) = items.last()
+            && let Some(tail) = tails.get(target)
+        {
+            items.pop();
+            items.extend(tail.iter().cloned().map(BlockItem::Inst));
         }
     }
 }
@@ -1063,6 +1113,44 @@ mod tests {
             dst: Operand::Reg(Reg::RAX),
             src: Operand::Reg(Reg::RCX),
         })
+    }
+
+    /// The instruction count of each block after `duplicate_return_tails`.
+    fn duplicated(mut items: Vec<Vec<BlockItem>>, epilogue_size: usize) -> Vec<usize> {
+        let func = func_of(items.len());
+        let layout: Vec<usize> = (0..items.len()).collect();
+        duplicate_return_tails(&mut items, &func, &layout, epilogue_size);
+        items.iter().map(Vec::len).collect()
+    }
+
+    fn jump_to_a_return() -> Vec<Vec<BlockItem>> {
+        let ret = BlockItem::Inst(MachInst::Ret);
+        vec![vec![mov(), jmp(1)], vec![mov(), ret]]
+    }
+
+    #[test]
+    fn a_jump_to_a_short_return_becomes_the_return() {
+        assert_eq!(duplicated(jump_to_a_return(), 1), [3, 2]);
+    }
+
+    #[test]
+    fn a_return_with_a_long_epilogue_is_jumped_to() {
+        assert_eq!(
+            duplicated(jump_to_a_return(), MAX_RETURN_TAIL_BYTES),
+            [2, 2]
+        );
+    }
+
+    #[test]
+    fn a_jump_to_a_block_that_does_not_return_is_kept() {
+        let ret = BlockItem::Inst(MachInst::Ret);
+        let items = vec![
+            vec![mov(), jmp(1)],
+            vec![mov(), jmp(2)],
+            vec![mov(), mov(), ret],
+        ];
+        // Only the second block jumps to one that does.
+        assert_eq!(duplicated(items, 1), [2, 4, 3]);
     }
 
     /// `thread_branches` over blocks in index order, returning the target of

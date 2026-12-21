@@ -71,7 +71,9 @@ pub(crate) mod pressure;
 use precolor::{add_call_precolors_for_block, assign_param_vregs_from_map};
 mod rotate;
 mod terminator;
-use terminator::{lower_terminator, remove_fallthrough_jumps, thread_branches};
+use terminator::{
+    duplicate_return_tails, lower_terminator, remove_fallthrough_jumps, thread_branches,
+};
 pub mod alias;
 mod specialize;
 pub(crate) mod split;
@@ -108,6 +110,9 @@ pub struct CompileOptions {
     /// `-O0`-vs-`-O1` leg able to see a bug in it. `BLITZ_PASSES=-loop-rotation`
     /// turns it off.
     pub enable_loop_rotation: bool,
+    /// Copy a short returning block over a jump to it; see
+    /// `terminator::duplicate_return_tails`.
+    pub enable_tail_dup: bool,
     pub verbosity: Verbosity,
     /// Force the frame pointer (push rbp / mov rbp, rsp / pop rbp) to always be emitted.
     /// Defaults to `false`: the frame pointer is omitted when not needed, freeing RBP as a
@@ -296,12 +301,13 @@ impl CompileOptions {
                 "cost-extract" => self.enable_cost_extraction = on,
                 "loop-align" => self.enable_nop_alignment = on,
                 "loop-rotation" => self.enable_loop_rotation = on,
+                "tail-dup" => self.enable_tail_dup = on,
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
                          lsr, store-forwarding, dse, branch-cond, specialize, ifconv, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
-                         loop-rotation, idiom, index-range"
+                         loop-rotation, tail-dup, idiom, index-range"
                     ));
                 }
             }
@@ -315,6 +321,7 @@ impl CompileOptions {
             enable_peephole: false,
             enable_nop_alignment: false,
             enable_loop_rotation: false,
+            enable_tail_dup: false,
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
             enable_licm: false,
@@ -349,6 +356,7 @@ impl CompileOptions {
             enable_peephole: true,
             enable_nop_alignment: true,
             enable_loop_rotation: true,
+            enable_tail_dup: true,
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
             enable_licm: true,
@@ -2288,6 +2296,20 @@ pub fn compile(
         BTreeMap::new()
     };
 
+    // MachInst::Ret is lowered by `emit_epilogue`, not by `encode_inst`, so its
+    // size is the whole of what that emits: frame teardown, callee-saved pops and
+    // the `ret`.
+    let epilogue_size = {
+        let mut scratch = Encoder::new();
+        emit_epilogue(&mut scratch, &frame_layout);
+        scratch.buf.len()
+    };
+
+    // After rotation, which reads the jumps the blocks end in.
+    if opts.enable_tail_dup {
+        duplicate_return_tails(&mut block_items, func, &layout_order, epilogue_size);
+    }
+
     // After the last block, which ends in a `ret` or a `jmp`: nothing falls into
     // it, and the passes above that read a block's shape -- threading, the
     // fallthrough jumps, rotation -- see each block without it.
@@ -2387,18 +2409,10 @@ pub fn compile(
 
     let (mut flat_insts, mut label_positions) = flatten(&block_items);
 
-    // MachInst::Ret is lowered by `emit_epilogue`, not by `encode_inst`. The
-    // default `inst_size` routes Ret through `encode_inst` (a single c3 byte)
-    // and therefore underestimates the expansion to epilogue size (frame
-    // teardown + callee-saved pops + ret). Byte offsets would drift,
-    // potentially leaving a short jump whose real displacement is out of rel8
-    // range (panics at fixup time). Provide a size oracle that substitutes the
-    // actual epilogue byte count for each Ret.
-    let epilogue_size = {
-        let mut scratch = Encoder::new();
-        emit_epilogue(&mut scratch, &frame_layout);
-        scratch.buf.len()
-    };
+    // The default `inst_size` routes Ret through `encode_inst` (a single c3 byte).
+    // Counting that would let byte offsets drift, potentially leaving a short jump
+    // whose real displacement is out of rel8 range (panics at fixup time), so each
+    // Ret counts as its epilogue.
     let inst_size_for_relax = |inst: &MachInst| -> usize {
         if matches!(inst, MachInst::Ret) {
             epilogue_size

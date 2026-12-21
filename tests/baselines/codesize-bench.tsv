@@ -25,7 +25,7 @@ sieve.c	O1	76	343	0	0	18
 sort_insert.c	O0	393	2238	96	125	74
 sort_insert.c	O1	98	403	0	0	21
 sort_quick.c	O0	473	2533	117	164	82
-sort_quick.c	O1	116	444	0	0	29
+sort_quick.c	O1	116	445	0	0	29
 strops.c	O0	471	2231	114	150	84
 strops.c	O1	134	567	0	0	26
 struct_walk.c	O0	360	1980	83	113	70

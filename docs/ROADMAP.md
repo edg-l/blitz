@@ -11,11 +11,11 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x1.104` against `gcc -O2` and `x1.412` against `clang -O2`**,
+**Where that stands: `x1.105` against `gcc -O2` and `x1.401` against `clang -O2`**,
 geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
 `bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst is
-`call_hot` at `x1.39`, then `transpose` at `x1.32` and `tail_recursion` at
-`x1.23`.
+`call_hot` at `x1.30`, then `branchy_filter` at `x1.29`, and `transpose` and
+`tail_recursion` at `x1.26`.
 
 Read `live`, not `bench`. Both exist, but `bench`'s kernels resist folding only
 by being large enough that `gcc` gives up. Every `live` kernel seeds its data

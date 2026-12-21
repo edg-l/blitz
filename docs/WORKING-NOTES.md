@@ -6,16 +6,17 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.104` against `gcc -O2`, `x1.412` against `clang -O2`, geomean
+- Cycles: `x1.105` against `gcc -O2`, `x1.401` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `call_hot` `x1.39`, `transpose` `x1.32`, `tail_recursion` `x1.23`,
-  `branchy_filter` `x1.21`, `byte_copy` `x1.20`. `PERF_NOVEC=1` (the
+  Worst: `call_hot` `x1.30`, `branchy_filter` `x1.29`, `transpose` and
+  `tail_recursion` `x1.26`, `byte_copy` `x1.14`; the middle three move by 5-8%
+  between runs. `PERF_NOVEC=1` (the
   references' vectorizers off) gives the scalar gap: `x0.970` and `x1.182`.
   Read both before attributing a change to either. Where gcc's vectorizer is
   still worth most: `byte_copy` (`x0.53` without it), `transpose` (`x1.02`),
-  `struct_fields` (`x0.96`); the largest scalar gaps are `call_hot` (`x1.40`),
+  `struct_fields` (`x0.96`); the largest scalar gaps are `call_hot`,
   `tail_recursion` (`x1.22`) and `branchy_filter` (`x1.19`).
-- Every gate green: 1083 Rust tests, 737 lit, 427 differential (no skips, gcc
+- Every gate green: 1086 Rust tests, 740 lit, 428 differential (no skips, gcc
   and clang oracles), 30 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure`/`state` 400 each, both `BLITZ_VERIFY` modes, codesize baselines
   current.
@@ -46,12 +47,7 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **`call_hot`: duplicate the return tail** -- `P1`. `mix`'s out-of-line arm
-  jumps back to a short `and; ret`; copying that tail into the arm removes the
-  jump. Unmeasured. Raising `ifconv::SPECULATION_BUDGET` to 2 instead is
-  ruled out (`docs/MEASURED.md`).
-
-2. **Vectorizer: what is left** -- `P1`. Legality is one rule
+1. **Vectorizer: what is left** -- `P1`. Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -66,7 +62,7 @@ seconds; the full 24 is for the commit.
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
-3. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
+2. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
   exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
   exact-extraction oracle (LP via glpk/cbc if installed, else brute force on
@@ -75,7 +71,7 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-4. **Small, each measured or seen once:** `compile::carry` proves its
+3. **Small, each measured or seen once:** `compile::carry` proves its
   preheader load safe only inside a stack slot, so an array behind a pointer
   keeps reloading what it stored (guard the first load with the loop's own
   entry test instead); `byte_copy`'s

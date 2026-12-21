@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/target-x86--64%20SysV-3B82F6?style=flat-square" alt="target: x86-64 SysV">
   <img src="https://img.shields.io/badge/output-ELF%20objects-3B82F6?style=flat-square" alt="output: ELF objects">
   <img src="https://img.shields.io/badge/rust-2024%20edition-7C3AED?style=flat-square" alt="rust 2024 edition">
-  <img src="https://img.shields.io/badge/tests-1083%20unit%20%C2%B7%20737%20lit%20%C2%B7%201752%20fuzz-22C55E?style=flat-square" alt="tests">
+  <img src="https://img.shields.io/badge/tests-1086%20unit%20%C2%B7%20740%20lit%20%C2%B7%201752%20fuzz-22C55E?style=flat-square" alt="tests">
 </sub>
 
 </div>
