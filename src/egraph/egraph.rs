@@ -103,6 +103,12 @@ pub struct EGraph {
     pub(crate) classes: Vec<EClass>,
     /// Hashcons: canonicalized ENode -> canonical ClassId.
     pub(crate) memo: Memo,
+    /// The memo's `Op::BlockParam` entries, keyed by position: the class each
+    /// parameter's node was filed under. Written only beside the memo, by
+    /// [`Self::memo_insert`] and [`Self::take_memo`], so the two cannot
+    /// disagree; a later merge can leave a value stale, which
+    /// [`Self::block_param_classes`] resolves.
+    block_params: BTreeMap<(BlockId, u32), ClassId>,
     pub(crate) worklist: Vec<ClassId>,
     pub(crate) node_count: usize,
     /// The rewrite rule currently running, for `BLITZ_DEBUG=merges`.
@@ -133,6 +139,7 @@ impl EGraph {
             unionfind: UnionFind::new(),
             classes: Vec::new(),
             memo: Memo::default(),
+            block_params: BTreeMap::new(),
             worklist: Vec::new(),
             node_count: 0,
             merge_rule: "",
@@ -217,12 +224,12 @@ impl EGraph {
         };
         self.classes.push(eclass);
         if self.rewrite_on_add {
-            self.memo.insert(enode.clone(), new_id);
+            self.memo_insert(enode.clone(), new_id);
             self.node_count += 1;
             crate::egraph::rewrite::on_create(self, new_id, &enode);
             return self.unionfind.find(new_id);
         }
-        self.memo.insert(enode, new_id);
+        self.memo_insert(enode, new_id);
         self.node_count += 1;
 
         new_id
@@ -356,7 +363,7 @@ impl EGraph {
 
             // Drain the entire memo, re-canonicalize every node, re-insert.
             // Any collision means congruence: merge the two classes and add to worklist.
-            let old_memo: Memo = std::mem::take(&mut self.memo);
+            let old_memo = self.take_memo();
 
             // Also clear all class node lists so we can rebuild them clean
             for class in self.classes.iter_mut() {
@@ -384,7 +391,7 @@ impl EGraph {
                         }
                     }
                     None => {
-                        self.memo.insert(node.clone(), owner_canon);
+                        self.memo_insert(node.clone(), owner_canon);
                         self.classes[owner_canon.0 as usize].nodes.push(node);
                     }
                 }
@@ -407,31 +414,38 @@ impl EGraph {
         }
     }
 
+    /// File `node` in the hashcons table under `owner`, and in the parameter
+    /// index when it is a `BlockParam`. Every write to the memo goes through
+    /// here, which is what keeps the index exact.
+    fn memo_insert(&mut self, node: ENode, owner: ClassId) {
+        if let Op::Pure(PureOp::BlockParam(bid, pidx, _)) = node.op {
+            self.block_params.insert((bid, pidx), owner);
+        }
+        self.memo.insert(node, owner);
+    }
+
+    /// Empty the hashcons table for a pass that re-files every node, emptying
+    /// the parameter index with it.
+    fn take_memo(&mut self) -> Memo {
+        self.block_params.clear();
+        std::mem::take(&mut self.memo)
+    }
+
     /// Which e-class names each block parameter, as `(block, index) -> class`.
     ///
-    /// The read counterpart of [`Self::rewrite_block_params`], and the one place
-    /// that scans the arena for `Op::BlockParam` nodes. Six passes used to do it
-    /// themselves, two of them from inside a per-parameter loop -- so a block with
-    /// 28 parameters walked every class 28 times to answer 28 questions one pass
-    /// answers. It is also what makes a change to *what a parameter is* one edit
-    /// rather than one per scan.
+    /// The read counterpart of [`Self::rewrite_block_params`]. Read from the
+    /// index the memo keeps rather than from a scan of the arena: passes ask
+    /// this once per loop or per candidate, and a scan made each question cost
+    /// every class in the function -- a quarter of a 6048-line compile.
     ///
-    /// Values are canonical when built. A later merge can leave one stale, so a
-    /// caller resolving a value against the current union-find must still
+    /// Values are canonical when returned. A later merge can leave one stale, so
+    /// a caller resolving a value against the current union-find must still
     /// `find_immutable` it, exactly as it would for a `ClassId` the CFG holds.
     pub fn block_param_classes(&self) -> BTreeMap<(BlockId, u32), ClassId> {
-        let mut map = BTreeMap::new();
-        for cid in (0..self.arena_len() as u32).map(ClassId) {
-            if self.find_immutable(cid) != cid {
-                continue;
-            }
-            for node in &self.class(cid).nodes {
-                if let Op::Pure(PureOp::BlockParam(bid, pidx, _)) = node.op {
-                    map.insert((bid, pidx), cid);
-                }
-            }
-        }
-        map
+        self.block_params
+            .iter()
+            .map(|(&position, &class)| (position, self.find_immutable(class)))
+            .collect()
     }
 
     /// Renumber `Op::BlockParam` nodes after parameter positions are removed.
@@ -457,7 +471,7 @@ impl EGraph {
             })
             .collect();
 
-        let old_memo: Memo = std::mem::take(&mut self.memo);
+        let old_memo = self.take_memo();
         for class in self.classes.iter_mut() {
             class.nodes.clear();
         }
@@ -488,7 +502,7 @@ impl EGraph {
                     }
                 }
                 None => {
-                    self.memo.insert(node.clone(), owner_canon);
+                    self.memo_insert(node.clone(), owner_canon);
                     self.classes[owner_canon.0 as usize].nodes.push(node);
                 }
             }
