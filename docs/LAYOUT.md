@@ -134,6 +134,7 @@ Source (C via tinyc)
   - `canon.rs` -- Canonicalize CFG `ClassId`s after each e-class merging pass
   - `precolor.rs` -- ABI register constraints for calls
   - `terminator.rs` -- Terminator lowering, phi-copy sequentialization
+  - `tail_call.rs` -- Which calls leave the function by a jump, decided before the frame layout so that a function with no other call needs no stack alignment; a pointer to a local that escapes keeps every call a call
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
     on the emitted item lists after allocation, so nothing in the e-graph or the
     block parameters moves
@@ -164,7 +165,8 @@ Source (C via tinyc)
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
-  state variable), `oracles.sh` (the
+  state variable), `gen_index.py` (array loops with subscripts with and against
+  the counter), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -182,7 +184,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py` | UB-free program generators that predict their own output |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py` | UB-free program generators that predict their own output |
 | `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep, saved corpus, the three-oracle check |
 | `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
 | `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |

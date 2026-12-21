@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -32,6 +32,11 @@
 #
 # `state` comes from gen_state.py: loops driven by a variable that only holds a
 # few constants, which `compile::specialize` copies and gen_c.py seldom builds.
+#
+# `index` comes from gen_index.py: array loops whose subscripts run with and
+# against the counter, at strides, counting up and down, over local arrays that
+# are then handed on in tail position. The vectorizer, strength reduction and
+# the tail calls all consume that shape.
 #
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
@@ -99,6 +104,8 @@ if [ "$1" = --one ]; then
         label="$shape seed $seed"
         if [ "$shape" = state ]; then
             generate="gen_state.py"
+        elif [ "$shape" = index ]; then
+            generate="gen_index.py"
         else
             generate="gen_c.py --shape $shape"
         fi
@@ -125,7 +132,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state"
+    SHAPES="abi mixed args pressure state index"
 else
     SHAPES="$SHAPE"
 fi

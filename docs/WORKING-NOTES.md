@@ -6,21 +6,21 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.089` against `gcc -O2`, `x1.387` against `clang -O2`, geomean
+- Cycles: `x1.089` against `gcc -O2`, `x1.390` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `call_hot` `x1.39` (`x1.22` to `x1.39` between runs of one binary),
-  `tail_recursion` `x1.22`, `branchy_filter`, `byte_copy` and `call_inlinable`
-  `x1.18`; `branchy_filter`, `tail_recursion` and `call_hot` move by 5% or more
-  between runs. `PERF_NOVEC=1` (the
-  references' vectorizers off) gives the scalar gap: `x0.956` and `x1.165`.
+  Worst: `branchy_filter` `x1.32` (`x1.18` to `x1.32` between runs), `call_hot`
+  `x1.22` (`x1.22` to `x1.39` between runs of one binary), `call_inlinable`
+  `x1.19`, `sort_search` and `struct_fields` `x1.17`. `PERF_NOVEC=1` (the
+  references' vectorizers off) gives the scalar gap: `x0.953` and `x1.162`.
   Read both before attributing a change to either. Where gcc's vectorizer is
-  still worth most: `byte_copy` (`x0.51` without it), `transpose` (`x0.86`),
-  `struct_fields` (`x0.96`); the largest scalar gaps are `tail_recursion`
-  (`x1.23`), `call_hot` (`x1.22`) and `branchy_filter` (`x1.20`).
-- Every gate green: 1095 Rust tests, 742 lit, 429 differential (no skips, gcc
-  and clang oracles), 30 corpus programs, fuzz `abi` 152, `mixed`/`args`/
-  `pressure`/`state` 400 each, both `BLITZ_VERIFY` modes, codesize baselines
-  current.
+  still worth most: `byte_copy` (`x0.52` without it), `matmul_rt` (`x0.54`),
+  `nested_carried` (`x0.59`), `transpose` (`x0.87`); the largest scalar gaps are
+  `call_hot` (`x1.22`), `call_inlinable` (`x1.19`) and `sort_search` (`x1.18`).
+  `tail_recursion` is `x3.54` against clang, unexplained.
+- Every gate green: 1095 Rust tests, 748 lit, 432 differential (no skips, gcc
+  and clang oracles), 33 corpus programs, fuzz `abi` 152, `mixed`/`args`/
+  `pressure`/`state`/`index` 400 each, both `BLITZ_VERIFY` modes, codesize
+  baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
   reproducer names.
 - **Single-kernel cycle swings of 10-50% on this machine are layout until
@@ -54,7 +54,8 @@ seconds; the full 24 is for the commit.
   Still refused, by measured count over the 24 `live` kernels: bodies that
   branch or have blocks off the chain (most loops), a stride no interleave
   covers (`transpose`'s column walk, 128 bytes, which `gcc -O2` and `clang -O2`
-  leave scalar too), a value that is not
+  leave scalar too), an access running against the counter (`a[n - i]`, which
+  needs its lanes reversed with `pshufd`), a value that is not
   lane-wise (division, a gather), recurrences that are not reductions.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load proved apart from every

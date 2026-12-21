@@ -16,24 +16,8 @@ use crate::x86::reg::Reg;
 
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::tail_call::TailCall;
 use super::{CompileError, IrLocation, barrier};
-
-/// How a tail call reaches its callee.
-///
-/// The two differ in one thing and it decides everything else: whether the frame
-/// this function built is the one the callee will run in.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum TailCall {
-    /// The callee is this function, so the frame it needs is the one already
-    /// standing. Jump to the label bound after the prologue with the arguments in
-    /// their ABI registers, which is the state a fresh entry would be in.
-    SelfEntry(crate::x86::inst::LabelId),
-    /// The callee will build its own frame, so this one comes down first. The
-    /// epilogue runs, leaving RSP on the return address the original `call`
-    /// pushed, and the jump goes to the symbol -- so the callee returns straight
-    /// past this function.
-    Other,
-}
 
 /// Build an `Addr` for Load/Store, folding the address computation into the
 /// addressing mode when `addr_vreg` is the destination of an `Addr` instruction

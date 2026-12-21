@@ -70,6 +70,7 @@ mod precolor;
 pub(crate) mod pressure;
 use precolor::{add_call_precolors_for_block, assign_param_vregs_from_map};
 mod rotate;
+mod tail_call;
 mod terminator;
 use terminator::{
     duplicate_return_tails, lower_terminator, remove_fallthrough_jumps, thread_branches,
@@ -464,14 +465,6 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
         }
     }
     Ok(())
-}
-
-fn func_has_calls(func: &Function) -> bool {
-    func.blocks.iter().any(|b| {
-        b.ops
-            .iter()
-            .any(|op| matches!(op, EffectfulOp::Call { .. }))
-    })
 }
 
 // ── Shared egraph + extraction phases ────────────────────────────────────────
@@ -901,9 +894,6 @@ pub fn compile(
 
     // Must be after DCE2, which changes what the indices are.
     let block_id_to_idx = cfg::block_id_to_idx(&func);
-
-    // Detect whether this function contains any call instructions (must be after DCE2).
-    let has_calls = func_has_calls(&func);
 
     // Phase 3: linearize. One e-class can become several VRegs here, and every
     // later question about which register carries a class is a question about
@@ -1923,12 +1913,24 @@ pub fn compile(
     // Build the set of param VRegs so lowering can skip their Iconst sentinels.
     let param_vreg_set: BTreeSet<VReg> = param_vregs.iter().map(|(v, _)| *v).collect();
 
+    let tail_calls = if opts.enable_tail_calls {
+        tail_call::tail_calls(func, &egraph)
+    } else {
+        vec![None; func.blocks.len()]
+    };
+    // A tail call is a jump: it pushes no return address and runs after the frame
+    // is gone, so only the calls that return here need RSP moved and aligned.
+    let returning_calls = func.blocks.iter().zip(&tail_calls).any(|(block, tail)| {
+        let calls = |op: &&EffectfulOp| matches!(op, EffectfulOp::Call { .. });
+        block.ops.iter().filter(calls).count() > usize::from(tail.is_some())
+    });
+
     // Compute frame layout early so spill lowering can use it during Phase 7.
     let frame_layout = compute_frame_layout(
         regalloc_result.spill_slots,
         &regalloc_result.callee_saved_used,
         0,
-        has_calls,
+        returning_calls,
         opts.force_frame_pointer,
         user_stack_slots,
     );
@@ -1983,6 +1985,7 @@ pub fn compile(
         // Handle non-terminator effectful ops (loads, stores, calls).
         let non_term_count = block.non_term_count();
         let non_term_ops = &block.ops[..non_term_count];
+        let tail_call = tail_calls[block_idx];
 
         let mut all_insts: Vec<MachInst> = Vec::new();
 
@@ -2066,68 +2069,6 @@ pub fn compile(
             Ok(())
         };
 
-        // Which effectful op of this block, if any, is a tail call to this very
-        // function -- the last one before a `Ret` that returns exactly its result.
-        //
-        // Only self-calls, and only with every argument in a register. A call to
-        // another function would jump to a body whose frame is not this one's, and
-        // a stack argument would have to be written into this function's own
-        // incoming argument area, which is the caller's memory; both are sound to
-        // do and neither is done here.
-        let mut tail_is_self = false;
-        let tail_call_at: Option<usize> = (|| {
-            if !opts.enable_tail_calls {
-                return None;
-            }
-            let EffectfulOp::Ret { val } = block.ops.last()? else {
-                return None;
-            };
-            let last = non_term_ops.len().checked_sub(1)?;
-            let EffectfulOp::Call {
-                func: callee,
-                args,
-                arg_tys,
-                ret_tys,
-                results,
-                variadic,
-            } = &non_term_ops[last]
-            else {
-                return None;
-            };
-            if *variadic {
-                return None;
-            }
-            // A tail call to another function is the same transform with the frame
-            // coming down first, but it needs one thing a self-call gets for free:
-            // the callee's return has to *be* this function's return, so the
-            // signatures have to agree on it. A `long` returned where an `int` is
-            // declared would leave the caller reading a register nobody narrowed.
-            if *callee != func.name && ret_tys != &func.return_types {
-                return None;
-            }
-            if crate::x86::abi::assign_args(arg_tys)
-                .iter()
-                .any(|l| !matches!(l, crate::x86::abi::ArgLoc::Reg(_)))
-            {
-                return None;
-            }
-            // The returned value has to be the call's result and nothing else,
-            // or the call is not in tail position however it looks.
-            let same = match (val, results.first()) {
-                (None, None) => true,
-                (Some(v), Some(r)) => {
-                    egraph.unionfind.find_immutable(v.class())
-                        == egraph.unionfind.find_immutable(r.class())
-                }
-                _ => false,
-            };
-            if !same || args.len() != arg_tys.len() {
-                return None;
-            }
-            tail_is_self = *callee == func.name;
-            Some(last)
-        })();
-
         let mut pending: Vec<ScheduledInst> = Vec::new();
         let mut barrier_k = 0usize;
         for inst in full_schedule_for_barriers.iter() {
@@ -2154,15 +2095,7 @@ pub fn compile(
                     &egraph.unionfind,
                     full_schedule_for_barriers,
                     &frame_layout,
-                    (tail_call_at == Some(barrier_k)).then(|| {
-                        if tail_is_self {
-                            effectful::TailCall::SelfEntry(
-                                func.blocks[0].id as crate::x86::inst::LabelId,
-                            )
-                        } else {
-                            effectful::TailCall::Other
-                        }
-                    }),
+                    tail_call.filter(|_| barrier_k + 1 == non_term_ops.len()),
                 )?);
             }
             barrier_k += 1;
@@ -2223,7 +2156,7 @@ pub fn compile(
         // `Ret` it stood in front of is unreachable and its epilogue would be
         // dead code after an unconditional jump.
         let terminator = block.ops.last().expect("block must have terminator");
-        let term_items = if tail_call_at.is_some() {
+        let term_items = if tail_call.is_some() {
             Vec::new()
         } else {
             lower_terminator(

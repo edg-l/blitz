@@ -246,7 +246,9 @@ pub fn compute_frame_layout(
     let n_callee = callee_saved_used.len() as u32;
 
     // Leaf: no calls, no callee-saved, no spills (including user stack slots).
-    let is_leaf = !has_calls && callee_saved_used.is_empty() && total_slots == 0;
+    // A leaf has no prologue, so a forced frame pointer makes it something else.
+    let is_leaf =
+        !has_calls && !force_frame_pointer && callee_saved_used.is_empty() && total_slots == 0;
 
     // Red zone: usable only for leaf-like functions (no calls, no callee-saved pushed).
     // We must not push callee-saved regs when using the red zone because the ABI guarantees
@@ -881,6 +883,7 @@ mod tests {
         // force_frame_pointer=true: uses_frame_pointer must be true regardless.
         let layout = compute_frame_layout(0, &[], 0, false, true, 0);
         assert!(layout.uses_frame_pointer);
+        assert!(!layout.is_leaf, "a leaf has no prologue to set RBP up in");
     }
 
     #[test]

@@ -1944,3 +1944,41 @@ O1 rows changed, totals: insts +0.67%  bytes +1.94%
 
 One jump fewer per call that takes the arm, and nothing else changes: the
 function still branches where gcc uses a `cmov`.
+
+
+## No stack adjustment without a returning call
+
+RSP is aligned to 16 for a call that comes back. A leaf function, or one whose
+only calls are tail calls, has none, so it no longer brackets its body with
+`sub rsp,8` / `add rsp,8`. `tail_call::tail_calls` decides before the frame is
+laid out, which is what lets the frame ask.
+
+```
+cycles      tail_recursion -7.5% (9 rounds); the other 23 kernels emit the same code
+O1 rows changed, totals: bytes -13.80% over 28 rows, 26 smaller and 2 larger
+```
+
+The two larger rows are `arrays/param_decay*.c`, which used to tail-call with a
+pointer into the frame they had just freed.
+
+
+## Array loops hid four defects that every other gate passed
+
+`gen_index.py` builds loops over local arrays with subscripts with and against
+the counter, then hands the arrays on in tail position. On the compiler before
+the fixes 682 of 1000 seeds failed; on the one after, none.
+
+- A tail call freed the frame and passed a pointer into it.
+- `a[n - i]` went into lanes as if it followed the counter: wrong order, and
+  elements outside the array. Such an access is now refused; reading it would
+  take a lane reversal (`pshufd`) and an address at the other end.
+- The vectorizer made a `BlockParam` node for an induction vector it then did
+  not add. Strength reduction gave the free position to its pointer, two nodes
+  named one parameter, and the loop read through an unwritten register. The node
+  is made on first use now, and `EGraph::memo_insert` asserts that two nodes for
+  one position have one type.
+- `x / x` asked for its divisor outside RAX and RDX while exempting it as the
+  dividend, and the checked build panicked.
+
+`BLITZ_VERIFY=1` names the third on the unreduced program ("reads RAX on a path
+where nothing writes it") and is silent on the first two, which are wrong values.
