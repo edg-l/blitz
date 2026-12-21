@@ -48,6 +48,31 @@ payoff, and the case that wants it -- `p + 4` on a strength-reduced pointer --
 is better fixed by making the update and the parameter share a register than by
 pricing.
 
+## Register copies in loops: sorted, and not a cycle cost
+
+**191 of the 1049 instructions in the innermost loops of the 24 `live`
+kernels are register-to-register copies**, and `python3 tests/loop_census.py
+--copies` sorts them by the shape that says who emitted them: **98 two-address**
+fixups (41 of them in `call_in_pressure`), **53 index** zero extensions, **8 edge**
+copies, **32 other**. The `other` list held one real waste: `byte_copy`'s compare
+loop paid `mov edi,esi; mov esi,edi; mov edi,eax` per iteration -- a dead write
+and a no-op -- because coalescing took copies in block order and the arm that
+runs once (`first_diff = i; i = 256`) claimed the join parameter's register
+before the arm that runs every iteration. `cfg::coalescing_candidates` now offers
+them heaviest first, `10^depth` per copy summed per pair of values, and that loop
+has no copies left.
+
+**It is worth nothing in cycles, and that is the finding.** Copies `-1.51%` and
+instructions `-0.35%` over the 56 changed rows; cycles over the 24 `live`
+kernels `+0.12%` geomean, 11 faster and 13 slower, every kernel inside the
+`2.8%` an unchanged one (`sort_search`) moved by. `byte_copy`, three copies
+lighter per iteration of one of its loops, moved `+0.37%`. A `mov` between
+registers is eliminated at rename on Zen 3, as the two-address entry above
+already says from the other side, so a census of copies ranks front-end slots,
+not cycles. The ordering stays because it is the right order and costs nothing;
+**do not open a copy-removal project on a static count**. The two-address and
+index shares are the same story -- both are eliminated moves.
+
 ## Loop strength reduction, written and off
 
 `compile::lsr` turns an address recomputed from the induction variable into a

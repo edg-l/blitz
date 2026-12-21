@@ -770,13 +770,13 @@ pub(super) fn resolve_block_param_vreg(
 ///
 /// An argument with no operand travels through a stack slot and needs no copy,
 /// so it contributes no pair.
-pub(super) fn compute_copy_pairs_from_schedules(
+fn compute_copy_pairs_from_schedules(
     func: &Function,
     block_schedules: &[Vec<ScheduledInst>],
     egraph: &EGraph,
     class_to_vreg: &ClassVRegMap,
     block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
-) -> Vec<(VReg, VReg)> {
+) -> Vec<CopyAt> {
     let id_to_idx = block_id_to_idx(func);
 
     // Resolved exactly as the copy that writes the parameter resolves it, so
@@ -794,7 +794,7 @@ pub(super) fn compute_copy_pairs_from_schedules(
         )
     };
 
-    let mut pairs: Vec<(VReg, VReg)> = Vec::new();
+    let mut pairs: Vec<CopyAt> = Vec::new();
     for (block_idx, block) in func.blocks.iter().enumerate() {
         let Some(term) = block.ops.last() else {
             continue;
@@ -808,7 +808,11 @@ pub(super) fn compute_copy_pairs_from_schedules(
                 continue;
             };
             if let Some(param_v) = param_vreg(target, pidx) {
-                pairs.push((arg_v, param_v));
+                pairs.push(CopyAt {
+                    src: arg_v,
+                    dst: param_v,
+                    block: block_idx,
+                });
             }
         }
     }
@@ -830,9 +834,9 @@ pub(super) fn compute_copy_pairs_from_schedules(
 /// predicate the interference graph excludes its edge from -- a division is not
 /// one, because `X86Idiv`/`X86Div` leave their results in RAX and RDX and the
 /// pair VReg holds nothing.
-pub(super) fn projection_copy_pairs(block_schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, VReg)> {
-    let mut pairs: Vec<(VReg, VReg)> = Vec::new();
-    for schedule in block_schedules {
+fn projection_copy_pairs(block_schedules: &[Vec<ScheduledInst>]) -> Vec<CopyAt> {
+    let mut pairs: Vec<CopyAt> = Vec::new();
+    for (block, schedule) in block_schedules.iter().enumerate() {
         let div_dsts = super::lower::division_dst_vregs(schedule);
         for inst in schedule {
             if !matches!(inst.op, Op::Pure(PureOp::Proj0)) {
@@ -847,10 +851,76 @@ pub(super) fn projection_copy_pairs(block_schedules: &[Vec<ScheduledInst>]) -> V
             let Some(&pair) = inst.operands.get(k) else {
                 continue;
             };
-            pairs.push((pair, inst.dst));
+            pairs.push(CopyAt {
+                src: pair,
+                dst: inst.dst,
+                block,
+            });
         }
     }
     pairs
+}
+
+/// A copy coalescing could remove, and the block it executes in.
+struct CopyAt {
+    src: VReg,
+    dst: VReg,
+    block: usize,
+}
+
+/// Every copy coalescing is offered -- the phi copies and the projections --
+/// as `(src, dst)` pairs, the most frequently executed first.
+///
+/// Coalescing takes its candidates in order and a merge it makes can rule out
+/// a later one, so the order decides which copies survive. Each pair of values
+/// is weighted by the copies between them, each counted `10^depth` of the
+/// block it runs in (`LOOP_DEPTH_PENALTY_BASE`, the frequency proxy the spill
+/// heuristics use). Two arms of one loop are the same depth, and there the
+/// count decides: a join parameter with one copy relating it to a value and
+/// two to another goes with the two. Taken in block order instead, the arm
+/// that ran once won and the other paid three copies an iteration
+/// (`first_diff = i; i = 256;` against `i = i + 1` in `byte_copy`).
+pub(super) fn coalescing_candidates(
+    func: &Function,
+    block_schedules: &[Vec<ScheduledInst>],
+    egraph: &EGraph,
+    class_to_vreg: &ClassVRegMap,
+    block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
+) -> Vec<(VReg, VReg)> {
+    let mut copies = compute_copy_pairs_from_schedules(
+        func,
+        block_schedules,
+        egraph,
+        class_to_vreg,
+        block_param_map,
+    );
+    copies.extend(projection_copy_pairs(block_schedules));
+
+    let depth = block_loop_depths(func);
+    let base = crate::regalloc::spill::LOOP_DEPTH_PENALTY_BASE;
+    /// The copies between one pair of values, as coalescing will be offered them.
+    struct Affinity {
+        weight: u64,
+        /// Where the first of them was, which breaks ties.
+        first: usize,
+        /// The first one's orientation, `(src, dst)`.
+        pair: (VReg, VReg),
+    }
+    // Keyed on the unordered pair, so `a -> b` and `b -> a` add up.
+    let mut affinity: BTreeMap<(VReg, VReg), Affinity> = BTreeMap::new();
+    for (position, copy) in copies.iter().enumerate() {
+        let key = (copy.src.min(copy.dst), copy.src.max(copy.dst));
+        let w = base.saturating_pow(depth.get(copy.block).copied().unwrap_or(0));
+        let entry = affinity.entry(key).or_insert(Affinity {
+            weight: 0,
+            first: position,
+            pair: (copy.src, copy.dst),
+        });
+        entry.weight = entry.weight.saturating_add(w);
+    }
+    let mut ordered: Vec<Affinity> = affinity.into_values().collect();
+    ordered.sort_by_key(|a| (std::cmp::Reverse(a.weight), a.first));
+    ordered.into_iter().map(|a| a.pair).collect()
 }
 
 /// Every natural loop, keyed by its header's block index: the header plus every

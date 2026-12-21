@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the innermost loops of each program's `main` spend instructions on.
 
-Usage: python3 tests/loop_census.py <tinyc> <program.c>...
+Usage: python3 tests/loop_census.py [--copies] <tinyc> <program.c>...
        python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c
 
 An innermost loop is the address range of a backward branch, from its target to
@@ -18,6 +18,23 @@ are the loop's real work and are only totalled.
   imul-imm  a multiply by a constant, which a stepped value could replace
   lea-frame a frame address `lea [rsp+disp]` recomputed per iteration
   zero      a register zeroed by `xor r, r` inside the loop
+
+With `--copies`, the register-to-register copies are sorted instead, by the
+shape that says who emitted them -- the same shapes `trace::classify_copies`
+uses for `BLITZ_DEBUG=stats`, applied to the loops alone:
+
+  two-addr   `mov d, s` whose next instruction reads and writes `d`: the copy
+             a destructive two-operand op needs when its result does not get
+             its first operand's register
+  index      a 32-bit copy whose destination's 64-bit register is an index or
+             base in one of the next few instructions' addresses: a zero
+             extension of an index
+  edge       in the run of copies just before a branch or a jump target: phi
+             copies on a CFG edge, the back edge's among them
+  other      none of those
+
+and each `other` is printed with its neighbours, since that is the kind no rule
+explains.
 
 Static counts, not cycles: an instruction in a loop that runs once counts the
 same as one in the hottest loop. Read it to rank kinds of overhead, then time
@@ -81,9 +98,80 @@ def innermost_loops(insts):
     ]
 
 
+RMW = {
+    "add", "sub", "and", "or", "xor", "imul", "shl", "shr", "sar", "rol", "ror",
+    "neg", "not", "inc", "dec", "adc", "sbb", "shld", "shrd", "bts", "btr", "btc",
+    "addsd", "subsd", "mulsd", "divsd", "addss", "subss", "mulss", "divss",
+}
+
+
+def wide(reg):
+    """The 64-bit register a 32- or 64-bit name belongs to."""
+    if re.fullmatch(r"r\d+d", reg):
+        return reg[:-1]
+    if re.fullmatch(r"e[a-z]{2}", reg):
+        return "r" + reg[1:]
+    return reg
+
+
+def copy_origin(insts, i, targets):
+    """The kind of the copy at `insts[i]`; see the module doc."""
+    _, mn, ops = insts[i]
+    dst, _src = ops.split(",")
+    if i + 1 < len(insts):
+        _, nmn, nops = insts[i + 1]
+        if nmn in RMW and nops.split(",")[0] == dst:
+            return "two-addr"
+    if re.fullmatch(REG32, dst):
+        for _, _nmn, nops in insts[i + 1 : i + 5]:
+            for mem in re.findall(r"\[([^\]]*)\]", nops):
+                if re.search(rf"\b{wide(dst)}\b", mem):
+                    return "index"
+    j = i
+    while j + 1 < len(insts) and classify(insts[j + 1][1], insts[j + 1][2]) in ("copy32", "copy64"):
+        j += 1
+    if j + 1 < len(insts) and (insts[j + 1][1].startswith("j") or insts[j + 1][0] in targets):
+        return "edge"
+    return "other"
+
+
+def copy_census(tinyc, paths):
+    total = collections.Counter()
+    for path in paths:
+        insts = main_instructions(tinyc, path)
+        targets = {
+            int(ops, 16)
+            for _, mn, ops in insts
+            if mn.startswith("j") and re.fullmatch(r"0x[0-9a-f]+", ops)
+        }
+        kinds = collections.Counter()
+        others = []
+        for lo, hi in innermost_loops(insts):
+            for i, (addr, mn, ops) in enumerate(insts):
+                if lo <= addr <= hi and classify(mn, ops) in ("copy32", "copy64"):
+                    kind = copy_origin(insts, i, targets)
+                    kinds[kind] += 1
+                    if kind == "other":
+                        others.append(insts[max(0, i - 2) : i + 3])
+        total.update(kinds)
+        name = path.rsplit("/", 1)[-1].removesuffix(".c")
+        print(f"{name:20s} " + "  ".join(f"{k}={v}" for k, v in sorted(kinds.items())))
+        for window in others:
+            print("    " + " | ".join(f"{mn} {ops}" for _, mn, ops in window))
+    print(f"{'TOTAL':20s} " + "  ".join(f"{k}={v}" for k, v in sorted(total.items())))
+
+
 def main():
-    if len(sys.argv) < 3:
+    args = sys.argv[1:]
+    copies = args[:1] == ["--copies"]
+    if copies:
+        args = args[1:]
+    if len(args) < 2:
         sys.exit(__doc__)
+    if copies:
+        copy_census(args[0], args[1:])
+        return
+    sys.argv = [sys.argv[0]] + args
     tinyc = sys.argv[1]
     total = collections.Counter()
     grand = 0

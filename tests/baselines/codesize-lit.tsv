@@ -71,7 +71,7 @@ arrays/param_decay.c	O1	27	94	0	0	8
 arrays/sizeof.c	O0	4	16	1	1	0
 arrays/sizeof.c	O1	2	6	0	0	0
 arrays/struct_array.c	O0	136	700	32	44	23
-arrays/struct_array.c	O1	26	111	0	0	3
+arrays/struct_array.c	O1	26	112	0	0	3
 asm/alu_imm32.c	O0	30	133	8	8	4
 asm/alu_imm32.c	O1	11	43	0	0	3
 asm/bit_ops.c	O0	318	1508	85	91	76
@@ -135,7 +135,7 @@ basic/hex_literals.c	O1	2	3	0	0	0
 basic/return_42.c	O0	4	16	1	1	0
 basic/return_42.c	O1	2	6	0	0	0
 basic/sum.c	O0	36	146	10	12	5
-basic/sum.c	O1	11	28	0	0	1
+basic/sum.c	O1	10	26	0	0	0
 basic/ternary.c	O0	124	679	33	41	10
 basic/ternary.c	O1	12	35	0	0	0
 bitwise/and.c	O0	4	16	1	1	0
@@ -165,7 +165,7 @@ control/branch_on_compare_used_as_value.c	O1	52	251	1	2	10
 control/branch_on_pair_flags.c	O0	147	598	34	45	30
 control/branch_on_pair_flags.c	O1	50	184	0	0	14
 control/break_basic.c	O0	45	185	12	15	6
-control/break_basic.c	O1	13	33	0	0	2
+control/break_basic.c	O1	12	31	0	0	1
 control/break_nested.c	O0	71	301	20	24	9
 control/break_nested.c	O1	21	56	0	0	4
 control/break_while.c	O0	59	237	15	19	10
@@ -189,7 +189,7 @@ control/compound_assign_complex.c	O1	42	153	0	0	2
 control/constant_index_stores_then_call.c	O0	70	310	17	21	10
 control/constant_index_stores_then_call.c	O1	14	63	0	0	1
 control/continue_basic.c	O0	72	311	20	25	8
-control/continue_basic.c	O1	19	47	0	0	2
+control/continue_basic.c	O1	18	45	0	0	1
 control/deeply_nested_if.c	O0	120	549	28	34	10
 control/deeply_nested_if.c	O1	18	47	0	0	0
 control/do_while_break.c	O0	50	207	14	17	6
@@ -217,11 +217,11 @@ control/for_init_scope.c	O1	48	175	0	0	12
 control/for_loop_array.c	O0	100	495	26	32	16
 control/for_loop_array.c	O1	22	64	0	0	5
 control/for_loop_basic.c	O0	36	146	10	12	5
-control/for_loop_basic.c	O1	11	28	0	0	1
+control/for_loop_basic.c	O1	10	26	0	0	0
 control/for_loop_countdown.c	O0	36	146	10	12	5
 control/for_loop_countdown.c	O1	11	27	0	0	1
 control/for_loop_expr_init.c	O0	38	156	11	12	5
-control/for_loop_expr_init.c	O1	11	28	0	0	1
+control/for_loop_expr_init.c	O1	10	26	0	0	0
 control/for_loop_index_update.c	O0	64	260	14	22	7
 control/for_loop_index_update.c	O1	19	58	0	0	0
 control/for_loop_infinite.c	O0	26	105	7	8	3
@@ -229,9 +229,9 @@ control/for_loop_infinite.c	O1	9	26	0	0	0
 control/for_loop_nested.c	O0	86	380	22	29	16
 control/for_loop_nested.c	O1	22	56	0	0	4
 control/for_loop_no_init.c	O0	36	146	10	12	5
-control/for_loop_no_init.c	O1	11	28	0	0	2
+control/for_loop_no_init.c	O1	10	26	0	0	1
 control/for_loop_no_update.c	O0	36	146	10	12	5
-control/for_loop_no_update.c	O1	11	28	0	0	2
+control/for_loop_no_update.c	O1	10	26	0	0	1
 control/for_loop_pointer_update.c	O0	98	476	25	32	16
 control/for_loop_pointer_update.c	O1	22	64	0	0	5
 control/for_loop_struct_field.c	O0	40	162	10	12	5
@@ -251,7 +251,7 @@ control/loop_rotation.c	O1	19	50	0	0	4
 control/main_falls_off_end.c	O0	788	4964	247	291	91
 control/main_falls_off_end.c	O1	30	122	0	0	3
 control/mixed_operators.c	O0	167	843	42	53	20
-control/mixed_operators.c	O1	57	226	0	0	10
+control/mixed_operators.c	O1	58	228	0	0	11
 control/nested_if.c	O0	4	16	1	1	0
 control/nested_if.c	O1	2	6	0	0	0
 control/nested_while_accum.c	O0	87	399	23	29	13
@@ -313,7 +313,7 @@ csurface/linked_structs.c	O1	102	361	0	0	25
 csurface/long_arithmetic.c	O0	139	674	29	27	39
 csurface/long_arithmetic.c	O1	70	304	0	0	26
 csurface/loops.c	O0	383	2170	94	137	56
-csurface/loops.c	O1	131	438	0	0	29
+csurface/loops.c	O1	130	438	0	0	28
 csurface/mixed_sign_compare.c	O0	118	509	21	26	36
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24
 csurface/narrow_wrap.c	O0	450	2584	116	134	82
@@ -345,7 +345,7 @@ dce/dead_branch_fold.c	O1	6	33	0	0	0
 dce/no_fold_dynamic.c	O0	19	88	4	5	1
 dce/no_fold_dynamic.c	O1	7	33	0	0	0
 dce/preserves_loop.c	O0	36	146	10	12	5
-dce/preserves_loop.c	O1	11	28	0	0	1
+dce/preserves_loop.c	O1	10	26	0	0	0
 dce/unreachable_block.c	O0	4	16	1	1	0
 dce/unreachable_block.c	O1	2	3	0	0	0
 edge/cross_block_flags_reuse.c	O0	46	190	11	14	3
@@ -505,7 +505,7 @@ inline/constfold_single_pred_block_param.c	O1	2	6	0	0	0
 inline/constfold_through_inline.c	O0	20	89	6	6	2
 inline/constfold_through_inline.c	O1	2	6	0	0	0
 inline/correctness_nested.c	O0	50	221	15	18	5
-inline/correctness_nested.c	O1	13	33	0	0	4
+inline/correctness_nested.c	O1	12	31	0	0	3
 inline/dead_func_eliminated.c	O0	10	48	3	3	0
 inline/dead_func_eliminated.c	O1	2	6	0	0	0
 inline/inline_branch_in_callee.c	O0	42	167	9	12	9
@@ -523,7 +523,7 @@ inline/inline_cross_block_call_args.c	O1	29	118	1	1	6
 inline/inline_in_loop_body.c	O0	67	276	16	22	10
 inline/inline_in_loop_body.c	O1	18	41	0	0	4
 inline/inline_into_loop.c	O0	56	230	15	18	9
-inline/inline_into_loop.c	O1	13	34	0	0	1
+inline/inline_into_loop.c	O1	12	32	0	0	0
 inline/inline_large_body.c	O0	121	506	25	37	25
 inline/inline_large_body.c	O1	2	3	0	0	0
 inline/inline_many_args.c	O0	135	663	34	37	23
@@ -621,7 +621,7 @@ licm/no_hoist_load.c	O1	24	69	0	0	7
 licm/no_hoist_loop_dep.c	O0	42	170	11	14	7
 licm/no_hoist_loop_dep.c	O1	11	28	0	0	1
 licm/simple_hoist.c	O0	46	190	13	14	7
-licm/simple_hoist.c	O1	11	29	0	0	2
+licm/simple_hoist.c	O1	10	27	0	0	1
 multifile/cross_file_uncalled_definition.c	O0	39	162	9	9	9
 multifile/cross_file_uncalled_definition.c	O1	12	45	0	0	4
 multifile/helper_add.c	O0	20	75	6	6	4
@@ -675,7 +675,7 @@ optimization/folded_addr_lea_removed.c	O1	10	41	0	0	3
 optimization/ifconv_triangle.c	O0	68	285	17	17	15
 optimization/ifconv_triangle.c	O1	29	107	0	0	12
 optimization/index_range.c	O0	350	1563	93	106	67
-optimization/index_range.c	O1	95	309	0	0	27
+optimization/index_range.c	O1	96	312	0	0	28
 optimization/known_bits.c	O0	73	323	17	21	8
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
@@ -717,7 +717,7 @@ regalloc/call_result_two_calls_one_block.c	O1	294	1402	11	20	46
 regalloc/cmp_width_reemitted_class.c	O0	94	495	31	34	7
 regalloc/cmp_width_reemitted_class.c	O1	17	56	0	0	1
 regalloc/coalesce_pair_from_schedule.c	O0	2201	14397	658	809	302
-regalloc/coalesce_pair_from_schedule.c	O1	411	2003	8	18	52
+regalloc/coalesce_pair_from_schedule.c	O1	410	2003	8	18	52
 regalloc/coalesce_widens_param_clique.c	O0	1694	12029	678	729	88
 regalloc/coalesce_widens_param_clique.c	O1	169	648	0	0	17
 regalloc/cross_block_spill_addr_reload.c	O0	319	1914	83	100	42
@@ -767,13 +767,13 @@ regalloc/param_shadow_seed13.c	O1	220	1073	7	11	37
 regalloc/param_shadow_seed16.c	O0	2040	12949	591	730	272
 regalloc/param_shadow_seed16.c	O1	344	1588	11	9	65
 regalloc/param_shadow_seed3.c	O0	4128	27742	1348	1590	417
-regalloc/param_shadow_seed3.c	O1	1000	4420	23	56	199
+regalloc/param_shadow_seed3.c	O1	1000	4424	23	56	199
 regalloc/phi_dest_from_target_schedule.c	O0	896	6110	342	368	54
-regalloc/phi_dest_from_target_schedule.c	O1	133	472	0	0	17
+regalloc/phi_dest_from_target_schedule.c	O1	133	488	0	0	17
 regalloc/projection_shares_pair_register.c	O0	50	205	13	16	9
-regalloc/projection_shares_pair_register.c	O1	12	31	0	0	2
+regalloc/projection_shares_pair_register.c	O1	11	29	0	0	1
 regalloc/seed6_truncated_guard_values.c	O0	533	3176	162	187	59
-regalloc/seed6_truncated_guard_values.c	O1	74	350	0	0	11
+regalloc/seed6_truncated_guard_values.c	O1	74	352	0	0	11
 regalloc/shared_vreg_two_arg_positions.c	O0	1004	6160	326	365	122
 regalloc/shared_vreg_two_arg_positions.c	O1	95	394	6	6	12
 regalloc/shift_rcx_clobber.c	O0	124	571	28	31	32

@@ -38,36 +38,17 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Register copies in loops** -- `P1`, now the largest overhead the census
-  sees. Of the 1049 instructions in the innermost loops of the 24 `live`
-  kernels, **191 (18%) are register-to-register `mov`s** (176 of them 32-bit:
-  copies, and zero extensions of an index), spread over every kernel; loads
-  and stores at `[rsp+disp]` are down to 46 (4%). Census:
-  `python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c`.
-  Next: sort the 191 by origin -- a phi copy on a back edge, a two-address
-  op's `mov dst, src_a`, an index zero extension, a byte-register move -- and
-  fix the largest source.
-
-  **Spill traffic**, what is left of it. Block-parameter slot routing now weights a parameter's reads by loop depth
-  and counts what it already routed (`split::detect_blockparam_slot_routing`;
-  `BLITZ_DEBUG=split` names the rule behind each route). `transpose` is +2.4%
-  against the build before parameter removal under `compare_perf.sh` while
-  running 12% fewer instructions, with equal cycles under `perf stat` and
-  instruction-fetch stalls up 30%: placement, not the loop's code.
-
-  **Reload reuse in the `-O1` spill pass.** Its numbers below predate the
-  parameter removal, which took most of the traffic they count; re-measure
-  before acting on them.
-  `spill::insert_spills` is spill-everywhere by construction: a reload before
-  each use, each with a VReg of its own, deduplicated only across the operands
-  of one instruction. Scanned off the emitted code -- same slot, same block, no
-  store and no branch between -- that is **118 reloads across the 24 `live`
-  kernels, in 17 of 24**, led by `sort_search` and `accum_pair` at 17 each. An
-  upper bound: the scan does not track clobbers, so some sites are real. The
-  two kernels with the heaviest traffic relative to their size are
-  `sort_search`, **59% of whose 377 instructions are spill or reload** at
-  `x4.12`, and `early_exit` at 42% and `x4.19` -- the two worst kernels whose
-  gap vectorization does not explain.
+1. **Spill traffic in loops** -- `P1`, and small now: 46 of the 1049
+  innermost-loop instructions over the 24 `live` kernels load or store at
+  `[rsp+disp]`, and 39 of those are `call_in_pressure`'s, values live across
+  the call in its loop with more of them than callee-saved registers.
+  `python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c` counts
+  them. Register copies are closed: sorted by origin with `--copies`, ordered by
+  frequency for coalescing, and worth nothing in cycles because a `mov` is
+  eliminated at rename (`docs/MEASURED.md`). `transpose` is +2.4% against the
+  build before parameter removal while running 12% fewer instructions, with
+  equal cycles under `perf stat` and instruction-fetch stalls up 30%:
+  placement, not the loop's code.
 
 2. **If-conversion's speculation budget** -- `P1`, written and parked in
   `git stash` ("ifconv speculation budget"). An arm may make up to one cheap
