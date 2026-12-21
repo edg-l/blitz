@@ -1618,7 +1618,7 @@ fn two_address_pairs(block_schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, VReg)
             let Some(idx) = super::interference::result_shares_operand(inst, &div_dsts) else {
                 continue;
             };
-            let second = inst.op.commutes().then_some(1);
+            let second = inst.op.swapped_two_address_src();
             for k in std::iter::once(idx).chain(second) {
                 if let Some(&src) = inst.operands.get(k)
                     && src != inst.dst
@@ -1651,8 +1651,8 @@ fn two_address_hints(per_block_insts: &[Vec<ScheduledInst>]) -> super::coloring:
             let Some(idx) = inst.op.two_address_src() else {
                 continue;
             };
-            // A commutative op is equally happy in its second operand's register.
-            let second = inst.op.commutes().then_some(1);
+            // An op that can swap is equally happy in its other operand's register.
+            let second = inst.op.swapped_two_address_src();
             for k in std::iter::once(idx).chain(second) {
                 if let Some(&src) = inst.operands.get(k)
                     && src != inst.dst

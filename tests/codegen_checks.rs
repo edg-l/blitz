@@ -118,6 +118,9 @@ fn ir_diamond_cfg() {
     b.set_block(bb_true);
     let c1a = b.iconst(1, Type::I64);
     let ta = b.add(params[0], c1a);
+    // One operation more than if-conversion runs on both paths.
+    let six = b.iconst(6, Type::I64);
+    let ta = b.xor(ta, six);
     b.jump(bb_exit, &[ta]);
     b.set_block(bb_false);
     let c1b = b.iconst(1, Type::I64);
@@ -137,13 +140,15 @@ fn ir_diamond_cfg() {
         // CHECK: branch Sgt v3 block1() block2()
         // CHECK-LABEL: block1:
         // CHECK: v5 = addr(scale=1, disp=1)(v0)
-        // CHECK: jump block3
+        // CHECK-NEXT: v6 = x86_xor_imm(6)(v5)
+        // CHECK-NEXT: v7 = proj0(v6)
+        // CHECK: jump block3(v7)
         // CHECK-LABEL: block2:
         // CHECK: v4 = addr(scale=1, disp=1)(v1)
         // CHECK: jump block3
         // CHECK-LABEL: block3(p0: I64):
-        // CHECK: v6 = block_param(b3, 0, I64)
-        // CHECK: ret v6
+        // CHECK: v8 = block_param(b3, 0, I64)
+        // CHECK: ret v8
         ",
     );
 }
@@ -528,6 +533,9 @@ fn asm_diamond_branch() {
     b.set_block(bb_true);
     let c1a = b.iconst(1, Type::I64);
     let ta = b.add(params[0], c1a);
+    // One operation more than if-conversion runs on both paths.
+    let six = b.iconst(6, Type::I64);
+    let ta = b.xor(ta, six);
     b.jump(bb_exit, &[ta]);
     b.set_block(bb_false);
     let c1b = b.iconst(1, Type::I64);
@@ -546,6 +554,7 @@ fn asm_diamond_branch() {
         // CHECK: lea    rax,[{{[a-z0-9]+}}+0x1]
         // CHECK-NEXT: ret
         // CHECK: lea    rax,[{{[a-z0-9]+}}+0x1]
+        // CHECK-NEXT: xor    rax,0x6
         // CHECK-NEXT: ret
         ",
     );

@@ -1916,18 +1916,37 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
 ```
 
 
-## Raising the speculation budget to 2 loses on inlined code
+## A speculation budget of 2, once `cmov` stopped costing copies
 
-`call_hot`'s `mix` keeps a branch because its arms cost two speculated
-operations against `ifconv::SPECULATION_BUDGET` of 1. At 2 it converts, and
-`cmp t, c` and `t - c` already share one `sub`, so counting that subtraction as
-free changes nothing further:
+`call_hot`'s `mix` kept a branch because its arms cost two speculated operations
+against `ifconv::SPECULATION_BUDGET` of 1. Raised to 2 it converted, `call_hot`
+won and `call_inlinable`, the same function inlined, lost 14.5%. The speculation
+was not what lost: each select came out as
 
 ```
-call_hot -28%   branchy_filter -4 to -5%   mixed_width +4.6%   call_inlinable +14.5%
+sub r8d,eax ; mov ecx,r8d ; mov eax,edx ; cmovg eax,ecx
 ```
 
-`call_inlinable` is the same function inlined. Not landed.
+with both sources dying there. Two defects, neither about if-conversion:
+
+- `Op::two_address_src` did not name `cmov`, so its result was never offered its
+  false operand's register. It is now, or the true one's with the condition
+  negated (`Op::swapped_two_address_src`).
+- The flags `Proj1` of a pair was scheduled after its `Proj0`, keeping the pair
+  VReg live across the copy out of it, so the two interfered. Flags exist from
+  the instruction that writes them, and the scheduler emits their projection
+  with it.
+
+```
+copies fixed, budget 1      geomean +0.08%, nothing past noise (5 rounds)
+budget 2 on top             geomean -1.20%  call_hot -18.0%  branchy_filter -9.9%
+                            call_inlinable -3.3%  mixed_width +6.0%
+budget 3 on top of 2        geomean -0.07%, one kernel's code changes, within noise
+O1 rows changed, totals     insts -2.93%  bytes -1.68%  copies -14.56%
+```
+
+`mixed_width` pays for a branch that predicted well; its loop is now the shape
+gcc emits for it.
 
 
 ## Return-tail duplication

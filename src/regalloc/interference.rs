@@ -230,10 +230,10 @@ pub fn build_interference_into(
     // register no copy is emitted, and the instruction reads the register
     // before it writes it, so both reads see `x`.
     //
-    // A commutative op (`Op::commutes`) widens this: its second operand
-    // qualifies when the first does not, because lowering then swaps them and
-    // emits `op dst, operands[0]` with no copy -- nothing reads `dst` before the
-    // instruction writes it.
+    // An op whose operands can trade places (`Op::swapped_two_address_src`)
+    // widens this: the other operand qualifies when the first does not, because
+    // lowering then swaps them and emits the op with no copy -- nothing reads
+    // `dst` before the instruction writes it.
     //
     // A one-instruction op that reads all its operands first
     // (`Op::reads_operands_before_writing`: `lea`, `movsx`, `movzx`) widens it
@@ -262,7 +262,7 @@ pub fn build_interference_into(
                 .map(|v| v.0 as usize)
                 .collect()
         } else {
-            let commuted = inst.op.commutes().then_some(1);
+            let commuted = inst.op.swapped_two_address_src();
             result_shares_operand(inst, &div_dsts)
                 .into_iter()
                 .chain(commuted)

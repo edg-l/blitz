@@ -1305,6 +1305,11 @@ impl Op {
         if let Op::Mach(MachOp::X86Sse(sse)) = self {
             return sse.is_two_address().then_some(0);
         }
+        // `cmov dst, src` leaves `dst` alone when the condition fails, so the
+        // result starts as the false value.
+        if self.is_register_cmov() {
+            return Some(2);
+        }
         matches!(
             self,
             Op::Mach(
@@ -1346,24 +1351,34 @@ impl Op {
         .then_some(0)
     }
 
-    /// Whether the two operands of this two-address op may trade places: the
-    /// integer ALU ops whose result does not depend on operand order. The SSE
-    /// ones are left out because x86 picks which NaN payload `addsd` returns by
-    /// operand position.
+    /// The other operand this two-address op's result could start as, when the
+    /// op can be said with the two traded: the integer ALU ops whose result does
+    /// not depend on operand order, and `cmov`, which trades its values by
+    /// negating its condition. The SSE float ones are left out because x86 picks
+    /// which NaN payload `addsd` returns by operand position.
     ///
     /// The allocator reads this to let the result reuse *either* operand's
     /// register, whichever dies, and `lower.rs` swaps the operands to match.
     /// Extraction cannot see which order will be cheaper -- that depends on
     /// liveness -- so without it, which of `add(a, b)` and `add(b, a)` won a cost
     /// tie decided whether a copy was emitted.
-    pub fn commutes(&self) -> bool {
-        match self {
+    pub fn swapped_two_address_src(&self) -> Option<usize> {
+        let swaps = match self {
             Op::Mach(MachOp::X86Sse(sse)) => sse.commutes(),
-            _ => matches!(
-                self,
-                Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor)
-            ),
-        }
+            Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor) => true,
+            _ => self.is_register_cmov(),
+        };
+        swaps.then_some(1)
+    }
+
+    /// Whether this op lowers to a `cmov` between two registers. The two float
+    /// equality conditions need two flags at once and lower to `setcc` pairs
+    /// that read neither value.
+    fn is_register_cmov(&self) -> bool {
+        matches!(
+            self,
+            Op::Mach(MachOp::X86Cmov(cc)) if !matches!(cc, CondCode::OrdEq | CondCode::UnordNe)
+        )
     }
 
     /// Whether this op's result *is* the flags, rather than a value in a

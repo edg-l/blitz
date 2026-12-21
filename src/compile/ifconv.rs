@@ -41,7 +41,7 @@
 //! The arguments must be integers; a float `Select` needs a parity-aware
 //! `cmov` that isel does not have.
 //!
-//! An arm may also compute one cheap operation the branch would have skipped
+//! The arms may also compute two cheap operations the branch would have skipped
 //! (`SPECULATION_BUDGET`), but not for a value that steers -- one a branch
 //! condition or a memory address is computed from, following block parameters
 //! back through their incoming edges. The branch it would replace is one the
@@ -250,7 +250,7 @@ fn find_conversion(
 /// Converting runs both arms' computations on every path, so the budget is what
 /// a branch is worth when it predicts well against what it costs when it does
 /// not. Measured on the 24 `live` kernels; see `docs/MEASURED.md`.
-const SPECULATION_BUDGET: usize = 1;
+const SPECULATION_BUDGET: usize = 2;
 
 /// How many operations computing `roots` unconditionally adds, or `None` when
 /// one of them cannot be computed on a path that did not ask for it.

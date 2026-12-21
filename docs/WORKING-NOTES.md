@@ -6,18 +6,16 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.089` against `gcc -O2`, `x1.390` against `clang -O2`, geomean
+- Cycles: `x1.075` against `gcc -O2`, `x1.372` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `branchy_filter` `x1.32` (`x1.18` to `x1.32` between runs), `call_hot`
-  `x1.22` (`x1.22` to `x1.39` between runs of one binary), `call_inlinable`
-  `x1.19`, `sort_search` and `struct_fields` `x1.17`. `PERF_NOVEC=1` (the
-  references' vectorizers off) gives the scalar gap: `x0.953` and `x1.162`.
-  Read both before attributing a change to either. Where gcc's vectorizer is
-  still worth most: `byte_copy` (`x0.52` without it), `matmul_rt` (`x0.54`),
-  `nested_carried` (`x0.59`), `transpose` (`x0.87`); the largest scalar gaps are
-  `call_hot` (`x1.22`), `call_inlinable` (`x1.19`) and `sort_search` (`x1.18`).
-  `tail_recursion` is `x3.54` against clang, unexplained.
-- Every gate green: 1095 Rust tests, 748 lit, 432 differential (no skips, gcc
+  Worst: `sort_search` `x1.21` (`x1.13` to `x1.21` between runs), `struct_fields`
+  `x1.17`, `byte_copy` `x1.16`, `call_inlinable`, `float_reduce` and `transpose`
+  `x1.14`. `PERF_NOVEC=1` (the references' vectorizers off) gives the scalar gap:
+  `x0.940` and `x1.149`. Read both before attributing a change to either. The
+  largest scalar gaps are `call_in_pressure` (`x1.16`), `call_inlinable`
+  (`x1.14`), `sort_search` and `tail_recursion` (`x1.13`). `tail_recursion` is
+  `x3.51` against clang, unexplained.
+- Every gate green: 1096 Rust tests, 751 lit, 433 differential (no skips, gcc
   and clang oracles), 33 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure`/`state`/`index` 400 each, both `BLITZ_VERIFY` modes, codesize
   baselines current.
@@ -74,7 +72,12 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-3. **Small, each measured or seen once:** `compile::carry` proves its
+3. **Small, each measured or seen once:** `x & 255` and `x & 65535` are `mov`
+  plus a six-byte `and` where gcc's `movzx` is one instruction into a new
+  register (`call_inlinable` pays it twice an iteration); the scheduler can put
+  an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
+  then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
+  `a + b` arm); `compile::carry` proves its
   preheader load safe only inside a stack slot, so an array behind a pointer
   keeps reloading what it stored (guard the first load with the loop's own
   entry test instead); `byte_copy`'s

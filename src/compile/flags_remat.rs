@@ -47,6 +47,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | PureOp::BlockParam(..)
                 | PureOp::Proj0
                 | PureOp::Proj1
+                | PureOp::Addr { .. }
         ) | Op::Pseudo(
             PseudoOp::StackAddr(..)
                 | PseudoOp::GlobalAddr(..)
@@ -60,7 +61,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | PseudoOp::BranchCond
         )
         // `lea` computes an address without touching flags, which is most of
-        // why it is worth selecting. `cmov` and `setcc` read them and write
+        // why it is worth selecting; a standalone `Addr` is one too. `cmov` and `setcc` read them and write
         // none. The SSE arithmetic and conversions leave EFLAGS alone --
         // `ucomis[ds]` is the exception and is absent here on purpose. No SSE2
     // integer instruction writes them either.
@@ -250,5 +251,24 @@ mod tests {
             writer > add,
             "the re-emitted sub must follow the add that clobbered EFLAGS"
         );
+    }
+    /// A standalone address is a `lea`, which leaves EFLAGS alone, so a compare
+    /// read across one needs no second copy.
+    #[test]
+    fn an_address_between_a_compare_and_its_reader_is_not_a_clobber() {
+        let mut sched = vec![vec![
+            inst(Op::Pure(PureOp::Param(0, Type::I64)), 0, &[]),
+            inst(Op::Pure(PureOp::Param(1, Type::I64)), 1, &[]),
+            inst(Op::Mach(MachOp::X86Sub), 2, &[0, 1]),
+            inst(Op::Pure(PureOp::Proj1), 3, &[2]),
+            inst(Op::Pure(PureOp::Addr { scale: 1, disp: 1 }), 4, &[0]),
+            inst(
+                Op::Mach(MachOp::X86Cmov(crate::ir::condcode::CondCode::Ne)),
+                5,
+                &[3, 4, 1],
+            ),
+        ]];
+        let classes = BTreeMap::from([(VReg(3), RegClass::Flags)]);
+        assert_eq!(remat_flags(&mut sched, &classes, &mut 6), 0);
     }
 }

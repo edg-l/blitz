@@ -851,19 +851,25 @@ fn lower_op(
                     });
                 }
                 _ => {
-                    // Standard: start with false in dst, cmov to true.
-                    if dst != false_reg {
+                    // Start with one value in dst and move the other over it: the
+                    // false one, unless dst is already the true one's register.
+                    let (cc, start, over) = if dst == true_reg {
+                        (cc.negated(), true_reg, false_reg)
+                    } else {
+                        (*cc, false_reg, true_reg)
+                    };
+                    if dst != start {
                         insts.push(MachInst::MovRR {
                             size,
                             dst: Operand::Reg(dst),
-                            src: Operand::Reg(false_reg),
+                            src: Operand::Reg(start),
                         });
                     }
                     insts.push(MachInst::Cmov {
                         size: cmov_size,
-                        cc: *cc,
+                        cc,
                         dst: Operand::Reg(dst),
-                        src: Operand::Reg(true_reg),
+                        src: Operand::Reg(over),
                     });
                 }
             }

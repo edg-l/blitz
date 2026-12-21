@@ -355,22 +355,26 @@ pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
             &mut ready,
         );
 
-        if matches!(
-            dag.nodes[node_idx].op,
-            Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..))
-        ) {
-            let div_dst = dag.nodes[node_idx].dst;
-            let projs: Vec<usize> = dag
-                .nodes
+        // Flags exist from the instruction that writes them, so their projection
+        // is emitted with it. Left to the ready queue it lands after the value's
+        // `Proj0`, holding the pair VReg live across a copy that could otherwise
+        // take its register -- and it reads no register itself.
+        let node = &dag.nodes[node_idx];
+        let is_division = matches!(node.op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)));
+        let goes_with = |p: &usize| match dag.nodes[*p].op {
+            Op::Pure(PureOp::Proj1) => true,
+            Op::Pure(PureOp::Proj0) => is_division,
+            _ => false,
+        };
+        if matches!(node.op, Op::Mach(_)) {
+            let mut projs: Vec<usize> = dag.succs[node_idx]
                 .iter()
-                .filter(|p| {
-                    matches!(p.op, Op::Pure(PureOp::Proj0) | Op::Pure(PureOp::Proj1))
-                        && p.operands.first() == Some(&div_dst)
-                        && !emitted[p.id]
-                        && remaining_preds[p.id] == 0
-                })
-                .map(|p| p.id)
+                .copied()
+                .filter(goes_with)
+                .filter(|&p| !emitted[p] && remaining_preds[p] == 0)
                 .collect();
+            projs.sort_unstable();
+            projs.dedup();
             for p in projs {
                 emit(
                     p,

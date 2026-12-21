@@ -1,9 +1,10 @@
 // The arm laid out of line ends in its own copy of the return instead of a jump
-// back to the other arm's.
+// back to the other arm's. The arms compute more than if-conversion would run
+// on both paths, so the branch stays.
 
 // RUN: %tinyc %s --emit-asm 2>&1
 // EXIT: 0
-// OUTPUT: 5 13
+// OUTPUT: 7 13
 
 extern int printf(char* fmt, ...);
 
@@ -17,7 +18,7 @@ __attribute__((noinline))
 int pick(int a, int b, int c) {
     int t = (a * 3 + b) & 1023;
     if (t > c) {
-        t = t - c;
+        t = (t - c) ^ (c >> 1);
     } else {
         t = t + c;
     }
