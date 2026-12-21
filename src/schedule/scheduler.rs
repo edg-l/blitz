@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::egraph::extract::{VReg, VRegInst};
 use crate::ir::op::{MachOp, Op, PureOp};
@@ -199,6 +199,60 @@ pub struct ScheduledInst {
     pub operands: Vec<VReg>,
 }
 
+/// A block's instructions in the order linearization emitted them, which
+/// already puts every definition before its uses (`extract::to_vreg_insts`).
+///
+/// The second implementation of `schedule`'s contract, with no DAG, no
+/// priorities and no heuristic to be wrong. The one constraint beyond the data
+/// dependences is shared: a division's projections follow it directly, because
+/// they copy its results out of RAX and RDX, which nothing in between may
+/// overwrite.
+pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
+    let to_scheduled = |inst: &VRegInst| ScheduledInst {
+        op: inst.op.clone(),
+        dst: inst.dst,
+        operands: inst.operands.iter().flatten().copied().collect(),
+    };
+    let is_division = |op: &Op| matches!(op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)));
+    let is_projection = |op: &Op| matches!(op, Op::Pure(PureOp::Proj0 | PureOp::Proj1));
+    let divisions: BTreeSet<VReg> = insts
+        .iter()
+        .filter(|inst| is_division(&inst.op))
+        .map(|inst| inst.dst)
+        .collect();
+    let projects_division = |inst: &VRegInst| {
+        is_projection(&inst.op)
+            && inst
+                .operands
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|v| divisions.contains(&v))
+    };
+
+    let mut out = Vec::with_capacity(insts.len());
+    for inst in insts {
+        if projects_division(inst) {
+            continue;
+        }
+        out.push(to_scheduled(inst));
+        if is_division(&inst.op) {
+            out.extend(
+                insts
+                    .iter()
+                    .filter(|p| projects_division(p) && p.operands[0] == Some(inst.dst))
+                    .map(to_scheduled),
+            );
+        }
+    }
+    debug_assert_eq!(
+        out.len(),
+        insts.len(),
+        "a projection of a division not in this block"
+    );
+    out
+}
+
 /// Priority key for the ready heap: (last_use_count, critical_path, node_id).
 /// Higher last_use_count wins; on tie, higher critical_path wins; on tie, lower id for stability.
 #[derive(Eq, PartialEq)]
@@ -353,6 +407,29 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(dst as i64, Type::I64)),
             operands: vec![],
         }
+    }
+
+    /// The in-order schedule keeps linearization's order, except that a
+    /// division's projections move up to follow it directly: an add placed
+    /// between them would be free to take RAX or RDX.
+    #[test]
+    fn in_order_schedule_keeps_division_projections_adjacent() {
+        let inst = |dst: u32, op: Op, operands: &[u32]| VRegInst {
+            dst: VReg(dst),
+            op,
+            operands: operands.iter().map(|&v| Some(VReg(v))).collect(),
+        };
+        let insts = vec![
+            iconst_inst(0),
+            iconst_inst(1),
+            inst(2, Op::Mach(MachOp::X86Idiv(Type::I32)), &[0, 1]),
+            x86add_inst(3, 0, 1),
+            inst(4, Op::Pure(PureOp::Proj0), &[2]),
+            inst(5, Op::Pure(PureOp::Proj1), &[2]),
+            x86add_inst(6, 4, 5),
+        ];
+        let order: Vec<u32> = schedule_in_order(&insts).iter().map(|i| i.dst.0).collect();
+        assert_eq!(order, vec![0, 1, 2, 4, 5, 3, 6]);
     }
 
     fn x86add_inst(dst: u32, a: u32, b: u32) -> VRegInst {

@@ -292,11 +292,11 @@ csurface/division_signs.c	O0	145	715	31	35	35
 csurface/division_signs.c	O1	78	324	0	0	34
 csurface/float_arithmetic.c	O0	351	2054	88	96	47
 csurface/float_arithmetic.c	O1	161	798	3	5	24
-csurface/float_compare_nan.c	O0	347	1937	66	107	44
+csurface/float_compare_nan.c	O0	344	1918	66	105	44
 csurface/float_compare_nan.c	O1	229	1058	2	16	36
 csurface/float_conversions.c	O0	288	1765	73	72	45
 csurface/float_conversions.c	O1	121	575	0	0	23
-csurface/float_edges.c	O0	381	2322	94	109	48
+csurface/float_edges.c	O0	375	2281	94	105	48
 csurface/float_edges.c	O1	193	893	5	5	33
 csurface/globals.c	O0	128	611	29	39	17
 csurface/globals.c	O1	47	186	0	0	7
@@ -314,9 +314,9 @@ csurface/loops.c	O0	296	1594	71	96	42
 csurface/loops.c	O1	131	438	0	0	29
 csurface/mixed_sign_compare.c	O0	118	509	21	26	36
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24
-csurface/narrow_wrap.c	O0	311	1807	81	90	53
+csurface/narrow_wrap.c	O0	311	1789	81	90	53
 csurface/narrow_wrap.c	O1	124	485	0	0	35
-csurface/pointer_arithmetic.c	O0	323	1776	70	91	70
+csurface/pointer_arithmetic.c	O0	311	1700	68	85	68
 csurface/pointer_arithmetic.c	O1	127	476	0	0	40
 csurface/pointer_arrays.c	O0	429	2390	105	140	56
 csurface/pointer_arrays.c	O1	158	644	3	5	34
@@ -716,7 +716,7 @@ regalloc/cmp_width_reemitted_class.c	O0	87	450	29	31	6
 regalloc/cmp_width_reemitted_class.c	O1	17	56	0	0	1
 regalloc/coalesce_pair_from_schedule.c	O0	1930	12842	593	698	265
 regalloc/coalesce_pair_from_schedule.c	O1	411	2003	8	18	52
-regalloc/coalesce_widens_param_clique.c	O0	1584	11345	642	692	72
+regalloc/coalesce_widens_param_clique.c	O0	1584	11341	642	692	72
 regalloc/coalesce_widens_param_clique.c	O1	169	648	0	0	17
 regalloc/cross_block_spill_addr_reload.c	O0	243	1521	67	70	28
 regalloc/cross_block_spill_addr_reload.c	O1	81	422	6	6	7
@@ -770,7 +770,7 @@ regalloc/phi_dest_from_target_schedule.c	O0	798	5484	310	334	41
 regalloc/phi_dest_from_target_schedule.c	O1	133	472	0	0	17
 regalloc/projection_shares_pair_register.c	O0	31	124	8	11	4
 regalloc/projection_shares_pair_register.c	O1	12	31	0	0	2
-regalloc/seed6_truncated_guard_values.c	O0	406	2423	129	140	36
+regalloc/seed6_truncated_guard_values.c	O0	406	2426	129	140	36
 regalloc/seed6_truncated_guard_values.c	O1	74	350	0	0	11
 regalloc/shared_vreg_two_arg_positions.c	O0	830	5154	282	297	95
 regalloc/shared_vreg_two_arg_positions.c	O1	95	394	6	6	12

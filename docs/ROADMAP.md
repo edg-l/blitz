@@ -286,6 +286,14 @@ what makes attribution possible here.
       the extractor (greedy, no cost model), and each would make a whole pass's
       bugs a disagreement `run_diff.sh` can see rather than an answer both levels
       give. **Treat this as a standing strategy, not the one-off it looks like.**
+
+      **The scheduler's is done**: `schedule::scheduler::schedule_in_order`
+      keeps linearization's order, moving only a division's projections up to
+      it, and `-O0` uses it, so every `-O0`-vs-`-O1` comparison already compares
+      two schedulers (`BLITZ_PASSES=+list-sched` / `-list-sched` swap them). On
+      the corpus as it stands they agree everywhere: diff, both verify modes,
+      fuzz and the saved corpus were green on the swap before it became the
+      default. The extractor is next.
 - [x] **Enumerate the ABI surface rather than sampling it.** `tests/fuzz/gen_abi.py`
       walks counts 0..25 x {int, double, mixed} x {leaf, calls printf}: 152
       programs, 7.8s, the fourth shape of `run_fuzz.sh` rather than a fifth gate.

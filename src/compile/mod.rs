@@ -28,7 +28,7 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::regalloc::allocate_global;
 use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::slots::SlotAllocator;
-use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule};
+use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule, schedule_in_order};
 use crate::x86::abi::{
     SCRATCH_GPR, check_signature, compute_frame_layout, emit_epilogue, emit_prologue,
     sequentialize_copies,
@@ -144,6 +144,15 @@ pub struct CompileOptions {
     /// sign extension of one becomes a zero extension.
     pub enable_index_range: bool,
     pub enable_fast_regalloc: bool,
+    /// Order each block with the list scheduler. Off, a block keeps the order
+    /// linearization emitted it in (`schedule::scheduler::schedule_in_order`):
+    /// a second implementation of the scheduler's contract with no DAG and no
+    /// heuristic. Off at `-O0`, for the reason `regalloc::fast` is on there:
+    /// the two levels then disagree about any scheduling bug instead of
+    /// giving the same wrong answer, which is the comparison `run_diff.sh`
+    /// already makes. `BLITZ_PASSES=+list-sched` at `-O0` and `-list-sched`
+    /// at `-O1` swap them.
+    pub enable_list_scheduling: bool,
     /// Enable intra-block store-to-load and load-to-load forwarding.
     pub enable_store_forwarding: bool,
     /// Enable intra-block dead store elimination.
@@ -270,6 +279,7 @@ impl CompileOptions {
                 "idiom" => self.enable_idiom = on,
                 "index-range" => self.enable_index_range = on,
                 "fast-regalloc" => self.enable_fast_regalloc = on,
+                "list-sched" => self.enable_list_scheduling = on,
                 "loop-align" => self.enable_nop_alignment = on,
                 "loop-rotation" => self.enable_loop_rotation = on,
                 other => {
@@ -299,6 +309,7 @@ impl CompileOptions {
             enable_idiom: false,
             enable_index_range: false,
             enable_fast_regalloc: true,
+            enable_list_scheduling: false,
             enable_store_forwarding: false,
             enable_dse: false,
             enable_ifconv: false,
@@ -329,6 +340,7 @@ impl CompileOptions {
             enable_idiom: true,
             enable_index_range: true,
             enable_fast_regalloc: false,
+            enable_list_scheduling: true,
             enable_store_forwarding: true,
             enable_dse: true,
             enable_ifconv: true,
@@ -930,8 +942,11 @@ pub fn compile(
     let mut block_schedules: Vec<Vec<ScheduledInst>> = vec![Vec::new(); func.blocks.len()];
     let mut total_insts = 0usize;
     for (block_idx, insts) in block_vreg_insts.iter().enumerate() {
-        let dag = ScheduleDag::build(insts);
-        let sched = schedule(&dag);
+        let sched = if opts.enable_list_scheduling {
+            schedule(&ScheduleDag::build(insts))
+        } else {
+            schedule_in_order(insts)
+        };
         total_insts += sched.len();
         block_schedules[block_idx] = sched;
     }
