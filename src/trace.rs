@@ -9,6 +9,10 @@
 //! - `BLITZ_DEBUG_FN`: optional substring filter on function names.
 //!   When set, only functions whose name contains this string produce output.
 //!
+//! Two more change what is emitted, for `tests/explore_forms.py` to ask what a
+//! different choice would have been worth: `BLITZ_FORCE` ([`forced_nodes`]) and
+//! `BLITZ_ORDER` ([`order_seed`]).
+//!
 //! Example: `BLITZ_DEBUG=sched,regalloc BLITZ_DEBUG_FN=swap cargo test`
 
 use std::collections::HashSet;
@@ -17,6 +21,7 @@ use std::io;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use crate::ir::op::ClassId;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
 
@@ -109,6 +114,38 @@ pub fn fn_matches(func_name: &str) -> bool {
         None => true,
         Some(filter) => func_name.contains(filter.as_str()),
     }
+}
+
+/// The nodes `BLITZ_FORCE` names, as `class=node` entries separated by `;`, each
+/// node written as `BLITZ_DEBUG=egraph` prints it: `c12=x86_lea2(c3, c4);c40=...`.
+pub fn forced_nodes() -> Vec<(ClassId, String)> {
+    static FORCED: OnceLock<Vec<(ClassId, String)>> = OnceLock::new();
+    FORCED
+        .get_or_init(|| {
+            let spec = std::env::var("BLITZ_FORCE").unwrap_or_default();
+            spec.split(';')
+                .filter(|entry| !entry.trim().is_empty())
+                .map(|entry| {
+                    entry
+                        .trim()
+                        .strip_prefix('c')
+                        .and_then(|e| e.split_once('='))
+                        .and_then(|(class, node)| Some((ClassId(class.parse().ok()?), node.into())))
+                        .unwrap_or_else(|| panic!("BLITZ_FORCE entry {entry:?} is not cN=node"))
+                })
+                .collect()
+        })
+        .clone()
+}
+
+/// The seed `BLITZ_ORDER` gives the list scheduler to vary its order by, or
+/// `None` for the order its priorities state.
+pub fn order_seed() -> Option<u64> {
+    static SEED: OnceLock<Option<u64>> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        let seed = std::env::var("BLITZ_ORDER").ok()?;
+        Some(seed.parse().expect("BLITZ_ORDER is a number"))
+    })
 }
 
 /// Returns true if any BLITZ_DEBUG category is enabled.

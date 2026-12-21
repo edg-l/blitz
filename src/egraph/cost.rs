@@ -1,4 +1,6 @@
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::egraph::egraph::EGraph;
+use crate::egraph::enode::ENode;
+use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 /// Per-operation cost tuple (latency cycles, reciprocal throughput, code size in bytes).
@@ -21,11 +23,32 @@ impl CostTuple {
 /// Generic IR operations that have no x86-64 encoding return `f64::INFINITY`.
 /// Costs are based on Agner Fog's instruction tables for modern x86-64.
 #[derive(Default)]
-pub struct CostModel;
+pub struct CostModel {
+    /// Nodes `BLITZ_FORCE` makes extraction take whatever they cost.
+    forced: Vec<(ClassId, String)>,
+}
 
 impl CostModel {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// The model `func_name` is compiled under: this one, plus the choices
+    /// `BLITZ_FORCE` names where `BLITZ_DEBUG_FN` admits the function.
+    pub fn for_function(func_name: &str) -> Self {
+        let forced = if crate::trace::fn_matches(func_name) {
+            crate::trace::forced_nodes()
+        } else {
+            vec![]
+        };
+        Self { forced }
+    }
+
+    /// Whether `BLITZ_FORCE` names `node` as the choice for `class`.
+    pub fn is_forced(&self, egraph: &EGraph, class: ClassId, node: &ENode) -> bool {
+        self.forced
+            .iter()
+            .any(|(c, text)| *c == class && *text == super::dump::node_text(egraph, node))
     }
 
     /// Cost of getting a constant into a register with `mov r, imm32`.

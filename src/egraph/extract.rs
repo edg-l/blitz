@@ -552,6 +552,10 @@ pub fn extract_with_policy(
                     cost: total,
                 };
 
+                if cost_model.is_forced(egraph, *class_id, node) {
+                    best = Some(candidate);
+                    break;
+                }
                 let dominated = match &best {
                     None => true,
                     Some(prev) if policy == ExtractPolicy::Cheapest && total < prev.cost => true,

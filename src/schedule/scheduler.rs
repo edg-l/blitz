@@ -278,6 +278,19 @@ impl PartialOrd for ReadyKey {
     }
 }
 
+/// Move each node's critical path by 0 to 2, by a hash of `seed` and its index:
+/// ties fall differently and near-ties swap, and the order stays one the
+/// dependences allow.
+fn vary_priorities(priorities: &mut [Priority], seed: u64) {
+    for (i, priority) in priorities.iter_mut().enumerate() {
+        // SplitMix64's finalizer.
+        let mut z = (seed << 32 | i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        priority.critical_path += ((z ^ (z >> 31)) % 3) as usize;
+    }
+}
+
 /// Schedule a basic block DAG into a linear instruction sequence.
 ///
 /// Uses a list scheduler with priority:
@@ -285,7 +298,10 @@ impl PartialOrd for ReadyKey {
 /// 2. Longest critical path - avoids stalling the critical path.
 pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
     let n = dag.nodes.len();
-    let priorities = compute_priorities(dag);
+    let mut priorities = compute_priorities(dag);
+    if let Some(seed) = crate::trace::order_seed() {
+        vary_priorities(&mut priorities, seed);
+    }
 
     // Track remaining predecessor count per node.
     let mut remaining_preds: Vec<usize> = dag.preds.iter().map(|p| p.len()).collect();

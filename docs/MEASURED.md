@@ -2089,6 +2089,39 @@ both                                   38.1M    gcc -O2 on the original: 38.0M
 ```
 
 
+## Better forms and better orders, searched: 2% together
+
+`tests/explore_forms.py` forces every form the e-graph holds and extraction
+passed over, one class at a time and up to four together, and compiles each
+promising one under 24 random perturbations of the scheduler's priorities. It is
+the most a perfect cost model and a perfect scheduler could gain, less whatever 24
+orders miss. Over the 24 `live` kernels, cycles against the default:
+
+```
+                             order   forms   both
+as the search found them     -1.6%   -1.4%   -2.7%
+re-timed on fresh runs       -1.0%   -1.0%   -2.2%
+re-timed at 4 placements     -1.0%   -0.9%   -2.0%
+```
+
+The search's own number is the minimum of many tries, so only the re-timed rows
+count. The cutoff for building a latency model and a joint form-and-order choice
+was 3%, so neither was built. What survives is in five kernels, 4 placements:
+
+```
+call_in_pressure  -9.4%   x * 7 as shl; sub (2 cycles) for imul (3), on the longest chain
+mixed_width       -8.3%   order alone
+call_inlinable    -7.9%   order alone
+hash_mix          -7.5%   mov ecx,1; and ecx,r10d for mov ecx,r10d; and ecx,1, and order
+pointer_chase     -3.9%   a table address computed once for one folded into each load
+```
+
+Every other kernel is within 2.1%. The order effect has no explanation.
+`call_inlinable`'s is one swap of `inc` and `add` at the loop's end, and
+`llvm-mca -mcpu=znver3` gives both versions 4.51 cycles an iteration where 3.79 and
+3.56 are measured, so a scheduler built on those tables would not find it.
+
+
 ## A loop index proved non-negative, and a price near zero
 
 `Sext(x)` is `Zext(x)` when known bits cover the sign, and `mov r32, r32` is

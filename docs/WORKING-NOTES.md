@@ -38,31 +38,18 @@ then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
 in seconds; the full 24 is for the commit. Finished items are deleted from this
 file, not ticked.
 
-1. **Measure what a better choice of form could be worth.** Take the hot loops of
-  6 to 8 `live` kernels (`sort_search`, `call_inlinable`, `hash_mix`,
-  `pointer_chase` among them), add a debug switch that forces a chosen e-graph
-  form instead of the cheapest, and time the alternatives per loop. Report the
-  best found against what extraction picks. Under 3% is noise until repeated with
-  shifted code layout. Hold the instruction order fixed or try several per form:
-  swapping two independent instructions at the end of `call_inlinable`'s loop moves
-  it 6.5% (`docs/MEASURED.md`), and the best order found is itself a result, since
-  the list scheduler is blind to it. When a form that should win loses, read the code for an
-  ordinary flaw first: two copy bugs made the `cmov` conversion look 14.5% slower.
-  A general flaw found here is fixed before going on.
+1. **Move a mask out of a reduction loop.** `acc = (acc + n) & 65535` needs its
+  mask once, after the loop: `add`, `sub`, `mul` and the bitwise ops never carry
+  downward, so the low bits agree either way. It takes an instruction off the
+  chain every iteration waits for. Part of clang's `x3.49` on `tail_recursion`;
+  11 of the 24 `live` kernels have a masked running total, and not all will gain
+  (a use of the masked value inside the loop keeps it). These kernels mask to
+  avoid overflow, so ordinary programs gain less.
 
-2. **A cost model for x86-64, only if item 1 finds 3% geomean or more.**
-  Extraction sums a price per node and cannot see the critical path, a copy a
-  two-operand instruction forces, or register pressure. Add those one at a time,
-  each measured; exact use counts were tried and lose (`docs/MEASURED.md`).
-  Latency-aware scheduling shares the numbers and belongs here. Retest `setcc`,
-  `movzx`, load folding and the reassociation rules that lost `+1.45%`. Success
-  is choosing each only where it wins. Prior work: *Exact Pattern-Aware
-  Extraction for Equality Saturation via Bounded-Depth Tree Covering*
-  (Algorithms, May 2026) and arXiv 2602.16707. Under the cutoff, record it in
-  `docs/MEASURED.md` and go on to item 3.
+2. **A summing loop replaced by its formula**, the other part of that `x3.49`:
+  clang computes `step`'s sum directly and unrolls `even_step`/`odd_step` by two.
 
-3. **clang's lead on `tail_recursion` (`x3.46`) and `early_exit` (`x2.25`)**:
-  diagnose first. Loop unrolling is a suspect, unmeasured.
+3. **clang's lead on `early_exit` (`x2.32`)**: diagnose first.
 
 4. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
@@ -81,7 +68,10 @@ file, not ticked.
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
-5. **Small, each measured or seen once:** the scheduler can put
+5. **Small, each measured or seen once:** `x * 7` is `imul` (3 cycles) where
+  `mov; shl; sub` is 2, which costs `call_in_pressure` 9% because the multiply is
+  on the loop's longest chain; pricing it by size and latency alone cannot tell
+  such a chain from any other (`docs/MEASURED.md`, forms and orders); the scheduler can put
   an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
   then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
   `a + b` arm); `compile::carry` proves its
@@ -105,6 +95,10 @@ file, not ticked.
 Not in order and not scheduled. The first step for any of them is to measure what
 it is worth.
 
+- Choosing form and order together against a model of the CPU: a ceiling of 2.0% to
+  2.2% was measured, under the 3% set for it, and `llvm-mca` cannot predict the
+  largest order effect (`docs/MEASURED.md`). Reopen if the cause of that effect is
+  found, since it is worth 5% to 8% on three kernels.
 - Memory analysis across blocks (memory SSA): forwarding, DSE and dead-load
   elimination are intra-block. Count what they decline for want of it first. A
   call also clobbers every stack slot, including ones whose address never escapes.
@@ -112,7 +106,7 @@ it is worth.
   (a copy's two ends do not interfere) and a proof that the index's upper half is
   zero. The `mov r32,r32` left there is eliminated at rename, so expect little.
 - Narrowing by width, `(min_bits, signed)` per class: `(uint8_t)x + 1` need not
-  promote to `i32`. Needs item 2's cost model.
+  promote to `i32`. Needs a cost model that sees the critical path.
 - `nsw`/`nuw` op flags, a prerequisite for the signed rewrites the ROADMAP's
   decisions reject. Count how often their patterns occur first.
 - Rematerializing long-lived constants instead of holding a register: one

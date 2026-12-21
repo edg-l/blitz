@@ -580,7 +580,7 @@ pub(super) fn extract_from_egraph(
     all_roots.sort_by_key(|c| c.0);
     all_roots.dedup();
 
-    let cost_model = CostModel::new();
+    let cost_model = CostModel::for_function(&func.name);
     let policy = if opts.enable_cost_extraction {
         ExtractPolicy::Cheapest
     } else {

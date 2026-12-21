@@ -160,7 +160,7 @@ Source (C via tinyc)
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
   - `object.rs`, `elf.rs` -- Object building and ELF writing
-- `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`)
+- `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
 - `crates/blitztest/` -- FileCheck-style test tool
@@ -176,6 +176,8 @@ Source (C via tinyc)
 |---|---|
 | `tests/gates.sh` | Every gate in one command, `--full` adds fuzz |
 | `tests/compare_perf.sh` | Cycles of two compilers, interleaved rounds, min per kernel |
+| `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
+| `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies against `tests/baselines/` |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |

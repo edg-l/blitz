@@ -13,7 +13,7 @@
 #                        quick check of the ones a change touched
 #   PERF_NOVEC=1         reference compilers with their vectorizers off, to
 #                        separate the scalar gap from the vectorization gap
-#   RUNS=5               samples per program; the median is reported
+#   RUNS=5               clean samples per program; the minimum is reported
 #   ARGS=100             arguments passed, which is what scales the kernels
 #
 # THIS IS THE RANKING, and `run_codesize.sh` is not.  Instruction counts --
@@ -29,6 +29,9 @@
 # printed because it says *why* a kernel is slow -- high IPC with high cycles is
 # too much work, low IPC with high cycles is stalls -- not because more is
 # better.
+#
+# Timed by `cycles.py`, which repeats runs another program disturbed; a kernel it
+# could not get clean runs for is marked `disturbed`.
 #
 # Only the `live` corpus is measured.  Every other corpus computes an answer
 # from no runtime input, so `gcc -O2` folds the program to a constant and there
@@ -82,27 +85,10 @@ trap 'rm -rf "$WORK"' EXIT
 set -- $(seq "$ARGS")
 RUN_ARGS="$*"
 
-# Median cycles and instructions for one executable, as "cycles instructions".
+# Cycles and instructions for one executable, as "cycles instructions disturbed".
 measure() {
-    exe="$1"
-    : > "$WORK/samples"
-    i=0
-    while [ "$i" -lt "$RUNS" ]; do
-        # shellcheck disable=SC2086 -- RUN_ARGS is a list of arguments on purpose.
-        perf stat -x, -e cycles,instructions "$exe" $RUN_ARGS 2>&1 >/dev/null \
-            | awk -F, '$3=="cycles"{c=$1} $3=="instructions"{n=$1} END{if (c && n) print c, n}' \
-            >> "$WORK/samples"
-        i=$((i + 1))
-    done
-    awk '{c[NR]=$1; n[NR]=$2} END {
-        if (NR == 0) { print "- -"; exit }
-        asort_c = 0
-        for (i = 1; i <= NR; i++) for (j = i+1; j <= NR; j++) {
-            if (c[j] < c[i]) { t=c[i]; c[i]=c[j]; c[j]=t }
-            if (n[j] < n[i]) { t=n[i]; n[i]=n[j]; n[j]=t }
-        }
-        m = int((NR+1)/2); print c[m], n[m]
-    }' "$WORK/samples"
+    # shellcheck disable=SC2086 -- RUN_ARGS is a list of arguments on purpose.
+    python3 "$SCRIPT_DIR/cycles.py" --runs "$RUNS" "$1" -- $RUN_ARGS || echo "- - 1"
 }
 
 printf '%-18s %14s %7s' "program" "cycles" "IPC"
@@ -122,8 +108,13 @@ for file in "$ROOT"/tests/lit/live/*.c; do
         continue
     fi
     # shellcheck disable=SC2086
-    want="$("$WORK/blitz" $RUN_ARGS)"
-    read -r bc bi <<EOF
+    want="$(prlimit --cpu=20 "$WORK/blitz" $RUN_ARGS)"
+    if [ $? -ge 128 ]; then
+        printf '%-18s %14s   (crashed or HUNG: killed by a signal)\n' "$name" "-"
+        echo "$name blitz CRASHED-OR-HUNG" >> "$WORK/bad"
+        continue
+    fi
+    read -r bc bi bd <<EOF
 $(measure "$WORK/blitz")
 EOF
     printf '%-18s %14s %7.2f' "$name" "$bc" "$(awk -v a="$bi" -v b="$bc" 'BEGIN{print a/b}')"
@@ -139,17 +130,18 @@ EOF
         # A wrong answer must not score. Cycles say nothing about a program
         # that computed something else.
         # shellcheck disable=SC2086
-        if [ "$("$WORK/$cc" $RUN_ARGS)" != "$want" ]; then
+        if [ "$(prlimit --cpu=20 "$WORK/$cc" $RUN_ARGS)" != "$want" ]; then
             printf ' %10s' "DIFFERS"
             echo "$name $cc OUTPUT-DIFFERS" >> "$WORK/bad"
             continue
         fi
-        read -r rc _ri <<EOF
+        read -r rc _ri _rd <<EOF
 $(measure "$WORK/$cc")
 EOF
         printf ' %10s' "$(awk -v a="$bc" -v b="$rc" 'BEGIN{printf "x%.2f", a/b}')"
         echo "$cc $(awk -v a="$bc" -v b="$rc" 'BEGIN{print a/b}')" >> "$WORK/ratios"
     done
+    [ "$bd" = 1 ] && printf '  disturbed'
     printf '\n'
 done
 

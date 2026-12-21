@@ -9,9 +9,27 @@ use std::collections::BTreeMap;
 
 use crate::egraph::cost::CostModel;
 use crate::egraph::egraph::EGraph;
+use crate::egraph::enode::ENode;
 use crate::egraph::extract::ExtractedNode;
 use crate::ir::op::ClassId;
 use crate::ir::print::fmt_op;
+
+/// `node` as the dump prints it, which is also how `BLITZ_FORCE` names one.
+pub(crate) fn node_text(egraph: &EGraph, node: &ENode) -> String {
+    let children: Vec<String> = node
+        .children
+        .iter()
+        .filter(|c| **c != ClassId::NONE)
+        .map(|c| format!("c{}", egraph.find_immutable(*c).0))
+        .collect();
+    // A leaf carries its operands in the op itself, so the empty parentheses
+    // of `iconst(7, I32)()` would say nothing.
+    if children.is_empty() {
+        fmt_op(&node.op)
+    } else {
+        format!("{}({})", fmt_op(&node.op), children.join(", "))
+    }
+}
 
 /// Print every live e-class with its nodes, their own costs, and the extracted
 /// winner where there is one.
@@ -65,12 +83,6 @@ pub fn dump(
         );
 
         for node in &class.nodes {
-            let children: Vec<String> = node
-                .children
-                .iter()
-                .filter(|c| **c != ClassId::NONE)
-                .map(|c| format!("c{}", egraph.find_immutable(*c).0))
-                .collect();
             let cost = cost_model.cost(&node.op);
             let cost = if cost.is_infinite() {
                 // Generic IR with no x86-64 encoding. Extraction must never
@@ -87,13 +99,7 @@ pub fn dump(
                 }
                 _ => "",
             };
-            // A leaf carries its operands in the op itself, so the empty
-            // parentheses of `iconst(7, I32)()` would say nothing.
-            let text = if children.is_empty() {
-                fmt_op(&node.op)
-            } else {
-                format!("{}({})", fmt_op(&node.op), children.join(", "))
-            };
+            let text = node_text(egraph, node);
             eprintln!("[egraph]   {text:<38} cost {cost}{mark}");
         }
     }
