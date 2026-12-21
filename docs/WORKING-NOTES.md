@@ -6,14 +6,16 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.216` against `gcc -O2`, `x1.554` against `clang -O2`, geomean
+- Cycles: `x1.158` against `gcc -O2`, `x1.483` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `matmul_rt` `x2.26`, `state_machine` `x1.77`, `nested_carried`
-  `x1.66`, `struct_fields` `x1.53`, `transpose` `x1.47`, `call_hot` `x1.40`;
-  `byte_copy` is `x0.76` against clang. `PERF_NOVEC=1` (the references'
-  vectorizers off) gives the scalar gap: `x1.061` and `x1.301`. Read both
-  before attributing a change to either.
-- Every gate green: 1071 Rust tests, 718 lit, 418 differential (no skips, gcc
+  Worst: `matmul_rt` `x2.19`, `state_machine` `x1.78`, `call_hot` `x1.39`,
+  `transpose` `x1.27`, `branchy_filter` `x1.23`; `byte_copy` is `x0.75`
+  against clang. `PERF_NOVEC=1` (the references' vectorizers off) gives the
+  scalar gap: `x1.021` and `x1.244`. Read both before attributing a change
+  to either. Where gcc's vectorizer is worth most: `matmul_rt` (`x1.09`
+  without it), `byte_copy` (`x0.51`), `nested_carried` (`x0.59`),
+  `transpose` (`x1.01`), `state_machine` (`x1.56`).
+- Every gate green: 1079 Rust tests, 726 lit, 422 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
