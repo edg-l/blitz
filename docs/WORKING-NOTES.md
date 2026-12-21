@@ -48,8 +48,10 @@ seconds; the full 24 is for the commit.
   `docs/MEASURED.md`). Left: **strided loops** (`array_stride`'s `i += 2` sum:
   a counter stepping by more than one), **a product by a non-constant**
   (`transpose`'s `b[i] * ((i & 3) + 1)`: SSE2 has no 32-bit lane multiply, so
-  `pmuludq` on even and odd lanes and a shuffle), the **reverse byte copy**
-  (step -1, `byte_copy`), and `struct_fields`' strided fields. Out of scope:
+  `pmuludq` on even and odd lanes and a shuffle), a **sign-extended sum**
+  (`(int)halves[i]`), and `struct_fields`' strided fields. `byte_copy`'s
+  remaining time is its `first_diff` search, an early-exit loop that `gcc`
+  does not vectorize either. Out of scope:
   `matmul_rt`'s inner product, which `gcc` vectorizes across `j`. Plan:
   `vectorize.plan.md`. Baseline x86-64 first; v2/v3/v4 and `native` follow
   as target levels.

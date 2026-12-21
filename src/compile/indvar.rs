@@ -340,7 +340,7 @@ pub(super) fn header_arg(
         _ => None,
     }
 }
-/// `c` as `base + k`, for a constant `k`.
+/// `c` as `base + k` (or `base - k`), for a constant `k`.
 ///
 /// A parameter a back edge passes back untouched has step 0, and saying so is
 /// what makes a value the loop only *carries* -- a bound, a base, an outer
@@ -353,19 +353,21 @@ pub(super) fn increment_of(egraph: &EGraph, c: ClassId, base: ClassId) -> Option
         return Some(0);
     }
     let node = single_node(egraph, c)?;
-    if !matches!(node.op, Op::Pure(PureOp::Add)) {
-        return None;
-    }
     let (x, y) = (
-        egraph.unionfind.find_immutable(node.children[0]),
-        egraph.unionfind.find_immutable(node.children[1]),
+        egraph
+            .unionfind
+            .find_immutable(node.children.first().copied()?),
+        egraph
+            .unionfind
+            .find_immutable(node.children.get(1).copied()?),
     );
-    if x == base {
-        egraph.get_constant(y).map(|(v, _)| v)
-    } else if y == base {
-        egraph.get_constant(x).map(|(v, _)| v)
-    } else {
-        None
+    let k = |c: ClassId| egraph.get_constant(c).map(|(v, _)| v);
+    match node.op {
+        Op::Pure(PureOp::Add) if x == base => k(y),
+        Op::Pure(PureOp::Add) if y == base => k(x),
+        // `i - 1`, which is how a loop counting down is written.
+        Op::Pure(PureOp::Sub) if x == base => k(y)?.checked_neg(),
+        _ => None,
     }
 }
 /// How much `c` changes per iteration, or `None` when that is not a constant.

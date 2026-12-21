@@ -113,8 +113,9 @@ pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     count
 }
 
-/// The loop's counter: the one header parameter that moves, stepped by one,
-/// tested against a constant and entered at a constant.
+/// The loop's counter: the one header parameter that moves, by one either
+/// way, tested against a constant and entered at a constant -- `i < limit`
+/// counting up, `i >= limit` counting down.
 ///
 /// The others are carried, not counted -- a bound, a base, an invariant. The
 /// vector loop takes the same parameter list so it can hand every one of them
@@ -126,6 +127,19 @@ struct Counter {
     param_idx: usize,
     init: i64,
     limit: i64,
+    /// `1` or `-1`.
+    step: i64,
+}
+
+impl Counter {
+    /// The elements the loop visits, as `lo..hi`, in whichever order.
+    fn range(&self) -> (i64, i64) {
+        if self.step > 0 {
+            (self.init, self.limit)
+        } else {
+            (self.limit, self.init + 1)
+        }
+    }
 }
 
 /// A store the body makes, and the lane shape its element gives.
@@ -345,7 +359,7 @@ fn vectorize_loop(
     let iv = InductionVar {
         class: counter.class,
         param_idx: counter.param_idx,
-        step: 1,
+        step: counter.step,
     };
     let mut inv_cache = HashMap::new();
     let mut step_cache = HashMap::new();
@@ -359,7 +373,7 @@ fn vectorize_loop(
             &mut inv_cache,
             &mut step_cache,
             0,
-        ) == Some(elem_bytes)
+        ) == Some(elem_bytes * counter.step)
     };
 
     // Every address moves one element per iteration, and the stores never
@@ -404,12 +418,22 @@ fn vectorize_loop(
 
     // At least one whole vector, or the vector loop is a test nothing passes.
     let per_vector = i64::from(per_vector);
-    let iterations = counter
-        .limit
-        .checked_sub(counter.init)
+    let (lo, hi) = counter.range();
+    let iterations = hi
+        .checked_sub(lo)
         .filter(|&n| n >= per_vector)
         .ok_or("fewer iterations than one vector holds")?;
-    let vec_end = counter.init + (iterations / per_vector) * per_vector;
+    let whole = (iterations / per_vector) * per_vector;
+    // Where the vector loop stops: below this the counter has no whole vector
+    // left. Counting up, a vector at `v` covers `v..v+L` and runs while
+    // `v < lo + whole`. Counting down it covers `v-L+1..=v` and runs while
+    // `v >= hi - whole + L - 1`. Either way the counter it leaves with is the
+    // scalar loop's next `i`.
+    let vec_bound = if counter.step > 0 {
+        lo + whole
+    } else {
+        hi - whole + per_vector - 1
+    };
 
     let header_id = func.blocks[loop_info.header_idx].id;
     let (vec_header, spliced) = splice(
@@ -424,17 +448,16 @@ fn vectorize_loop(
         &loads,
         &param_steps,
         &loop_defined,
-        vec_end,
+        vec_bound,
     )?;
     Ok((
         vec_header,
         format!(
-            "b{header_id}: {} store(s) and {} sum(s) in {lanes:?} lanes, iterations {}..{} \
-             vectorized to {vec_end}{}",
+            "b{header_id}: {} store(s) and {} sum(s) in {lanes:?} lanes, elements {lo}..{hi} \
+             stepping {}, {whole} of them vectorized{}",
             stores.len(),
             reductions.len(),
-            counter.init,
-            counter.limit,
+            counter.step,
             if spliced {
                 ", with an induction vector"
             } else {
@@ -460,11 +483,17 @@ fn counter_of(
     if ivs.iter().filter(|iv| iv.step != 0).count() != 1 {
         return None;
     }
-    let iv = ivs.iter().find(|iv| iv.step == 1)?;
+    let iv = ivs.iter().find(|iv| iv.step.abs() == 1)?;
     let param_idx = iv.param_idx;
     let ty = header.param_types[param_idx].clone();
+    // The test that keeps the loop going, for the direction it counts.
+    let keep_going = if iv.step > 0 {
+        CondCode::Slt
+    } else {
+        CondCode::Sge
+    };
 
-    // `i < limit`, with the body on the taken side.
+    // `i < limit` or `i >= limit`, with the body on the taken side.
     let EffectfulOp::Branch {
         cond,
         cc,
@@ -476,7 +505,7 @@ fn counter_of(
     else {
         return None;
     };
-    if *cc != CondCode::Slt {
+    if *cc != keep_going {
         return None;
     }
     // The test holds on the way into the loop and fails on the way out, which
@@ -497,7 +526,7 @@ fn counter_of(
     }
 
     let node = single_node(egraph, cond.class())?;
-    if !matches!(node.op, Op::Pure(PureOp::Icmp(CondCode::Slt))) {
+    if node.op != Op::Pure(PureOp::Icmp(keep_going)) {
         return None;
     }
     let lhs = egraph.unionfind.find_immutable(node.children[0]);
@@ -519,6 +548,7 @@ fn counter_of(
         param_idx,
         init,
         limit,
+        step: iv.step,
     })
 }
 
@@ -676,7 +706,7 @@ fn splice(
     loads: &BTreeMap<ClassId, ClassId>,
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
-    vec_end: i64,
+    vec_bound: i64,
 ) -> Result<(BlockId, bool), String> {
     let header_id = func.blocks[loop_info.header_idx].id;
     let scalar_types = func.blocks[loop_info.header_idx].param_types.clone();
@@ -698,11 +728,36 @@ fn splice(
         .map(|(idx, ty)| param(egraph, vec_header_id, idx, ty))
         .collect();
     let induction = param(egraph, vec_header_id, param_types.len(), &Type::V128);
+    let per_vector = i64::from(lanes.count());
+    let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::Iconst(v, ty.clone())),
+            children: smallvec![],
+        })
+    };
+    // A vector covers `L` elements from the lowest, and an address is the
+    // lowest one's: the counter itself counting up, `L - 1` below it counting
+    // down.
+    let vec_i = vec_params[counter.param_idx];
+    let lowest = if counter.step > 0 {
+        vec_i
+    } else {
+        let back = constant(egraph, -(per_vector - 1), &counter.ty);
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::Add),
+            children: smallvec![vec_i, back],
+        })
+    };
     let substitution: BTreeMap<ClassId, ClassId> = (0..scalar_arity)
         .filter_map(|idx| {
+            let vec = if idx == counter.param_idx {
+                lowest
+            } else {
+                vec_params[idx]
+            };
             egraph
                 .block_param_class(header_id, idx as u32)
-                .map(|scalar| (scalar, vec_params[idx]))
+                .map(|scalar| (scalar, vec))
         })
         .collect();
     let mut tr = Translator {
@@ -760,21 +815,19 @@ fn splice(
     let mut body_ops = tr.effects;
     body_ops.extend(vec_stores);
 
-    // `vec_i < vec_end`, leaving for the scalar loop when it does not hold.
-    let vec_i = vec_params[counter.param_idx];
-    let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, ty.clone())),
-            children: smallvec![],
-        })
+    // `vec_i < bound` counting up, `vec_i >= bound` counting down, leaving for
+    // the scalar loop when it does not hold.
+    let keep_going = if counter.step > 0 {
+        CondCode::Slt
+    } else {
+        CondCode::Sge
     };
-    let end = constant(egraph, vec_end, &counter.ty);
+    let bound = constant(egraph, vec_bound, &counter.ty);
     let cond = egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-        children: smallvec![vec_i, end],
+        op: Op::Pure(PureOp::Icmp(keep_going)),
+        children: smallvec![vec_i, bound],
     });
-    let per_vector = i64::from(lanes.count());
-    let stride = constant(egraph, per_vector, &counter.ty);
+    let stride = constant(egraph, counter.step * per_vector, &counter.ty);
     let next = egraph.add(ENode {
         op: Op::Pure(PureOp::Add),
         children: smallvec![vec_i, stride],
@@ -785,17 +838,27 @@ fn splice(
         back_args[scalar_arity + k] = next_acc;
     }
 
-    // Every accumulator starts at zero, and the induction vector at
-    // `{init, init+1, ...}`, stepping by `L` in every lane.
+    // Every accumulator starts at zero, and the induction vector at the first
+    // vector's elements in lane order -- `{init, ..., init+L-1}` counting up,
+    // `{init-L+1, ..., init}` counting down -- stepping by `L` either way.
     let mut preheader_extra: Vec<ClassId> = reductions
         .iter()
         .map(|_| Translator::vec(egraph, VecOp::Const(0), &[]))
         .collect();
     if used_induction {
         param_types.push(Type::V128);
-        let start = lanes_add(lanes, lanes.splat_bits(counter.init), lanes.iota_bits());
+        let first = if counter.step > 0 {
+            counter.init
+        } else {
+            counter.init - (per_vector - 1)
+        };
+        let start = lanes_add(lanes, lanes.splat_bits(first), lanes.iota_bits());
         preheader_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
-        let step = Translator::vec(egraph, VecOp::Const(lanes.splat_bits(per_vector)), &[]);
+        let step = Translator::vec(
+            egraph,
+            VecOp::Const(lanes.splat_bits(counter.step * per_vector)),
+            &[],
+        );
         back_args.push(Translator::vec(
             egraph,
             VecOp::Add(lanes),
@@ -849,7 +912,7 @@ fn splice(
     let mut vec_header = BasicBlock::new(vec_header_id, param_types);
     vec_header.ops.push(EffectfulOp::Branch {
         cond: EffOperand::Class(cond),
-        cc: CondCode::Slt,
+        cc: keep_going,
         bb_true: vec_body_id,
         bb_false: exit_target,
         true_args: TermArgs::Classes(vec![]),

@@ -241,7 +241,7 @@ control/if_else.c	O1	2	6	0	0	0
 control/if_else_false.c	O0	4	16	1	1	0
 control/if_else_false.c	O1	2	6	0	0	0
 control/incr_decr_complex.c	O0	303	1777	69	94	39
-control/incr_decr_complex.c	O1	93	405	0	0	6
+control/incr_decr_complex.c	O1	107	453	0	0	6
 control/increment_decrement.c	O0	99	456	24	35	13
 control/increment_decrement.c	O1	49	182	0	0	4
 control/logical_and_or.c	O0	16	58	3	5	4
@@ -690,6 +690,8 @@ optimization/string_dedup.c	O0	22	97	5	4	6
 optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4
+optimization/vectorize_descending.c	O0	442	2546	111	137	82
+optimization/vectorize_descending.c	O1	201	883	0	0	30
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	229	944	0	0	53
 pointers/cast_and_deref.c	O0	24	102	6	7	1

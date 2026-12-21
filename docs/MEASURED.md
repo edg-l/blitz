@@ -57,6 +57,12 @@ on top of the above (its two byte sums share one loop), everything else within
 1.2%, geomean `-3.32%`. Products by a non-constant (`transpose`) and strided
 loops (`array_stride`) are refused and stay queued.
 
+**Loops counting down followed**: a counter stepping by -1 under `i >= limit`
+is done from the top, each vector covering `v-L+1..=v`. It needed
+`indvar::increment_of` to read `i - 1` as a step at all -- it knew only
+`i + k`, so no pass saw a descending loop's counter. `byte_copy` `-28.3%` (its
+backward copy), everything else within 1%, geomean `-1.31%`.
+
 ## ~~A two-address cost model~~
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
