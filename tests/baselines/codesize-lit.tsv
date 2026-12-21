@@ -708,6 +708,8 @@ regalloc/seed6_truncated_guard_values.c	O0	406	2423	129	140	36
 regalloc/seed6_truncated_guard_values.c	O1	74	350	0	0	11
 regalloc/shared_vreg_two_arg_positions.c	O0	830	5154	282	297	95
 regalloc/shared_vreg_two_arg_positions.c	O1	95	394	6	6	12
+regalloc/shift_rcx_clobber.c	O0	103	463	23	25	27
+regalloc/shift_rcx_clobber.c	O1	43	168	0	0	15
 regalloc/spill_store_into_read_slot.c	O0	409	2506	113	126	59
 regalloc/spill_store_into_read_slot.c	O1	50	225	6	6	1
 regalloc/split_blockparam_across_call.c	O0	54	273	15	15	4

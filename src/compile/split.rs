@@ -13,10 +13,10 @@ use crate::egraph::cost::CostModel;
 use crate::egraph::extract::{ClassVRegMap, ExtractionResult, extract_at_with_memo};
 use crate::ir::effectful::BlockId;
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::global_liveness::GlobalLiveness;
-use crate::regalloc::interference::VRegSet as BlockLiveSet;
+use crate::regalloc::interference::{VRegSet as BlockLiveSet, instruction_clobbers};
 use crate::regalloc::spill::LOOP_DEPTH_PENALTY_BASE;
 use crate::regalloc::vregset::VRegSet;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, slot_bytes};
@@ -462,33 +462,27 @@ fn collect_call_arg_vregs_set(schedule: &[ScheduledInst]) -> BTreeSet<VReg> {
     set
 }
 
-/// Compute call-crossing overshoot per call point in the schedule.
+/// The worst overshoot at an instruction that takes registers away, as
+/// `(inst_idx, excess)`.
 ///
-/// For each instruction that is a call (`CallResult` or `VoidCallBarrier`),
-/// count GPR values that are live BEFORE the instruction. These values must
-/// survive the call using callee-saved registers only. If the count exceeds
-/// `callee_saved_budget`, return `(inst_idx, count, excess)` for the worst
-/// call point.
-///
-/// `callee_saved_budget` = total GPRs − caller-saved GPRs.
-///
-/// `is_clobber_point` selects the instructions that take registers away. The
-/// allocator injects a clobber phantom at each call *and* at each division,
-/// where RAX and RDX are the dividend; this has to see both, or it measures a
-/// different graph than the one being coloured.
+/// `budget_at` names those instructions and how many registers of the class a
+/// value live across each may use: at a call, the callee-saved ones; at an
+/// instruction with fixed registers (`instruction_clobbers`), the budget less
+/// those. The allocator injects a clobber phantom at every one of them, so
+/// this has to see them all, or it measures a different graph than the one
+/// being coloured. The count is of values live *before* the instruction.
 fn find_call_crossing_overshoot(
     live_sets: &[VRegSet],
     schedule: &[ScheduledInst],
     class_mask: &VRegSet,
-    callee_saved_budget: u32,
     call_arg_vregs: &BTreeSet<VReg>,
-    is_clobber_point: impl Fn(&Op) -> bool,
+    budget_at: impl Fn(&Op) -> Option<u32>,
 ) -> Option<(usize, u32)> {
     let mut worst: Option<(usize, u32)> = None;
     for (inst_idx, inst) in schedule.iter().enumerate() {
-        if !is_clobber_point(&inst.op) {
+        let Some(budget) = budget_at(&inst.op) else {
             continue;
-        }
+        };
         // Count values of `class` live before this call instruction.
         //
         // Arguments to this call are excluded when they die at it: they must
@@ -505,8 +499,8 @@ fn find_call_crossing_overshoot(
                 !call_arg_vregs.contains(&v) || live_after.is_some_and(|la| la.contains(v))
             })
             .count() as u32;
-        if live_count > callee_saved_budget {
-            let excess = live_count - callee_saved_budget;
+        if live_count > budget {
+            let excess = live_count - budget;
             match worst {
                 None => worst = Some((inst_idx, excess)),
                 Some((_, worst_excess)) => {
@@ -1060,40 +1054,23 @@ pub(super) fn plan_splits(
         // Victims that have no local uses (defined here, consumed in successors)
         // require cross-block spilling: SpillStore in this block, SpillLoad in
         // each use block.
-        let call_crossing = find_call_crossing_overshoot(
-            &live_sets,
-            schedule,
-            &gpr_mask,
-            callee_saved_budget,
-            &call_arg_vregs,
-            |op| {
-                matches!(
-                    op,
-                    Op::Pseudo(PseudoOp::CallResult(..)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
-                )
-            },
-        )
-        // A division is the other point the allocator clobbers: RAX and RDX are
-        // the dividend, so a value live across one has two fewer registers to
-        // sit in. Nothing here modelled that, so the splitter reported a
-        // function as fitting that the colouring then could not place -- the
-        // exact shape of a pre-pass relieving pressure against a different graph
+        // A call is not the only point the allocator clobbers: a division
+        // takes RAX and RDX and a variable shift RCX, so a value live across
+        // one has that many fewer registers to sit in. Leaving them out made the
+        // splitter report a function as fitting that the colouring then could
+        // not place -- a pre-pass relieving pressure against a different graph
         // than the allocator enforces.
-        .or_else(|| {
-            find_call_crossing_overshoot(
-                &live_sets,
-                schedule,
-                &gpr_mask,
-                gpr_budget.saturating_sub(2),
-                &call_arg_vregs,
-                |op| {
-                    matches!(
-                        op,
-                        Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..))
-                    )
-                },
-            )
-        });
+        let call_crossing =
+            find_call_crossing_overshoot(&live_sets, schedule, &gpr_mask, &call_arg_vregs, |op| {
+                match op {
+                    Op::Pseudo(PseudoOp::CallResult(..))
+                    | Op::Pseudo(PseudoOp::VoidCallBarrier) => Some(callee_saved_budget),
+                    _ => match instruction_clobbers(op).len() {
+                        0 => None,
+                        n => Some(gpr_budget.saturating_sub(n as u32)),
+                    },
+                }
+            });
         if let Some((call_inst_idx, excess)) = call_crossing {
             if trace {
                 tracing::debug!(
@@ -1130,13 +1107,14 @@ pub(super) fn plan_splits(
             &live_sets,
             schedule,
             &xmm_mask,
-            0, // no callee-saved XMM registers exist
             &call_arg_vregs,
+            // No callee-saved XMM registers exist.
             |op| {
                 matches!(
                     op,
                     Op::Pseudo(PseudoOp::CallResult(..)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
                 )
+                .then_some(0)
             },
         );
         if let Some((call_inst_idx, excess)) = xmm_call_crossing {

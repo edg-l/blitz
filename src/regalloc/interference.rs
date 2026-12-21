@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::reg::RegClass;
+use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::LivenessInfo;
 
@@ -267,41 +267,87 @@ pub fn build_interference_into(
     }
 }
 
-/// The operands a clobbering instruction consumes and that die at it, which
-/// its clobber phantoms must therefore *not* interfere with.
+/// The registers a machine instruction overwrites besides its own result,
+/// fixed by its encoding rather than chosen by the allocator.
+///
+/// - A division takes its dividend in RAX and leaves quotient and remainder in
+///   RAX and RDX (`cqo; idiv`).
+/// - A variable shift reads its count from CL. Lowering moves the count there
+///   when the allocator placed it elsewhere (`mov rcx, count`), and that move
+///   overwrites whatever RCX held. Without this the allocator could leave a
+///   value in RCX across the shift, the shift's own result included: `c << n`
+///   with `n` live past a call came out as `n << n`.
+///
+/// Calls are not here: what a call clobbers is the ABI's caller-saved set,
+/// handled with its own phantoms.
+pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
+    match op {
+        Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => &[Reg::RAX, Reg::RDX],
+        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
+            &[Reg::RCX]
+        }
+        _ => &[],
+    }
+}
+
+/// Whether the instruction's own result must stay out of the registers it
+/// clobbers. A division's results *are* in its clobbered registers. A shift's
+/// result is written from the value operand before the count is moved into
+/// RCX, so a result in RCX would be overwritten by the count.
+pub fn result_avoids_clobbers(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar)
+    )
+}
+
+/// The operands a clobbering instruction consumes in the clobbered register,
+/// which its clobber phantoms must therefore *not* interfere with.
 ///
 /// A phantom says "this register is overwritten here, so nothing living across
-/// this point may hold it". An operand the instruction reads and that dies
-/// there is not living across it: it is supposed to be in the clobbered
-/// register. Excluding it removes an edge that is not real, and a spurious edge
-/// against a pre-colored operand is unresolvable -- the colorer honours both
-/// pre-colorings and the conflict passes silently into the assignment.
+/// this point may hold it". An operand the instruction reads in that register
+/// is not in the way of the clobber: it is supposed to be there. Excluding it
+/// removes an edge that is not real, and a spurious edge against a pre-colored
+/// operand is unresolvable -- the colorer honours both pre-colorings and the
+/// conflict passes silently into the assignment.
 ///
 /// Which operands qualify depends on the instruction:
 ///
 /// - a call consumes every argument in its ABI register, so all dying operands
 ///   qualify;
-/// - a division consumes only the dividend (operand 0) in RAX. The divisor is
-///   *not* excluded even though it usually dies there too: `cqo` writes RDX and
-///   `idiv` writes both RAX and RDX before reading the divisor is finished, so
-///   a divisor in either register is destroyed mid-instruction.
+/// - a division consumes only the dividend (operand 0) in RAX, and only when it
+///   dies there. The divisor is *not* excluded even though it usually dies
+///   there too: `cqo` writes RDX and `idiv` writes both RAX and RDX before
+///   reading the divisor is finished, so a divisor in either register is
+///   destroyed mid-instruction.
+/// - a variable shift consumes its count (operand 1) in RCX, live after it or
+///   not: the shift only reads CL, and the move that fills RCX writes the count
+///   itself, so a count that stays live keeps its value there.
 ///
 /// `live_after` is the live set at the following program point.
-pub fn dying_clobber_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BTreeSet<usize> {
-    let operands: &[VReg] = match inst.op {
+pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BTreeSet<usize> {
+    let dying = |operands: &[VReg]| -> BTreeSet<usize> {
+        operands
+            .iter()
+            .filter(|v| !live_after.contains(v.0 as usize))
+            .map(|v| v.0 as usize)
+            .collect()
+    };
+    match inst.op {
         Op::Pseudo(PseudoOp::CallResult(_, _)) | Op::Pseudo(PseudoOp::VoidCallBarrier) => {
-            &inst.operands
+            dying(&inst.operands)
         }
         Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => {
-            &inst.operands[..inst.operands.len().min(1)]
+            dying(&inst.operands[..inst.operands.len().min(1)])
         }
-        _ => &[],
-    };
-    operands
-        .iter()
-        .filter(|v| !live_after.contains(v.0 as usize))
-        .map(|v| v.0 as usize)
-        .collect()
+        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => inst
+            .operands
+            .get(1)
+            .map(|v| v.0 as usize)
+            .into_iter()
+            .collect(),
+        _ => BTreeSet::new(),
+    }
 }
 
 /// Pick pre-colorings to drop so that no two that remain interfere while

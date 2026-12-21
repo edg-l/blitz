@@ -66,8 +66,8 @@ use super::build_vreg_classes_from_all_blocks;
 use super::coalesce::coalesce;
 use super::coloring::{allocatable_gpr_order, allocatable_xmm_order};
 use super::interference::{
-    InterferenceGraph, VRegSet, build_interference_into, dying_clobber_operands,
-    resolve_precoloring_conflicts,
+    InterferenceGraph, VRegSet, build_interference_into, clobber_exempt_operands,
+    instruction_clobbers, resolve_precoloring_conflicts, result_avoids_clobbers,
 };
 use super::liveness::LivenessInfo;
 use super::rewrite::CoalesceAliases;
@@ -502,10 +502,11 @@ fn precolors_to_color_map(
 // ── Call/div point collection ─────────────────────────────────────
 
 /// The `(block_idx, inst_idx)` positions of every call and every div.
-type CallDivPoints = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+type ClobberPoints = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 
 /// An interference graph with clobber phantoms injected, and the phantom node
-/// index each call or div point contributed: GPR call, XMM call, then div.
+/// index each clobber point contributed: GPR call, XMM call, then the
+/// instructions with fixed registers (`instruction_clobbers`).
 type PhantomGraph = (
     InterferenceGraph,
     BTreeMap<usize, u32>,
@@ -513,12 +514,13 @@ type PhantomGraph = (
     BTreeMap<usize, u32>,
 );
 
-/// Collect all call and div program points across all blocks.
+/// Collect every call, and every instruction `instruction_clobbers` names,
+/// across all blocks.
 ///
-/// Returns `(call_points, div_points)` where each entry is `(block_idx, inst_idx)`.
-fn collect_call_div_points(block_schedules: &[Vec<ScheduledInst>]) -> CallDivPoints {
+/// Returns `(call_points, inst_points)` where each entry is `(block_idx, inst_idx)`.
+fn collect_clobber_points(block_schedules: &[Vec<ScheduledInst>]) -> ClobberPoints {
     let mut call_points: Vec<(usize, usize)> = Vec::new();
-    let mut div_points: Vec<(usize, usize)> = Vec::new();
+    let mut inst_points: Vec<(usize, usize)> = Vec::new();
 
     for (b, sched) in block_schedules.iter().enumerate() {
         for (i, inst) in sched.iter().enumerate() {
@@ -528,16 +530,13 @@ fn collect_call_div_points(block_schedules: &[Vec<ScheduledInst>]) -> CallDivPoi
             ) {
                 call_points.push((b, i));
             }
-            if matches!(
-                inst.op,
-                Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..))
-            ) {
-                div_points.push((b, i));
+            if !instruction_clobbers(&inst.op).is_empty() {
+                inst_points.push((b, i));
             }
         }
     }
 
-    (call_points, div_points)
+    (call_points, inst_points)
 }
 
 // ── Global clobber interference injection ───────────────────
@@ -546,8 +545,8 @@ fn collect_call_div_points(block_schedules: &[Vec<ScheduledInst>]) -> CallDivPoi
 struct GlobalClobberConfig<'a> {
     /// `(block_idx, inst_idx)` pairs of the clobbering instructions.
     points: &'a [(usize, usize)],
-    /// Physical registers clobbered at each point.
-    clobbered_regs: &'a [Reg],
+    /// Physical registers clobbered at a point, from its instruction.
+    clobbered_regs: fn(&Op) -> &'static [Reg],
     /// Register class this clobber applies to.
     reg_class: RegClass,
     /// Ordered register list used to assign stable color numbers to phantoms.
@@ -604,7 +603,7 @@ fn add_clobber_interferences_global(
             } else {
                 &liveness.live_out
             };
-            dying_clobber_operands(&sched[inst_idx], live_after)
+            clobber_exempt_operands(&sched[inst_idx], live_after)
         } else {
             BTreeSet::new()
         };
@@ -622,7 +621,16 @@ fn add_clobber_interferences_global(
             }
         }
 
-        for &clobbered_reg in config.clobbered_regs {
+        // A result the clobber would overwrite must not take the register
+        // either, and it is not in the live-before set the loop below reads.
+        let result = sched
+            .get(inst_idx)
+            .filter(|inst| result_avoids_clobbers(&inst.op))
+            .map(|inst| inst.dst.0 as usize);
+        let clobbered_regs = sched
+            .get(inst_idx)
+            .map_or(&[][..], |inst| (config.clobbered_regs)(&inst.op));
+        for &clobbered_reg in clobbered_regs {
             let Some(&color) = reg_to_color.get(&clobbered_reg) else {
                 continue;
             };
@@ -640,7 +648,7 @@ fn add_clobber_interferences_global(
 
             phantom_precolors.insert(phantom_idx, color);
 
-            for live_idx in live_at_cp {
+            for live_idx in live_at_cp.iter().chain(result) {
                 if live_idx < graph.num_vregs
                     && graph.reg_class[live_idx] == config.reg_class
                     && !consumed.contains(&live_idx)
@@ -654,32 +662,27 @@ fn add_clobber_interferences_global(
     (graph, phantom_precolors)
 }
 
-/// Inject all three clobber phantom sets (GPR call, XMM call, div) into the
-/// given graph, using the provided call/div points and per-block liveness.
+/// Inject all three clobber phantom sets (GPR call, XMM call, fixed-register
+/// instructions) into the given graph, using the provided points and
+/// per-block liveness.
 ///
-/// Returns `(updated_graph, gpr_call_phantoms, xmm_call_phantoms, div_phantoms)`.
+/// Returns `(updated_graph, gpr_call_phantoms, xmm_call_phantoms, inst_phantoms)`.
 fn inject_clobber_phantoms(
     graph: InterferenceGraph,
     per_block_liveness: &[LivenessInfo],
     block_schedules: &[Vec<ScheduledInst>],
     call_points: &[(usize, usize)],
-    div_points: &[(usize, usize)],
+    inst_points: &[(usize, usize)],
     uses_frame_pointer: bool,
     next_vreg: &mut u32,
 ) -> PhantomGraph {
-    let gpr_clobbers: Vec<Reg> = CALLER_SAVED_GPR
-        .iter()
-        .copied()
-        .filter(|&r| r != Reg::RSP)
-        .collect();
-
     let (graph, gpr_call_phantoms) = add_clobber_interferences_global(
         graph,
         per_block_liveness,
         block_schedules,
         &GlobalClobberConfig {
             points: call_points,
-            clobbered_regs: &gpr_clobbers,
+            clobbered_regs: |_| &CALLER_SAVED_GPR,
             reg_class: RegClass::GPR,
             ordered_regs: allocatable_gpr_order(uses_frame_pointer),
             skip_if_no_live: false,
@@ -693,7 +696,7 @@ fn inject_clobber_phantoms(
         block_schedules,
         &GlobalClobberConfig {
             points: call_points,
-            clobbered_regs: &CALLER_SAVED_XMM,
+            clobbered_regs: |_| &CALLER_SAVED_XMM,
             reg_class: RegClass::XMM,
             ordered_regs: allocatable_xmm_order(),
             skip_if_no_live: true,
@@ -701,13 +704,13 @@ fn inject_clobber_phantoms(
         next_vreg,
     );
 
-    let (graph, div_phantoms) = add_clobber_interferences_global(
+    let (graph, inst_phantoms) = add_clobber_interferences_global(
         graph,
         per_block_liveness,
         block_schedules,
         &GlobalClobberConfig {
-            points: div_points,
-            clobbered_regs: &[Reg::RAX, Reg::RDX],
+            points: inst_points,
+            clobbered_regs: instruction_clobbers,
             reg_class: RegClass::GPR,
             ordered_regs: allocatable_gpr_order(uses_frame_pointer),
             skip_if_no_live: false,
@@ -715,7 +718,7 @@ fn inject_clobber_phantoms(
         next_vreg,
     );
 
-    (graph, gpr_call_phantoms, xmm_call_phantoms, div_phantoms)
+    (graph, gpr_call_phantoms, xmm_call_phantoms, inst_phantoms)
 }
 
 // ── Global merge_precolorings ──────────────────────────────────────
@@ -742,7 +745,7 @@ fn merge_precolorings_global(
     param_color_map: &BTreeMap<usize, u32>,
     gpr_call_phantoms: &BTreeMap<usize, u32>,
     xmm_call_phantoms: &BTreeMap<usize, u32>,
-    div_phantoms: &BTreeMap<usize, u32>,
+    inst_phantoms: &BTreeMap<usize, u32>,
     param_vreg_indices: &BTreeSet<usize>,
     graph: &InterferenceGraph,
     param_vreg_to_reg: &mut BTreeMap<VReg, Reg>,
@@ -763,7 +766,7 @@ fn merge_precolorings_global(
     let phantoms = gpr_call_phantoms
         .iter()
         .chain(xmm_call_phantoms)
-        .chain(div_phantoms);
+        .chain(inst_phantoms);
     for (&phantom_vreg, &phantom_color) in phantoms {
         let conflicting: Vec<usize> = merged
             .iter()
@@ -807,7 +810,7 @@ fn merge_precolorings_global(
     // and override any remaining param precolorings at the same index.
     merged.extend(gpr_call_phantoms);
     merged.extend(xmm_call_phantoms);
-    merged.extend(div_phantoms);
+    merged.extend(inst_phantoms);
 
     merged
 }
@@ -950,15 +953,15 @@ fn run_phase3(
     );
 
     // Re-inject clobber phantoms into the rebuilt graph.
-    let (call_points_post, div_points_post) = collect_call_div_points(&post_coalesce_schedules);
+    let (call_points_post, inst_points_post) = collect_clobber_points(&post_coalesce_schedules);
 
-    let (graph_with_phantoms, gpr_call_phantoms, xmm_call_phantoms, div_phantoms) =
+    let (graph_with_phantoms, gpr_call_phantoms, xmm_call_phantoms, inst_phantoms) =
         inject_clobber_phantoms(
             rebuilt.graph,
             &rebuilt.per_block_liveness,
             &post_coalesce_schedules,
             &call_points_post,
-            &div_points_post,
+            &inst_points_post,
             uses_frame_pointer,
             &mut next_vreg,
         );
@@ -998,7 +1001,7 @@ fn run_phase3(
         &param_color_map,
         &gpr_call_phantoms,
         &xmm_call_phantoms,
-        &div_phantoms,
+        &inst_phantoms,
         &param_vreg_indices_post,
         &graph_with_phantoms,
         &mut param_vreg_to_reg,
