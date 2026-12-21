@@ -4,7 +4,7 @@
 // lives past the printf call, so a caller-saved RCX cannot hold it -- lowering
 // moves it there, and that move overwrites whatever RCX held. Nothing told the
 // allocator, so it gave RCX to the shift's own result: `mov rcx, rbx; shl ecx,
-// cl` shifted the count by itself and printed 3 where C has -2400. A variable
+// cl` shifted the count by itself and printed 24 where C has 2400. A variable
 // shift now carries an RCX clobber phantom like a division's RAX and RDX
 // (`interference::instruction_clobbers`), and its result interferes with it.
 // Found by probing the C surface against cc.
@@ -14,7 +14,8 @@ extern int printf(char* fmt, ...);
 int main(int argc, char** argv) {
     int sh = argc + 2;
     short ss = -300;
-    printf("%d %d\n", ss >> sh, ss << sh);
+    unsigned short us = 300;
+    printf("%d %d\n", ss >> sh, us << sh);
     long one = 1;
     printf("%ld\n", one << (sh * 10));
     unsigned char c = 0x81;
@@ -24,7 +25,7 @@ int main(int argc, char** argv) {
     return 0;
 }
 
-// OUTPUT: -38 -2400
+// OUTPUT: -38 2400
 // OUTPUT: 1073741824
 // OUTPUT: 1032 -16 64
 // OUTPUT: 3
