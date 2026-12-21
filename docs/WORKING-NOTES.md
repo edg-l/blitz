@@ -46,6 +46,13 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
+0. **`call_inlinable`'s last 12%**, measured by hand-editing the C
+  (`docs/MEASURED.md`, the `movzx` entry): `i * 7` carried as a running sum
+  instead of `shl; sub` each iteration (-9%), which is `compile::lsr` for a
+  multiply that feeds no address, and a mask dropped because its operand cannot
+  reach it (`((i & 255) * 3 + s) & 1023` with `s <= 63`), which needs an upper
+  bound beside the known bits. Both together match gcc.
+
 1. **Vectorizer: what is left** -- `P1`. Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
@@ -72,9 +79,7 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-3. **Small, each measured or seen once:** `x & 255` and `x & 65535` are `mov`
-  plus a six-byte `and` where gcc's `movzx` is one instruction into a new
-  register (`call_inlinable` pays it twice an iteration); the scheduler can put
+3. **Small, each measured or seen once:** the scheduler can put
   an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
   then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
   `a + b` arm); `compile::carry` proves its

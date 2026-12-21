@@ -2001,3 +2001,27 @@ the fixes 682 of 1000 seeds failed; on the one after, none.
 
 `BLITZ_VERIFY=1` names the third on the unreduced program ("reads RAX on a path
 where nothing writes it") and is silent on the first two, which are wrong values.
+
+
+## ~~`movzx` for `x & 255` and `x & 65535`~~
+
+gcc writes both masks as `movzx`, where blitz emits `mov` and a six-byte `and`.
+Offered as an equal form in `isel::alu_imm`, with `movzx` priced at its real
+three bytes (at four it ties and the `and` wins):
+
+```
+cycles  geomean +0.62% (5 rounds)  call_inlinable +12.1%  byte_copy +3.6%
+        call_in_pressure -3.9%
+O1 rows changed: insts -0.30%  bytes -0.38%  copies -2.16%
+```
+
+`call_inlinable` lost with one instruction fewer in its loop; why was not
+established. The gap to gcc there is elsewhere. Rewriting the C by hand:
+
+```
+                                       cycles   (5 runs each, best of 3)
+as written                             43.2M
+`& 1023` dropped (value <= 828)        42.7M
+`i * 7` as a running sum               39.2M
+both                                   38.1M    gcc -O2 on the original: 38.0M
+```
