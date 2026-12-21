@@ -380,32 +380,49 @@ pub(super) fn eliminate_dead_pure_calls(
         }
     }
 
-    // Every effectful op that is not itself going to be removed, and the classes
-    // it names. A candidate whose result one of those reads is not dead.
-    let doomed: BTreeSet<(usize, usize)> = candidates.iter().copied().collect();
-    let mut cfg_read: BTreeSet<ClassId> = BTreeSet::new();
+    // A candidate is dead unless something live reads one of its results, and a
+    // candidate kept alive that way makes what *it* reads live in turn: the
+    // inner call of `f(x, f(y, z))` is read only by the outer one, and it dies
+    // with the outer call or not at all. Everything that is not a candidate is
+    // live from the start.
+    let mut dead: BTreeSet<(usize, usize)> = candidates.iter().copied().collect();
+    let mut live_read: BTreeSet<ClassId> = BTreeSet::new();
+    let mark_read = |op: &EffectfulOp, live_read: &mut BTreeSet<ClassId>| {
+        op.for_each_class_id(|cid| {
+            live_read.insert(egraph.find_immutable(cid));
+        });
+    };
     for (bi, block) in func.blocks.iter().enumerate() {
         for (oi, op) in block.ops.iter().enumerate() {
-            if doomed.contains(&(bi, oi)) {
-                continue;
+            if !dead.contains(&(bi, oi)) {
+                mark_read(op, &mut live_read);
             }
-            op.for_each_class_id(|cid| {
-                cfg_read.insert(egraph.find_immutable(cid));
-            });
+        }
+    }
+    loop {
+        let revived: Vec<(usize, usize)> = dead
+            .iter()
+            .copied()
+            .filter(|&(bi, oi)| {
+                let EffectfulOp::Call { results, .. } = &func.blocks[bi].ops[oi] else {
+                    unreachable!("only calls are candidates");
+                };
+                results
+                    .iter()
+                    .any(|r| live_read.contains(&egraph.find_immutable(r.class())))
+            })
+            .collect();
+        if revived.is_empty() {
+            break;
+        }
+        for site in revived {
+            dead.remove(&site);
+            mark_read(&func.blocks[site.0].ops[site.1], &mut live_read);
         }
     }
 
     let mut removed = 0;
-    for &(bi, oi) in candidates.iter().rev() {
-        let EffectfulOp::Call { results, .. } = &func.blocks[bi].ops[oi] else {
-            continue;
-        };
-        if results
-            .iter()
-            .any(|r| cfg_read.contains(&egraph.find_immutable(r.class())))
-        {
-            continue;
-        }
+    for &(bi, oi) in dead.iter().rev() {
         if crate::trace::is_enabled("dce") {
             eprintln!(
                 "[dce] eliminate dead pure call in bb{}: {:?}",
