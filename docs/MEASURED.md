@@ -316,10 +316,26 @@ instructions over five programs). Two causes, neither in the pass:
   (`Op::reads_operands_before_writing`); see "Two-address results coalesced
   with their operand".
 
-`transpose`'s transpose loop went from 13 instructions to 9 with both. What is
-left is linear function test replacement: the index survives only for the exit
-test (`inc ecx; cmp ecx, 0x20`), and comparing a pointer against a limit
-computed in the preheader would remove it.
+`transpose`'s transpose loop went from 13 instructions to 9 with both.
+
+**Then the exit test, and one pointer per record.** A loop whose index feeds
+only addresses kept it for its test alone (`inc ecx; cmp ecx, 0x20`). When
+nothing else reads the index, `lsr::replace_exit_test` compares a pointer
+against its address at the bound -- computed once in the preheader -- with the
+unsigned order that matches the index's signed one, and removes the index.
+Done alone it cost `struct_fields` 1.7%: its four field addresses had four
+pointers, and the limit, rebuilt in the header under that pressure, stopped
+rotation (`compile::rotate` copied no `lea`, though a `lea` reads no memory
+and has no RIP-relative form). Addresses a constant apart now share a pointer
+(`recs[i].a` to `.total` are `[p]` to `[p+12]`), and rotation copies a `lea`.
+
+```
+cycles against LSR without it, min of 5 interleaved
+  matmul_rt -7.2%; every other kernel whose code changed within its noise
+  (struct_fields +0.2%, transpose +1.3%); 21 kernels same code
+O1 codesize over the 11 changed rows: insts -5.1%, spills 9 -> 2,
+  reloads 12 -> 2
+```
 
 **Two findings from the pass's first version.** A
 loop-invariant value threaded through an inner header as a block parameter --

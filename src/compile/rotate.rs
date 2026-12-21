@@ -40,9 +40,14 @@ const MAX_TEST_INSTS: usize = 3;
 /// True for an instruction that a second copy of encodes to the same bytes at
 /// any address and whose effect does not depend on where it sits.
 ///
-/// Register and immediate operands only. A memory operand is excluded because
-/// the addressing mode may be RIP-relative and a symbol reference because it
-/// carries a relocation, and neither is duplicated by cloning the instruction.
+/// Register and immediate operands, and `lea`. A memory access is excluded
+/// because the addressing mode may be RIP-relative and a symbol reference
+/// because it carries a relocation, and neither is duplicated by cloning the
+/// instruction. A `lea` is neither: it reads no memory, and `x86::Addr` has no
+/// RIP-relative form (that is `LeaRipRelative`), so a copy encodes the same
+/// anywhere. A loop whose exit test compares a pointer against a limit it
+/// rebuilds in the header -- `lea rcx, [r12 + 0x800]` when the limit's
+/// register is needed in the body -- is rotated like any other.
 fn is_duplicable(inst: &MachInst) -> bool {
     matches!(
         inst,
@@ -68,6 +73,7 @@ fn is_duplicable(inst: &MachInst) -> bool {
             | MachInst::Not { .. }
             | MachInst::UcomisdRR { .. }
             | MachInst::UcomissRR { .. }
+            | MachInst::Lea { .. }
     )
 }
 

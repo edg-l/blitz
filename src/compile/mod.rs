@@ -712,7 +712,7 @@ pub(super) fn run_ir_passes(
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.
-    let extra_roots = if opts.enable_licm {
+    let mut extra_roots = if opts.enable_licm {
         let roots = licm::run_licm(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("licm", func, egraph);
@@ -726,7 +726,7 @@ pub(super) fn run_ir_passes(
     // same reason LICM is -- what it leaves behind is a plain `add` on the back
     // edge, which the rules then fold into the addressing modes around it.
     if opts.enable_lsr {
-        lsr::run_lsr(func, egraph);
+        lsr::run_lsr(func, egraph, &mut extra_roots);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("lsr", func, egraph);
     }
@@ -739,7 +739,6 @@ pub(super) fn run_ir_passes(
 
     // Phases 1-2: E-graph rewrites and cost-based extraction.
     // Extraction only reads `func`; DCE2 below needs it mutable again.
-    let mut extra_roots = extra_roots;
     let (block_param_map, extraction) =
         run_egraph_and_extract(func, egraph, &mut extra_roots, opts)?;
     canonicalize_class_refs(func, egraph);

@@ -96,8 +96,8 @@ blitz's spill-and-reload share of its own instructions:
   innermost loops. Removing 18 measured no cycles: a slot that hits L1 off the
   critical path costs nothing (`docs/MEASURED.md`).
 - **Recomputed address arithmetic** is loop strength reduction's, and it is
-  on: `transpose` -43% and `matmul_rt` -31% (`docs/MEASURED.md`). What is
-  left of it is the exit test, which still reads the index.
+  on, with the exit test moved onto a pointer where the index has no other
+  use: `transpose` -43%, `matmul_rt` -36% (`docs/MEASURED.md`).
 
 Neither of the first two was in this document before 2026-08-08 and
 vectorization was in it nowhere at all, as a goal or a non-goal. Two caveats the
@@ -404,8 +404,8 @@ predicted.
 
 - [x] **Loop strength reduction + induction variable recognition.** On at
       -O1 (`compile::lsr`), geomean -4.06% (`docs/MEASURED.md`).
-- [ ] **Linear function test replacement.** The exit test still reads the
-      index LSR made redundant; `docs/WORKING-NOTES.md` has the entry.
+- [x] **Linear function test replacement.** `lsr::replace_exit_test`;
+      `matmul_rt` -7.2% (`docs/MEASURED.md`).
 
       **The 2-5x this used to claim is the literature's, on other compilers, and
       it does not transfer.** `base + i*scale` is an addressing mode on x86-64,
