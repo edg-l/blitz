@@ -15,6 +15,20 @@ enum ExternItem {
     Global(ExternGlobalVar),
 }
 
+// Pratt binding powers. An operator is taken only while its left power is
+// above the level the caller parses at; `infix_bp` holds the binary ones.
+
+/// The comma operator, the loosest.
+const BP_COMMA: u8 = 0;
+/// An assignment-expression: above the comma, below everything else.
+const BP_ASSIGN: u8 = 1;
+/// The conditional operator. Taken at `BP_COMMA` and `BP_ASSIGN` only.
+const BP_TERNARY: u8 = 2;
+/// Operands of the prefix operators and casts, above every binary operator.
+const BP_UNARY: u8 = 23;
+/// Postfix `[]`, `.`, `->`, `++` and `--`.
+const BP_POSTFIX: u8 = 25;
+
 pub struct Parser {
     tokens: Vec<SpannedToken>,
     pos: usize,
@@ -767,33 +781,33 @@ impl Parser {
         }
     }
 
+    /// A full expression, comma operator included (C17 6.5.17).
     pub fn parse_expr(&mut self) -> Result<SpannedExpr, TinyErr> {
-        self.parse_expr_bp(0)
+        self.parse_expr_bp(BP_COMMA)
     }
 
-    // Pratt parser with C-standard precedence levels:
-    // ||            -> 1,2
-    // &&            -> 3,4
-    // | (bitwise)   -> 5,6
-    // ^ (bitwise)   -> 7,8
-    // & (bitwise)   -> 9,10
-    // == !=         -> 11,12
-    // < > <= >=     -> 13,14
-    // << >>         -> 15,16
-    // + -           -> 17,18
-    // * / %         -> 19,20
+    /// An assignment-expression (C17 6.5.16): everything but the comma
+    /// operator. What a function argument is (6.5.2.2p1), so the comma there
+    /// stays a separator.
+    fn parse_assignment_expr(&mut self) -> Result<SpannedExpr, TinyErr> {
+        self.parse_expr_bp(BP_ASSIGN)
+    }
+
+    /// Binding powers of the binary operators, C17 6.5.5 through 6.5.14,
+    /// tightest last. Every left power is above `BP_TERNARY`, so an operand
+    /// parsed at the assignment level still takes all of them.
     fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
         match tok {
-            Token::Or => Some((1, 2)),
-            Token::And => Some((3, 4)),
-            Token::Pipe => Some((5, 6)),
-            Token::Caret => Some((7, 8)),
-            Token::Amp => Some((9, 10)),
-            Token::Eq | Token::Ne => Some((11, 12)),
-            Token::Lt | Token::Gt | Token::Le | Token::Ge => Some((13, 14)),
-            Token::Shl | Token::Shr => Some((15, 16)),
-            Token::Plus | Token::Minus => Some((17, 18)),
-            Token::Star | Token::Slash | Token::Percent => Some((19, 20)),
+            Token::Or => Some((3, 4)),
+            Token::And => Some((5, 6)),
+            Token::Pipe => Some((7, 8)),
+            Token::Caret => Some((9, 10)),
+            Token::Amp => Some((11, 12)),
+            Token::Eq | Token::Ne => Some((13, 14)),
+            Token::Lt | Token::Gt | Token::Le | Token::Ge => Some((15, 16)),
+            Token::Shl | Token::Shr => Some((17, 18)),
+            Token::Plus | Token::Minus => Some((19, 20)),
+            Token::Star | Token::Slash | Token::Percent => Some((21, 22)),
             _ => None,
         }
     }
@@ -804,9 +818,9 @@ impl Parser {
         loop {
             let op_span = *self.span();
 
-            // Postfix operators bind at bp 25, tighter than any binary op.
+            // Postfix operators bind tighter than any prefix or binary one.
             if self.at(Token::LBracket) {
-                if 25 <= min_bp {
+                if BP_POSTFIX <= min_bp {
                     break;
                 }
                 self.advance();
@@ -824,7 +838,7 @@ impl Parser {
 
             // Postfix `.field`
             if self.at(Token::Dot) {
-                if 25 <= min_bp {
+                if BP_POSTFIX <= min_bp {
                     break;
                 }
                 self.advance();
@@ -841,7 +855,7 @@ impl Parser {
 
             // Postfix `->field` desugars to `(*lhs).field`
             if self.at(Token::Arrow) {
-                if 25 <= min_bp {
+                if BP_POSTFIX <= min_bp {
                     break;
                 }
                 self.advance();
@@ -865,7 +879,7 @@ impl Parser {
 
             // Postfix `++` and `--`
             if self.at(Token::Increment) {
-                if 25 <= min_bp {
+                if BP_POSTFIX <= min_bp {
                     break;
                 }
                 self.advance();
@@ -873,7 +887,7 @@ impl Parser {
                 continue;
             }
             if self.at(Token::Decrement) {
-                if 25 <= min_bp {
+                if BP_POSTFIX <= min_bp {
                     break;
                 }
                 self.advance();
@@ -881,20 +895,19 @@ impl Parser {
                 continue;
             }
 
-            // Ternary operator: cond ? then : else (right-associative, below ||)
-            //
-            // Entered at min_bp 1, not 2, because a function argument is an
-            // assignment-expression (C17 6.5.2.2p1) and that includes a
-            // conditional-expression. Call arguments parse at 1 to keep the
-            // comma a separator, which also excluded `f(a ? b : c)`.
+            // Ternary operator: cond ? then : else, below `||`. Taken at the
+            // assignment level too, since an assignment-expression includes a
+            // conditional-expression.
             if self.at(Token::Question) {
-                if 2 <= min_bp {
+                if BP_TERNARY <= min_bp {
                     break;
                 }
                 self.advance();
                 let then_expr = self.parse_expr()?;
                 self.expect(Token::Colon)?;
-                let else_expr = self.parse_expr_bp(0)?;
+                // Right-associative, and a conditional-expression rather than
+                // an expression (6.5.15): `f(a ? b : c, d)` passes two.
+                let else_expr = self.parse_assignment_expr()?;
                 lhs = SpannedExpr::new(
                     Expr::Ternary {
                         cond: Box::new(lhs),
@@ -908,11 +921,11 @@ impl Parser {
 
             // Comma operator: left-to-right sequencing, returns rightmost value (lowest precedence)
             if self.at(Token::Comma) {
-                if min_bp > 0 {
+                if min_bp > BP_COMMA {
                     break;
                 }
                 self.advance();
-                let rhs = self.parse_expr_bp(1)?;
+                let rhs = self.parse_assignment_expr()?;
                 lhs = SpannedExpr::new(Expr::Comma(Box::new(lhs), Box::new(rhs)), op_span);
                 continue;
             }
@@ -967,17 +980,17 @@ impl Parser {
         match self.peek().clone() {
             Token::Increment => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(Expr::PreIncrement(Box::new(expr)), span))
             }
             Token::Decrement => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(Expr::PreDecrement(Box::new(expr)), span))
             }
             Token::Minus => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(
                     Expr::UnaryOp {
                         op: UnaryOp::Neg,
@@ -988,7 +1001,7 @@ impl Parser {
             }
             Token::Bang => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(
                     Expr::UnaryOp {
                         op: UnaryOp::Not,
@@ -999,7 +1012,7 @@ impl Parser {
             }
             Token::Tilde => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(
                     Expr::UnaryOp {
                         op: UnaryOp::BitNot,
@@ -1010,7 +1023,7 @@ impl Parser {
             }
             Token::Star => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(
                     Expr::UnaryOp {
                         op: UnaryOp::Deref,
@@ -1021,7 +1034,7 @@ impl Parser {
             }
             Token::Amp => {
                 self.advance();
-                let expr = self.parse_expr_bp(21)?;
+                let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(
                     Expr::UnaryOp {
                         op: UnaryOp::AddrOf,
@@ -1064,7 +1077,7 @@ impl Parser {
                     let mut args = Vec::new();
                     while !self.at(Token::RParen) {
                         // Parse at precedence 1 to skip comma operator (comma in arg list is a separator)
-                        args.push(self.parse_expr_bp(1)?);
+                        args.push(self.parse_assignment_expr()?);
                         if self.at(Token::Comma) {
                             self.advance();
                         } else {
@@ -1096,7 +1109,7 @@ impl Parser {
                     self.advance(); // consume '('
                     let ty = self.parse_type()?;
                     self.expect(Token::RParen)?;
-                    let expr = self.parse_expr_bp(21)?; // unary-level
+                    let expr = self.parse_expr_bp(BP_UNARY)?;
                     Ok(SpannedExpr::new(
                         Expr::Cast {
                             ty,

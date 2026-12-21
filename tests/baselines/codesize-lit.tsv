@@ -564,6 +564,8 @@ multifile/multi_file_exit.c	O0	10	52	3	3	0
 multifile/multi_file_exit.c	O1	3	23	0	0	0
 multifile/multi_file_global.c	O0	23	108	5	4	3
 multifile/multi_file_global.c	O1	13	54	0	0	2
+operators/call_arg_precedence.c	O0	173	826	42	54	26
+operators/call_arg_precedence.c	O1	54	202	0	0	14
 operators/comma_arithmetic.c	O0	4	16	1	1	0
 operators/comma_arithmetic.c	O1	2	3	0	0	0
 operators/comma_chaining.c	O0	49	212	12	9	10
@@ -576,7 +578,7 @@ operators/comma_precedence.c	O0	4	16	1	1	0
 operators/comma_precedence.c	O1	2	3	0	0	0
 operators/comma_side_effects.c	O0	27	115	7	5	6
 operators/comma_side_effects.c	O1	2	3	0	0	0
-operators/comma_ternary.c	O0	39	155	9	10	0
+operators/comma_ternary.c	O0	30	119	7	8	0
 operators/comma_ternary.c	O1	2	3	0	0	0
 optimization/branch_on_materialized_condition.c	O0	75	312	18	18	16
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11
