@@ -268,11 +268,15 @@ pub fn route_call_args_to_slots(
 }
 
 /// What spilling a set of VRegs needs decided once, before any list is rewritten:
-/// where each one is defined, which are call arguments, and which slot each takes.
+/// which are recomputed at each use, and which slot each of the others takes.
 struct SpillPlacement<'a> {
     spilled: &'a BTreeSet<usize>,
-    def_ops: BTreeMap<usize, ScheduledInst>,
-    call_arg_vregs: BTreeSet<usize>,
+    /// The instruction re-emitted at each use, for a VReg whose every
+    /// definition is that instruction. Coalescing gives a VReg several
+    /// definitions -- a constant and the two-address add that updates it are
+    /// one -- and such a value is whichever ran last, which no single one of
+    /// them recomputes.
+    remat: BTreeMap<usize, ScheduledInst>,
     vreg_to_slot: BTreeMap<usize, u32>,
 }
 
@@ -283,23 +287,6 @@ impl<'a> SpillPlacement<'a> {
         slots: &mut SlotAllocator,
         vreg_types: &BTreeMap<VReg, Type>,
     ) -> Self {
-        // VReg -> defining instruction, for rematerialization.
-        let def_ops: BTreeMap<usize, ScheduledInst> = block_schedules
-            .iter()
-            .flatten()
-            .filter(|inst| spilled.contains(&(inst.dst.0 as usize)))
-            .map(|inst| {
-                (
-                    inst.dst.0 as usize,
-                    ScheduledInst {
-                        op: inst.op.clone(),
-                        dst: inst.dst,
-                        operands: inst.operands.clone(),
-                    },
-                )
-            })
-            .collect();
-
         // Call-arg VRegs must NOT be rematerialized even where the defining op
         // is an Iconst or a StackAddr: the value has to be live at the call
         // point, and rematerializing shortens its range past the clobber.
@@ -308,16 +295,29 @@ impl<'a> SpillPlacement<'a> {
             call_arg_vregs.extend(collect_call_arg_vregs(insts));
         }
 
+        let mut defined: BTreeSet<usize> = BTreeSet::new();
+        let mut remat: BTreeMap<usize, ScheduledInst> = BTreeMap::new();
+        for inst in block_schedules.iter().flatten() {
+            let idx = inst.dst.0 as usize;
+            if !spilled.contains(&idx) {
+                continue;
+            }
+            if defined.insert(idx) {
+                if is_rematerializable(inst) && !call_arg_vregs.contains(&idx) {
+                    remat.insert(idx, inst.clone());
+                }
+            } else if remat
+                .get(&idx)
+                .is_some_and(|first| first.op != inst.op || first.operands != inst.operands)
+            {
+                remat.remove(&idx);
+            }
+        }
+
         // One slot per spilled VReg that needs one, for the whole function.
         let mut vreg_to_slot: BTreeMap<usize, u32> = BTreeMap::new();
         for &idx in spilled {
-            let is_call_arg = call_arg_vregs.contains(&idx);
-            let needs_slot = if let Some(def) = def_ops.get(&idx) {
-                !is_rematerializable(def) || is_call_arg
-            } else {
-                false
-            };
-            if needs_slot {
+            if defined.contains(&idx) && !remat.contains_key(&idx) {
                 let bytes = slot_bytes(VReg(idx as u32), vreg_types);
                 let slot = slots.alloc_bytes(SlotOwner::Allocator, bytes);
                 vreg_to_slot.insert(idx, slot);
@@ -326,8 +326,7 @@ impl<'a> SpillPlacement<'a> {
 
         SpillPlacement {
             spilled,
-            def_ops,
-            call_arg_vregs,
+            remat,
             vreg_to_slot,
         }
     }
@@ -345,8 +344,7 @@ impl SpillPlacement<'_> {
         reload_map: &mut BTreeMap<VReg, Vec<VReg>>,
     ) {
         let spilled = self.spilled;
-        let def_ops = &self.def_ops;
-        let call_arg_vregs = &self.call_arg_vregs;
+        let remat = &self.remat;
         let vreg_to_slot = &self.vreg_to_slot;
 
         // We need to process the instruction list and insert spill/reload code.
@@ -405,13 +403,7 @@ impl SpillPlacement<'_> {
                         new_operands.push(already);
                         continue;
                     }
-                    // Replace with a reload VReg. Call-arg VRegs must NOT use
-                    // rematerialization: the original def must stay alive at the
-                    // call point with proper interference against call clobbers.
-                    let reload_vreg = if let Some(def) = def_ops.get(&op_idx)
-                        && is_rematerializable(def)
-                        && !call_arg_vregs.contains(&op_idx)
-                    {
+                    let reload_vreg = if let Some(def) = remat.get(&op_idx) {
                         // Rematerialization: re-emit the defining instruction.
                         let new_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
@@ -464,15 +456,8 @@ impl SpillPlacement<'_> {
             let dst_idx = inst.dst.0 as usize;
             let is_spill_def = spilled.contains(&dst_idx);
 
-            // For rematerializable spilled VRegs (that are NOT call args), drop
-            // the original definition — uses are replaced by fresh remat copies.
-            // Call-arg VRegs keep their def so they remain live at call points.
-            if is_spill_def
-                && def_ops.get(&dst_idx).is_some_and(is_rematerializable)
-                && !call_arg_vregs.contains(&dst_idx)
-            {
-                // Skip the original definition.
-            } else {
+            // A rematerialized VReg's definitions go: its uses read fresh copies.
+            if !remat.contains_key(&dst_idx) {
                 new_insts.push(inst);
             }
 
@@ -526,6 +511,49 @@ mod tests {
             op: Op::Pure(PureOp::Proj0),
             dst: VReg(dst),
             operands: vec![VReg(src)],
+        }
+    }
+
+    // A constant and the two-address add that updates it, coalesced into one
+    // VReg: re-emitting the constant at the use after the add would lose the
+    // add, so both definitions are stored and both uses reload.
+    #[test]
+    fn several_definitions_are_not_rematerialized() {
+        for constant_last in [false, true] {
+            let mut blocks = vec![
+                vec![iconst_inst(0, -46)],
+                vec![
+                    ScheduledInst {
+                        op: Op::Pure(PureOp::Proj0),
+                        dst: VReg(0),
+                        operands: vec![VReg(0)],
+                    },
+                    use_inst(1, 0),
+                ],
+            ];
+            if constant_last {
+                blocks.reverse();
+            }
+            let mut next_vreg = 100;
+            insert_spills_global(
+                &mut blocks,
+                &BTreeSet::from([0]),
+                &mut SlotAllocator::new(),
+                &mut next_vreg,
+                &BTreeMap::new(),
+                &mut BTreeMap::new(),
+            );
+            let count =
+                |wanted: fn(&Op) -> bool| blocks.iter().flatten().filter(|i| wanted(&i.op)).count();
+            assert_eq!(count(|op| matches!(op, Op::Pure(PureOp::Iconst(..)))), 1);
+            assert_eq!(
+                count(|op| matches!(op, Op::Pseudo(PseudoOp::SpillStore(_)))),
+                2
+            );
+            assert_eq!(
+                count(|op| matches!(op, Op::Pseudo(PseudoOp::SpillLoad(_)))),
+                2
+            );
         }
     }
 

@@ -15,6 +15,7 @@ use crate::ir::effectful::BlockId;
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
+use crate::regalloc::coloring::allocatable_caller_saved_gprs;
 use crate::regalloc::global_liveness::GlobalLiveness;
 use crate::regalloc::interference::{VRegSet as BlockLiveSet, instruction_clobbers};
 use crate::regalloc::spill::LOOP_DEPTH_PENALTY_BASE;
@@ -22,7 +23,6 @@ use crate::regalloc::vregset::VRegSet;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::ArgLoc;
-use crate::x86::abi::CALLER_SAVED_GPR;
 use crate::x86::reg::RegClass;
 
 // Re-export the VReg type used throughout.
@@ -874,7 +874,8 @@ pub(super) fn plan_splits(
     // Callee-saved budget: GPR values that can stay live across a call.
     // Values exceeding this budget at any call site cause chromatic overshoot
     // even when raw pressure is below gpr_budget.
-    let callee_saved_budget = gpr_budget.saturating_sub(CALLER_SAVED_GPR.len() as u32);
+    let callee_saved_budget =
+        gpr_budget.saturating_sub(allocatable_caller_saved_gprs().count() as u32);
 
     // Function-wide VReg -> RegClass. Must match what the allocator uses, or
     // the splitter measures a different graph than the one being colored.

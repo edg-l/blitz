@@ -1817,3 +1817,25 @@ A jump-threading pass was written first and removed: with conditions lowered
 as branches no corpus program reaches it, and the one shape left (`ok = a && b;
 if (ok)`) is the one its parameter rule refuses.
 
+
+## The call-crossing budget counts the registers the allocator has
+
+`split::plan_splits` allowed 5 GPR values to live across a call where the
+allocator has 6 callee-saved registers once RBP is free: it took all 9
+caller-saved registers from a budget of 14 that already excludes R11. The
+budget now subtracts `coloring::allocatable_caller_saved_gprs`, the list the
+allocator itself hands out. `call_hot` had reloaded `seed` from its slot on
+every iteration with RBP unused.
+
+```
+cycles      geomean -0.09%, inside the noise; 2 of the 24 live kernels change
+O1 rows changed, totals: insts -0.48%  bytes -0.69%  spills -4.59%
+            reloads -7.17%  copies +2.08%
+```
+
+`call_hot` itself reads `+0.03%`: the reload was one load per call and nothing
+in the loop's recurrence waited on it.
+
+It exposed a wrong answer at fuzz `args` seed 112: `spill::SpillPlacement`
+kept one definition per VReg, so a constant coalesced with the add that updates
+it was rematerialized as the constant (`fuzz/corpus/fixed/args-seed112.c`).
