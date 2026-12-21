@@ -69,8 +69,32 @@ fi
 # `OSKIP` or `OFAIL: <why>`. Detail lines are indented. Nothing else may go to a
 # job's stdout: the parent counts these lines.
 
-# Compile $1 at optimization level $2 into $WORK, run it, and write the exit
-# status to $WORK/status.$2 and stdout to $WORK/out.$2.
+# Every binary runs twice, and each run is compared on its own. Run 0 has no
+# arguments, which is what every OUTPUT directive describes. Run 1 has two, so
+# `argc` is 3: nearly every test branches on argc or seeds a value from it, and
+# with only the first run each such branch is exercised one way. Two
+# miscompiles hid on the other side -- a branch on a compare also used as a
+# value read a call's flags, and a variable shift lost its operand to RCX --
+# with every comparison here green.
+RUNS="0 1"
+
+# Run binary $1 once per entry of RUNS, writing the exit status of run R to
+# $WORK/status.$2.R and its stdout to $WORK/out.$2.R.
+run_binary() {
+    _bin="$1"
+    _tag="$2"
+    timeout 10 "$_bin" > "$WORK/out.$_tag.0" 2>/dev/null
+    echo $? > "$WORK/status.$_tag.0"
+    timeout 10 "$_bin" x y > "$WORK/out.$_tag.1" 2>/dev/null
+    echo $? > "$WORK/status.$_tag.1"
+}
+
+# What run R is, for a report.
+run_label() {
+    if [ "$1" = "0" ]; then echo "no arguments"; else echo "two arguments"; fi
+}
+
+# Compile $1 at optimization level $2 into $WORK and run it (see run_binary).
 # Returns 1 if compilation itself failed.
 build_and_run() {
     _file="$1"
@@ -81,13 +105,12 @@ build_and_run() {
     if ! "$TINYC" "$_file" $_extras "$_level" -o "$_bin" > "$WORK/cc.$_level" 2>&1; then
         return 1
     fi
-    timeout 10 "$_bin" > "$WORK/out.$_level" 2>/dev/null
-    echo $? > "$WORK/status.$_level"
+    run_binary "$_bin" "$_level"
     return 0
 }
 
-# Compile $1 (plus $2 extra sources) with the reference compiler and run it,
-# writing status to $WORK/status.cc and stdout to $WORK/out.cc.
+# Compile $1 (plus $2 extra sources) with the reference compiler and run it
+# (see run_binary), under the tag `cc`.
 #
 # -w because lit tests redeclare library functions with tinyc-compatible
 # prototypes (`extern int printf(char* fmt, ...);`), which the reference
@@ -98,8 +121,7 @@ build_and_run_cc() {
     if ! "$CC" -w -O0 -x c "$_file" $_extras -o "$WORK/bin.cc" > "$WORK/cc.ref" 2>&1; then
         return 1
     fi
-    timeout 10 "$WORK/bin.cc" > "$WORK/out.cc" 2>/dev/null
-    echo $? > "$WORK/status.cc"
+    run_binary "$WORK/bin.cc" cc
     return 0
 }
 
@@ -128,24 +150,30 @@ run_one_file() {
         return 0
     fi
 
-    status0="$(cat "$WORK/status.-O0")"
-    status1="$(cat "$WORK/status.-O1")"
+    for r in $RUNS; do
+        status0="$(cat "$WORK/status.-O0.$r")"
+        status1="$(cat "$WORK/status.-O1.$r")"
+        if [ "$status0" = "124" ] || [ "$status1" = "124" ]; then
+            printf "SKIP: %s (timeout, %s)\n" "$name" "$(run_label "$r")"
+            return 0
+        fi
+    done
 
-    if [ "$status0" = "124" ] || [ "$status1" = "124" ]; then
-        printf "SKIP: %s (timeout)\n" "$name"
-        return 0
-    fi
-
-    if [ "$status0" != "$status1" ]; then
-        printf "FAIL: %s (exit %s at -O0, %s at -O1)\n" "$name" "$status0" "$status1"
-        return 0
-    fi
-
-    if ! diff -u "$WORK/out.-O0" "$WORK/out.-O1" > "$WORK/diff" 2>&1; then
-        printf "FAIL: %s (stdout differs between -O0 and -O1)\n" "$name"
-        head -20 "$WORK/diff" | sed 's/^/    /'
-        return 0
-    fi
+    for r in $RUNS; do
+        status0="$(cat "$WORK/status.-O0.$r")"
+        status1="$(cat "$WORK/status.-O1.$r")"
+        if [ "$status0" != "$status1" ]; then
+            printf "FAIL: %s (exit %s at -O0, %s at -O1, %s)\n" \
+                "$name" "$status0" "$status1" "$(run_label "$r")"
+            return 0
+        fi
+        if ! diff -u "$WORK/out.-O0.$r" "$WORK/out.-O1.$r" > "$WORK/diff" 2>&1; then
+            printf "FAIL: %s (stdout differs between -O0 and -O1, %s)\n" \
+                "$name" "$(run_label "$r")"
+            head -20 "$WORK/diff" | sed 's/^/    /'
+            return 0
+        fi
+    done
 
     echo "PASS"
 
@@ -157,18 +185,27 @@ run_one_file() {
         if ! build_and_run_cc "$file" "$extras"; then
             echo "OSKIP"
         else
-            status_cc="$(cat "$WORK/status.cc")"
-            if [ "$status_cc" = "124" ]; then
-                echo "OSKIP"
-            elif [ "$status_cc" != "$status1" ]; then
-                printf "OFAIL: %s (exit %s from blitz, %s from %s)\n" \
-                    "$name" "$status1" "$status_cc" "$CC"
-            elif ! diff -u "$WORK/out.cc" "$WORK/out.-O1" > "$WORK/odiff" 2>&1; then
-                printf "OFAIL: %s (stdout differs from %s)\n" "$name" "$CC"
-                head -20 "$WORK/odiff" | sed 's/^/    /'
-            else
-                echo "OCHECK"
-            fi
+            verdict="OCHECK"
+            for r in $RUNS; do
+                status_cc="$(cat "$WORK/status.cc.$r")"
+                status1="$(cat "$WORK/status.-O1.$r")"
+                if [ "$status_cc" = "124" ]; then
+                    verdict="OSKIP"
+                    break
+                elif [ "$status_cc" != "$status1" ]; then
+                    verdict="$(printf "OFAIL: %s (exit %s from blitz, %s from %s, %s)" \
+                        "$name" "$status1" "$status_cc" "$CC" "$(run_label "$r")")"
+                    break
+                elif ! diff -u "$WORK/out.cc.$r" "$WORK/out.-O1.$r" > "$WORK/odiff" 2>&1; then
+                    verdict="$(printf "OFAIL: %s (stdout differs from %s, %s)" \
+                        "$name" "$CC" "$(run_label "$r")")"
+                    break
+                fi
+            done
+            echo "$verdict"
+            case "$verdict" in
+                "OFAIL: "*"stdout"*) head -20 "$WORK/odiff" | sed 's/^/    /' ;;
+            esac
         fi
     fi
 }

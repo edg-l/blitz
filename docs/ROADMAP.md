@@ -254,18 +254,30 @@ what makes attribution possible here.
       file, and `compile` runs `abi::check_signature` on the function and every
       call it makes before any pass, so the answer is a `CompileError` in phase
       `abi` naming the parameter. `codegen_checks::abi_rejects_*`.
-- [ ] **Probe the C surface the way the ABI surface should be probed.** Twenty
-      small programs run against `cc` found five failures, and the four that
-      were silent wrong answers were worth more than the whole session's
-      guessing: block scoping, pointer difference, an unsigned compare whose
-      condition was flipped out from under it, and a logical shift folded on a
-      sign-extended pattern. The loud ones -- a missing `sizeof(expr)` -- cost
-      nothing, because a parse error cannot be mistaken for a result. **tinyc is
-      inside every oracle's trusted base**: `run_diff.sh` compares blitz against
-      `cc` on source tinyc parsed, so a frontend bug is reported as a blitz
-      difference and costs a session in the wrong component. This is the same
-      item as the ABI enumeration above, moved up a level from calling
-      conventions to the language.
+- [x] **Probe the C surface the way the ABI surface should be probed.** Two
+      rounds, 36 programs, one area of the language each, run against `cc`;
+      the 31 that now pass are `tests/lit/csurface/`, the rest became the
+      regression tests named in their commits. **Five backend bugs**, none of
+      which any gate had seen: dead-pure-call elimination deleting a call a kept
+      call reads (`ack(m - 1, ack(m, n - 1))` did not compile at `-O1`);
+      unsigned division folded on the sign-extended constant; a variable shift
+      writing RCX behind the allocator's back; a branch reading a call's flags
+      because its read of the condition was in no schedule; a signature the
+      ABI cannot express panicking. **Six silent frontend bugs**: a `for`
+      declaration leaking into the enclosing block, literal types (`0x80000000`,
+      `1L`, `010`), unsigned-float conversions, the conditional's result type,
+      compound assignment evaluating its target twice, and `int a = 1, b = 2`
+      assigning an outer `b`. The loud gaps it hit are closed too, except
+      `sizeof(expr)`, which would need expression typing apart from codegen.
+      **tinyc is inside every oracle's trusted base**: `run_diff.sh` compares
+      blitz against `cc` on source tinyc parsed, so a frontend bug is reported
+      as a blitz difference and costs a session in the wrong component.
+
+      Two of the backend bugs hid behind `argc == 1`: every test ran with no
+      arguments, so each argc-dependent branch was only ever taken one way.
+      `run_diff.sh` now runs every binary a second time with two arguments.
+      Its verifier caught the flags bug where every output comparison passed --
+      run the `BLITZ_VERIFY` gates on new tests, not only the output ones.
 - [ ] **A second implementation of the pass with the worst bug rate.**
       `regalloc::fast` was built for DWARF and turned out to be the highest-yield
       bug finder in the project: it found an `-O1` allocation bug within hours of

@@ -29,7 +29,7 @@ int nest(int m, int n) {
 
 int main(int argc, char** argv) {
     int unread = nest(1, nest(1, argc));
-    printf("%d\n", nest(argc + 1, 3));
+    printf("%d\n", nest(2, argc + 2));
     return 0;
 }
 
