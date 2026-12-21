@@ -8,6 +8,28 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Vectorizer legality as one dependence rule
+
+`compile::dependence::window_conflict` replaced the vectorizer's three
+hand-written checks (unit-stride stores, stores that may overlap, a load that
+may read another iteration's store). For each pair of accesses with a store
+among them it finds the iteration distances at which they share a byte, from
+their linear forms, and refuses only a distance inside the vector's window
+that the vector order would invert. The vector body now keeps the scalar
+effect order; it used to emit every load ahead of every store.
+
+```
+identity    952 comparisons: 951 identical, 1 differ (idiom/byte_copy_tail.c -O1)
+cycles      no live kernel changed code
+```
+
+The one difference is a loop the old check refused and the rule admits:
+`src[i] = src[i + 1]` reads each element an iteration before it is
+overwritten, so a vector of loads ahead of the vector store reads the same
+values. `a[i] = a[i - 1] + 3` stays scalar (distance 1) and `a[i] = a[i - 4]`
+vectorizes in `I32x4` (distance 4, a whole window):
+`tests/lit/optimization/vectorize_dependence.c`.
+
 ## A stored value carried to the next iteration's load
 
 `compile::carry` turns a load of what the previous iteration stored into a

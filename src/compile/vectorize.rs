@@ -11,6 +11,11 @@
 //! becomes shifts and adds there, a splat a short shuffle chain -- so this pass
 //! decides only *whether* the loop can be done in lanes.
 //!
+//! Whether the loads and stores may run a vector's worth of iterations at once
+//! is one rule, [`window_conflict`]: the vector body keeps the scalar body's
+//! effect order, and no access may need what a later access in the body did in
+//! an earlier iteration of the same vector.
+//!
 //! # Computing in the store's width
 //!
 //! A store keeps only its element's low bits, and the operations accepted here
@@ -61,9 +66,10 @@ use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use super::alias::AliasInfo;
+use super::dependence::{Access, window_conflict};
 use super::indvar::{
-    HeaderEdges, InductionVar, affine_step, header_arg, header_edges, induction_vars, is_invariant,
-    rebuild_at_entry, single_node,
+    HeaderEdges, InductionVar, header_arg, header_edges, induction_vars, is_invariant,
+    loop_linear_form, rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -147,6 +153,8 @@ struct LaneStore {
     addr: ClassId,
     val: ClassId,
     lanes: Lanes,
+    /// Where it is among the body's effects.
+    position: usize,
 }
 
 /// A header parameter the loop only adds to: `p = p + g` on the back edge,
@@ -296,7 +304,7 @@ fn body_of(
     }
 
     let mut stores = Vec::new();
-    for op in &effects {
+    for (position, op) in effects.iter().enumerate() {
         match op {
             EffectfulOp::Store { addr, val, ty } => {
                 let lanes = Lanes::of(ty).ok_or_else(|| format!("a {ty:?} store"))?;
@@ -304,6 +312,7 @@ fn body_of(
                     addr: addr.class(),
                     val: val.class(),
                     lanes,
+                    position,
                 });
             }
             EffectfulOp::Load { .. } => {}
@@ -372,54 +381,62 @@ fn vectorize_loop(
         step: counter.step,
     };
     let mut inv_cache = HashMap::new();
-    let mut unit_stride = |c: ClassId, egraph: &EGraph| {
-        affine_step(egraph, c, &iv, &param_steps, &loop_defined, &mut inv_cache)
-            == Some(elem_bytes * counter.step)
-    };
-
-    // Every address moves one element per iteration, and the stores never
-    // overlap one another: sixteen bytes at a time is a different answer from
-    // one element at a time when they do.
-    for s in &stores {
-        if !unit_stride(s.addr, egraph) {
-            return Err("a store whose address does not step one element".into());
-        }
-    }
-    for (i, a) in stores.iter().enumerate() {
-        for b in &stores[i + 1..] {
-            if alias.may_alias(a.addr, b.addr, egraph) {
-                return Err("two stores that may overlap".into());
-            }
-        }
-    }
-    // Loads at the same stride: each reads either exactly the element its own
-    // iteration stores, or memory no store touches.
-    let loads: BTreeMap<ClassId, ClassId> = effects
+    let accesses: Vec<Access> = effects
         .iter()
-        .filter_map(|op| match op {
+        .map(|op| {
+            let (addr, ty, is_store) = match op {
+                EffectfulOp::Load { addr, ty, .. } => (addr.class(), ty, false),
+                EffectfulOp::Store { addr, ty, .. } => (addr.class(), ty, true),
+                _ => unreachable!("`body_of` admits only loads and stores"),
+            };
+            Access {
+                addr,
+                form: loop_linear_form(
+                    egraph,
+                    addr,
+                    &iv,
+                    &param_steps,
+                    &loop_defined,
+                    &mut inv_cache,
+                ),
+                bytes: i64::from(ty.bit_width() / 8),
+                is_store,
+            }
+        })
+        .collect();
+
+    // A vector access covers one element per lane, so every store and every
+    // load in the lane width moves one element per iteration.
+    let element_steps =
+        |position: usize| accesses[position].per_iteration(&iv) == Some(elem_bytes * counter.step);
+    if stores.iter().any(|s| !element_steps(s.position)) {
+        return Err("a store whose address does not step one element".into());
+    }
+    let loads: BTreeMap<ClassId, (ClassId, usize)> = effects
+        .iter()
+        .enumerate()
+        .filter_map(|(position, op)| match op {
             EffectfulOp::Load { addr, result, ty } if Lanes::of(ty) == Some(lanes) => Some((
                 egraph.unionfind.find_immutable(result.class()),
-                addr.class(),
+                (addr.class(), position),
             )),
             _ => None,
         })
         .collect();
-    for &addr in loads.values() {
-        if !unit_stride(addr, egraph) {
-            return Err("a load whose address does not step one element".into());
-        }
-        let canon = egraph.unionfind.find_immutable(addr);
-        for s in &stores {
-            let same = egraph.unionfind.find_immutable(s.addr) == canon;
-            if !same && alias.may_alias(addr, s.addr, egraph) {
-                return Err("a load that may read what another iteration stores".into());
-            }
-        }
+    if loads
+        .values()
+        .any(|&(_, position)| !element_steps(position))
+    {
+        return Err("a load whose address does not step one element".into());
+    }
+
+    // Iterations per vector: a vector holds `L` elements, `stride` apart.
+    let per_vector = i64::from(per_vector) / stride;
+    if let Some(conflict) = window_conflict(&accesses, &iv, per_vector, alias, egraph) {
+        return Err(format!("{conflict}"));
     }
 
     // At least one whole vector, or the vector loop is a test nothing passes.
-    // Iterations per vector: a vector holds `L` elements, `stride` apart.
-    let per_vector = i64::from(per_vector) / stride;
     let (lo, hi) = counter.range();
     let iterations = (hi - lo + stride - 1) / stride;
     // At stride 2 a vector reads one element past the iteration it ends on,
@@ -577,14 +594,16 @@ struct Translator<'a> {
     used_induction: bool,
     /// The scalar header's parameters, as the vector header's.
     substitution: &'a BTreeMap<ClassId, ClassId>,
-    /// Each load the body makes: its result class and its address.
-    loads: &'a BTreeMap<ClassId, ClassId>,
+    /// Each load the body makes: its result class, its address and where it is
+    /// among the body's effects.
+    loads: &'a BTreeMap<ClassId, (ClassId, usize)>,
     param_steps: &'a BTreeMap<ClassId, i64>,
     loop_defined: &'a BTreeSet<ClassId>,
     invariant_cache: HashMap<ClassId, bool>,
     rebuild_memo: HashMap<ClassId, Option<ClassId>>,
     memo: HashMap<ClassId, Option<ClassId>>,
-    effects: Vec<EffectfulOp>,
+    /// The vector loads, each with its scalar load's position in the body.
+    effects: Vec<(usize, EffectfulOp)>,
 }
 
 impl Translator<'_> {
@@ -631,18 +650,21 @@ impl Translator<'_> {
         if let Some((k, _)) = egraph.get_constant(c) {
             return Some(Self::vec(egraph, VecOp::Const(lanes.splat_bits(k)), &[]));
         }
-        if let Some(&addr) = self.loads.get(&c) {
+        if let Some(&(addr, position)) = self.loads.get(&c) {
             let addr = self.scalar(egraph, addr)?;
             let uid = egraph.fresh_effect_uid();
             let result = egraph.add(ENode {
                 op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
                 children: smallvec![],
             });
-            self.effects.push(EffectfulOp::Load {
-                addr: EffOperand::Class(addr),
-                ty: Type::V128,
-                result: EffOperand::Class(result),
-            });
+            self.effects.push((
+                position,
+                EffectfulOp::Load {
+                    addr: EffOperand::Class(addr),
+                    ty: Type::V128,
+                    result: EffOperand::Class(result),
+                },
+            ));
             return Some(result);
         }
         if is_invariant(
@@ -721,7 +743,7 @@ fn splice(
     per_vector: i64,
     stores: &[LaneStore],
     reductions: &[Reduction],
-    loads: &BTreeMap<ClassId, ClassId>,
+    loads: &BTreeMap<ClassId, (ClassId, usize)>,
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
     vec_bound: i64,
@@ -793,9 +815,8 @@ fn splice(
     };
 
     // Each store's value over lanes, then its address in the vector header's
-    // terms. The loads a value needs are emitted ahead of every store, which is
-    // the order the scalar body had them in: a load reads memory no store here
-    // touches, or the element its own store writes after it.
+    // terms. Every vector access takes its scalar one's place in the body, the
+    // order `dependence::window_conflict` proved a window may run in.
     let mut vec_stores = Vec::new();
     for s in stores {
         let val = tr
@@ -804,11 +825,14 @@ fn splice(
         let addr = tr
             .scalar(egraph, s.addr)
             .ok_or("an address not in the header's terms")?;
-        vec_stores.push(EffectfulOp::Store {
-            addr: EffOperand::Class(addr),
-            val: EffOperand::Class(val),
-            ty: Type::V128,
-        });
+        vec_stores.push((
+            s.position,
+            EffectfulOp::Store {
+                addr: EffOperand::Class(addr),
+                val: EffOperand::Class(val),
+                ty: Type::V128,
+            },
+        ));
     }
     // Each sum's next accumulator: this vector's worth of the addend, added
     // lane by lane, or a byte sum's two partial totals.
@@ -832,8 +856,10 @@ fn splice(
     if used_induction && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
     }
-    let mut body_ops = tr.effects;
-    body_ops.extend(vec_stores);
+    let mut placed = tr.effects;
+    placed.extend(vec_stores);
+    placed.sort_by_key(|&(position, _)| position);
+    let body_ops: Vec<EffectfulOp> = placed.into_iter().map(|(_, op)| op).collect();
 
     // `vec_i < bound` counting up, `vec_i >= bound` counting down, leaving for
     // the scalar loop when it does not hold.

@@ -59,6 +59,7 @@ mod dce;
 mod flags_remat;
 pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
 mod carry;
+mod dependence;
 mod indvar;
 mod licm;
 pub(crate) mod lower;

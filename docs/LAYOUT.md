@@ -87,7 +87,7 @@ Source (C via tinyc)
   - `licm.rs` -- Loop-Invariant Code Motion (loop detection, preheader insertion, invariant hoisting)
   - `indvar.rs` -- Loop induction analysis: which header parameter the loop
     advances and by how much, which predecessor is outside it, what each
-    parameter is on entry, how far an address moves per iteration, and which
+    parameter is on entry, an address as a linear form over the counter, and which
     header parameters are never negative (`record_nonnegative_indices`, from
     the exit test -- known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
@@ -99,6 +99,11 @@ Source (C via tinyc)
     tail -- why the tail is free, why a short trip count needs no case, and why
     there is no over-read. It builds `VecOp` nodes and leaves the instructions
     to the e-graph. Before LICM, so splats of invariants are hoisted
+  - `dependence.rs` -- Memory dependences of a counted loop in iterations: for
+    each pair of accesses (one a store), the distances at which they touch a
+    common byte, from their `indvar::linear_form`s, else `AliasInfo`.
+    `window_conflict` is the vectorizer's whole legality rule: no access may
+    see a later access's effect from an earlier iteration of the same window
   - `carry.rs` -- Loop-carried store-to-load forwarding: a load of what the previous iteration stored becomes a header parameter the store's value is passed into, seeded by one load in the preheader proved inside its stack slot. After LICM, before LSR. On at -O1 (`BLITZ_PASSES=-carry`)
   - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). On at -O1 (`BLITZ_PASSES=-lsr` turns it off)
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias

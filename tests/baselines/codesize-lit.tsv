@@ -491,7 +491,7 @@ globals/multiple_globals.c	O1	9	43	0	0	0
 idiom/byte_copy.c	O0	180	968	46	57	30
 idiom/byte_copy.c	O1	91	439	0	0	16
 idiom/byte_copy_tail.c	O0	408	2413	105	134	61
-idiom/byte_copy_tail.c	O1	189	887	1	8	38
+idiom/byte_copy_tail.c	O1	204	951	1	8	41
 idiom/byte_fill.c	O0	161	865	43	50	24
 idiom/byte_fill.c	O1	80	307	0	0	15
 inline/chain_three_deep.c	O0	90	395	21	24	13
@@ -694,6 +694,8 @@ optimization/string_dedup.c	O0	22	97	5	4	6
 optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4
+optimization/vectorize_dependence.c	O0	433	1837	99	131	93
+optimization/vectorize_dependence.c	O1	263	1126	4	12	45
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
 optimization/vectorize_descending.c	O1	210	993	0	0	36
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106

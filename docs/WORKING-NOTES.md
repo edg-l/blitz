@@ -43,17 +43,14 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Vectorizer redesign** -- `P1`, approved, phases 1-4; write
-  `vectorize.plan.md` first. `compile::vectorize` grew as a list of shapes
+1. **Vectorizer redesign** -- `P1`, approved; phases 2-4 left, in
+  `vectorize.plan.md` (untracked). Legality is already one rule,
+  `compile::dependence::window_conflict`. `compile::vectorize` grew as a list of shapes
   (unit-stride stores, add-sums, descending counters, a stride-2 special
   case), and each new kernel would add another; replace that with general
   machinery, retiring each shape-specific check as its phase lands, every
   phase measured on the whole 24 and gated. The gap it is for: `x1.216`
   against gcc, `x1.061` with gcc's vectorizer off.
-  1. **Dependence analysis** on `indvar::linear_form`: a distance per pair of
-     accesses, so legality is one rule (no carried dependence shorter than
-     the vector) instead of the per-shape store/load checks in
-     `vectorize_loop`.
   2. **Reductions** over any associative lane op (add, and/or/xor, min/max)
      through one recognizer, replacing `reductions_of`'s add-only form; the
      sign-extended sum (`(int)halves[i]`) falls in here.

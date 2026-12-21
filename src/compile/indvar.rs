@@ -508,21 +508,6 @@ pub(super) fn loop_linear_form(
     })
 }
 
-/// How far `c` moves each time `iv` steps, in `c`'s own units: its
-/// coefficient on the counter times the counter's step. `None` when `c` is not
-/// linear in `iv` over loop-invariant leaves.
-pub(super) fn affine_step(
-    egraph: &EGraph,
-    c: ClassId,
-    iv: &InductionVar,
-    param_steps: &BTreeMap<ClassId, i64>,
-    loop_defined: &BTreeSet<ClassId>,
-    invariant_cache: &mut HashMap<ClassId, bool>,
-) -> Option<i64> {
-    loop_linear_form(egraph, c, iv, param_steps, loop_defined, invariant_cache)?
-        .coefficient(iv.class)
-        .checked_mul(iv.step)
-}
 /// Append `arg` to whichever of `pred`'s successor argument lists targets
 /// `header_id`.
 pub(super) fn push_header_arg(
