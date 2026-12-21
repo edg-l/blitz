@@ -557,8 +557,8 @@ pub fn format_slot_traffic(
         }
         let slot = (disp - spill_offset) / 8;
         // Which pass owns the slot, since what a suspicious access means depends
-        // on it: an early-barrier slot is stored and reloaded inside one block,
-        // a splitter slot spans blocks.
+        // on it: a splitter slot spans blocks, an allocator slot is the spill
+        // loop's last resort.
         let owner = slots
             .owner(slot as u32)
             .map(|o| o.as_str())

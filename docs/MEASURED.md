@@ -8,6 +8,28 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Early-barrier spills deleted
+
+`compile::barrier::insert_early_barrier_spills` stored every load or call
+result whose first consumer was two or more barrier groups later, and reloaded
+it at the consumer, with no pressure input at all -- it ran before global
+liveness existed. It predates the splitter, which now handles pressure where it
+exceeds the budget. In `struct_fields`' update loop it put two loaded fields
+through `[rsp]` and `[rsp+8]` and back a few instructions later, at 13 live
+values against a budget of 14.
+
+Deleting it was measured before and refused: the corpus improved in aggregate,
+but `args` seed 3 stopped compiling. The `-O1` allocator has since gained a
+spill loop whose contract is that it always succeeds, and without the pass
+every gate passes, that program included.
+
+```
+cycles, 24 live kernels, min of 5 interleaved
+  struct_fields -38.6%, the only kernel whose code changed; geomean -2.00%
+O1 codesize over the changed rows: spills -42.7%, reloads -19.4%, insts -2.5%
+O0 codesize: 131 rows changed, every one better (spills -1.75%)
+```
+
 ## Two-address results coalesced with their operand
 
 `lower.rs` emits `mov dst, operand` before every two-address op whose result

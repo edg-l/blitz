@@ -1483,6 +1483,10 @@ both rejected:**
   early-barrier is the smaller half of that program's cost and the victim choice
   is the larger one, which is the same conclusion from the other side.
 
+  **Deleted since** (`docs/MEASURED.md`, "Early-barrier spills deleted"): with
+  the `-O1` allocator's spill loop in place, `args` seed 3 compiles without the
+  pass, every gate passes, and `struct_fields` ran 38.6% faster.
+
 This is also the natural place for soundness gap 2 above: the merge-versus-liveness
 check needs to sit inside whichever allocator survives.
 

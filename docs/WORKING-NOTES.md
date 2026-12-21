@@ -13,7 +13,7 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   `byte_copy` `x1.08` and `x0.63` against clang. `PERF_NOVEC=1` (the
   references' vectorizers off) gives the scalar gap: `x1.088` and `x1.327`.
   Read both before attributing a change to either.
-- Every gate green: 1075 Rust tests, 716 lit, 416 differential (no skips, gcc
+- Every gate green: 1070 Rust tests, 716 lit, 417 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
@@ -60,15 +60,7 @@ seconds; the full 24 is for the commit.
   - **Re-measure after every vector change with the whole 24**: the regressions
     the first version showed were all loop placement, not vector code.
 
-2. **`struct_fields`' loads round-tripped through the stack** -- `P3`. The
-  record-update loop is now one pointer and four displacements, and still
-  stores two loaded fields to `[rsp]` and `[rsp+8]` and reloads them a few
-  instructions later, with free registers (`mov eax, [r9+0xc]; mov [rsp], rax;
-  ...; mov rcx, [rsp]`). It is `x2.46`, the worst ratio left. Start from
-  `BLITZ_DEBUG=split BLITZ_DEBUG_FN=main` on that loop: whether the splitter
-  decided it, or a load result's VReg is placed in a slot by something else.
-
-3. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
+2. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
   exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
   exact-extraction oracle (LP via glpk/cbc if installed, else brute force on
@@ -77,7 +69,7 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-4. **Small, each measured or seen once:** `byte_copy`'s
+3. **Small, each measured or seen once:** `byte_copy`'s
   init loop stores each zero byte from a register it clears first
   (`xor al,al; mov [..],al`) where `mov byte [..],0` needs none; a zeroing loop gcc turns into
   `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte

@@ -8,7 +8,7 @@ crc32.c	O0	252	1278	67	79	47
 crc32.c	O1	63	280	0	0	15
 dot_product.c	O0	298	1794	75	89	46
 dot_product.c	O1	95	497	4	4	14
-fib_memo.c	O0	332	1559	80	105	65
+fib_memo.c	O0	328	1527	78	103	65
 fib_memo.c	O1	131	526	1	2	39
 hash_table.c	O0	501	2804	126	166	97
 hash_table.c	O1	145	571	0	0	32
@@ -29,4 +29,4 @@ sort_quick.c	O1	116	444	0	0	29
 strops.c	O0	471	2231	114	150	84
 strops.c	O1	134	567	0	0	26
 struct_walk.c	O0	360	1980	83	113	70
-struct_walk.c	O1	79	383	2	2	14
+struct_walk.c	O1	75	303	0	0	15

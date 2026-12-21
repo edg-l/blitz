@@ -39,10 +39,7 @@ use crate::x86::reg::Reg;
 
 pub(crate) mod barrier;
 pub mod program_point;
-use barrier::{
-    assign_barrier_groups, build_barrier_context, insert_early_barrier_spills,
-    populate_effectful_operands,
-};
+use barrier::{assign_barrier_groups, build_barrier_context, populate_effectful_operands};
 mod canon;
 use canon::canonicalize_class_refs;
 mod branch_cond;
@@ -1261,37 +1258,6 @@ pub fn compile(
             let mut dummy_live_out: std::collections::BTreeSet<VReg> =
                 std::collections::BTreeSet::new();
             add_call_precolors_for_block(block, &mut call_arg_precolors, &mut dummy_live_out);
-        }
-
-        // Shorten a barrier result's live range where its consumer is two or more
-        // barrier groups away, by spilling it at the def and reloading it at the
-        // use. First of the three passes that spill in this function, all drawing
-        // their slots from `slots`.
-        {
-            let mut early_next_vreg = next_vreg;
-            for (block_idx, block) in func.blocks.iter().enumerate() {
-                let non_term_count = block.non_term_count();
-                if non_term_count > 0 {
-                    let (result_map, arg_map) = build_barrier_context(
-                        block,
-                        &egraph,
-                        &block_class_to_vreg_snapshot[block_idx],
-                        &block_schedules[block_idx],
-                    );
-                    let mut vreg_group =
-                        assign_barrier_groups(&block_schedules[block_idx], &result_map, &arg_map);
-                    insert_early_barrier_spills(
-                        &mut block_schedules[block_idx],
-                        &result_map,
-                        &arg_map,
-                        &mut vreg_group,
-                        &vreg_types,
-                        &mut early_next_vreg,
-                        &mut slots,
-                    );
-                }
-            }
-            next_vreg = early_next_vreg;
         }
 
         // Populate effectful-op operands onto barrier instructions (LoadResult,

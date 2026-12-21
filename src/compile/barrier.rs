@@ -5,9 +5,7 @@ use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::BasicBlock;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
-use crate::ir::types::Type;
 use crate::regalloc::interference::VRegSet;
-use crate::regalloc::{SlotAllocator, SlotOwner};
 use crate::schedule::scheduler::ScheduledInst;
 
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
@@ -286,135 +284,6 @@ pub(super) fn assign_barrier_groups(
         }
     }
     vreg_group
-}
-
-/// Insert early spill/reload pairs for LoadResult/CallResult VRegs whose earliest
-/// scheduled consumer is 2+ barrier groups away. This shortens the live range of
-/// the barrier result's register, reducing pressure across intermediate groups.
-///
-/// Only spills barrier results consumed exclusively by pure scheduled ops (not by
-/// later effectful ops), to avoid a second rename layer through effectful lowering.
-///
-/// Returns a rename map (original barrier-result VReg -> reload VReg) for callers
-/// that need to update effectful op lookups.
-pub(super) fn insert_early_barrier_spills(
-    schedule: &mut Vec<ScheduledInst>,
-    vreg_to_result_of_barrier: &BTreeMap<VReg, usize>,
-    vreg_to_arg_of_barrier: &BTreeMap<VReg, usize>,
-    vreg_group: &mut BTreeMap<VReg, usize>,
-    vreg_types: &BTreeMap<VReg, Type>,
-    next_vreg: &mut u32,
-    slots: &mut SlotAllocator,
-) {
-    // Build consumers map: for each VReg, the dst VRegs that use it as an operand.
-    let mut consumers: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
-    for inst in schedule.iter() {
-        for &op in &inst.operands {
-            consumers.entry(op).or_default().push(inst.dst);
-        }
-    }
-
-    // Identify candidates: barrier results with distant scheduled consumers.
-    let mut candidates: Vec<(VReg, usize, usize)> = Vec::new(); // (vreg, def_group, consumer_group)
-    for (&v, &barrier_k) in vreg_to_result_of_barrier {
-        // Skip if this barrier result is also consumed by a later effectful op.
-        // We can't rename it for effectful ops without a second rename layer.
-        if vreg_to_arg_of_barrier.contains_key(&v) {
-            continue;
-        }
-
-        let def_group = barrier_k + 1;
-
-        // Find earliest scheduled consumer group.
-        let earliest_consumer = consumers
-            .get(&v)
-            .and_then(|cs| cs.iter().filter_map(|c| vreg_group.get(c)).min().copied());
-
-        let Some(consumer_group) = earliest_consumer else {
-            continue; // no scheduled consumers
-        };
-
-        // Only spill if consumer is 2+ groups away.
-        if consumer_group >= def_group + 2 {
-            // Skip non-GPR types (Flags can't be spilled).
-            if let Some(ty) = vreg_types.get(&v)
-                && matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-            {
-                candidates.push((v, def_group, consumer_group));
-            }
-        }
-    }
-
-    if candidates.is_empty() {
-        return;
-    }
-
-    // Insert SpillStore/SpillLoad pairs.
-    for (v, def_group, consumer_group) in &candidates {
-        let slot = slots.alloc(SlotOwner::EarlyBarrier);
-
-        // Fresh VReg for the SpillStore destination (not directly used).
-        let store_vreg = VReg(*next_vreg);
-        *next_vreg += 1;
-
-        // Fresh VReg for the SpillLoad result (replaces v in consumers).
-        let reload_vreg = VReg(*next_vreg);
-        *next_vreg += 1;
-
-        // Place SpillStore right after the def of `v` in the schedule (so it
-        // sits inside `def_group`). Place SpillLoad right before the first
-        // consumer in `consumer_group` (so the reload is guaranteed to execute
-        // before the use even without a post-pass barrier re-sort).
-        let store_inst = ScheduledInst {
-            op: Op::Pseudo(PseudoOp::SpillStore(slot as i64)),
-            dst: store_vreg,
-            operands: vec![*v],
-        };
-        vreg_group.insert(store_vreg, *def_group);
-
-        let load_inst = ScheduledInst {
-            op: Op::Pseudo(PseudoOp::SpillLoad(slot as i64)),
-            dst: reload_vreg,
-            operands: vec![],
-        };
-        vreg_group.insert(reload_vreg, *consumer_group);
-
-        // Find def_pos (after `v`'s def) and consumer_pos (before the first
-        // scheduled consumer of `v`). Both are computed on the pre-insertion
-        // schedule to avoid index drift.
-        let def_pos = schedule
-            .iter()
-            .position(|inst| inst.dst == *v)
-            .map(|i| i + 1)
-            .unwrap_or(schedule.len());
-        let consumer_pos = schedule
-            .iter()
-            .position(|inst| inst.operands.contains(v))
-            .unwrap_or(schedule.len());
-
-        // Insert in reverse order of position (larger index first) so the
-        // earlier insertion doesn't shift the later one.
-        let (first_pos, first_inst, second_pos, second_inst) = if def_pos <= consumer_pos {
-            (consumer_pos, load_inst, def_pos, store_inst)
-        } else {
-            (def_pos, store_inst, consumer_pos, load_inst)
-        };
-        schedule.insert(first_pos, first_inst);
-        schedule.insert(second_pos, second_inst);
-
-        // Rewrite all scheduled consumers of v to use reload_vreg instead.
-        // The SpillStore (which references v as operand) must keep the original.
-        for inst in schedule.iter_mut() {
-            if inst.dst == store_vreg {
-                continue; // don't rewrite the SpillStore's operand
-            }
-            for op in inst.operands.iter_mut() {
-                if *op == *v {
-                    *op = reload_vreg;
-                }
-            }
-        }
-    }
 }
 
 /// How many leading barrier operands carry a role, for this effectful op.
@@ -886,6 +755,7 @@ pub(crate) fn terminator_uses(schedules: &[Vec<ScheduledInst>]) -> Vec<VRegSet> 
 mod tests {
     use super::*;
     use crate::ir::effectful::Symbol;
+    use crate::ir::types::Type;
 
     fn committed(vreg: u32) -> EffOperand {
         EffOperand::Committed {

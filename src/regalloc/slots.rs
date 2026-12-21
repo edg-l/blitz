@@ -1,9 +1,8 @@
 //! Frame spill slots: one numbering for the whole function, with an owner.
 //!
-//! Three passes spill, at three different points in the pipeline: the
-//! early-barrier live-range shortening in `compile::barrier`, the
-//! pressure-driven splitter, and the register allocator's own spill loop. All
-//! three write slot indices into `Op::SpillStore` / `Op::SpillLoad` in the same
+//! Two passes spill, at two different points in the pipeline: the
+//! pressure-driven splitter and the register allocator's own spill loop. Both
+//! write slot indices into `Op::SpillStore` / `Op::SpillLoad` in the same
 //! instruction stream, and a slot index is a frame displacement in disguise --
 //! `spill_offset + slot * 8`. Two passes choosing one index puts two values in
 //! one 8-byte cell.
@@ -29,9 +28,6 @@
 /// The pass a spill slot belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotOwner {
-    /// `compile::barrier::insert_early_barrier_spills`, which shortens a barrier
-    /// result's live range when its consumer is two or more barrier groups away.
-    EarlyBarrier,
     /// The pressure-driven splitter's cross-block spills and block-param slot
     /// routing.
     Splitter,
@@ -42,7 +38,6 @@ pub enum SlotOwner {
 impl SlotOwner {
     pub fn as_str(self) -> &'static str {
         match self {
-            SlotOwner::EarlyBarrier => "early-barrier",
             SlotOwner::Splitter => "splitter",
             SlotOwner::Allocator => "allocator",
         }
@@ -157,10 +152,10 @@ mod tests {
     #[test]
     fn slots_of_different_passes_never_share_an_index() {
         let mut slots = SlotAllocator::new();
-        let a = slots.alloc(SlotOwner::EarlyBarrier);
+        let a = slots.alloc(SlotOwner::Allocator);
         let b = slots.alloc(SlotOwner::Splitter);
-        let c = slots.alloc(SlotOwner::EarlyBarrier);
-        let d = slots.alloc(SlotOwner::Allocator);
+        let c = slots.alloc(SlotOwner::Allocator);
+        let d = slots.alloc(SlotOwner::Splitter);
         assert_eq!([a, b, c, d], [0, 1, 2, 3]);
         assert_eq!(slots.count(), 4);
     }
@@ -168,10 +163,8 @@ mod tests {
     #[test]
     fn each_slot_remembers_its_owner() {
         let mut slots = SlotAllocator::new();
-        let early = slots.alloc(SlotOwner::EarlyBarrier);
         let split = slots.alloc(SlotOwner::Splitter);
         let alloc = slots.alloc(SlotOwner::Allocator);
-        assert_eq!(slots.owner(early), Some(SlotOwner::EarlyBarrier));
         assert_eq!(slots.owner(split), Some(SlotOwner::Splitter));
         assert_eq!(slots.owner(alloc), Some(SlotOwner::Allocator));
     }

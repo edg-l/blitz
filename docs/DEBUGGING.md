@@ -289,12 +289,11 @@ separated form as a flag and dies with "expected one argument".
   registers: a split or spill that renames the pair turns its projections into
   something else (a remainder read as flags, a `sub` downgraded to `cmp`).
   `fixed/args-seed126.c` and `fixed/mixed-seed151.c` are the reproducers.
-- Slot numbering is one `regalloc::SlotAllocator` per function, threaded to all
-  three passes that spill (early-barrier, splitter, allocator), and each slot
-  records which one owns it. So there is no number-range discrimination left to
-  get wrong, and `BLITZ_DEBUG=slots` names the owner beside every access -- what a
-  suspicious access means depends on it, since an early-barrier slot lives inside
-  one block and a splitter slot spans blocks. A spill op naming a slot no pass
+- Slot numbering is one `regalloc::SlotAllocator` per function, threaded to
+  both passes that spill (splitter, allocator), and each slot records which one
+  owns it. So there is no number-range discrimination left to get wrong, and
+  `BLITZ_DEBUG=slots` names the owner beside every access -- what a suspicious
+  access means depends on it, since a splitter slot spans blocks. A spill op naming a slot no pass
   allocated is caught by a `debug_assert` in `compile/mod.rs`; nothing downstream
   can see that shape, because the displacement is well-formed and the store
   writes it.

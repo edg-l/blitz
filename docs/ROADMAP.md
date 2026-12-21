@@ -563,13 +563,12 @@ without taking it is picking up work that cannot land.
       `live_range_length / loop_penalty`, which cannot tell a long-lived value
       read twice from one read twenty times -- on
       `regalloc/array_spill_frame_corruption.c` it picks a value stored once and
-      reloaded 23 times, which is most of that program's +55%. **Two directions
-      are closed by measurement** and a replacement has to beat those numbers
+      reloaded 23 times, which is most of that program's +55%. **One direction
+      is closed by measurement** and a replacement has to beat its numbers
       rather than be reasoned from first principles: the Chaitin ratio (dividing
       by use count) costs 35 regressed codesize rows against 12, tried three
-      times; and `insert_early_barrier_spills` cannot be gated on pressure
-      because it runs before global liveness exists, while deleting it outright
-      improves the corpus in aggregate but costs `args` seed 3 its compile.
+      times. The early-barrier pass that spilled in front of the splitter is
+      deleted (`docs/MEASURED.md`).
 - [ ] Better spill placement: split at loop boundaries, more remat shapes
       (currently leaf/free ops only).
 - [ ] Per-param precoloring: today all params are skipped when the block
