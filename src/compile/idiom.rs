@@ -88,25 +88,24 @@ pub fn run_idiom(func: &mut Function, egraph: &mut EGraph) -> usize {
 
     // Innermost first, as strength reduction does: `detect_loops` orders headers
     // by RPO position, so a nested loop's header follows the one containing it.
-    // A loop is re-detected after each rewrite because the rewrite adds blocks.
+    // The loops are re-detected after a rewrite, which adds blocks, and only
+    // then: `vectorize` changes no block when it declines, so the list stays
+    // exact, and re-detecting per loop made this pass a fifth of a large compile.
     let mut done: BTreeSet<BlockId> = BTreeSet::new();
-    loop {
-        let loops = detect_loops(func);
-        let Some(loop_info) = loops
-            .iter()
-            .rev()
-            .find(|l| !done.contains(&func.blocks[l.header_idx].id))
-        else {
-            break;
-        };
-        let header_id = func.blocks[loop_info.header_idx].id;
-        done.insert(header_id);
-        let loop_info = LoopInfo {
-            header_idx: loop_info.header_idx,
-            body: loop_info.body.clone(),
-        };
+    let mut loops = detect_loops(func);
+    while let Some(loop_info) = loops
+        .iter()
+        .rev()
+        .find(|l| !done.contains(&func.blocks[l.header_idx].id))
+        .map(|l| LoopInfo {
+            header_idx: l.header_idx,
+            body: l.body.clone(),
+        })
+    {
+        done.insert(func.blocks[loop_info.header_idx].id);
         if vectorize(func, egraph, &loop_info, &alias, trace) {
             count += 1;
+            loops = detect_loops(func);
         }
     }
 
