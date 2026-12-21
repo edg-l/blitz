@@ -18,11 +18,10 @@
 //! # What it recognizes
 //!
 //! A header parameter that every back edge passes back as `param + c` is an
-//! induction variable with step `c`. An address is *affine* in it when the
-//! per-iteration change of the whole expression is a compile-time constant --
-//! [`affine_step`] is that analysis, and it walks `add`/`sub`/`mul` by a
-//! constant/`shl` by a constant/`sext`, treating every loop-invariant class as
-//! step 0. A runtime-invariant step (`b[k*n + j]`, which advances by `n*4`) is
+//! induction variable with step `c`. An address is *affine* in it when it is
+//! linear in the counter over loop-invariant leaves -- [`loop_linear_form`],
+//! the analysis every loop pass shares -- so its per-iteration change is the
+//! counter's coefficient times the step. A runtime-invariant step (`b[k*n + j]`, which advances by `n*4`) is
 //! not reduced: the increment would be a register the loop does not otherwise
 //! need.
 //!
@@ -67,8 +66,8 @@ use crate::ir::types::Type;
 
 use super::barrier::terminator_edges_mut;
 use super::indvar::{
-    HeaderEdges, InductionVar, affine_step, entry_values, header_edges, induction_vars,
-    is_invariant, rebuild_at_entry, single_node,
+    HeaderEdges, InductionVar, Linear, entry_values, header_edges, induction_vars, is_invariant,
+    loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
 };
 use super::licm::{ExtraRoots, LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -163,7 +162,7 @@ fn reduce_loop(
 
     let mut reduced = 0usize;
     let mut pointers: Vec<Pointer> = Vec::new();
-    for group in group_by_base(egraph, &candidates) {
+    for group in group_by_base(&candidates) {
         if room == 0 {
             break;
         }
@@ -292,8 +291,7 @@ fn reduce_loop(
 
 /// Addresses that step alike and differ by a constant, reduced to one pointer.
 struct Group {
-    /// The address with its constant offset taken off, which the pointer
-    /// carries.
+    /// The address the pointer carries: the group's first member.
     base: ClassId,
     step: i64,
     /// Every address the pointer serves, with its offset from `base`.
@@ -303,50 +301,34 @@ struct Group {
 /// The candidates grouped by the address they are a constant away from, in
 /// the order their first member appears.
 ///
-/// `recs[i].a`, `.b`, `.c` and `.total` are one address plus 0, 4, 8 and 12.
-/// A pointer for each is four registers for what one pointer and four
-/// displacements encode: `[p]`, `[p+4]`, `[p+8]`, `[p+12]`. Reduced one by one
-/// they took `struct_fields`' update loop from 4 spill instructions to 6.
-fn group_by_base(egraph: &EGraph, candidates: &[(ClassId, i64)]) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    for &(addr, step) in candidates {
-        let (base, offset) = constant_offset(egraph, addr);
-        match groups.iter_mut().find(|g| g.base == base && g.step == step) {
-            Some(group) => group.members.push((addr, offset)),
-            None => groups.push(Group {
-                base,
-                step,
-                members: vec![(addr, offset)],
-            }),
+/// `recs[i].a`, `.b`, `.c` and `.total` are one address plus 0, 4, 8 and 12:
+/// linear forms with the same terms and different constants. A pointer for
+/// each is four registers for what one pointer and four displacements encode,
+/// `[p]` to `[p+12]`; reduced one by one they took `struct_fields`' update
+/// loop from 4 spill instructions to 6.
+fn group_by_base(candidates: &[Candidate]) -> Vec<Group> {
+    let mut groups: Vec<(Group, &Linear)> = Vec::new();
+    for c in candidates {
+        match groups
+            .iter_mut()
+            .find(|(g, form)| g.step == c.step && form.terms == c.form.terms)
+        {
+            Some((group, form)) => {
+                if let Some(offset) = c.form.constant.checked_sub(form.constant) {
+                    group.members.push((c.addr, offset));
+                }
+            }
+            None => groups.push((
+                Group {
+                    base: c.addr,
+                    step: c.step,
+                    members: vec![(c.addr, 0)],
+                },
+                &c.form,
+            )),
         }
     }
-    groups
-}
-
-/// `c` as `base + offset`, peeling every `add` of a constant off the top.
-fn constant_offset(egraph: &EGraph, c: ClassId) -> (ClassId, i64) {
-    let mut base = egraph.unionfind.find_immutable(c);
-    let mut offset = 0i64;
-    while let Some(node) = single_node(egraph, base)
-        && matches!(node.op, Op::Pure(PureOp::Add))
-        && let [x, y] = node.children.as_slice()
-    {
-        let constant = |k: ClassId| match single_node(egraph, k).map(|n| &n.op) {
-            Some(Op::Pure(PureOp::Iconst(v, _))) => Some(*v),
-            _ => None,
-        };
-        let (rest, k) = match (constant(*x), constant(*y)) {
-            (_, Some(k)) => (*x, k),
-            (Some(k), None) => (*y, k),
-            (None, None) => break,
-        };
-        let Some(sum) = offset.checked_add(k) else {
-            break;
-        };
-        offset = sum;
-        base = egraph.unionfind.find_immutable(rest);
-    }
-    (base, offset)
+    groups.into_iter().map(|(g, _)| g).collect()
 }
 
 /// A header parameter this pass made: the address `addr` recomputed each
@@ -551,39 +533,12 @@ fn index_is_read_elsewhere(
     false
 }
 
-/// Append `arg` to whichever of `pred`'s successor argument lists targets
-/// `header_id`.
-fn push_header_arg(func: &mut Function, pred_idx: usize, header_id: BlockId, arg: ClassId) {
-    let Some(term) = func.blocks[pred_idx].ops.last_mut() else {
-        return;
-    };
-    match term {
-        EffectfulOp::Jump { target, args } if *target == header_id => {
-            args.expect_classes_mut().push(arg);
-        }
-        EffectfulOp::Branch {
-            bb_true,
-            bb_false,
-            true_args,
-            false_args,
-            ..
-        } => {
-            if *bb_true == header_id {
-                true_args.expect_classes_mut().push(arg);
-            }
-            if *bb_false == header_id {
-                false_args.expect_classes_mut().push(arg);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// The addresses of loads and stores in the loop body that advance by a
 /// constant, largest step first so the widest stride is reduced when the budget
 /// is short.
 ///
-/// Returns each address with its per-iteration step in bytes.
+/// Returns each address with its per-iteration step in bytes and its linear
+/// form, which is what groups addresses a constant apart.
 fn affine_addresses(
     func: &Function,
     egraph: &EGraph,
@@ -592,9 +547,9 @@ fn affine_addresses(
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
     invariant_cache: &mut HashMap<ClassId, bool>,
-) -> Vec<(ClassId, i64)> {
+) -> Vec<Candidate> {
     let mut seen: BTreeSet<ClassId> = BTreeSet::new();
-    let mut out: Vec<(ClassId, i64)> = Vec::new();
+    let mut out: Vec<Candidate> = Vec::new();
 
     for &block_idx in &loop_info.body {
         for op in &func.blocks[block_idx].ops {
@@ -622,29 +577,31 @@ fn affine_addresses(
                 if iv.step == 0 {
                     continue;
                 }
-                let mut step_cache: HashMap<ClassId, Option<i64>> = HashMap::new();
-                let step = affine_step(
-                    egraph,
-                    addr,
-                    iv,
-                    param_steps,
-                    loop_defined,
-                    invariant_cache,
-                    &mut step_cache,
-                    0,
-                );
-                if let Some(step) = step
+                let Some(form) =
+                    loop_linear_form(egraph, addr, iv, param_steps, loop_defined, invariant_cache)
+                else {
+                    continue;
+                };
+                if let Some(step) = form.coefficient(iv.class).checked_mul(iv.step)
                     && step != 0
                 {
-                    out.push((addr, step));
+                    out.push(Candidate { addr, step, form });
                     break;
                 }
             }
         }
     }
 
-    out.sort_by_key(|&(cid, step)| (std::cmp::Reverse(step.abs()), cid.0));
+    out.sort_by_key(|c| (std::cmp::Reverse(c.step.abs()), c.addr.0));
     out
+}
+
+/// An address the loop recomputes, how far it moves each iteration, and its
+/// linear form in the counter.
+struct Candidate {
+    addr: ClassId,
+    step: i64,
+    form: Linear,
 }
 
 /// How many classes the loop body recomputes to build `c`, not counting the

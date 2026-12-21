@@ -467,6 +467,22 @@ impl EGraph {
             .map(|(&(_, index), &class)| (index, self.find_immutable(class)))
     }
 
+    /// A uid no `LoadResult` or `CallResult` placeholder in the graph uses yet,
+    /// for a load or call a pass adds.
+    pub fn fresh_effect_uid(&self) -> u32 {
+        self.classes
+            .iter()
+            .flat_map(|class| &class.nodes)
+            .filter_map(|node| match node.op {
+                Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, _)) => {
+                    Some(uid)
+                }
+                _ => None,
+            })
+            .max()
+            .map_or(0, |m| m + 1)
+    }
+
     /// Renumber `Op::BlockParam` nodes after parameter positions are removed.
     ///
     /// `keep[block]` lists the surviving positions in their original order, so

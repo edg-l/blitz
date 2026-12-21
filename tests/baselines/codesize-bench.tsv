@@ -15,7 +15,7 @@ hash_table.c	O1	145	571	0	0	32
 loop_nest.c	O0	514	2878	123	164	108
 loop_nest.c	O1	152	642	0	0	24
 matmul.c	O0	489	2795	115	159	101
-matmul.c	O1	133	531	1	1	28
+matmul.c	O1	133	531	1	1	18
 nbody_step.c	O0	658	4170	165	217	102
 nbody_step.c	O1	168	852	4	4	24
 queens.c	O0	394	2237	102	142	59
@@ -29,4 +29,4 @@ sort_quick.c	O1	116	444	0	0	29
 strops.c	O0	471	2231	114	150	84
 strops.c	O1	134	567	0	0	26
 struct_walk.c	O0	360	1980	83	113	70
-struct_walk.c	O1	75	303	0	0	15
+struct_walk.c	O1	79	364	0	0	14

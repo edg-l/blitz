@@ -8,6 +8,27 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A preheader with one entry passes its values through
+
+LICM's `insert_preheader` gave every new preheader parameters mirroring the
+header's and forwarded them, which a block with several entries needs. With
+one entry it hid the values: `for (i = 1; ...)` entered the loop with a
+parameter of the preheader, not the constant `1`, so every pass after LICM had
+to see through a block to learn what the loop starts at -- the loop-carried
+store pass could not prove its first load in bounds for exactly that reason.
+One entry edge now hands its arguments to the preheader's jump.
+
+Landed with one analysis of address arithmetic in place of four walkers:
+`indvar::linear_form` (a class as `sum(k * leaf) + c` over the leaves the
+caller accepts). `affine_step`, LSR's grouping of addresses a constant apart,
+and the slot-bounds proof are now questions to it. The two had grown apart:
+the bounds proof did not follow a `mul`.
+
+```
+cycles, 24 live kernels against the build before, min of 5 interleaved
+  accum_pair -4.8%; everything else within noise, geomean -0.17%
+```
+
 ## Early-barrier spills deleted
 
 `compile::barrier::insert_early_barrier_spills` stored every load or call

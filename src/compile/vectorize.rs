@@ -372,18 +372,9 @@ fn vectorize_loop(
         step: counter.step,
     };
     let mut inv_cache = HashMap::new();
-    let mut step_cache = HashMap::new();
     let mut unit_stride = |c: ClassId, egraph: &EGraph| {
-        affine_step(
-            egraph,
-            c,
-            &iv,
-            &param_steps,
-            &loop_defined,
-            &mut inv_cache,
-            &mut step_cache,
-            0,
-        ) == Some(elem_bytes * counter.step)
+        affine_step(egraph, c, &iv, &param_steps, &loop_defined, &mut inv_cache)
+            == Some(elem_bytes * counter.step)
     };
 
     // Every address moves one element per iteration, and the stores never
@@ -642,7 +633,7 @@ impl Translator<'_> {
         }
         if let Some(&addr) = self.loads.get(&c) {
             let addr = self.scalar(egraph, addr)?;
-            let uid = fresh_uid(egraph);
+            let uid = egraph.fresh_effect_uid();
             let result = egraph.add(ENode {
                 op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
                 children: smallvec![],
@@ -1008,20 +999,6 @@ fn lanes_add(lanes: Lanes, a: u128, b: u128) -> u128 {
         let lane = ((a >> shift) + (b >> shift)) & mask;
         acc | (lane << shift)
     })
-}
-
-/// A load-result id no other placeholder in the graph holds.
-fn fresh_uid(egraph: &EGraph) -> u32 {
-    let mut max = 0u32;
-    for class in &egraph.classes {
-        for node in &class.nodes {
-            if let Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, _)) = node.op
-            {
-                max = max.max(uid);
-            }
-        }
-    }
-    max + 1
 }
 
 #[cfg(test)]

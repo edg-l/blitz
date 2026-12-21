@@ -9,6 +9,7 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::x86::RegClass;
 
+use super::barrier::terminator_edges_mut;
 use super::cfg::{compute_rpo, natural_loops, predecessor_indices};
 
 /// Extra roots to add to specific blocks during linearization.
@@ -105,11 +106,13 @@ fn redirect_predecessors(
 
 /// Insert a preheader block for the given loop and return its index in `func.blocks`.
 ///
-/// The preheader:
-/// - Gets fresh block parameters matching the loop header's parameters.
-/// - Has a single `Jump` terminator forwarding those parameters to the header.
-/// - Receives all non-back-edge predecessors of the header (predecessors outside
-///   the loop body).
+/// The preheader receives every edge into the header from outside the loop
+/// and jumps to the header. With one such edge, that edge's arguments move
+/// onto the preheader's jump and the preheader takes none: what the loop is
+/// entered with stays the values themselves -- `i = 1` stays the constant
+/// `1` -- and not a parameter of a block every later pass then has to see
+/// through. With several, the preheader takes parameters matching the header's
+/// and forwards them, since each edge passes its own values.
 ///
 /// If the header is the entry block (index 0) there are no outside predecessors to
 /// redirect, so no preheader is created and `loop_info.header_idx` is returned.
@@ -130,6 +133,25 @@ pub(super) fn insert_preheader(
 
     // Allocate a fresh BlockId for the preheader.
     let preheader_id = func.fresh_block_id();
+
+    if let [entry] = loop_info.entries.as_slice() {
+        let mut args = Vec::new();
+        if let Some(term) = func.blocks[*entry].ops.last_mut() {
+            for (target, edge_args) in terminator_edges_mut(term) {
+                if target == header_id {
+                    args = std::mem::take(edge_args.expect_classes_mut());
+                }
+            }
+        }
+        let mut preheader = BasicBlock::new(preheader_id, Vec::new());
+        preheader.ops.push(EffectfulOp::Jump {
+            target: header_id,
+            args: TermArgs::Classes(args),
+        });
+        redirect_predecessors(func, header_id, preheader_id, &loop_info.entries);
+        func.blocks.push(preheader);
+        return func.blocks.len() - 1;
+    }
 
     // Build BlockParam e-nodes for each parameter, collecting their ClassIds.
     let param_class_ids: Vec<ClassId> = header_param_types
@@ -880,47 +902,75 @@ mod tests {
         }
     }
 
-    /// Preheader param_types must mirror the loop header's param_types.
-    #[test]
-    fn test_preheader_param_types_match_header() {
+    /// A two-parameter loop `bb1` entered from `entries`, each passing
+    /// `(c10, c11)`, with its body `bb2` passing `(c1, c2)` back.
+    fn two_param_loop(entries: &[BlockId]) -> Function {
         use crate::ir::types::Type;
-
         let mut f = make_func();
-        f.next_block_id = 10;
-
-        // bb0: entry, jumps to header with no args
+        let into_header = || EffectfulOp::Jump {
+            target: 1,
+            args: TermArgs::classes([ClassId(10), ClassId(11)]),
+        };
         let mut bb0 = BasicBlock::new(0, vec![]);
-        bb0.ops.push(jump(1));
+        bb0.ops.push(match entries {
+            [_] => into_header(),
+            _ => branch(ClassId(0), entries[0], entries[1]),
+        });
         f.blocks.push(bb0);
-
-        // bb1: loop header with two parameters
         let mut bb1 = BasicBlock::new(1, vec![Type::I64, Type::I32]);
         bb1.ops.push(branch(ClassId(0), 2, 3));
         f.blocks.push(bb1);
-
-        // bb2: loop body, jumps back with placeholder args
         let mut bb2 = BasicBlock::new(2, vec![]);
         bb2.ops.push(EffectfulOp::Jump {
             target: 1,
             args: TermArgs::classes([ClassId(1), ClassId(2)]),
         });
         f.blocks.push(bb2);
-
-        // bb3: exit
         let mut bb3 = BasicBlock::new(3, vec![]);
         bb3.ops.push(ret());
         f.blocks.push(bb3);
+        for &id in entries.iter().filter(|&&id| id != 0) {
+            let mut arm = BasicBlock::new(id, vec![]);
+            arm.ops.push(into_header());
+            f.blocks.push(arm);
+        }
+        f
+    }
 
+    /// One edge into the loop: its arguments move onto the preheader's jump
+    /// and the preheader takes no parameters, so the loop is entered with the
+    /// values themselves.
+    #[test]
+    fn a_single_entry_preheader_passes_its_values_through() {
+        let mut f = two_param_loop(&[0]);
         let mut egraph = crate::egraph::EGraph::new();
         let loops = detect_loops(&f);
-        assert_eq!(loops.len(), 1);
         let preheader_idx = insert_preheader(&mut f, &mut egraph, &loops[0]);
 
-        let header_params = f.blocks[loops[0].header_idx].param_types.clone();
-        let preheader_params = f.blocks[preheader_idx].param_types.clone();
+        let preheader = &f.blocks[preheader_idx];
+        assert!(preheader.param_types.is_empty());
+        let Some(EffectfulOp::Jump { target: 1, args }) = preheader.ops.last() else {
+            panic!("the preheader must jump to the header");
+        };
+        assert_eq!(args.expect_classes(), &[ClassId(10), ClassId(11)]);
+        let Some(EffectfulOp::Jump { target, args }) = f.blocks[0].ops.last() else {
+            panic!("the entry must still jump");
+        };
+        assert_eq!(*target, preheader.id);
+        assert!(args.is_empty());
+    }
+
+    /// Two edges into the loop pass their own values, so the preheader takes
+    /// parameters matching the header's and forwards them.
+    #[test]
+    fn a_multi_entry_preheader_mirrors_the_header() {
+        let mut f = two_param_loop(&[4, 5]);
+        let mut egraph = crate::egraph::EGraph::new();
+        let loops = detect_loops(&f);
+        let preheader_idx = insert_preheader(&mut f, &mut egraph, &loops[0]);
         assert_eq!(
-            preheader_params, header_params,
-            "preheader must have the same param_types as the header"
+            f.blocks[preheader_idx].param_types,
+            f.blocks[loops[0].header_idx].param_types
         );
     }
 

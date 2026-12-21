@@ -55,7 +55,7 @@ arithmetic/udiv_const_fold_width.c	O1	32	146	0	0	11
 arithmetic/urem_basic.c	O0	4	16	1	1	0
 arithmetic/urem_basic.c	O1	2	6	0	0	0
 arrays/array_in_struct.c	O0	115	599	29	36	17
-arrays/array_in_struct.c	O1	22	92	0	0	4
+arrays/array_in_struct.c	O1	22	89	0	0	4
 arrays/basic.c	O0	100	495	26	32	16
 arrays/basic.c	O1	53	213	0	0	12
 arrays/extra_array_store_seed58.c	O0	1554	10114	534	618	138
@@ -115,7 +115,7 @@ asm/shift_mask.c	O1	29	104	0	0	12
 asm/shl_strength.c	O0	18	79	5	5	2
 asm/shl_strength.c	O1	5	24	0	0	1
 asm/stack_slot_index_folds.c	O0	135	695	35	40	24
-asm/stack_slot_index_folds.c	O1	54	272	0	0	7
+asm/stack_slot_index_folds.c	O1	54	275	0	0	7
 asm/store_imm.c	O0	54	242	14	17	6
 asm/store_imm.c	O1	6	34	0	0	0
 asm/struct_field_disp.c	O0	34	157	9	11	3
@@ -135,7 +135,7 @@ basic/hex_literals.c	O1	2	3	0	0	0
 basic/return_42.c	O0	4	16	1	1	0
 basic/return_42.c	O1	2	6	0	0	0
 basic/sum.c	O0	36	146	10	12	5
-basic/sum.c	O1	10	26	0	0	0
+basic/sum.c	O1	11	28	0	0	1
 basic/ternary.c	O0	124	679	33	41	10
 basic/ternary.c	O1	12	35	0	0	0
 bitwise/and.c	O0	4	16	1	1	0
@@ -217,7 +217,7 @@ control/for_init_scope.c	O1	48	175	0	0	12
 control/for_loop_array.c	O0	100	495	26	32	16
 control/for_loop_array.c	O1	53	226	0	0	10
 control/for_loop_basic.c	O0	36	146	10	12	5
-control/for_loop_basic.c	O1	10	26	0	0	0
+control/for_loop_basic.c	O1	11	28	0	0	1
 control/for_loop_countdown.c	O0	36	146	10	12	5
 control/for_loop_countdown.c	O1	11	27	0	0	1
 control/for_loop_expr_init.c	O0	38	156	11	12	5
@@ -241,7 +241,7 @@ control/if_else.c	O1	2	6	0	0	0
 control/if_else_false.c	O0	4	16	1	1	0
 control/if_else_false.c	O1	2	6	0	0	0
 control/incr_decr_complex.c	O0	303	1777	69	94	39
-control/incr_decr_complex.c	O1	108	469	0	0	6
+control/incr_decr_complex.c	O1	108	472	0	0	6
 control/increment_decrement.c	O0	99	456	24	35	13
 control/increment_decrement.c	O1	47	166	0	0	3
 control/logical_and_or.c	O0	16	58	3	5	4
@@ -273,7 +273,7 @@ control/while_countdown.c	O1	8	23	0	0	0
 control/while_logical_and.c	O0	71	289	18	23	8
 control/while_logical_and.c	O1	23	67	0	0	3
 csurface/arrays_2d.c	O0	444	2430	107	133	88
-csurface/arrays_2d.c	O1	115	504	0	0	22
+csurface/arrays_2d.c	O1	116	507	0	0	23
 csurface/bitwise.c	O0	194	908	45	44	48
 csurface/bitwise.c	O1	80	333	0	0	25
 csurface/block_scope.c	O0	156	731	33	49	26
@@ -309,7 +309,7 @@ csurface/integer_promotion.c	O1	70	283	0	0	27
 csurface/libc_calls.c	O0	266	1453	59	76	58
 csurface/libc_calls.c	O1	97	404	0	0	39
 csurface/linked_structs.c	O0	366	2121	91	114	62
-csurface/linked_structs.c	O1	94	326	0	0	19
+csurface/linked_structs.c	O1	95	342	0	0	19
 csurface/long_arithmetic.c	O0	139	674	29	27	39
 csurface/long_arithmetic.c	O1	70	304	0	0	26
 csurface/loops.c	O0	383	2170	94	137	56
@@ -321,7 +321,7 @@ csurface/narrow_wrap.c	O1	124	485	0	0	35
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
 csurface/pointer_arithmetic.c	O1	123	464	0	0	36
 csurface/pointer_arrays.c	O0	597	3278	138	190	108
-csurface/pointer_arrays.c	O1	154	660	2	4	31
+csurface/pointer_arrays.c	O1	153	660	2	4	31
 csurface/recursion.c	O0	293	1312	67	81	58
 csurface/recursion.c	O1	106	438	1	2	32
 csurface/shifts.c	O0	134	667	31	26	33
@@ -345,7 +345,7 @@ dce/dead_branch_fold.c	O1	6	33	0	0	0
 dce/no_fold_dynamic.c	O0	19	88	4	5	1
 dce/no_fold_dynamic.c	O1	7	33	0	0	0
 dce/preserves_loop.c	O0	36	146	10	12	5
-dce/preserves_loop.c	O1	10	26	0	0	0
+dce/preserves_loop.c	O1	11	28	0	0	1
 dce/unreachable_block.c	O0	4	16	1	1	0
 dce/unreachable_block.c	O1	2	3	0	0	0
 edge/cross_block_flags_reuse.c	O0	46	190	11	14	3
@@ -653,7 +653,7 @@ operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	42	168	10	14	3
 operators/comma_ternary.c	O1	2	3	0	0	0
 operators/lvalues.c	O0	636	3543	136	192	129
-operators/lvalues.c	O1	215	858	5	16	53
+operators/lvalues.c	O1	214	855	5	16	52
 operators/ternary_result_type.c	O0	261	1530	70	78	27
 operators/ternary_result_type.c	O1	102	442	1	7	21
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17
@@ -685,7 +685,7 @@ optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
-optimization/lsr_exit_test.c	O1	193	699	2	8	15
+optimization/lsr_exit_test.c	O1	205	762	2	8	17
 optimization/sccp_constant_through_loop_nest.c	O0	298	1690	77	98	56
 optimization/sccp_constant_through_loop_nest.c	O1	90	437	0	0	16
 optimization/string_dedup.c	O0	22	97	5	4	6
@@ -731,7 +731,7 @@ regalloc/cmp_width_reemitted_class.c	O1	17	56	0	0	1
 regalloc/coalesce_pair_from_schedule.c	O0	2187	14244	646	797	302
 regalloc/coalesce_pair_from_schedule.c	O1	397	1938	5	19	32
 regalloc/coalesce_widens_param_clique.c	O0	1695	12033	678	729	88
-regalloc/coalesce_widens_param_clique.c	O1	168	641	0	0	15
+regalloc/coalesce_widens_param_clique.c	O1	169	644	0	0	16
 regalloc/cross_block_spill_addr_reload.c	O0	296	1725	71	88	42
 regalloc/cross_block_spill_addr_reload.c	O1	67	347	0	0	4
 regalloc/dead_lea_after_folding.c	O0	146	748	37	45	26
@@ -753,7 +753,7 @@ regalloc/entry_param_parallel_copy.c	O1	60	236	1	2	22
 regalloc/entry_param_stack_scratch.c	O0	194	1217	43	41	3
 regalloc/entry_param_stack_scratch.c	O1	139	749	9	9	5
 regalloc/float_sum_guard_seed23.c	O0	1801	11505	562	662	208
-regalloc/float_sum_guard_seed23.c	O1	430	1962	13	23	56
+regalloc/float_sum_guard_seed23.c	O1	430	1971	13	23	56
 regalloc/folded_addr_under_pressure.c	O0	1341	8063	328	452	238
 regalloc/folded_addr_under_pressure.c	O1	247	1109	3	8	22
 regalloc/high_pressure_with_calls.c	O0	41	172	10	9	9
@@ -803,7 +803,7 @@ regalloc/split_passthrough_xmm.c	O1	15	71	0	0	2
 regalloc/split_xmm_across_call_shadow.c	O0	37	194	9	9	5
 regalloc/split_xmm_across_call_shadow.c	O1	20	101	1	2	3
 regalloc/verify_register_sharing_xmm12.c	O0	1491	9049	338	491	279
-regalloc/verify_register_sharing_xmm12.c	O1	371	1959	14	24	30
+regalloc/verify_register_sharing_xmm12.c	O1	369	1961	14	26	25
 regalloc/xmm_loop_crossing.c	O0	68	342	19	20	6
 regalloc/xmm_loop_crossing.c	O1	33	164	3	4	3
 regalloc/xmm_pressure_mixed_calls.c	O0	76	359	20	18	10

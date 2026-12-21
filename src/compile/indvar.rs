@@ -370,13 +370,147 @@ pub(super) fn increment_of(egraph: &EGraph, c: ClassId, base: ClassId) -> Option
         _ => None,
     }
 }
-/// How much `c` changes per iteration, or `None` when that is not a constant.
+/// A linear combination of leaf classes plus a constant: `stack + i*4 - 4` is
+/// `{stack: 1, i: 4}` and `-4`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Linear {
+    pub terms: BTreeMap<ClassId, i64>,
+    pub constant: i64,
+}
+
+impl Linear {
+    fn constant(k: i64) -> Self {
+        Linear {
+            terms: BTreeMap::new(),
+            constant: k,
+        }
+    }
+
+    fn leaf(c: ClassId) -> Self {
+        Linear {
+            terms: BTreeMap::from([(c, 1)]),
+            constant: 0,
+        }
+    }
+
+    pub fn coefficient(&self, c: ClassId) -> i64 {
+        self.terms.get(&c).copied().unwrap_or(0)
+    }
+
+    fn plus(mut self, other: &Linear, sign: i64) -> Option<Self> {
+        for (&leaf, &k) in &other.terms {
+            let sum = self.coefficient(leaf).checked_add(k.checked_mul(sign)?)?;
+            if sum == 0 {
+                self.terms.remove(&leaf);
+            } else {
+                self.terms.insert(leaf, sum);
+            }
+        }
+        self.constant = self
+            .constant
+            .checked_add(other.constant.checked_mul(sign)?)?;
+        Some(self)
+    }
+
+    fn times(mut self, k: i64) -> Option<Self> {
+        if k == 0 {
+            return Some(Linear::constant(0));
+        }
+        for v in self.terms.values_mut() {
+            *v = v.checked_mul(k)?;
+        }
+        self.constant = self.constant.checked_mul(k)?;
+        Some(self)
+    }
+}
+
+/// `c` as a [`Linear`] over the classes `is_leaf` accepts, or `None` when some
+/// part of it is neither linear nor a leaf.
 ///
-/// Loop-invariant classes change by 0 and the induction variable by its step;
-/// the rest is the arithmetic that distributes over a difference. `sext` passes
-/// the step through -- see the module comment for the one input where that is
-/// not exact and why an address cannot reach it.
-#[allow(clippy::too_many_arguments)]
+/// The one analysis of address arithmetic the loop passes share: `add`, `sub`,
+/// a `mul` or `shl` by a constant, and `sext` are followed, and anything else
+/// must be a leaf. Structure is followed before a class is offered as a leaf,
+/// so `stack + 8 + i*4` and `stack + (i + 2)*4` come out as the same terms with
+/// their constants summed, and two addresses differing by a constant differ
+/// only in [`Linear::constant`].
+///
+/// The sign extension is read as exact. `sext(i - 1)` and `sext(i) - 1` part
+/// company only at `i32::MIN`, and on an address that is an access outside the
+/// object being indexed -- the assumption `compile::lsr` documents.
+pub(super) fn linear_form(
+    egraph: &EGraph,
+    c: ClassId,
+    is_leaf: &mut dyn FnMut(ClassId) -> bool,
+) -> Option<Linear> {
+    fn walk(
+        egraph: &EGraph,
+        c: ClassId,
+        is_leaf: &mut dyn FnMut(ClassId) -> bool,
+        memo: &mut HashMap<ClassId, Option<Linear>>,
+        depth: u32,
+    ) -> Option<Linear> {
+        // A cycle in the e-graph runs through a block parameter, which has no
+        // structure to follow; the bound is for a graph deeper than any
+        // address.
+        if depth > 32 {
+            return None;
+        }
+        let c = egraph.unionfind.find_immutable(c);
+        if let Some(done) = memo.get(&c) {
+            return done.clone();
+        }
+        let result = if let Some((k, _)) = egraph.get_constant(c) {
+            Some(Linear::constant(k))
+        } else {
+            let structural = single_node(egraph, c).and_then(|node| {
+                let mut form = |i: usize| walk(egraph, node.children[i], is_leaf, memo, depth + 1);
+                match node.op {
+                    Op::Pure(PureOp::Add) => form(0)?.plus(&form(1)?, 1),
+                    Op::Pure(PureOp::Sub) => form(0)?.plus(&form(1)?, -1),
+                    Op::Pure(PureOp::Mul) => {
+                        let k0 = egraph.get_constant(node.children[0]);
+                        let k1 = egraph.get_constant(node.children[1]);
+                        match (k0, k1) {
+                            (None, Some((k, _))) => form(0)?.times(k),
+                            (Some((k, _)), None) => form(1)?.times(k),
+                            _ => None,
+                        }
+                    }
+                    Op::Pure(PureOp::Shl) => {
+                        let (k, _) = egraph.get_constant(node.children[1])?;
+                        form(0)?.times(1i64.checked_shl(u32::try_from(k).ok()?)?)
+                    }
+                    Op::Pure(PureOp::Sext(_)) => form(0),
+                    _ => None,
+                }
+            });
+            structural.or_else(|| is_leaf(c).then(|| Linear::leaf(c)))
+        };
+        memo.insert(c, result.clone());
+        result
+    }
+    walk(egraph, c, is_leaf, &mut HashMap::new(), 0)
+}
+
+/// The leaves a loop's addresses are linear over: the counter `iv`, and every
+/// loop-invariant class. Another parameter that steps is neither, so an
+/// address that names it has no form.
+pub(super) fn loop_linear_form(
+    egraph: &EGraph,
+    c: ClassId,
+    iv: &InductionVar,
+    param_steps: &BTreeMap<ClassId, i64>,
+    loop_defined: &BTreeSet<ClassId>,
+    invariant_cache: &mut HashMap<ClassId, bool>,
+) -> Option<Linear> {
+    linear_form(egraph, c, &mut |leaf| {
+        leaf == iv.class || is_invariant(egraph, leaf, param_steps, loop_defined, invariant_cache)
+    })
+}
+
+/// How far `c` moves each time `iv` steps, in `c`'s own units: its
+/// coefficient on the counter times the counter's step. `None` when `c` is not
+/// linear in `iv` over loop-invariant leaves.
 pub(super) fn affine_step(
     egraph: &EGraph,
     c: ClassId,
@@ -384,79 +518,42 @@ pub(super) fn affine_step(
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
     invariant_cache: &mut HashMap<ClassId, bool>,
-    step_cache: &mut HashMap<ClassId, Option<i64>>,
-    depth: u32,
 ) -> Option<i64> {
-    // A cycle in the e-graph is reachable through a block parameter, and the
-    // depth bound is what keeps this from following one.
-    if depth > 32 {
-        return None;
-    }
-    let c = egraph.unionfind.find_immutable(c);
-    if let Some(&cached) = step_cache.get(&c) {
-        return cached;
-    }
-    if c == iv.class {
-        return Some(iv.step);
-    }
-    // Another parameter of the same header that also moves would make the
-    // entry value depend on two recurrences, and only one is substituted.
-    if let Some(&step) = param_steps.get(&c) {
-        return (step == 0).then_some(0);
-    }
-    if is_invariant(egraph, c, param_steps, loop_defined, invariant_cache) {
-        return Some(0);
-    }
-
-    let result = (|| {
-        let node = single_node(egraph, c)?;
-        let child = |i: usize| egraph.unionfind.find_immutable(node.children[i]);
-        let mut recurse = |cid: ClassId, step_cache: &mut HashMap<ClassId, Option<i64>>| {
-            affine_step(
-                egraph,
-                cid,
-                iv,
-                param_steps,
-                loop_defined,
-                invariant_cache,
-                step_cache,
-                depth + 1,
-            )
-        };
-        match node.op {
-            Op::Pure(PureOp::Add) => {
-                let a = recurse(child(0), step_cache)?;
-                let b = recurse(child(1), step_cache)?;
-                a.checked_add(b)
-            }
-            Op::Pure(PureOp::Sub) => {
-                let a = recurse(child(0), step_cache)?;
-                let b = recurse(child(1), step_cache)?;
-                a.checked_sub(b)
-            }
-            Op::Pure(PureOp::Mul) => {
-                // Only a constant multiplier scales a step into another step; a
-                // loop-invariant one would make the increment a register.
-                let (var, konst) =
-                    match (egraph.get_constant(child(0)), egraph.get_constant(child(1))) {
-                        (None, Some((k, _))) => (child(0), k),
-                        (Some((k, _)), None) => (child(1), k),
-                        _ => return None,
-                    };
-                recurse(var, step_cache)?.checked_mul(konst)
-            }
-            Op::Pure(PureOp::Shl) => {
-                let (k, _) = egraph.get_constant(child(1))?;
-                let shift = u32::try_from(k).ok()?;
-                recurse(child(0), step_cache)?.checked_shl(shift)
-            }
-            Op::Pure(PureOp::Sext(_)) => recurse(child(0), step_cache),
-            _ => None,
+    loop_linear_form(egraph, c, iv, param_steps, loop_defined, invariant_cache)?
+        .coefficient(iv.class)
+        .checked_mul(iv.step)
+}
+/// Append `arg` to whichever of `pred`'s successor argument lists targets
+/// `header_id`.
+pub(super) fn push_header_arg(
+    func: &mut Function,
+    pred_idx: usize,
+    header_id: BlockId,
+    arg: ClassId,
+) {
+    let Some(term) = func.blocks[pred_idx].ops.last_mut() else {
+        return;
+    };
+    match term {
+        EffectfulOp::Jump { target, args } if *target == header_id => {
+            args.expect_classes_mut().push(arg);
         }
-    })();
-
-    step_cache.insert(c, result);
-    result
+        EffectfulOp::Branch {
+            bb_true,
+            bb_false,
+            true_args,
+            false_args,
+            ..
+        } => {
+            if *bb_true == header_id {
+                true_args.expect_classes_mut().push(arg);
+            }
+            if *bb_false == header_id {
+                false_args.expect_classes_mut().push(arg);
+            }
+        }
+        _ => {}
+    }
 }
 /// What each of the header's parameters is on entry to the loop: the class the
 /// preheader passes at that position.
