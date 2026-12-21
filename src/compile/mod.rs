@@ -30,7 +30,8 @@ use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::slots::SlotAllocator;
 use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule};
 use crate::x86::abi::{
-    SCRATCH_GPR, compute_frame_layout, emit_epilogue, emit_prologue, sequentialize_copies,
+    SCRATCH_GPR, check_signature, compute_frame_layout, emit_epilogue, emit_prologue,
+    sequentialize_copies,
 };
 use crate::x86::encode::{Encoder, inst_size};
 use crate::x86::inst::{LabelId, MachInst};
@@ -388,6 +389,37 @@ pub trait DiagnosticSink {
 // ── Helper functions ──────────────────────────────────────────────────────────
 
 /// Returns true if any block in `func` contains a Call effectful operation.
+/// Reject a signature the ABI layer cannot implement, the function's own or a
+/// callee's, before any pass assumes every argument has a register class.
+fn check_abi(func: &Function) -> Result<(), CompileError> {
+    let error = |block: Option<u32>, message: String| CompileError {
+        phase: "abi".into(),
+        message,
+        location: Some(IrLocation {
+            function: func.name.clone(),
+            block,
+            inst: None,
+        }),
+    };
+    check_signature(&func.param_types, &func.return_types)
+        .map_err(|why| error(None, format!("signature of '{}': {why}", func.name)))?;
+    for block in &func.blocks {
+        for op in &block.ops {
+            if let EffectfulOp::Call {
+                func: callee,
+                arg_tys,
+                ret_tys,
+                ..
+            } = op
+            {
+                check_signature(arg_tys, ret_tys)
+                    .map_err(|why| error(Some(block.id), format!("call to '{callee}': {why}")))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn func_has_calls(func: &Function) -> bool {
     func.blocks.iter().any(|b| {
         b.ops
@@ -776,6 +808,7 @@ pub fn compile(
     mut sink: Option<&mut dyn DiagnosticSink>,
 ) -> Result<ObjectFile, CompileError> {
     crate::trace::init_tracing();
+    check_abi(&func)?;
 
     // Compute user stack space in 8-byte units. Each slot may be larger than
     // 8 bytes (e.g. string literal buffers), so sum actual sizes rounded up.

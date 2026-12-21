@@ -1720,3 +1720,37 @@ fn asm_shared_sub_keeps_destructive() {
         ",
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Signatures the ABI layer cannot implement are compile errors, not panics
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Compile `func` and return the error, failing if it compiled.
+fn compile_error(func: Function) -> blitzgen::compile::CompileError {
+    match compile(func, &CompileOptions::default(), None) {
+        Ok(_) => panic!("compiled a signature the ABI cannot implement"),
+        Err(e) => e,
+    }
+}
+
+#[test]
+fn abi_rejects_vector_parameter() {
+    let mut b = FunctionBuilder::new("takes_vec", &[Type::V128, Type::I64], &[Type::I64]);
+    let x = b.params().to_vec()[1];
+    b.ret(Some(x));
+    let e = compile_error(b.finalize().unwrap());
+    assert_eq!(e.phase, "abi");
+    assert!(e.message.contains("parameter 0"), "{e}");
+}
+
+#[test]
+fn abi_rejects_call_with_two_return_values() {
+    let mut b = FunctionBuilder::new("calls_pair", &[Type::I64], &[Type::I64]);
+    let x = b.params().to_vec()[0];
+    let r = b.call("pair", &[x], &[Type::I64, Type::I64]);
+    b.ret(Some(r[0]));
+    let e = compile_error(b.finalize().unwrap());
+    assert_eq!(e.phase, "abi");
+    assert!(e.message.contains("call to 'pair'"), "{e}");
+    assert!(e.message.contains("2 return values"), "{e}");
+}

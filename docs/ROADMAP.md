@@ -245,9 +245,15 @@ what makes attribution possible here.
       multi-file tests exist for and did not cover: every one of them puts `main`
       in the file under test and the helpers in a file that has none, so
       `has_main` was false there and the elimination never ran.
-- [ ] **`assign_args` `unreachable!()`s on a struct** (`src/x86/abi.rs`). Same
-      tier mistake: the frontend cannot produce one today, so it reads as a
-      feature gap, but the failure mode is a panic rather than a diagnostic.
+- [x] **A signature the ABI layer cannot implement panicked.** `assign_args`
+      hit `unreachable!()` on a type with no SysV class, and a call or function
+      returning two values compiled with the second silently dropped. A struct
+      cannot reach it -- tinyc passes one through memory and `Type` has no struct
+      -- but `V128`, `Flags` and `Pair` can from any frontend. `abi::classify` is
+      now the one statement of which types cross a call and in which register
+      file, and `compile` runs `abi::check_signature` on the function and every
+      call it makes before any pass, so the answer is a `CompileError` in phase
+      `abi` naming the parameter. `codegen_checks::abi_rejects_*`.
 - [ ] **Probe the C surface the way the ABI surface should be probed.** Twenty
       small programs run against `cc` found five failures, and the four that
       were silent wrong answers were worth more than the whole session's

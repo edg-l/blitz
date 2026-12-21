@@ -95,11 +95,60 @@ pub enum ArgLoc {
     },
 }
 
+/// The SystemV AMD64 class of a value passed or returned by value (§3.2.3).
+///
+/// Only the two scalar classes are implemented: a value of `INTEGER` class
+/// travels in a GPR, one of `SSE` class in the low lane of an XMM register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiClass {
+    Integer,
+    Sse,
+}
+
+/// The class of `ty`, or why it cannot cross a call boundary.
+///
+/// `V128` is `SSE` plus `SSEUP` in the ABI, a whole XMM register, which the
+/// argument moves and the return copy do not implement: they move 64 bits.
+/// `Flags` and `Pair` are internal to the IR and have no ABI form at all.
+pub fn classify(ty: &Type) -> Result<AbiClass, String> {
+    match ty {
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 => Ok(AbiClass::Integer),
+        Type::F32 | Type::F64 => Ok(AbiClass::Sse),
+        Type::V128 => Err("a 128-bit vector cannot be passed or returned by value".into()),
+        Type::Flags => Err("a flags value cannot be passed or returned".into()),
+        Type::Pair(..) => Err("a pair cannot be passed or returned as one value".into()),
+    }
+}
+
+/// Check that a signature is one this backend can call or be called with:
+/// every parameter and the return value classify, and at most one value is
+/// returned (RAX or XMM0; the two-register returns are not implemented).
+///
+/// `compile` runs this on the function's own signature and on every call it
+/// makes, so everything past it, `assign_args` first, may assume it holds.
+pub fn check_signature(param_types: &[Type], return_types: &[Type]) -> Result<(), String> {
+    for (i, ty) in param_types.iter().enumerate() {
+        classify(ty).map_err(|why| format!("parameter {i} ({ty:?}): {why}"))?;
+    }
+    if return_types.len() > 1 {
+        return Err(format!(
+            "{} return values; at most one is supported",
+            return_types.len()
+        ));
+    }
+    for ty in return_types {
+        classify(ty).map_err(|why| format!("return value ({ty:?}): {why}"))?;
+    }
+    Ok(())
+}
+
 /// Assign argument locations for a function call per the SystemV AMD64 ABI.
 ///
-/// Integer/pointer types consume GPR slots; float types consume XMM slots.
+/// `INTEGER` arguments consume GPR slots and `SSE` arguments XMM slots.
 /// Arguments that exceed the available register slots are placed on the stack
 /// at 8-byte intervals starting at offset 0.
+///
+/// Every type must classify; `check_signature` establishes that at entry.
 pub fn assign_args(param_types: &[Type]) -> Vec<ArgLoc> {
     let mut gpr_idx = 0usize;
     let mut fp_idx = 0usize;
@@ -107,28 +156,19 @@ pub fn assign_args(param_types: &[Type]) -> Vec<ArgLoc> {
     let mut locs = Vec::with_capacity(param_types.len());
 
     for ty in param_types {
-        let loc = if ty.is_float() {
-            if fp_idx < FP_ARG_REGS.len() {
-                let r = FP_ARG_REGS[fp_idx];
-                fp_idx += 1;
-                ArgLoc::Reg(r)
-            } else {
-                let off = stack_offset;
-                stack_offset += 8;
-                ArgLoc::Stack { offset: off }
-            }
-        } else if ty.is_integer() {
-            if gpr_idx < GPR_ARG_REGS.len() {
-                let r = GPR_ARG_REGS[gpr_idx];
-                gpr_idx += 1;
-                ArgLoc::Reg(r)
-            } else {
-                let off = stack_offset;
-                stack_offset += 8;
-                ArgLoc::Stack { offset: off }
-            }
+        let class = classify(ty)
+            .unwrap_or_else(|why| panic!("assign_args: {why}; check_signature admits no {ty:?}"));
+        let (regs, idx): (&[Reg], &mut usize) = match class {
+            AbiClass::Integer => (&GPR_ARG_REGS, &mut gpr_idx),
+            AbiClass::Sse => (&FP_ARG_REGS, &mut fp_idx),
+        };
+        let loc = if let Some(&r) = regs.get(*idx) {
+            *idx += 1;
+            ArgLoc::Reg(r)
         } else {
-            unreachable!("assign_args: unsupported type {:?}", ty)
+            let off = stack_offset;
+            stack_offset += 8;
+            ArgLoc::Stack { offset: off }
         };
         locs.push(loc);
     }
