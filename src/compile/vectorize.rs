@@ -62,7 +62,7 @@ use crate::ir::vector::{Lanes, VecOp};
 
 use super::alias::AliasInfo;
 use super::indvar::{
-    HeaderEdges, InductionVar, affine_step, header_edges, induction_vars, is_invariant,
+    HeaderEdges, InductionVar, affine_step, header_arg, header_edges, induction_vars, is_invariant,
     rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
@@ -135,6 +135,109 @@ struct LaneStore {
     lanes: Lanes,
 }
 
+/// A header parameter the loop only adds to: `p = p + g` on the back edge,
+/// with `g` not reading `p`. Addition is associative, so sixteen bytes of `g`
+/// can be summed into a vector of partial sums and folded once at the end.
+struct Reduction {
+    param_idx: usize,
+    ty: Type,
+    addend: ClassId,
+    kind: ReductionKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReductionKind {
+    /// `g` in the accumulator's own width, summed lane by lane.
+    Lanes(Lanes),
+    /// `g` is a byte zero-extended to the accumulator, the `(int)bytes[i]` of
+    /// a checksum: summed sixteen at a time by `psadbw` against zero, which
+    /// leaves each half's total in a 64-bit lane and never widens a byte.
+    Bytes,
+}
+
+impl Reduction {
+    /// How many iterations one vector covers.
+    fn per_vector(&self) -> u32 {
+        match self.kind {
+            ReductionKind::Lanes(lanes) => lanes.count(),
+            ReductionKind::Bytes => 16,
+        }
+    }
+
+    /// The lanes the accumulator vector is added in.
+    fn acc_lanes(&self) -> Lanes {
+        match self.kind {
+            ReductionKind::Lanes(lanes) => lanes,
+            ReductionKind::Bytes => Lanes::I64x2,
+        }
+    }
+}
+
+/// Every header parameter that is neither the counter nor carried unchanged,
+/// as a reduction, or why one is not.
+fn reductions_of(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+) -> Result<Vec<Reduction>, String> {
+    let header = &func.blocks[loop_info.header_idx];
+    let ivs: BTreeSet<usize> = induction_vars(func, egraph, loop_info)
+        .into_iter()
+        .map(|iv| iv.param_idx)
+        .collect();
+    let [latch] = loop_info.latches[..] else {
+        return Err("more than one back edge".into());
+    };
+    let mut out = Vec::new();
+    for (param_idx, ty) in header.param_types.iter().enumerate() {
+        if ivs.contains(&param_idx) {
+            continue;
+        }
+        let p = egraph
+            .block_param_class(header.id, param_idx as u32)
+            .ok_or("a header parameter with no class")?;
+        let back = header_arg(func, latch, header.id, param_idx).ok_or("no back-edge value")?;
+        let node = single_node(egraph, back).ok_or("a recurrence that is not one add")?;
+        if node.op != Op::Pure(PureOp::Add) {
+            return Err("a recurrence other than a sum".into());
+        }
+        let (a, b) = (
+            egraph.unionfind.find_immutable(node.children[0]),
+            egraph.unionfind.find_immutable(node.children[1]),
+        );
+        let addend = match (a == p, b == p) {
+            (true, false) => b,
+            (false, true) => a,
+            _ => return Err("a recurrence that is not p + g".into()),
+        };
+        let lanes = Lanes::of(ty).ok_or("a sum of a non-integer")?;
+        // A zero-extended byte is summed by `psadbw`, however wide the total.
+        let byte = single_node(egraph, addend).filter(|n| {
+            matches!(n.op, Op::Pure(PureOp::Zext(_)))
+                && egraph
+                    .class(egraph.unionfind.find_immutable(n.children[0]))
+                    .ty
+                    == Type::I8
+        });
+        let (addend, kind) = match byte {
+            Some(n) if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) => {
+                (n.children[0], ReductionKind::Bytes)
+            }
+            _ if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) => {
+                (addend, ReductionKind::Lanes(lanes))
+            }
+            _ => return Err("a sum narrower than 32 bits".into()),
+        };
+        out.push(Reduction {
+            param_idx,
+            ty: ty.clone(),
+            addend,
+            kind,
+        });
+    }
+    Ok(out)
+}
+
 /// The body's effects in the order they run, and its stores, if the loop has
 /// the shape.
 ///
@@ -193,12 +296,6 @@ fn body_of(
             other => return Err(format!("the body has a {other:?}")),
         }
     }
-    if stores.is_empty() {
-        return Err("the body stores nothing".into());
-    }
-    if stores.iter().any(|s| s.lanes != stores[0].lanes) {
-        return Err("stores of different widths, which no one vector step covers".into());
-    }
     Ok((effects, stores))
 }
 
@@ -220,7 +317,24 @@ fn vectorize_loop(
     let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
         .ok_or("no counter stepped by one between constants")?;
     let (effects, stores) = body_of(func, loop_info)?;
-    let lanes = stores[0].lanes;
+    let reductions = reductions_of(func, egraph, loop_info)?;
+    if stores.is_empty() && reductions.is_empty() {
+        return Err("the body neither stores nor sums".into());
+    }
+    // One vector iteration has to cover the same iterations for every store
+    // and every sum, which fixes the lane width the whole body is said in.
+    let per_vectors: BTreeSet<u32> = stores
+        .iter()
+        .map(|s| s.lanes.count())
+        .chain(reductions.iter().map(Reduction::per_vector))
+        .collect();
+    let [per_vector] = per_vectors.into_iter().collect::<Vec<_>>()[..] else {
+        return Err("stores or sums of different widths, which no one vector step covers".into());
+    };
+    let lanes = Lanes::ALL
+        .into_iter()
+        .find(|l| l.count() == per_vector)
+        .expect("a count some lane width has");
     let elem_bytes = i64::from(lanes.lane_bits() / 8);
 
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
@@ -289,7 +403,7 @@ fn vectorize_loop(
     }
 
     // At least one whole vector, or the vector loop is a test nothing passes.
-    let per_vector = i64::from(lanes.count());
+    let per_vector = i64::from(per_vector);
     let iterations = counter
         .limit
         .checked_sub(counter.init)
@@ -304,7 +418,9 @@ fn vectorize_loop(
         loop_info,
         &edges,
         &counter,
+        lanes,
         &stores,
+        &reductions,
         &loads,
         &param_steps,
         &loop_defined,
@@ -313,9 +429,10 @@ fn vectorize_loop(
     Ok((
         vec_header,
         format!(
-            "b{header_id}: {} store(s) in {lanes:?} lanes, iterations {}..{} vectorized \
-             to {vec_end}{}",
+            "b{header_id}: {} store(s) and {} sum(s) in {lanes:?} lanes, iterations {}..{} \
+             vectorized to {vec_end}{}",
             stores.len(),
+            reductions.len(),
             counter.init,
             counter.limit,
             if spliced {
@@ -337,13 +454,9 @@ fn counter_of(
 ) -> Option<Counter> {
     let header = &func.blocks[loop_info.header_idx];
 
-    // Every parameter is either the counter or something the loop carries
-    // unchanged. One that is neither -- an accumulator, a second index -- is a
-    // recurrence the vector loop would have to reproduce, and it does not.
+    // One parameter moves by a constant. The rest are carried unchanged, or
+    // are sums `reductions_of` accounts for.
     let ivs = induction_vars(func, egraph, loop_info);
-    if ivs.len() != header.param_types.len() {
-        return None;
-    }
     if ivs.iter().filter(|iv| iv.step != 0).count() != 1 {
         return None;
     }
@@ -543,6 +656,13 @@ impl Translator<'_> {
 
 /// Put a vector loop between the preheader and the header. Returns the vector
 /// header's id and whether it carries an induction vector.
+///
+/// The vector header takes the scalar header's parameters, so its exit can
+/// hand every one back, then one accumulator per sum, then the induction
+/// vector if any expression reads the counter. A loop with sums leaves through
+/// `vec_exit`, which folds each accumulator into its scalar sum once: on the
+/// exit edge itself the fold would be computed in the vector header, every
+/// iteration.
 #[allow(clippy::too_many_arguments)]
 fn splice(
     func: &mut Function,
@@ -550,39 +670,34 @@ fn splice(
     loop_info: &LoopInfo,
     edges: &HeaderEdges,
     counter: &Counter,
+    lanes: Lanes,
     stores: &[LaneStore],
+    reductions: &[Reduction],
     loads: &BTreeMap<ClassId, ClassId>,
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
     vec_end: i64,
 ) -> Result<(BlockId, bool), String> {
-    let lanes = stores[0].lanes;
     let header_id = func.blocks[loop_info.header_idx].id;
-    let mut param_types = func.blocks[loop_info.header_idx].param_types.clone();
-    let scalar_arity = param_types.len();
+    let scalar_types = func.blocks[loop_info.header_idx].param_types.clone();
+    let scalar_arity = scalar_types.len();
     let vec_header_id = func.fresh_block_id();
     let vec_body_id = func.fresh_block_id();
+    let param = |egraph: &mut EGraph, block: BlockId, idx: usize, ty: &Type| {
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::BlockParam(block, idx as u32, ty.clone())),
+            children: smallvec![],
+        })
+    };
 
-    // The vector header states the scalar one's parameters, so its exit edge
-    // can hand every one of them back, and one more: the induction vector.
+    let mut param_types = scalar_types.clone();
+    param_types.extend(reductions.iter().map(|_| Type::V128));
     let mut vec_params: Vec<ClassId> = param_types
         .iter()
         .enumerate()
-        .map(|(idx, ty)| {
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::BlockParam(vec_header_id, idx as u32, ty.clone())),
-                children: smallvec![],
-            })
-        })
+        .map(|(idx, ty)| param(egraph, vec_header_id, idx, ty))
         .collect();
-    let induction = egraph.add(ENode {
-        op: Op::Pure(PureOp::BlockParam(
-            vec_header_id,
-            scalar_arity as u32,
-            Type::V128,
-        )),
-        children: smallvec![],
-    });
+    let induction = param(egraph, vec_header_id, param_types.len(), &Type::V128);
     let substitution: BTreeMap<ClassId, ClassId> = (0..scalar_arity)
         .filter_map(|idx| {
             egraph
@@ -623,6 +738,24 @@ fn splice(
             ty: Type::V128,
         });
     }
+    // Each sum's next accumulator: this vector's worth of the addend, added
+    // lane by lane, or a byte sum's two partial totals.
+    let mut next_accs = Vec::new();
+    for (k, r) in reductions.iter().enumerate() {
+        let addend = tr
+            .of(egraph, r.addend)
+            .ok_or("a summed value that is not lane-wise")?;
+        let addend = match r.kind {
+            ReductionKind::Lanes(_) => addend,
+            ReductionKind::Bytes => Translator::vec(egraph, VecOp::SumBytes, &[addend]),
+        };
+        let acc = vec_params[scalar_arity + k];
+        next_accs.push(Translator::vec(
+            egraph,
+            VecOp::Add(r.acc_lanes()),
+            &[acc, addend],
+        ));
+    }
     let used_induction = tr.used_induction;
     let mut body_ops = tr.effects;
     body_ops.extend(vec_stores);
@@ -648,10 +781,16 @@ fn splice(
     });
     let mut back_args = vec_params.clone();
     back_args[counter.param_idx] = next;
+    for (k, next_acc) in next_accs.into_iter().enumerate() {
+        back_args[scalar_arity + k] = next_acc;
+    }
 
-    // The induction vector starts at `{init, init+1, ...}`, a constant, and
-    // steps by `L` in every lane.
-    let mut preheader_extra = Vec::new();
+    // Every accumulator starts at zero, and the induction vector at
+    // `{init, init+1, ...}`, stepping by `L` in every lane.
+    let mut preheader_extra: Vec<ClassId> = reductions
+        .iter()
+        .map(|_| Translator::vec(egraph, VecOp::Const(0), &[]))
+        .collect();
     if used_induction {
         param_types.push(Type::V128);
         let start = lanes_add(lanes, lanes.splat_bits(counter.init), lanes.iota_bits());
@@ -665,14 +804,56 @@ fn splice(
         vec_params.push(induction);
     }
 
+    // The way out: straight into the scalar loop, or through `vec_exit` to
+    // fold the sums first.
+    let mut new_blocks = Vec::new();
+    let exit_target = if reductions.is_empty() {
+        header_id
+    } else {
+        let vec_exit_id = func.fresh_block_id();
+        let exit_params: Vec<ClassId> = param_types
+            .iter()
+            .enumerate()
+            .map(|(idx, ty)| param(egraph, vec_exit_id, idx, ty))
+            .collect();
+        let mut to_scalar: Vec<ClassId> = exit_params[..scalar_arity].to_vec();
+        for (k, r) in reductions.iter().enumerate() {
+            let total = horizontal_sum(egraph, r.acc_lanes(), exit_params[scalar_arity + k]);
+            let total = if egraph.class(total).ty == r.ty {
+                total
+            } else {
+                egraph.add(ENode {
+                    op: Op::Pure(PureOp::Trunc(r.ty.clone())),
+                    children: smallvec![total],
+                })
+            };
+            to_scalar[r.param_idx] = egraph.add(ENode {
+                op: Op::Pure(PureOp::Add),
+                children: smallvec![exit_params[r.param_idx], total],
+            });
+        }
+        let mut vec_exit = BasicBlock::new(vec_exit_id, param_types.clone());
+        vec_exit.ops.push(EffectfulOp::Jump {
+            target: header_id,
+            args: TermArgs::Classes(to_scalar),
+        });
+        new_blocks.push(vec_exit);
+        vec_exit_id
+    };
+    let exit_args = if reductions.is_empty() {
+        vec_params[..scalar_arity].to_vec()
+    } else {
+        vec_params.clone()
+    };
+
     let mut vec_header = BasicBlock::new(vec_header_id, param_types);
     vec_header.ops.push(EffectfulOp::Branch {
         cond: EffOperand::Class(cond),
         cc: CondCode::Slt,
         bb_true: vec_body_id,
-        bb_false: header_id,
+        bb_false: exit_target,
         true_args: TermArgs::Classes(vec![]),
-        false_args: TermArgs::Classes(vec_params[..scalar_arity].to_vec()),
+        false_args: TermArgs::Classes(exit_args),
     });
     let mut vec_body = BasicBlock::new(vec_body_id, vec![]);
     vec_body.ops.extend(body_ops);
@@ -682,8 +863,7 @@ fn splice(
     });
 
     // The preheader entered the scalar loop; it now enters the vector one with
-    // the same values and the induction vector's start, and the vector loop's
-    // exit enters the scalar one.
+    // the same values, the accumulators and the induction vector's start.
     match func.blocks[edges.preheader_idx].ops.last_mut() {
         Some(EffectfulOp::Jump { target, args }) if *target == header_id => {
             *target = vec_header_id;
@@ -696,7 +876,27 @@ fn splice(
 
     func.blocks.push(vec_header);
     func.blocks.push(vec_body);
+    func.blocks.extend(new_blocks);
     Ok((vec_header_id, used_induction))
+}
+
+/// The sum of every lane of `v`, as a scalar of the lane type: fold the high
+/// half onto the low with a dword shuffle and an add, until one lane holds it.
+fn horizontal_sum(egraph: &mut EGraph, lanes: Lanes, v: ClassId) -> ClassId {
+    // `0x4E` swaps the two quadwords; `0xB1` swaps the dwords within each.
+    let shuffles: &[u8] = match lanes {
+        Lanes::I64x2 => &[0x4E],
+        Lanes::I32x4 => &[0x4E, 0xB1],
+        Lanes::I16x8 | Lanes::I8x16 => {
+            unreachable!("reductions_of admits only 32- and 64-bit sums")
+        }
+    };
+    let mut acc = v;
+    for &imm in shuffles {
+        let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);
+        acc = Translator::vec(egraph, VecOp::Add(lanes), &[acc, swapped]);
+    }
+    Translator::vec(egraph, VecOp::Extract0(lanes), &[acc])
 }
 
 /// Two constant vectors added lane by lane, wrapping in each lane.

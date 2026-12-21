@@ -44,17 +44,16 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Vectorization: reductions next** -- the init loops are done
-  (`compile::vectorize`, `-8.31%` geomean, `docs/MEASURED.md`). Left of the
-  13.7% `gcc`'s vectorizer was worth: **add reductions** `sum += g(a[i], i)`
-  (`byte_copy` with a u8 widening via `psadbw`, `nested_carried`,
-  `array_stride` at stride 2, `transpose` with a non-constant multiply), the
-  **reverse byte copy** (step -1, `byte_copy`), and `struct_fields`' strided
-  fields. Out of scope: `matmul_rt`'s inner product, which `gcc` vectorizes
-  across `j`. Plan and order: `vectorize.plan.md`. A reduction carries its
-  accumulator as a `V128` header parameter (supported) and sums it
-  horizontally at the exit with `Shuffle32` and `Extract0`. Baseline x86-64
-  first; v2/v3/v4 and `native` follow as target levels.
+1. **Vectorization: the remaining shapes** -- init loops and sums are done
+  (`compile::vectorize`; `-8.31%` and then `-3.32%` geomean,
+  `docs/MEASURED.md`). Left: **strided loops** (`array_stride`'s `i += 2` sum:
+  a counter stepping by more than one), **a product by a non-constant**
+  (`transpose`'s `b[i] * ((i & 3) + 1)`: SSE2 has no 32-bit lane multiply, so
+  `pmuludq` on even and odd lanes and a shuffle), the **reverse byte copy**
+  (step -1, `byte_copy`), and `struct_fields`' strided fields. Out of scope:
+  `matmul_rt`'s inner product, which `gcc` vectorizes across `j`. Plan:
+  `vectorize.plan.md`. Baseline x86-64 first; v2/v3/v4 and `native` follow
+  as target levels.
   - **Not a general loop vectorizer**: no dependence analysis beyond what the
     shapes need. SSE2 is architectural on x86-64, so this is the single-target
     thesis rather than an exception to it.

@@ -49,6 +49,14 @@ The static cost is the transform's shape: over the changed codesize rows
 instructions rise about 30%, a vector loop spliced in front of each scalar
 loop that stays as its tail.
 
+**Sums followed**: a header parameter the loop only adds to (`p = p + g`) is
+carried as a `V128` accumulator from zero and folded at a `vec_exit` block by
+shuffles and adds onto the scalar start. A zero-extended byte is summed by
+`psadbw` against zero into 64-bit lanes, never widened. `byte_copy` `-55.0%`
+on top of the above (its two byte sums share one loop), everything else within
+1.2%, geomean `-3.32%`. Products by a non-constant (`transpose`) and strided
+loops (`array_stride`) are refused and stay queued.
+
 ## ~~A two-address cost model~~
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
