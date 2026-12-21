@@ -1,6 +1,6 @@
 use crate::ast::{
-    BinOp, CType, Expr, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, Program, SpannedExpr, Stmt,
-    StructDef, UnaryOp,
+    BinOp, CType, Expr, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, IntConst, Program,
+    SpannedExpr, Stmt, StructDef, UnaryOp,
 };
 use crate::error::TinyErr;
 use crate::lexer::{Span, SpannedToken, Token};
@@ -88,7 +88,7 @@ impl Parser {
                         p.advance();
                         let init_tok = p.advance().clone();
                         match &init_tok.token {
-                            Token::IntLit(n, _) => Some(*n),
+                            Token::IntLit(c) => Some(c.bits),
                             other => {
                                 return Err(TinyErr {
                                     line: init_tok.span.line,
@@ -189,8 +189,9 @@ impl Parser {
             self.advance();
             let dim_tok = self.advance().clone();
             let dim = match &dim_tok.token {
-                Token::IntLit(n, _) if *n > 0 => *n as usize,
-                Token::IntLit(n, _) => {
+                Token::IntLit(c) if c.bits > 0 => c.bits as usize,
+                Token::IntLit(c) => {
+                    let n = c.bits;
                     return Err(TinyErr {
                         line: dim_tok.span.line,
                         col: dim_tok.span.col,
@@ -514,7 +515,7 @@ impl Parser {
         let cond = if self.at(Token::Semi) {
             let s = *self.span();
             self.advance();
-            SpannedExpr::new(Expr::IntLit(1, false), s) // always true
+            SpannedExpr::new(Expr::IntLit(IntConst::int(1)), s) // always true
         } else {
             let c = self.parse_expr()?;
             self.expect(Token::Semi)?;
@@ -1057,9 +1058,9 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<SpannedExpr, TinyErr> {
         let span = *self.span();
         match self.peek().clone() {
-            Token::IntLit(v, uns) => {
+            Token::IntLit(constant) => {
                 self.advance();
-                Ok(SpannedExpr::new(Expr::IntLit(v, uns), span))
+                Ok(SpannedExpr::new(Expr::IntLit(constant), span))
             }
             Token::FloatLit(bits, has_f_suffix) => {
                 self.advance();
@@ -1076,7 +1077,6 @@ impl Parser {
                     self.advance();
                     let mut args = Vec::new();
                     while !self.at(Token::RParen) {
-                        // Parse at precedence 1 to skip comma operator (comma in arg list is a separator)
                         args.push(self.parse_assignment_expr()?);
                         if self.at(Token::Comma) {
                             self.advance();

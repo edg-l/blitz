@@ -1,3 +1,4 @@
+use crate::ast::IntConst;
 use crate::error::TinyErr;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,8 +24,8 @@ pub enum Token {
     Sizeof,
     Extern,
     // Literals and names
-    /// Value, and whether a `u`/`U` suffix made it unsigned.
-    IntLit(i64, bool),
+    /// An integer or character constant, already given its C type.
+    IntLit(IntConst),
     /// Float literal: (value, has_f_suffix)
     FloatLit(u64, bool),
     StringLit(Vec<u8>),
@@ -98,23 +99,89 @@ pub struct SpannedToken {
     pub span: Span,
 }
 
-/// Parse the exponent, optional f/F suffix, and convert accumulated float string to a token.
-/// `start` is the index in `chars` where the float literal began (for building the string).
-/// `pos` and `col` are advanced past the exponent and suffix.
-/// Consume an integer literal's `u`/`U`/`l`/`L` suffix, in any order and any
-/// combination, and report whether it made the literal unsigned. The width
-/// letters are accepted and dropped: the value's own magnitude already decides
-/// between 32 and 64 bits.
-fn take_int_suffix(chars: &[char], pos: &mut usize, col: &mut u32) -> bool {
-    let mut unsigned = false;
-    while *pos < chars.len() && matches!(chars[*pos], 'u' | 'U' | 'l' | 'L') {
-        unsigned |= chars[*pos] == 'u' || chars[*pos] == 'U';
+/// Consume an integer literal's suffix (C17 6.4.4.1): an optional `u` and an
+/// optional `l` or `ll` in either order, either case, the two `l`s matching.
+/// Returns `(unsigned, long)`; `ll` is `long`, which is 64 bits here too.
+fn take_int_suffix(
+    chars: &[char],
+    pos: &mut usize,
+    col: &mut u32,
+    line: u32,
+    start_col: u32,
+) -> Result<(bool, bool), TinyErr> {
+    let start = *pos;
+    while *pos < chars.len() && (chars[*pos].is_alphanumeric() || chars[*pos] == '_') {
         *pos += 1;
         *col += 1;
     }
-    unsigned
+    let suffix: String = chars[start..*pos].iter().collect();
+    let width = suffix.trim_start_matches(['u', 'U']);
+    let width = width.trim_end_matches(['u', 'U']);
+    let unsigned = width.len() < suffix.len();
+    let valid = matches!(width, "" | "l" | "L" | "ll" | "LL") && suffix.len() - width.len() <= 1;
+    if !valid {
+        return Err(TinyErr {
+            line,
+            col: start_col,
+            msg: format!("invalid suffix '{suffix}' on integer constant"),
+        });
+    }
+    Ok((unsigned, !width.is_empty()))
 }
 
+/// Decode the escape sequence whose backslash is just behind `pos` (C17
+/// 6.4.4.4): the simple escapes, up to three octal digits, or `x` and hex
+/// digits. Leaves `pos` after it.
+fn lex_escape(chars: &[char], pos: &mut usize, col: &mut u32, line: u32) -> Result<u8, TinyErr> {
+    let err = |col: u32, msg: String| TinyErr { line, col, msg };
+    let Some(&esc) = chars.get(*pos) else {
+        return Err(err(*col, "unterminated escape sequence".into()));
+    };
+    let esc_col = *col;
+    *pos += 1;
+    *col += 1;
+    let simple = match esc {
+        'n' => Some(b'\n'),
+        't' => Some(b'\t'),
+        'r' => Some(b'\r'),
+        'a' => Some(0x07),
+        'b' => Some(0x08),
+        'f' => Some(0x0C),
+        'v' => Some(0x0B),
+        '\\' | '\'' | '"' | '?' => Some(esc as u8),
+        _ => None,
+    };
+    if let Some(byte) = simple {
+        return Ok(byte);
+    }
+    let (radix, max_digits, first) = match esc {
+        '0'..='7' => (8, 3, Some(esc)),
+        'x' => (16, usize::MAX, None),
+        other => return Err(err(esc_col, format!("unknown escape sequence '\\{other}'"))),
+    };
+    let mut digits: String = first.into_iter().collect();
+    while digits.len() < max_digits && chars.get(*pos).is_some_and(|c| c.is_digit(radix)) {
+        digits.push(chars[*pos]);
+        *pos += 1;
+        *col += 1;
+    }
+    if digits.is_empty() {
+        return Err(err(esc_col, "'\\x' with no hex digits".into()));
+    }
+    u32::from_str_radix(&digits, radix)
+        .ok()
+        .and_then(|v| u8::try_from(v).ok())
+        .ok_or_else(|| {
+            err(
+                esc_col,
+                format!("escape sequence '\\{esc}' out of range for a byte"),
+            )
+        })
+}
+
+/// Parse the exponent, optional f/F suffix, and convert accumulated float string to a token.
+/// `start` is the index in `chars` where the float literal began (for building the string).
+/// `pos` and `col` are advanced past the exponent and suffix.
 fn finish_float_literal(
     chars: &[char],
     pos: &mut usize,
@@ -439,64 +506,115 @@ pub fn tokenize(input: &str) -> Result<Vec<SpannedToken>, TinyErr> {
                 Token::Tilde
             }
             c if c.is_ascii_digit() => {
-                if c == '0'
-                    && pos + 1 < chars.len()
-                    && (chars[pos + 1] == 'x' || chars[pos + 1] == 'X')
-                {
-                    // Hex literal: 0x...
-                    pos += 2;
-                    col += 2;
-                    let start = pos;
-                    while pos < chars.len() && chars[pos].is_ascii_hexdigit() {
+                let token_start = pos;
+                let hex = c == '0' && matches!(chars.get(pos + 1), Some('x' | 'X'));
+                let start = if hex { pos + 2 } else { pos };
+                let is_digit = |c: char| {
+                    if hex {
+                        c.is_ascii_hexdigit()
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                };
+                pos = start;
+                while chars.get(pos).is_some_and(|&c| is_digit(c)) {
+                    pos += 1;
+                }
+                col += (pos - token_start) as u32;
+                let is_float = !hex
+                    && (matches!(chars.get(pos), Some('e' | 'E'))
+                        || (chars.get(pos) == Some(&'.') && chars.get(pos + 1) != Some(&'.')));
+                if is_float {
+                    if chars.get(pos) == Some(&'.') {
                         pos += 1;
                         col += 1;
+                        while pos < chars.len() && chars[pos].is_ascii_digit() {
+                            pos += 1;
+                            col += 1;
+                        }
                     }
-                    if pos == start {
+                    finish_float_literal(&chars, &mut pos, &mut col, start, line, span.col)?
+                } else {
+                    let digits: String = chars[start..pos].iter().collect();
+                    if hex && digits.is_empty() {
                         return Err(TinyErr {
                             line,
                             col: span.col,
                             msg: "expected hex digits after '0x'".into(),
                         });
                     }
-                    let s: String = chars[start..pos].iter().collect();
-                    let val = i64::from_str_radix(&s, 16).map_err(|_| TinyErr {
+                    // A leading 0 makes the constant octal (6.4.4.1p3).
+                    let (radix, digits) = if hex {
+                        (16, digits.as_str())
+                    } else if digits.len() > 1 && digits.starts_with('0') {
+                        (8, &digits[1..])
+                    } else {
+                        (10, digits.as_str())
+                    };
+                    let value = u64::from_str_radix(digits, radix).map_err(|e| TinyErr {
                         line,
                         col: span.col,
-                        msg: format!("invalid hex literal '0x{s}'"),
-                    })?;
-                    Token::IntLit(val, take_int_suffix(&chars, &mut pos, &mut col))
-                } else {
-                    let start = pos;
-                    while pos < chars.len() && chars[pos].is_ascii_digit() {
-                        pos += 1;
-                        col += 1;
-                    }
-                    // Check if this is a float literal (has '.' or 'e'/'E')
-                    let is_float = (pos < chars.len()
-                        && chars[pos] == '.'
-                        && (pos + 1 >= chars.len() || chars[pos + 1] != '.'))
-                        || (pos < chars.len() && (chars[pos] == 'e' || chars[pos] == 'E'));
-                    if is_float {
-                        // Consume fractional part
-                        if pos < chars.len() && chars[pos] == '.' {
-                            pos += 1;
-                            col += 1;
-                            while pos < chars.len() && chars[pos].is_ascii_digit() {
-                                pos += 1;
-                                col += 1;
+                        msg: match e.kind() {
+                            std::num::IntErrorKind::PosOverflow => {
+                                "integer constant does not fit in 64 bits".into()
                             }
-                        }
-                        finish_float_literal(&chars, &mut pos, &mut col, start, line, span.col)?
-                    } else {
-                        let s: String = chars[start..pos].iter().collect();
-                        let val: i64 = s.parse().map_err(|_| TinyErr {
+                            _ => format!("invalid digit in octal constant '0{digits}'"),
+                        },
+                    })?;
+                    let (unsigned, long) =
+                        take_int_suffix(&chars, &mut pos, &mut col, line, span.col)?;
+                    let constant = IntConst::from_literal(value, radix == 10, unsigned, long)
+                        .ok_or_else(|| TinyErr {
                             line,
                             col: span.col,
-                            msg: format!("invalid integer literal '{s}'"),
+                            msg: "decimal constant does not fit in long; add a 'u' suffix \
+                                  to make it unsigned long"
+                                .into(),
                         })?;
-                        Token::IntLit(val, take_int_suffix(&chars, &mut pos, &mut col))
-                    }
+                    Token::IntLit(constant)
                 }
+            }
+            '\'' => {
+                pos += 1;
+                col += 1;
+                let byte = match chars.get(pos) {
+                    Some('\\') => {
+                        pos += 1;
+                        col += 1;
+                        lex_escape(&chars, &mut pos, &mut col, line)?
+                    }
+                    Some(&c) if c != '\'' && c != '\n' && c.is_ascii() => {
+                        pos += 1;
+                        col += 1;
+                        c as u8
+                    }
+                    Some(&c) if c != '\'' && c != '\n' => {
+                        return Err(TinyErr {
+                            line,
+                            col: span.col,
+                            msg: format!("character constant '{c}' is not a single byte"),
+                        });
+                    }
+                    _ => {
+                        return Err(TinyErr {
+                            line,
+                            col: span.col,
+                            msg: "empty or unterminated character constant".into(),
+                        });
+                    }
+                };
+                if chars.get(pos) != Some(&'\'') {
+                    return Err(TinyErr {
+                        line,
+                        col: span.col,
+                        msg: "character constant holds more than one character, or is \
+                              unterminated"
+                            .into(),
+                    });
+                }
+                pos += 1;
+                col += 1;
+                Token::IntLit(IntConst::char_constant(byte))
             }
             c if c.is_alphabetic() || c == '_' => {
                 let start = pos;
@@ -549,31 +667,7 @@ pub fn tokenize(input: &str) -> Result<Vec<SpannedToken>, TinyErr> {
                     if c == '\\' {
                         pos += 1;
                         col += 1;
-                        if pos >= chars.len() {
-                            return Err(TinyErr {
-                                line,
-                                col: span.col,
-                                msg: "unterminated string literal".into(),
-                            });
-                        }
-                        let esc = chars[pos];
-                        let byte = match esc {
-                            'n' => 0x0A,
-                            '0' => 0x00,
-                            '\\' => 0x5C,
-                            '"' => 0x22,
-                            't' => 0x09,
-                            other => {
-                                return Err(TinyErr {
-                                    line,
-                                    col,
-                                    msg: format!("unknown escape sequence '\\{other}'"),
-                                });
-                            }
-                        };
-                        bytes.push(byte);
-                        pos += 1;
-                        col += 1;
+                        bytes.push(lex_escape(&chars, &mut pos, &mut col, line)?);
                     } else {
                         let mut buf = [0u8; 4];
                         let encoded = c.encode_utf8(&mut buf);
@@ -602,4 +696,71 @@ pub fn tokenize(input: &str) -> Result<Vec<SpannedToken>, TinyErr> {
     });
 
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::CType;
+
+    fn constant(src: &str) -> IntConst {
+        match &tokenize(src).expect("lexes")[0].token {
+            Token::IntLit(c) => c.clone(),
+            other => panic!("{src}: lexed as {other:?}"),
+        }
+    }
+
+    fn error(src: &str) -> String {
+        tokenize(src).expect_err(src).msg
+    }
+
+    #[test]
+    fn integer_constant_types() {
+        let cases = [
+            ("7", 7, CType::Int),
+            ("2147483648", 2147483648, CType::Long),
+            ("0x7fffffff", 0x7fffffff, CType::Int),
+            ("0x80000000", 0x80000000, CType::UInt),
+            ("0x100000000", 0x100000000, CType::Long),
+            ("0xffffffffffffffff", -1, CType::ULong),
+            ("010", 8, CType::Int),
+            ("0", 0, CType::Int),
+            ("1u", 1, CType::UInt),
+            ("1L", 1, CType::Long),
+            ("1ll", 1, CType::Long),
+            ("1uLL", 1, CType::ULong),
+            ("1LLu", 1, CType::ULong),
+            ("18446744073709551615u", -1, CType::ULong),
+            ("'a'", 97, CType::Int),
+            ("'\\xff'", -1, CType::Int),
+            ("'\\0'", 0, CType::Int),
+            ("'\\''", 39, CType::Int),
+        ];
+        for (src, bits, ty) in cases {
+            assert_eq!(constant(src), IntConst { bits, ty }, "{src}");
+        }
+    }
+
+    #[test]
+    fn malformed_constants_are_diagnosed() {
+        assert!(error("18446744073709551615").contains("add a 'u' suffix"));
+        assert!(error("18446744073709551616u").contains("64 bits"));
+        assert!(error("09").contains("octal"));
+        assert!(error("1lL").contains("invalid suffix"));
+        assert!(error("1uu").contains("invalid suffix"));
+        assert!(error("12abc").contains("invalid suffix"));
+        assert!(error("0x").contains("hex digits"));
+        assert!(error("''").contains("empty"));
+        assert!(error("'ab'").contains("more than one"));
+        assert!(error("'\\q'").contains("unknown escape"));
+        assert!(error("'\\x100'").contains("out of range"));
+    }
+
+    #[test]
+    fn string_escapes() {
+        let Token::StringLit(bytes) = &tokenize(r#""\a\x41\101\r\"\?""#).unwrap()[0].token else {
+            panic!("not a string");
+        };
+        assert_eq!(bytes, &[7, b'A', b'A', b'\r', b'"', b'?']);
+    }
 }

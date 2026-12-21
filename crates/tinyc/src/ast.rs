@@ -216,6 +216,60 @@ impl CType {
     }
 }
 
+/// An integer constant and the type C gives it.
+///
+/// `bits` is the value as the type's bits, sign-extended to 64 when the type is
+/// signed and zero-extended when it is not: `0xFFFFFFFFu` is `UInt` with bits
+/// `0xFFFF_FFFF`, `'\x80'` is `Int` with bits `-128`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntConst {
+    pub bits: i64,
+    pub ty: CType,
+}
+
+impl IntConst {
+    pub fn int(value: i32) -> Self {
+        Self {
+            bits: i64::from(value),
+            ty: CType::Int,
+        }
+    }
+
+    /// The type of an integer literal (C17 6.4.4.1p5): the first entry of the
+    /// list its suffix and base select that can represent the value. A decimal
+    /// constant without `u` never becomes unsigned, so one past `LONG_MAX` has
+    /// no type and this returns `None`.
+    pub fn from_literal(value: u64, decimal: bool, unsigned: bool, long: bool) -> Option<Self> {
+        use CType::{Int, Long, UInt, ULong};
+        let candidates = match (decimal, unsigned, long) {
+            (true, false, false) => vec![Int, Long],
+            (true, false, true) => vec![Long],
+            (false, false, false) => vec![Int, UInt, Long, ULong],
+            (false, false, true) => vec![Long, ULong],
+            (_, true, false) => vec![UInt, ULong],
+            (_, true, true) => vec![ULong],
+        };
+        let fits = |ty: &CType| match ty {
+            Int => value <= i32::MAX as u64,
+            UInt => value <= u64::from(u32::MAX),
+            Long => value <= i64::MAX as u64,
+            ULong => true,
+            _ => unreachable!("not an integer constant type"),
+        };
+        let ty = candidates.into_iter().find(fits)?;
+        Some(Self {
+            bits: value as i64,
+            ty,
+        })
+    }
+
+    /// A character constant: type `int`, and the value of the byte read as a
+    /// `char`, which is signed here (6.4.4.4p10), so `'\xff'` is -1 as gcc has it.
+    pub fn char_constant(byte: u8) -> Self {
+        Self::int(i32::from(byte as i8))
+    }
+}
+
 pub struct ExternDecl {
     pub name: String,
     pub return_type: CType,
@@ -334,8 +388,7 @@ impl SpannedExpr {
 
 #[derive(Clone)]
 pub enum Expr {
-    /// Value, and whether a `u`/`U` suffix made it unsigned.
-    IntLit(i64, bool),
+    IntLit(IntConst),
     /// Float literal: (bits as u64, has_f_suffix). If has_f_suffix, type is float; otherwise double.
     FloatLit(u64, bool),
     StringLit(Vec<u8>),
