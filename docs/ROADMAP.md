@@ -90,9 +90,11 @@ blitz's spill-and-reload share of its own instructions:
 
 - **`gcc` vectorizes, worth about `-13%`**: `byte_copy` (58% packed, 171 packed
   instructions), `struct_fields` (57%), `mixed_width` (36%).
-- **Spill traffic, worth about `-7%`**: `sort_search`, **59% of whose 377
-  instructions are a spill or a reload**, at `x4.12`; `early_exit` at 42% and
-  `x4.19`. These two are the worst kernels vectorization does *not* explain.
+- **Spill traffic is no longer a gap.** 28 of the 1022 innermost-loop
+  instructions over the 24 `live` kernels touch `[rsp+disp]`, 21 of them in
+  `call_in_pressure`, and `sort_search` and `early_exit` have none left in their
+  innermost loops. Removing 18 measured no cycles: a slot that hits L1 off the
+  critical path costs nothing (`docs/MEASURED.md`).
 - **Recomputed address arithmetic**, `204 of 1784` instructions in the innermost
   loop bodies -- real, and four routes to it are now measured as losses. Only
   loop strength reduction is left.

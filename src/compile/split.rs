@@ -1384,6 +1384,31 @@ fn detect_blockparam_slot_routing(
     }
     let use_count = |v: VReg| -> u64 { use_counts.get(v.0 as usize).copied().unwrap_or(0) };
 
+    // What taking a value that is not a parameter out of the register file
+    // costs the pressure loop, which is the alternative to routing a parameter:
+    // nothing for a value it re-emits at each use (`Op::is_rematerializable`,
+    // and never a call argument, which must be live at its call), a reload per
+    // read otherwise -- the same weighted count that prices a routed parameter,
+    // so the two compare directly.
+    let call_args: BTreeSet<VReg> = block_schedules
+        .iter()
+        .flat_map(|sched| collect_call_arg_vregs_set(sched))
+        .collect();
+    let mut remat_defs: Vec<bool> = vec![false; vreg_slots];
+    for inst in block_schedules.iter().flatten() {
+        let i = inst.dst.0 as usize;
+        if i < remat_defs.len() && inst.op.is_rematerializable() && !call_args.contains(&inst.dst) {
+            remat_defs[i] = true;
+        }
+    }
+    let eviction_cost = |v: VReg| -> u64 {
+        if remat_defs.get(v.0 as usize).copied().unwrap_or(false) {
+            0
+        } else {
+            use_count(v)
+        }
+    };
+
     // Build a set of blocks that contain calls.
     let call_blocks: BTreeSet<usize> = (0..n_blocks)
         .filter(|&bi| {
@@ -1794,48 +1819,41 @@ fn detect_blockparam_slot_routing(
                 if at_point <= budget {
                     continue;
                 }
-                // Only where spilling cannot do it. Every value live here that is
-                // not a parameter is one the pressure loop below can spill, so
-                // the excess this rule has to answer for is what is left after
-                // those: a point with room to spill ordinary values is not this
-                // rule's business, and routing there costs reloads the allocator
-                // never needed.
-                let spillable = live_sets[point]
+                // Something has to leave the register file here, and a
+                // parameter is one way: everything else live here and not read
+                // by this instruction the pressure loop below can spill or
+                // re-emit instead. So rank both by what moving them costs --
+                // routing an accumulator of the innermost loop puts a load and
+                // a store in every iteration, while spilling a value the loop
+                // never reads costs a reload outside it -- take the cheapest
+                // `excess`, and route the parameters among them. The rest are
+                // the pressure loop's. A tie goes to the value that is not a
+                // parameter, which the pressure loop moves only where this
+                // point needs it rather than everywhere the parameter lives.
+                //
+                // Walked from what is live here rather than from every
+                // parameter in the function: there are a handful of those
+                // against thousands of the others. Scanning the groups instead
+                // made this the hottest loop in the compiler on a function with
+                // 3763 blocks. The sort is a total order, so the order the
+                // candidates arrive in does not reach the result.
+                let excess = (at_point - budget) as usize;
+                let mut candidates: Vec<(u64, bool, VReg)> = live_sets[point]
                     .iter()
                     .filter(|v| {
-                        vreg_classes.get(v).copied() == Some(class) && !groups.contains_key(v)
+                        vreg_classes.get(v).copied() == Some(class)
+                            && !route.contains(v)
+                            && !read_here.contains(v)
                     })
-                    .count();
-                if (at_point as usize).saturating_sub(budget as usize) * 2 <= spillable {
-                    continue;
-                }
-                // Walked from what is live here rather than from every
-                // parameter in the function: the candidates are the parameters
-                // live at this point, and there are a handful of those against
-                // thousands of the others. Scanning the groups instead made this
-                // the hottest loop in the compiler on a function with 3763
-                // blocks. The sort below is a total order, so the order the
-                // candidates arrive in does not reach the result.
-                let mut candidates: Vec<VReg> = live_sets[point]
-                    .iter()
-                    .filter(|vreg| {
-                        groups.get(vreg).is_some_and(|group| {
-                            group.reg_class == class
-                                && !route.contains(vreg)
-                                && routable(*vreg, group)
-                        })
+                    .filter_map(|v| match groups.get(&v) {
+                        Some(group) => routable(v, group).then(|| (use_count(v), true, v)),
+                        None => Some((eviction_cost(v), false, v)),
                     })
                     .collect();
-                // Cheapest first: the parameter whose reloads would run least often.
-                candidates.sort_by_key(|v| (use_count(*v), v.0));
-                let mut holding = at_point;
-                for vreg in candidates {
-                    if holding <= budget {
-                        break;
-                    }
-                    if route.insert(vreg) {
+                candidates.sort_unstable();
+                for &(_, is_param, vreg) in candidates.iter().take(excess) {
+                    if is_param && route.insert(vreg) {
                         why.insert(vreg, ("live where only parameters can go", block_idx));
-                        holding -= 1;
                     }
                 }
             }

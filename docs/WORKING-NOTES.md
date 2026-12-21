@@ -39,19 +39,7 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Spill traffic in loops** -- `P1`, and small now: 46 of the 1049
-  innermost-loop instructions over the 24 `live` kernels load or store at
-  `[rsp+disp]`, and 39 of those are `call_in_pressure`'s, values live across
-  the call in its loop with more of them than callee-saved registers.
-  `python3 tests/loop_census.py target/checked/tinyc tests/lit/live/*.c` counts
-  them. Register copies are closed: sorted by origin with `--copies`, ordered by
-  frequency for coalescing, and worth nothing in cycles because a `mov` is
-  eliminated at rename (`docs/MEASURED.md`). `transpose` is +2.4% against the
-  build before parameter removal while running 12% fewer instructions, with
-  equal cycles under `perf stat` and instruction-fetch stalls up 30%:
-  placement, not the loop's code.
-
-2. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
+1. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
   45 of the 1207 innermost-loop instructions (26 `movsxd`, 16 multiplies by a
   constant, 3 frame `lea`s), and the pass fires in `struct_fields` alone; the
   frame-index fold and SCCP's loop-nest constants took the rest. What remains
@@ -85,7 +73,7 @@ seconds; the full 24 is for the commit.
     the parameter it feeds are the same storage, so the fix is that they share a
     register, which is coalescing's question and not extraction's.
 
-3. **Vectorization, starting at the memcpy shapes** -- **previously
+2. **Vectorization, starting at the memcpy shapes** -- **previously
   absent**, worth about `-13%` of the geomean, the largest single item in this
   document. **`Type::V128` exists and a load or store of one lowers to
   `movdqu`, and one spills and reloads whole**; nothing produces one yet, and
@@ -115,7 +103,7 @@ seconds; the full 24 is for the commit.
   architectural on x86-64**, so this is the single-target thesis rather than an
   exception to it. It unblocks nothing else, which is why it is second.
 
-4. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
+3. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
   exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
   exact-extraction oracle (LP via glpk/cbc if installed, else brute force on
@@ -124,13 +112,18 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-5. **Small, each measured or seen once:** a zeroing loop gcc turns into
+4. **Small, each measured or seen once:** a zeroing loop gcc turns into
   `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte
   store, which the store's truncation makes redundant; a 32-bit value
   zero-extended by `mov` for an index when its producer already cleared the
   upper half; a 64-bit store of a small constant through a register
   (`tests/lit/asm/store_imm.c`); the splitter may still pick an ALU pair VReg as
-  a victim (correct, possibly wasteful).
+  a victim (correct, possibly wasteful); `transpose` is +2.4% against the
+  build before parameter removal while running 12% fewer instructions, with
+  instruction-fetch stalls up 30% under `perf stat`: placement, not its loop.
+  Spill traffic is not on this list: 28 of the 1022 innermost-loop instructions
+  over the 24 `live` kernels touch `[rsp+disp]`, and removing 18 of them moved
+  no cycles (`docs/MEASURED.md`).
 
 **Do not start in the register allocator, the splitter, or the block-parameter
 machinery without reading `docs/REGALLOC.md` first.** It is the record of what

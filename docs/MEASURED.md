@@ -74,6 +74,29 @@ all corpora, changed rows: insts -0.19%  bytes -0.26%  copies +0.96%
 The copies rise because a `cmov` is two-address; see the next entry for why
 that is not a cost.
 
+## Slot routing ranked by cost, not by count
+
+`split::detect_blockparam_slot_routing` routed a block parameter through a slot
+at an over-budget point unless the values the pressure loop could spill there
+outnumbered twice the excess. Count, not cost: in `call_in_pressure`'s inner
+loop 22 values were live against 14 registers, and the 5 spillable ones were the
+constant 0, `argc` and three temporaries, so the rule routed 10 parameters, 7 of
+them accumulators the loop reads every iteration, while `rbp`, `r11`, `r14` and
+`r15` sat unused. The rule now ranks every value that could leave the register
+file at that point, parameters by their loop-weighted reads and everything else
+by what the pressure loop would pay (nothing for a rematerializable value), takes
+the cheapest excess, and routes only the parameters among them. 7 routed, 4 of
+them accumulators; gcc keeps 3 in memory with one register more.
+
+Code: innermost-loop `[rsp+disp]` instructions over the 24 `live` kernels 46 to
+28 (`call_in_pressure` 39 to 21); over the 26 changed codesize rows spills
+`-19.3%`, reloads `-8.8%`, instructions `-1.09%`, bytes `-1.33%`, copies
+`-0.18%`. **Cycles: `-0.05%` geomean, every kernel inside 1%**, `call_in_pressure`
+`-0.76%` with 30% fewer reloads. Its slots hit L1 and forward from the store, so
+the loop is bound by the accumulators' dependence chains, not by the traffic. A
+spill in a loop is cheap on Zen 3 when it lands off the critical path; rank the
+remaining spill work by what the slot load delays, not by how many there are.
+
 ## Register copies in loops: sorted, and not a cycle cost
 
 **191 of the 1049 instructions in the innermost loops of the 24 `live`
