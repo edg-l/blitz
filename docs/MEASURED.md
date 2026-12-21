@@ -8,6 +8,26 @@ new measurement that beats it. Open work is in
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A multiple of the counter as a running sum
+
+`i * 7` read as a value cost `shl; sub`, a copy and their latency every
+iteration. `lsr::reduce_multiples` carries it as a header parameter that steps
+by 7. The parameter joins the multiple's e-class, so no use is rewritten: the two
+are equal wherever the counter is defined, in wrapping arithmetic too.
+
+```
+float_convert    -9.7%        call_inlinable   -8.7%   (-9% by hand edit)
+pointer_chase    -2.0%        early_exit       +1.1%
+the other 11 changed kernels  within 0.7%
+geomean over the 15 changed   -1.32%
+compile time, big.c           +3.0%
+```
+
+Innermost loops only, and only multipliers that take more than one instruction:
+a power of two is one shift and 3, 5 and 9 are one `lea`, so an `add` saves
+nothing and costs a register. Each loop pays one or two set-up instructions
+for it, which is the whole of the codesize increase.
+
 ## A memory update as one instruction, and why a load alone is not folded
 
 `emit::mem_fold` turns `mov r, [m]; add r, s; mov [m], r` into `add [m], s`

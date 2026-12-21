@@ -115,7 +115,7 @@ asm/shift_mask.c	O1	29	104	0	0	12
 asm/shl_strength.c	O0	18	79	5	5	2
 asm/shl_strength.c	O1	5	16	0	0	1
 asm/stack_slot_index_folds.c	O0	135	695	35	40	24
-asm/stack_slot_index_folds.c	O1	54	275	0	0	7
+asm/stack_slot_index_folds.c	O1	55	276	0	0	7
 asm/store_imm.c	O0	54	242	14	17	6
 asm/store_imm.c	O1	6	34	0	0	0
 asm/struct_field_disp.c	O0	34	157	9	11	3
@@ -289,7 +289,7 @@ csurface/chars_strings.c	O1	83	350	0	0	26
 csurface/control_flow.c	O0	606	3327	156	196	102
 csurface/control_flow.c	O1	195	719	0	0	45
 csurface/division_pairs.c	O0	426	2133	101	124	104
-csurface/division_pairs.c	O1	98	342	0	0	23
+csurface/division_pairs.c	O1	100	349	0	0	24
 csurface/division_signs.c	O0	145	715	31	35	35
 csurface/division_signs.c	O1	78	324	0	0	34
 csurface/float_arithmetic.c	O0	402	2342	98	107	56
@@ -317,7 +317,7 @@ csurface/loops.c	O1	131	487	0	0	29
 csurface/mixed_sign_compare.c	O0	118	509	21	26	36
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24
 csurface/narrow_wrap.c	O0	450	2584	116	134	82
-csurface/narrow_wrap.c	O1	124	485	0	0	35
+csurface/narrow_wrap.c	O1	124	485	0	0	36
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
 csurface/pointer_arithmetic.c	O1	140	562	0	0	39
 csurface/pointer_arrays.c	O0	597	3278	138	190	108
@@ -333,7 +333,7 @@ csurface/short_circuit.c	O1	66	262	0	0	26
 csurface/struct_layout.c	O0	129	638	26	34	33
 csurface/struct_layout.c	O1	47	220	0	0	15
 csurface/structs.c	O0	541	2918	116	175	98
-csurface/structs.c	O1	115	505	0	0	23
+csurface/structs.c	O1	114	503	0	0	24
 dce/branch_fold_comparison.c	O0	4	16	1	1	0
 dce/branch_fold_comparison.c	O1	2	6	0	0	0
 dce/branch_fold_false.c	O0	4	16	1	1	0
@@ -451,7 +451,7 @@ functions/stack_arg_alignment_odd.c	O1	121	446	3	9	38
 functions/stack_fp_args.c	O0	575	3316	146	159	110
 functions/stack_fp_args.c	O1	206	1035	6	13	29
 functions/tail_call_frame_escape.c	O0	908	4665	226	277	171
-functions/tail_call_frame_escape.c	O1	288	1167	3	4	66
+functions/tail_call_frame_escape.c	O1	288	1170	3	4	67
 functions/tail_call_other.c	O0	103	435	24	31	20
 functions/tail_call_other.c	O1	31	93	0	0	11
 functions/tail_self_call.c	O0	121	502	26	35	27
@@ -655,7 +655,7 @@ operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	42	168	10	14	3
 operators/comma_ternary.c	O1	2	3	0	0	0
 operators/lvalues.c	O0	636	3543	136	192	129
-operators/lvalues.c	O1	209	842	3	13	54
+operators/lvalues.c	O1	210	842	3	13	54
 operators/ternary_result_type.c	O0	261	1530	70	78	27
 operators/ternary_result_type.c	O1	92	401	0	0	20
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17
@@ -690,6 +690,8 @@ optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
 optimization/lsr_exit_test.c	O1	197	714	2	8	28
+optimization/lsr_running_sum.c	O0	466	1970	117	137	99
+optimization/lsr_running_sum.c	O1	154	480	0	0	45
 optimization/memory_update.c	O0	363	1814	87	112	66
 optimization/memory_update.c	O1	85	315	0	0	27
 optimization/return_tail_duplicated.c	O0	119	508	28	34	28
@@ -701,7 +703,7 @@ optimization/specialize_break_call.c	O1	72	282	0	0	18
 optimization/specialize_irreducible.c	O0	273	1553	83	93	41
 optimization/specialize_irreducible.c	O1	59	187	0	0	15
 optimization/specialize_state_machine.c	O0	382	2179	117	135	47
-optimization/specialize_state_machine.c	O1	134	518	1	3	18
+optimization/specialize_state_machine.c	O1	135	518	1	3	18
 optimization/string_dedup.c	O0	22	97	5	4	6
 optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
@@ -711,17 +713,17 @@ optimization/vectorize_against_counter.c	O1	190	757	2	6	34
 optimization/vectorize_dependence.c	O0	433	1837	99	131	93
 optimization/vectorize_dependence.c	O1	263	1126	4	12	45
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
-optimization/vectorize_descending.c	O1	227	1057	0	0	38
+optimization/vectorize_descending.c	O1	229	1057	0	0	39
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
-optimization/vectorize_lanes.c	O1	257	1062	0	0	58
+optimization/vectorize_lanes.c	O1	260	1062	0	0	59
 optimization/vectorize_mul32.c	O0	349	1751	87	106	68
-optimization/vectorize_mul32.c	O1	168	747	0	0	41
+optimization/vectorize_mul32.c	O1	169	747	0	0	41
 optimization/vectorize_outer.c	O0	851	4686	213	271	169
-optimization/vectorize_outer.c	O1	253	1077	0	0	44
+optimization/vectorize_outer.c	O1	254	1077	0	0	44
 optimization/vectorize_records.c	O0	727	3613	177	222	146
 optimization/vectorize_records.c	O1	359	1538	0	0	67
 optimization/vectorize_reductions.c	O0	606	3039	155	184	115
-optimization/vectorize_reductions.c	O1	254	1136	0	0	46
+optimization/vectorize_reductions.c	O1	257	1201	0	0	46
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37
 optimization/vectorize_stride2.c	O1	106	470	0	0	21
 pointers/cast_and_deref.c	O0	24	102	6	7	1

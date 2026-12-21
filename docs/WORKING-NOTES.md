@@ -43,14 +43,16 @@ then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
 in seconds; the full 24 is for the commit. Finished items are deleted from this
 file, not ticked.
 
-1. **Running sums and value ranges**, measured by hand-editing `call_inlinable`
-  (`docs/MEASURED.md`, the `movzx` entry); both together match gcc there.
-  `i * 7` carried as a running sum instead of `shl; sub` each iteration (-9%),
-  which is `compile::lsr` for a multiply that feeds no address. Then a mask
-  dropped because its operand cannot reach it (`((i & 255) * 3 + s) & 1023` with
-  `s <= 63`), which needs an upper bound beside the known bits. Ranges come
-  before the experiment below because the rules read such facts, so more forms
-  become available to choose from.
+1. **Constant conversions folded where the IR is built.** `long i; i + 1` holds
+  its step as `sext(iconst 1)`, which `EGraph::get_constant` does not see before
+  the rewrite, so no loop pass recognizes a 64-bit counter: strength reduction,
+  the vectorizer and the non-negative index proof all skip the loop. The `live`
+  kernels count in `int` and hide it.
+  Then **value ranges**: a mask dropped because its operand cannot reach it
+  (`((i & 255) * 3 + s) & 1023` with `s <= 63` in `call_inlinable`, about 3%),
+  which needs an upper bound beside the known bits. It comes before the
+  experiment below because the rules read such facts, so more forms become
+  available to choose from.
 
 2. **Measure what a better choice of form could be worth.** Take the hot loops of
   6 to 8 `live` kernels (`sort_search`, `call_inlinable`, `hash_mix`,

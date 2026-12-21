@@ -43,6 +43,12 @@
 //! test has the test moved onto a pointer and the index removed
 //! ([`replace_exit_test`]).
 //!
+//! # A multiple that is not an address
+//!
+//! `i * 7` read as a value is carried the same way, as a running sum
+//! ([`reduce_multiples`]), in innermost loops and only where the multiply takes
+//! more than one instruction.
+//!
 //! # Why the sign extension is safe to step through
 //!
 //! `sext(idx + 1)` is `sext(idx) + 1` for every `idx` except `i32::MAX`, where
@@ -65,6 +71,7 @@ use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
 use super::barrier::terminator_edges_mut;
+use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, entry_values, header_edges, induction_vars, is_invariant,
     loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
@@ -83,24 +90,27 @@ pub fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mut Extra
     }
 
     let trace = crate::trace::is_enabled("lsr") && crate::trace::fn_matches(&func.name);
+    let headers: BTreeSet<usize> = loops.iter().map(|l| l.header_idx).collect();
     let mut reduced = 0usize;
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
     // nested loop's header follows the one that contains it.
     for loop_info in loops.iter().rev() {
-        reduced += reduce_loop(func, egraph, loop_info, extra_roots, trace);
+        reduced += reduce_loop(func, egraph, loop_info, &headers, extra_roots, trace);
     }
 
     if trace {
-        eprintln!("[lsr] fn={}: {reduced} address(es) reduced", func.name);
+        eprintln!("[lsr] fn={}: {reduced} value(s) reduced", func.name);
     }
 }
 
-/// Reduce one loop, returning how many addresses it turned into pointers.
+/// Reduce one loop, returning how many addresses and multiples it now carries.
+/// `headers` holds the block index of every loop's header.
 fn reduce_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
+    headers: &BTreeSet<usize>,
     extra_roots: &mut ExtraRoots,
     trace: bool,
 ) -> usize {
@@ -128,7 +138,12 @@ fn reduce_loop(
         &loop_defined,
         &mut invariant_cache,
     );
-    if candidates.is_empty() {
+    let innermost = loop_info
+        .body
+        .iter()
+        .all(|b| *b == loop_info.header_idx || !headers.contains(b));
+    let has_multiples = innermost && !costly_multiples(func, egraph, loop_info, &ivs).is_empty();
+    if candidates.is_empty() && !has_multiples {
         return 0;
     }
 
@@ -286,7 +301,121 @@ fn reduce_loop(
         }
     }
 
+    if has_multiples {
+        reduced += reduce_multiples(func, egraph, loop_info, &edges, &loop_defined, room, trace);
+    }
     reduced
+}
+
+/// Carry each `iv * k` the body reads as a header parameter stepping by
+/// `step * k`, for at most `room` of them. Returns how many it carried.
+///
+/// The parameter joins the multiple's e-class instead of replacing its uses:
+/// both are functions of the header's parameters, equal on entry and equal
+/// after every back edge, so they are equal wherever the counter is defined.
+/// That is exact in wrapping arithmetic, unlike a step taken through a sign
+/// extension, so a multiple that feeds no address may be reduced too.
+fn reduce_multiples(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    edges: &HeaderEdges,
+    loop_defined: &BTreeSet<ClassId>,
+    room: usize,
+    trace: bool,
+) -> usize {
+    let header_idx = loop_info.header_idx;
+    let header_id = func.blocks[header_idx].id;
+    // Read again after the address reduction: it can take the last use of a
+    // multiple, and the exit test's replacement can remove a parameter.
+    let ivs = induction_vars(func, egraph, loop_info);
+    let multiples = costly_multiples(func, egraph, loop_info, &ivs);
+
+    let mut carried = 0;
+    for (multiple, step) in multiples.into_iter().take(room) {
+        let Some(entry_value) = entry_values(func, egraph, loop_info, edges).and_then(|entry| {
+            rebuild_at_entry(egraph, multiple, &entry, loop_defined, &mut HashMap::new())
+        }) else {
+            continue;
+        };
+        let ty = egraph.class(multiple).ty.clone();
+        let param_idx = func.blocks[header_idx].param_types.len() as u32;
+        func.blocks[header_idx].param_types.push(ty.clone());
+        let sum = egraph.add(ENode {
+            op: Op::Pure(PureOp::BlockParam(header_id, param_idx, ty.clone())),
+            children: smallvec![],
+        });
+        // An `Iconst` holds its value sign-extended from the type's width.
+        let unused = 64 - ty.bit_width();
+        let stepped = egraph.add(ENode {
+            op: Op::Pure(PureOp::Iconst((step << unused) >> unused, ty)),
+            children: smallvec![],
+        });
+        let next = egraph.add(ENode {
+            op: Op::Pure(PureOp::Add),
+            children: smallvec![sum, stepped],
+        });
+        push_header_arg(func, edges.preheader_idx, header_id, entry_value);
+        for &latch_idx in &edges.latch_indices {
+            push_header_arg(func, latch_idx, header_id, next);
+        }
+        egraph.merge(sum, multiple);
+        carried += 1;
+        if trace {
+            eprintln!("[lsr]     {multiple:?} -> param {param_idx}, a running sum of {step}");
+        }
+    }
+    if carried > 0 {
+        egraph.rebuild();
+    }
+    carried
+}
+
+/// Every `iv * k` the loop body reads that costs more than an `add`, with how
+/// far it moves each iteration.
+fn costly_multiples(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+    ivs: &[InductionVar],
+) -> Vec<(ClassId, i64)> {
+    let mut roots = Vec::new();
+    for &block_idx in &loop_info.body {
+        for op in &func.blocks[block_idx].ops {
+            op.for_each_class_id(|c| roots.push(c));
+        }
+    }
+    reachable(egraph, &roots)
+        .into_iter()
+        .filter_map(|c| {
+            ivs.iter().filter(|iv| iv.step != 0).find_map(|iv| {
+                let k = multiplier_of(egraph, c, iv.class)?;
+                is_costly_multiplier(k).then(|| (c, iv.step.wrapping_mul(k)))
+            })
+        })
+        .collect()
+}
+
+/// The constant `k` when `c` is `counter * k`.
+fn multiplier_of(egraph: &EGraph, c: ClassId, counter: ClassId) -> Option<i64> {
+    let node = single_node(egraph, c)?;
+    let (Op::Pure(PureOp::Mul), [a, b]) = (&node.op, node.children.as_slice()) else {
+        return None;
+    };
+    let other = if egraph.unionfind.find_immutable(*a) == counter {
+        *b
+    } else if egraph.unionfind.find_immutable(*b) == counter {
+        *a
+    } else {
+        return None;
+    };
+    egraph.get_constant(other).map(|(k, _)| k)
+}
+
+/// Whether multiplying by `k` takes more than the one `add` a running sum
+/// does: a power of two is one shift, and 3, 5 and 9 are one `lea`.
+fn is_costly_multiplier(k: i64) -> bool {
+    k != 0 && !k.unsigned_abs().is_power_of_two() && !matches!(k, 3 | 5 | 9)
 }
 
 /// Addresses that step alike and differ by a constant, reduced to one pointer.

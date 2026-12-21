@@ -351,7 +351,7 @@ fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
 }
 
 /// Every class `roots` are built from, themselves included.
-fn reachable(egraph: &EGraph, roots: &[ClassId]) -> BTreeSet<ClassId> {
+pub(super) fn reachable(egraph: &EGraph, roots: &[ClassId]) -> BTreeSet<ClassId> {
     let mut seen = BTreeSet::new();
     let mut stack: Vec<ClassId> = roots.to_vec();
     while let Some(class) = stack.pop() {

@@ -118,7 +118,7 @@ Source (C via tinyc)
     `window_conflict` is the vectorizer's whole legality rule: no access may
     see a later access's effect from an earlier iteration of the same window
   - `carry.rs` -- Loop-carried store-to-load forwarding: a load of what the previous iteration stored becomes a header parameter the store's value is passed into, seeded by one load in the preheader proved inside its stack slot. After LICM, before LSR. On at -O1 (`BLITZ_PASSES=-carry`)
-  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). On at -O1 (`BLITZ_PASSES=-lsr` turns it off)
+  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). In innermost loops a multiple of the counter that is a plain value becomes a running sum. On at -O1 (`BLITZ_PASSES=-lsr` turns it off)
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
   - `dse.rs` -- Intra-block dead store elimination
