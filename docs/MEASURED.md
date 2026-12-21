@@ -8,6 +8,35 @@ new measurement that beats it. Open work is in
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Upper bounds beside the known bits, and a swap worth 6.5%
+
+`((i & 255) * 3 + s) & 1023` with `s <= 63` is at most 828, so the mask does
+nothing, but known bits round 765 up to 1023 and lose that at the addition.
+Each e-class now carries the largest unsigned value it can hold
+(`EGraph::upper_bound`, `known_bits::bound`), and the bits above it join the known
+zeros, so no rule changed. A loop counter's bound comes from its exit test and
+includes the value the test fails on: `i` is 64 after `i < 64`.
+
+```
+transpose        -3.7%      matmul_rt  -0.4%     call_inlinable  +2.5%
+-O1 instructions over the changed codesize rows  -1.08%, 18 better 1 worse
+compile time     +0.9%
+```
+
+**`call_inlinable` lost with one instruction fewer, and the cause is order.** The
+loop ends `inc r9d; add r8d,7; cmp r9d,1024`. Swapping the first two in the
+binary, two independent instructions and no other byte changed, gives:
+
+```
+                 as scheduled   swapped     (perf stat, M cycles)
+mask dropped     40.5           38.0        gcc 38.0
+mask kept        39.7           39.4
+```
+
+So the dropped mask is worth 3.5% at equal order, and the order alone moves this
+loop 6.5%. The mechanism is not established. Any comparison of instruction forms
+under about 7% on a loop this tight has to hold the order fixed or try several.
+
 ## Conversions of a constant, folded as the IR is built
 
 `long i; i + 1` held its step as `sext(iconst 1)`. Nothing folds that before the
@@ -2066,7 +2095,7 @@ both                                   38.1M    gcc -O2 on the original: 38.0M
 eliminated at rename where `movsxd` occupies an ALU. Known bits alone never prove
 it for a loop index, since `i + 1` may carry, so the fact comes from the exit
 test: a parameter that enters `>= 0`, steps up and is tested `i < n` stays in
-range (`indvar::record_nonnegative_indices`, `BLITZ_PASSES=-index-range`).
+range (`indvar::record_counter_ranges`, `BLITZ_PASSES=-index-range`).
 
 ```
 movsxd over the 24 live kernels   80 -> 32

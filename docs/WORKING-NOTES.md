@@ -6,19 +6,14 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.075` against `gcc -O2`, `x1.372` against `clang -O2`, geomean
+- Cycles: `x1.060` against `gcc -O2`, `x1.354` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `sort_search` `x1.21` (`x1.13` to `x1.21` between runs), `struct_fields`
-  `x1.17`, `byte_copy` `x1.16`, `call_inlinable`, `float_reduce` and `transpose`
-  `x1.14`. `PERF_NOVEC=1` (the references' vectorizers off) gives the scalar gap:
-  `x0.940` and `x1.149`. Read both before attributing a change to either. The
-  largest scalar gaps are `call_in_pressure` (`x1.16`), `call_inlinable`
-  (`x1.14`), `sort_search` and `tail_recursion` (`x1.13`). `tail_recursion` is
-  `x3.51` against clang, unexplained.
-- Every gate green: 1096 Rust tests, 751 lit, 433 differential (no skips, gcc
-  and clang oracles), 33 corpus programs, fuzz `abi` 152, `mixed`/`args`/
-  `pressure`/`state`/`index` 400 each, both `BLITZ_VERIFY` modes, codesize
-  baselines current.
+  Worst against gcc: `sort_search`, `struct_fields` and `byte_copy` (`x1.15`),
+  `float_reduce` (`x1.14`), `mixed_width` (`x1.13`), `tail_recursion` (`x1.12`),
+  which is also `x3.46` against clang, unexplained. `PERF_NOVEC=1` (the
+  references' vectorizers off) gives the scalar gap; read both before attributing
+  a change to either.
+- Every gate is green (`tests/gates.sh --full`), codesize baselines current.
 - **Single-kernel cycle swings of 10-50% on this machine are layout until
   shown otherwise.** Loop placement removes the op-cache share of them where a
   shift can; read `stalled-cycles-frontend` and
@@ -43,22 +38,19 @@ then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
 in seconds; the full 24 is for the commit. Finished items are deleted from this
 file, not ticked.
 
-1. **Value ranges**: a mask dropped because its operand cannot reach it
-  (`((i & 255) * 3 + s) & 1023` with `s <= 63` in `call_inlinable`, about 3%),
-  which needs an upper bound beside the known bits. It comes before the
-  experiment below because the rules read such facts, so more forms become
-  available to choose from.
-
-2. **Measure what a better choice of form could be worth.** Take the hot loops of
+1. **Measure what a better choice of form could be worth.** Take the hot loops of
   6 to 8 `live` kernels (`sort_search`, `call_inlinable`, `hash_mix`,
   `pointer_chase` among them), add a debug switch that forces a chosen e-graph
   form instead of the cheapest, and time the alternatives per loop. Report the
   best found against what extraction picks. Under 3% is noise until repeated with
-  shifted code layout. When a form that should win loses, read the code for an
+  shifted code layout. Hold the instruction order fixed or try several per form:
+  swapping two independent instructions at the end of `call_inlinable`'s loop moves
+  it 6.5% (`docs/MEASURED.md`), and the best order found is itself a result, since
+  the list scheduler is blind to it. When a form that should win loses, read the code for an
   ordinary flaw first: two copy bugs made the `cmov` conversion look 14.5% slower.
   A general flaw found here is fixed before going on.
 
-3. **A cost model for x86-64, only if item 2 finds 3% geomean or more.**
+2. **A cost model for x86-64, only if item 1 finds 3% geomean or more.**
   Extraction sums a price per node and cannot see the critical path, a copy a
   two-operand instruction forces, or register pressure. Add those one at a time,
   each measured; exact use counts were tried and lose (`docs/MEASURED.md`).
@@ -67,12 +59,12 @@ file, not ticked.
   is choosing each only where it wins. Prior work: *Exact Pattern-Aware
   Extraction for Equality Saturation via Bounded-Depth Tree Covering*
   (Algorithms, May 2026) and arXiv 2602.16707. Under the cutoff, record it in
-  `docs/MEASURED.md` and go on to item 4.
+  `docs/MEASURED.md` and go on to item 3.
 
-4. **clang's lead on `tail_recursion` (`x3.51`) and `early_exit` (`x2.30`)**:
+3. **clang's lead on `tail_recursion` (`x3.46`) and `early_exit` (`x2.25`)**:
   diagnose first. Loop unrolling is a suspect, unmeasured.
 
-5. **Vectorizer: what is left.** Legality is one rule
+4. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -89,7 +81,7 @@ file, not ticked.
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
-6. **Small, each measured or seen once:** the scheduler can put
+5. **Small, each measured or seen once:** the scheduler can put
   an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
   then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
   `a + b` arm); `compile::carry` proves its
@@ -120,7 +112,7 @@ it is worth.
   (a copy's two ends do not interfere) and a proof that the index's upper half is
   zero. The `mov r32,r32` left there is eliminated at rename, so expect little.
 - Narrowing by width, `(min_bits, signed)` per class: `(uint8_t)x + 1` need not
-  promote to `i32`. Needs item 3's cost model.
+  promote to `i32`. Needs item 2's cost model.
 - `nsw`/`nuw` op flags, a prerequisite for the signed rewrites the ROADMAP's
   decisions reject. Count how often their patterns occur first.
 - Rematerializing long-lived constants instead of holding a register: one

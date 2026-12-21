@@ -62,6 +62,9 @@ pub(crate) fn on_create(egraph: &mut EGraph, class: ClassId, node: &ENode) {
     if let Some(facts) = known_bits::transfer(egraph, &snap) {
         egraph.add_known_bits(class, facts);
     }
+    if let Some(bound) = known_bits::bound(egraph, &snap) {
+        egraph.add_upper_bound(class, bound);
+    }
     let families: &[&[(&str, NodeRule)]] = if egraph.rewrite_depth < MAX_DEPTH {
         FAMILIES
     } else {

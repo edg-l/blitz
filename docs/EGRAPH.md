@@ -10,7 +10,7 @@ extraction picks one by cost.
 
 - `EGraph` (`egraph/egraph.rs`): a union-find over classes and a hash-cons memo,
   so a node with canonical children exists once.
-- Each class carries two analyses: `constant_value` and `known_bits`. A merge
+- Each class carries three analyses: `constant_value`, `known_bits` and `upper_bound`. A merge
   asserts the two classes are one value, so it unions their facts; two
   different constants, or contradictory known bits, are a `debug_assert`.
 - **A constant has one spelling**: an `Iconst` holds its value sign-extended
@@ -29,7 +29,8 @@ cycle through a block parameter resolves through its acyclic way in.
 
 `rewrite::on_create` runs on each new class:
 
-1. `known_bits::transfer` computes the node's known bits.
+1. `known_bits::transfer` computes the node's known bits and `known_bits::bound`
+   its largest value.
 2. Every `NodeRule` family in order -- algebraic, strength, distributive, isel,
    addressing, known bits -- each taking one node and returning the classes it
    equals, merged older first.

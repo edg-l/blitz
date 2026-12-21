@@ -92,6 +92,7 @@ pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
                         // non-negative from its exit test. Here, before any
                         // parent exists to read them.
                         new.add_known_bits(id, old.get_known_bits(class));
+                        new.add_upper_bound(id, old.class(class).upper_bound);
                         *slot = Some(new.find(id));
                     }
                 }

@@ -770,7 +770,7 @@ pub(super) fn run_ir_passes(
     // Last before saturation, so it sees the loops every pass above has
     // finished reshaping, and the rules see its facts from their first round.
     if opts.enable_index_range {
-        indvar::record_nonnegative_indices(func, egraph);
+        indvar::record_counter_ranges(func, egraph);
     }
 
     // Phases 1-2: E-graph rewrites and cost-based extraction.

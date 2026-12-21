@@ -94,9 +94,9 @@ Source (C via tinyc)
   - `licm.rs` -- Loop-Invariant Code Motion (loop detection, preheader insertion, invariant hoisting)
   - `indvar.rs` -- Loop induction analysis: which header parameter the loop
     advances and by how much, which predecessor is outside it, what each
-    parameter is on entry, an address as a linear form over the counter, and which
-    header parameters are never negative (`record_nonnegative_indices`, from
-    the exit test -- known bits alone cannot see it). Shared by `lsr`, `vectorize`
+    parameter is on entry, an address as a linear form over the counter, and the
+    range of each counter (`record_counter_ranges`, from the exit test --
+    known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
   - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver,
     shape and splice; `reduce.rs` reductions; `group.rs` records and their

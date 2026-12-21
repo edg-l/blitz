@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::eclass::EClass;
 use crate::egraph::enode::ENode;
-use crate::egraph::known_bits::KnownBits;
+use crate::egraph::known_bits::{KnownBits, type_mask};
 use crate::egraph::unionfind::UnionFind;
 use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
@@ -221,6 +221,7 @@ impl EGraph {
             ty,
             constant_value,
             known_bits,
+            upper_bound: u64::MAX,
         };
         self.classes.push(eclass);
         if self.rewrite_on_add {
@@ -303,6 +304,9 @@ impl EGraph {
             (Some(cv), None) | (None, Some(cv)) => Some(cv),
             (None, None) => None,
         };
+        let bound = self.classes[a.0 as usize]
+            .upper_bound
+            .min(self.classes[b.0 as usize].upper_bound);
         let kb_a = self.classes[a.0 as usize].known_bits;
         let kb_b = self.classes[b.0 as usize].known_bits;
         let joined_kb = KnownBits::merge(&kb_a, &kb_b);
@@ -314,6 +318,7 @@ impl EGraph {
         self.classes[canonical.0 as usize].nodes.extend(moved_nodes);
         self.classes[canonical.0 as usize].constant_value = joined_cv;
         self.classes[canonical.0 as usize].known_bits = joined_kb;
+        self.classes[canonical.0 as usize].upper_bound = bound;
 
         self.worklist.push(canonical);
         canonical
@@ -588,6 +593,35 @@ impl EGraph {
         let learned = joined != *slot;
         *slot = joined;
         learned
+    }
+
+    /// The largest value `class` can hold, read as unsigned at its type's width.
+    ///
+    /// The tighter of the recorded bound and what the known zero bits allow, so
+    /// a class nothing is known of answers its type's maximum.
+    pub fn upper_bound(&self, class: ClassId) -> u64 {
+        let class = &self.classes[self.unionfind.find_immutable(class).0 as usize];
+        class
+            .upper_bound
+            .min(!class.known_bits.known_zeros & type_mask(&class.ty))
+    }
+
+    /// Record that `class` never exceeds `bound`, read as unsigned.
+    ///
+    /// The bits above the bound's highest are zero, and join the known bits,
+    /// which is where the rules look. The bound itself is kept for the
+    /// arithmetic that bits round up: three times a value under 256 is at most
+    /// 765, where its ten bits say 1023.
+    pub fn add_upper_bound(&mut self, class: ClassId, bound: u64) {
+        let canon = self.unionfind.find(class);
+        let slot = &mut self.classes[canon.0 as usize];
+        slot.upper_bound = slot.upper_bound.min(bound);
+        let above = u64::MAX.checked_shl(u64::BITS - bound.leading_zeros());
+        let facts = KnownBits {
+            known_zeros: above.unwrap_or(0) & type_mask(&slot.ty),
+            known_ones: 0,
+        };
+        self.add_known_bits(canon, facts);
     }
 
     /// Look up an e-class by its canonical id.

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::egraph::known_bits::KnownBits;
+use crate::egraph::known_bits::type_mask;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp};
@@ -126,12 +126,15 @@ pub(super) fn induction_vars(
     }
     ivs
 }
-/// The header parameters of `loop_info` that are never negative.
+/// The header parameters of `loop_info` that are never negative, each with the
+/// largest value it holds.
 ///
-/// A counting loop `for (i = c; i < n; i += s)` keeps `i` in `[c, n - 1]` on
-/// every iteration, and its increment cannot wrap as long as `n - 1 + s` fits
-/// the type: `i < n` already caps `i` below the type's maximum, so with `s = 1`
-/// any `n` will do, and a larger step needs a constant `n` to show the room.
+/// A counting loop `for (i = c; i < n; i += s)` keeps `i` in `[c, n - 1]` in its
+/// body, and its increment cannot wrap as long as `n - 1 + s` fits the type:
+/// `i < n` already caps `i` below the type's maximum, so with `s = 1` any `n`
+/// will do, and a larger step needs a constant `n` to show the room. The header
+/// itself also sees the value the test fails on, so the parameter's largest is
+/// `n - 1 + s`, or its entry value where that is larger and the body never runs.
 /// That is a fact about the loop's edges, not about undefined behaviour: it
 /// holds for wrapping arithmetic too, which is the only kind the IR has.
 ///
@@ -145,16 +148,16 @@ pub(super) fn induction_vars(
 /// - on that edge the condition reads `i < n` or `i <= n` for a signed
 ///   comparison, with `i` the header parameter itself;
 /// - every back edge passes `i + s` for one constant `s > 0`;
-/// - every edge from outside passes a value [`is_nonnegative`] proves.
+/// - every edge from outside passes a value [`largest_value`] shows is not negative.
 ///
 /// `preds` is [`predecessor_indices`] of `func`, built once by the caller for
 /// every loop it asks about.
-pub(super) fn nonnegative_induction_vars(
+fn bounded_induction_vars(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
     preds: &[Vec<usize>],
-) -> Vec<ClassId> {
+) -> Vec<(ClassId, u64)> {
     let header = &func.blocks[loop_info.header_idx];
     let Some(EffectfulOp::Branch {
         cond,
@@ -220,90 +223,82 @@ pub(super) fn nonnegative_induction_vars(
             (CondCode::Sle, Some(n)) => n,
             _ => continue,
         };
-        if largest + iv.step as i128 > max {
+        let last = largest + iv.step as i128;
+        if last > max {
             continue;
         }
 
-        let header_id = header.id;
-        let param_idx = iv.param_idx;
-        let enters_nonnegative = outside.iter().all(|&pred| {
-            header_arg(func, pred, header_id, param_idx)
-                .is_some_and(|arg| is_nonnegative(func, egraph, preds, arg, &mut BTreeSet::new()))
-        });
-        if enters_nonnegative {
-            found.push(iv.class);
+        let entry = outside
+            .iter()
+            .map(|&pred| {
+                let arg = header_arg(func, pred, header.id, iv.param_idx)?;
+                largest_value(func, egraph, preds, arg, &mut BTreeSet::new())
+            })
+            .try_fold(0, |most: u64, value| Some(most.max(value?)));
+        if let Some(entry) = entry.filter(|&v| i128::from(v) <= max) {
+            found.push((iv.class, entry.max(last.max(0) as u64)));
         }
     }
     found
 }
 
-/// Whether `c` is never negative, as far as its constant, its known bits and
+/// The largest value `c` can hold, read as unsigned, as far as its own bound and
 /// the block parameters it passes through can show.
 ///
 /// A loop's entry value rarely reaches the header as the constant itself: LICM's
 /// preheader forwards it through a parameter of its own, and an inner loop's
-/// bound or start may be the outer loop's index. So a block parameter is
-/// non-negative when everything its predecessors pass is, and a parameter met
-/// twice on the way -- a cycle, which only a loop header closes -- is not, since
-/// that is the claim being proved rather than evidence for it.
-fn is_nonnegative(
+/// bound or start may be the outer loop's index. So a block parameter is bounded
+/// by the largest its predecessors pass, and a parameter met twice on the way --
+/// a cycle, which only a loop header closes -- has no bound, since that is the
+/// claim being proved rather than evidence for it.
+fn largest_value(
     func: &Function,
     egraph: &EGraph,
     preds: &[Vec<usize>],
     c: ClassId,
     visiting: &mut BTreeSet<ClassId>,
-) -> bool {
+) -> Option<u64> {
     let c = egraph.unionfind.find_immutable(c);
     let ty = &egraph.class(c).ty;
     if !ty.is_integer() {
-        return false;
+        return None;
     }
-    let sign_bit = 1u64 << (ty.bit_width() - 1);
-    if egraph.get_known_bits(c).known_zeros & sign_bit != 0 {
-        return true;
-    }
-    if let Some((v, _)) = egraph.get_constant(c) {
-        return v >= 0;
+    let own = egraph.upper_bound(c);
+    if own < type_mask(ty) {
+        return Some(own);
     }
     let Some(Op::Pure(PureOp::BlockParam(block, idx, _))) = single_node(egraph, c).map(|n| &n.op)
     else {
-        return false;
+        return None;
     };
     if !visiting.insert(c) {
-        return false;
+        return None;
     }
-    let Some(block_idx) = func.blocks.iter().position(|b| b.id == *block) else {
-        return false;
-    };
-    !preds[block_idx].is_empty()
-        && preds[block_idx].iter().all(|&pred| {
-            header_arg(func, pred, *block, *idx as usize)
-                .is_some_and(|arg| is_nonnegative(func, egraph, preds, arg, visiting))
-        })
+    let block_idx = func.blocks.iter().position(|b| b.id == *block)?;
+    if preds[block_idx].is_empty() {
+        return None;
+    }
+    preds[block_idx].iter().try_fold(0, |most: u64, &pred| {
+        let arg = header_arg(func, pred, *block, *idx as usize)?;
+        Some(most.max(largest_value(func, egraph, preds, arg, visiting)?))
+    })
 }
 
-/// Record every loop's non-negative header parameters as a known-zero sign bit.
+/// Record the range of every loop's counters as an upper bound on their class.
 ///
-/// The e-graph's known-bits facts are where the rules look, and a block
-/// parameter is otherwise opaque to them: what turns `sext` of an array index
-/// into the zero-extension that costs nothing is this one bit.
-pub(super) fn record_nonnegative_indices(func: &Function, egraph: &mut EGraph) {
+/// The e-graph's facts are where the rules look, and a block parameter is
+/// otherwise opaque to them: what turns `sext` of an array index into the
+/// zero-extension that costs nothing is the sign bit this shows is zero.
+pub(super) fn record_counter_ranges(func: &Function, egraph: &mut EGraph) {
     // Outermost first, as `detect_loops` returns them, and recorded before the
     // next loop is read: an inner loop that starts at the outer index sees the
     // outer loop's fact.
     let preds = predecessor_indices(func);
     for loop_info in detect_loops(func) {
-        for class in nonnegative_induction_vars(func, egraph, &loop_info, &preds) {
-            let sign_bit = 1u64 << (egraph.class(class).ty.bit_width() - 1);
-            egraph.add_known_bits(
-                class,
-                KnownBits {
-                    known_zeros: sign_bit,
-                    known_ones: 0,
-                },
-            );
+        for (class, largest) in bounded_induction_vars(func, egraph, &loop_info, &preds) {
+            egraph.add_upper_bound(class, largest);
             if crate::trace::is_enabled("indvar") {
-                eprintln!("[indvar] c{} is never negative", class.0);
+                eprintln!("[indvar] c{} is in 0..={largest}", class.0);
             }
         }
     }

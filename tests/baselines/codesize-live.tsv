@@ -13,7 +13,7 @@ byte_copy.c	O1	246	1220	2	3	41
 call_hot.c	O0	238	1176	62	76	48
 call_hot.c	O1	53	263	2	3	6
 call_inlinable.c	O0	238	1176	62	76	48
-call_inlinable.c	O1	43	182	0	0	8
+call_inlinable.c	O1	42	176	0	0	8
 call_in_pressure.c	O0	740	3850	171	241	191
 call_in_pressure.c	O1	162	679	15	21	14
 early_exit.c	O0	428	2536	123	145	75
@@ -31,7 +31,7 @@ histogram.c	O1	185	792	1	2	43
 int_divide.c	O0	358	2076	100	119	64
 int_divide.c	O1	107	474	0	0	27
 matmul_rt.c	O0	503	2972	137	171	90
-matmul_rt.c	O1	190	869	3	5	23
+matmul_rt.c	O1	189	869	3	5	27
 mixed_width.c	O0	511	3109	153	178	83
 mixed_width.c	O1	150	710	1	2	24
 nested_carried.c	O0	418	2407	110	139	81
@@ -47,4 +47,4 @@ struct_fields.c	O1	153	761	0	0	20
 tail_recursion.c	O0	295	1273	69	89	66
 tail_recursion.c	O1	70	270	2	3	13
 transpose.c	O0	519	3096	146	179	89
-transpose.c	O1	177	816	1	2	28
+transpose.c	O1	177	816	1	2	32

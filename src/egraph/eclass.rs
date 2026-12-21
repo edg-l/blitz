@@ -13,4 +13,7 @@ pub struct EClass {
     pub constant_value: Option<(i64, Type)>,
     /// Known-bits analysis: which bits are provably 0 or 1.
     pub known_bits: KnownBits,
+    /// No value of the class exceeds this, read as unsigned; see
+    /// `EGraph::add_upper_bound`.
+    pub upper_bound: u64,
 }

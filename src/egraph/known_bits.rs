@@ -271,6 +271,56 @@ pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
     }
 }
 
+/// The largest value `snap`'s op can produce given its children's, read as
+/// unsigned, or `None` where nothing is known beyond what [`transfer`] says.
+///
+/// Addition and multiplication say nothing once they could wrap. The signed
+/// operations are the unsigned ones when no operand has its sign bit set.
+pub(crate) fn bound(egraph: &EGraph, snap: &NodeSnap) -> Option<u64> {
+    let Op::Pure(op) = &snap.op else {
+        return None;
+    };
+    let ty = &egraph
+        .class(egraph.unionfind.find_immutable(snap.class_id))
+        .ty;
+    if !ty.is_integer() {
+        return None;
+    }
+    let max = |i: usize| egraph.upper_bound(snap.children[i]);
+    let constant = |i: usize| egraph.get_constant(snap.children[i]).map(|_| max(i));
+    let nonnegative = |i: usize| max(i) <= type_mask(ty) >> 1;
+    let fits = |value: Option<u64>| value.filter(|&v| v <= type_mask(ty));
+    let shift = || {
+        constant(1)
+            .filter(|&n| n < u64::from(ty.bit_width()))
+            .map(|n| n as u32)
+    };
+    match op {
+        PureOp::Add => fits(max(0).checked_add(max(1))),
+        PureOp::Mul => fits(max(0).checked_mul(max(1))),
+        PureOp::And => Some(max(0).min(max(1))),
+        PureOp::Shl => fits(max(0).checked_mul(1 << shift()?)),
+        PureOp::Shr => Some(max(0) >> shift()?),
+        PureOp::Sar if nonnegative(0) => Some(max(0) >> shift()?),
+        PureOp::UDiv => max(0).checked_div(constant(1)?),
+        PureOp::SDiv if nonnegative(0) && nonnegative(1) => max(0).checked_div(constant(1)?),
+        PureOp::URem => Some(max(0).min(max(1).checked_sub(1)?)),
+        PureOp::SRem if nonnegative(0) && nonnegative(1) => {
+            Some(max(0).min(max(1).checked_sub(1)?))
+        }
+        PureOp::Zext(_) => Some(max(0)),
+        PureOp::Sext(_) => {
+            let from = &egraph
+                .class(egraph.unionfind.find_immutable(snap.children[0]))
+                .ty;
+            (max(0) <= type_mask(from) >> 1).then(|| max(0))
+        }
+        PureOp::Trunc(_) => fits(Some(max(0))),
+        PureOp::Select(_) => Some(max(1).max(max(2))),
+        _ => None,
+    }
+}
+
 /// The rewrite, then promotion, which must see what the rewrite merged.
 pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("known_bits", known_bits_rewrite),

@@ -13,7 +13,7 @@ fib_memo.c	O1	128	523	0	0	40
 hash_table.c	O0	501	2804	126	166	97
 hash_table.c	O1	143	566	0	0	30
 loop_nest.c	O0	514	2878	123	164	108
-loop_nest.c	O1	183	786	0	0	31
+loop_nest.c	O1	183	786	0	0	35
 matmul.c	O0	489	2795	115	159	101
 matmul.c	O1	168	727	1	1	25
 nbody_step.c	O0	658	4170	165	217	102
