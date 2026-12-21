@@ -75,7 +75,7 @@ arrays/struct_array.c	O1	25	111	0	0	2
 asm/alu_imm32.c	O0	30	133	8	8	4
 asm/alu_imm32.c	O1	10	41	0	0	2
 asm/bit_ops.c	O0	290	1272	71	77	76
-asm/bit_ops.c	O1	97	357	7	9	33
+asm/bit_ops.c	O1	104	383	9	10	37
 asm/call_instruction.c	O0	24	100	6	7	4
 asm/call_instruction.c	O1	7	26	0	0	1
 asm/carry_mask.c	O0	270	1337	64	82	38
@@ -319,9 +319,9 @@ csurface/mixed_sign_compare.c	O1	59	225	0	0	24
 csurface/narrow_wrap.c	O0	450	2584	116	134	82
 csurface/narrow_wrap.c	O1	124	485	0	0	35
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
-csurface/pointer_arithmetic.c	O1	148	589	1	6	39
+csurface/pointer_arithmetic.c	O1	142	567	0	0	41
 csurface/pointer_arrays.c	O0	597	3278	138	190	108
-csurface/pointer_arrays.c	O1	165	664	2	4	28
+csurface/pointer_arrays.c	O1	167	665	2	4	34
 csurface/recursion.c	O0	293	1312	67	81	58
 csurface/recursion.c	O1	106	438	1	2	32
 csurface/shifts.c	O0	134	667	31	26	33
@@ -329,7 +329,7 @@ csurface/shifts.c	O1	68	293	0	0	24
 csurface/shifts_variable.c	O0	264	1400	61	77	62
 csurface/shifts_variable.c	O1	87	324	0	0	27
 csurface/short_circuit.c	O0	405	2149	95	136	67
-csurface/short_circuit.c	O1	81	301	1	5	25
+csurface/short_circuit.c	O1	76	282	0	0	26
 csurface/struct_layout.c	O0	129	638	26	34	33
 csurface/struct_layout.c	O1	47	220	0	0	15
 csurface/structs.c	O0	541	2918	116	175	98
@@ -415,7 +415,7 @@ float/unsigned_conversions.c	O1	273	1125	4	6	53
 float/variadic_al_register.c	O0	27	133	7	6	3
 float/variadic_al_register.c	O1	9	43	0	0	0
 functions/call_arg_remat_bug.c	O0	144	712	26	42	24
-functions/call_arg_remat_bug.c	O1	85	447	11	5	18
+functions/call_arg_remat_bug.c	O1	84	452	10	5	18
 functions/dead_pure_call.c	O0	189	788	46	50	42
 functions/dead_pure_call.c	O1	54	218	0	0	21
 functions/dead_pure_call_nested.c	O0	118	494	25	34	29
@@ -447,9 +447,9 @@ functions/param_reemitted_in_sibling_blocks.c	O1	12	63	0	0	0
 functions/recursion_factorial.c	O0	37	163	8	12	5
 functions/recursion_factorial.c	O1	13	51	0	0	3
 functions/stack_arg_alignment_odd.c	O0	277	1194	67	76	63
-functions/stack_arg_alignment_odd.c	O1	125	466	4	12	38
+functions/stack_arg_alignment_odd.c	O1	121	446	3	9	38
 functions/stack_fp_args.c	O0	575	3316	146	159	110
-functions/stack_fp_args.c	O1	209	1049	7	15	29
+functions/stack_fp_args.c	O1	206	1035	6	13	29
 functions/tail_call_other.c	O0	103	435	24	31	20
 functions/tail_call_other.c	O1	31	117	0	0	11
 functions/tail_self_call.c	O0	121	502	26	35	27
@@ -461,7 +461,7 @@ functions/three_args.c	O1	2	6	0	0	0
 functions/two_args.c	O0	20	89	6	6	2
 functions/two_args.c	O1	2	6	0	0	0
 functions/variadic_call.c	O0	235	1251	46	65	51
-functions/variadic_call.c	O1	131	567	5	23	33
+functions/variadic_call.c	O1	128	552	4	20	34
 functions/void_call_multi_arg.c	O0	92	423	18	30	9
 functions/void_call_multi_arg.c	O1	38	182	0	0	7
 functions/void_function.c	O0	7	33	1	1	0
@@ -471,7 +471,7 @@ functions/void_side_effect.c	O1	19	61	0	0	1
 functions/zero_args_computed.c	O0	25	114	6	6	1
 functions/zero_args_computed.c	O1	2	3	0	0	0
 functions/zero_arg_void_mixed.c	O0	158	777	27	43	24
-functions/zero_arg_void_mixed.c	O1	99	511	12	6	18
+functions/zero_arg_void_mixed.c	O1	97	512	11	5	18
 globals/addr_of.c	O0	18	83	5	6	0
 globals/addr_of.c	O1	6	30	0	0	0
 globals/array.c	O0	100	493	26	32	16
@@ -653,13 +653,13 @@ operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	42	168	10	14	3
 operators/comma_ternary.c	O1	2	3	0	0	0
 operators/lvalues.c	O0	636	3543	136	192	129
-operators/lvalues.c	O1	214	855	5	16	52
+operators/lvalues.c	O1	209	842	3	13	54
 operators/ternary_result_type.c	O0	261	1530	70	78	27
-operators/ternary_result_type.c	O1	102	442	1	7	21
+operators/ternary_result_type.c	O1	95	408	0	0	23
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11
 optimization/carry_stored_value.c	O0	789	4483	182	263	160
-optimization/carry_stored_value.c	O1	238	1010	5	17	30
+optimization/carry_stored_value.c	O1	230	946	3	9	29
 optimization/cmp_const_lhs.c	O0	63	254	16	17	10
 optimization/cmp_const_lhs.c	O1	22	72	0	0	5
 optimization/comparison_fold.c	O0	37	142	7	13	3
@@ -687,7 +687,7 @@ optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
-optimization/lsr_exit_test.c	O1	205	762	2	8	17
+optimization/lsr_exit_test.c	O1	197	714	2	8	28
 optimization/sccp_constant_through_loop_nest.c	O0	298	1690	77	98	56
 optimization/sccp_constant_through_loop_nest.c	O1	90	437	0	0	16
 optimization/string_dedup.c	O0	22	97	5	4	6
@@ -761,11 +761,11 @@ regalloc/double_array_base_shares_counter.c	O1	34	128	2	2	4
 regalloc/dup_const_block_params.c	O0	705	4261	205	241	100
 regalloc/dup_const_block_params.c	O1	63	228	0	0	4
 regalloc/entry_param_parallel_copy.c	O0	183	796	46	50	45
-regalloc/entry_param_parallel_copy.c	O1	60	236	1	2	22
+regalloc/entry_param_parallel_copy.c	O1	57	226	0	0	22
 regalloc/entry_param_stack_scratch.c	O0	194	1217	43	41	3
 regalloc/entry_param_stack_scratch.c	O1	139	749	9	9	5
 regalloc/float_sum_guard_seed23.c	O0	1801	11505	562	662	208
-regalloc/float_sum_guard_seed23.c	O1	430	1971	13	23	56
+regalloc/float_sum_guard_seed23.c	O1	428	1972	14	25	53
 regalloc/folded_addr_under_pressure.c	O0	1341	8063	328	452	238
 regalloc/folded_addr_under_pressure.c	O1	247	1109	3	8	22
 regalloc/high_pressure_with_calls.c	O0	41	172	10	9	9
@@ -802,6 +802,8 @@ regalloc/shared_vreg_two_arg_positions.c	O0	982	5966	314	353	122
 regalloc/shared_vreg_two_arg_positions.c	O1	82	338	0	0	11
 regalloc/shift_rcx_clobber.c	O0	124	571	28	31	32
 regalloc/shift_rcx_clobber.c	O1	39	162	0	0	10
+regalloc/six_values_across_call.c	O0	109	466	30	32	22
+regalloc/six_values_across_call.c	O1	27	127	0	0	9
 regalloc/spill_store_into_read_slot.c	O0	480	2821	122	152	75
 regalloc/spill_store_into_read_slot.c	O1	38	167	0	0	1
 regalloc/split_blockparam_across_call.c	O0	63	313	18	18	5
@@ -865,7 +867,7 @@ types/cast_signext.c	O1	2	3	0	0	0
 types/char_to_int.c	O0	4	16	1	1	0
 types/char_to_int.c	O1	2	6	0	0	0
 types/int_literal_types.c	O0	336	1768	73	85	81
-types/int_literal_types.c	O1	143	599	1	7	46
+types/int_literal_types.c	O1	137	573	0	0	49
 types/int_to_long.c	O0	4	16	1	1	0
 types/int_to_long.c	O1	2	6	0	0	0
 types/long_to_int_trunc.c	O0	4	16	1	1	0

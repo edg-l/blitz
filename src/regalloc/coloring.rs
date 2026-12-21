@@ -265,6 +265,12 @@ pub fn map_colors_to_regs(
 
 // ── Available register counts ─────────────────────────────────────────────────
 
+/// The allocatable GPRs a call clobbers: the caller-saved ones, minus the
+/// scratch register, which no value ever holds.
+pub fn allocatable_caller_saved_gprs() -> impl Iterator<Item = Reg> {
+    CALLER_SAVED_GPR.into_iter().filter(|&r| r != SCRATCH_GPR)
+}
+
 /// Returns the ordered list of allocatable GPR registers.
 ///
 /// Caller-saved registers are listed first (cheaper: no push/pop needed).
@@ -275,12 +281,7 @@ pub fn map_colors_to_regs(
 /// `build_pre_coloring_colors`, and `add_call_clobber_interferences` so that
 /// color numbers correspond to the same physical register in all uses.
 pub fn allocatable_gpr_order(uses_frame_pointer: bool) -> Vec<Reg> {
-    // Caller-saved GPRs, minus RSP and minus the scratch register.
-    let mut regs: Vec<Reg> = CALLER_SAVED_GPR
-        .iter()
-        .filter(|&&r| r != Reg::RSP && r != SCRATCH_GPR)
-        .copied()
-        .collect();
+    let mut regs: Vec<Reg> = allocatable_caller_saved_gprs().collect();
     // Callee-saved GPRs (RBP is excluded from the fixed list here; added below conditionally).
     regs.extend(CALLEE_SAVED.iter().filter(|&&r| r != Reg::RBP).copied());
     if !uses_frame_pointer {
