@@ -831,11 +831,13 @@ impl MachInst {
 
     /// Registers this instruction reads.
     pub fn uses(&self) -> Vec<Reg> {
-        // `xor r, r` and `sub r, r` are zeroing idioms: the result does not
-        // depend on the previous contents, and every x86 implementation
-        // recognizes them as such. Treating them as reads would report a
-        // use-before-def on the standard way of materializing zero.
-        if let MachInst::XorRR { dst, src, .. } | MachInst::SubRR { dst, src, .. } = self
+        // `xor r, r`, `sub r, r` and `pxor x, x` are zeroing idioms: the
+        // result does not depend on the previous contents, and every x86
+        // implementation recognizes them as such. Treating them as reads would
+        // report a use-before-def on the standard way of materializing zero.
+        if let MachInst::XorRR { dst, src, .. }
+        | MachInst::SubRR { dst, src, .. }
+        | MachInst::PxorRR { dst, src } = self
             && dst == src
         {
             return Vec::new();
@@ -872,16 +874,16 @@ impl MachInst {
             | MachInst::MovdFromXmm { src, .. } => collect(&[src]),
             MachInst::MovdquConst { .. } => Vec::new(),
             MachInst::MovssRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::SqrtsdRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::SqrtssRR { dst: _, src, .. } => collect(&[src]),
+            MachInst::SqrtsdRR { dst, src, .. } => collect(&[dst, src]),
+            MachInst::SqrtssRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Cvttsd2siRR { dst: _, src, .. } => collect(&[src]),
             MachInst::Cvttss2siRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::Cvtsd2ssRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::Cvtss2sdRR { dst: _, src, .. } => collect(&[src]),
+            MachInst::Cvtsd2ssRR { dst, src, .. } => collect(&[dst, src]),
+            MachInst::Cvtss2sdRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::MovqToXmm { dst: _, src, .. } => collect(&[src]),
             MachInst::MovqFromXmm { dst: _, src, .. } => collect(&[src]),
-            MachInst::Cvtsi2sdRR { dst: _, src, .. } => collect(&[src]),
-            MachInst::Cvtsi2ssRR { dst: _, src, .. } => collect(&[src]),
+            MachInst::Cvtsi2sdRR { dst, src, .. } => collect(&[dst, src]),
+            MachInst::Cvtsi2ssRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Imul3RRI { dst: _, src, .. } => collect(&[src]),
             MachInst::Cmov { dst, src, .. } => collect(&[dst, src]),
             MachInst::CmpRR { dst, src, .. } => collect(&[dst, src]),

@@ -259,6 +259,31 @@ fn lower_dst_imm<I>(
     Ok(insts)
 }
 
+/// A scalar SSE instruction that writes only the low lane of `dst` and keeps
+/// the rest of its old contents, preceded by `pxor dst, dst` when `dst` is not
+/// also what it reads.
+///
+/// `cvtsi2sd`, `cvtsi2ss`, `sqrtsd`, `sqrtss`, `cvtsd2ss` and `cvtss2sd` merge
+/// their result into the destination, so they wait for whatever last wrote it
+/// (Intel SDM vol. 2, each instruction's operation; `MachInst::uses` lists
+/// `dst` for them). In a loop that is a dependence on the previous iteration's
+/// value of the register: `float_convert`'s convert-multiply-add ran at 10.2
+/// cycles an iteration with the temporary in a register it had written the
+/// iteration before, against 3.7 where it happened not to. A zeroing idiom
+/// breaks it at no execution cost, and is what gcc emits.
+fn with_merge_broken(dst: Reg, src: Reg, inst: MachInst) -> Vec<MachInst> {
+    if dst == src {
+        return vec![inst];
+    }
+    vec![
+        MachInst::PxorRR {
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(dst),
+        },
+        inst,
+    ]
+}
+
 fn lower_fp_binary(
     name: &str,
     dst_reg: Option<Reg>,
@@ -1109,10 +1134,14 @@ fn lower_op(
         Op::Mach(MachOp::X86Sqrtsd) => {
             let dst = get_dst("X86Sqrtsd", dst_reg)?;
             let src = get_op("X86Sqrtsd", operand_regs, 0)?;
-            Ok(vec![MachInst::SqrtsdRR {
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::SqrtsdRR {
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
 
         // ── x86 F32 machine ops ───────────────────────────────────────────────
@@ -1147,10 +1176,14 @@ fn lower_op(
         Op::Mach(MachOp::X86Sqrtss) => {
             let dst = get_dst("X86Sqrtss", dst_reg)?;
             let src = get_op("X86Sqrtss", operand_regs, 0)?;
-            Ok(vec![MachInst::SqrtssRR {
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::SqrtssRR {
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
 
         // Fconst: load FP constant bits into a scratch GPR (R11), then move to XMM.
@@ -1313,20 +1346,28 @@ fn lower_op(
         Op::Mach(MachOp::X86Cvtsi2sd(src_ty)) => {
             let dst = get_dst("X86Cvtsi2sd", dst_reg)?;
             let src = get_op("X86Cvtsi2sd", operand_regs, 0)?;
-            Ok(vec![MachInst::Cvtsi2sdRR {
-                size: OpSize::from_int_type(src_ty),
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::Cvtsi2sdRR {
+                    size: OpSize::from_int_type(src_ty),
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
         Op::Mach(MachOp::X86Cvtsi2ss(src_ty)) => {
             let dst = get_dst("X86Cvtsi2ss", dst_reg)?;
             let src = get_op("X86Cvtsi2ss", operand_regs, 0)?;
-            Ok(vec![MachInst::Cvtsi2ssRR {
-                size: OpSize::from_int_type(src_ty),
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::Cvtsi2ssRR {
+                    size: OpSize::from_int_type(src_ty),
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
         Op::Mach(MachOp::X86Cvttsd2si(_)) => {
             let dst = get_dst("X86Cvttsd2si", dst_reg)?;
@@ -1347,18 +1388,26 @@ fn lower_op(
         Op::Mach(MachOp::X86Cvtsd2ss) => {
             let dst = get_dst("X86Cvtsd2ss", dst_reg)?;
             let src = get_op("X86Cvtsd2ss", operand_regs, 0)?;
-            Ok(vec![MachInst::Cvtsd2ssRR {
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::Cvtsd2ssRR {
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
         Op::Mach(MachOp::X86Cvtss2sd) => {
             let dst = get_dst("X86Cvtss2sd", dst_reg)?;
             let src = get_op("X86Cvtss2sd", operand_regs, 0)?;
-            Ok(vec![MachInst::Cvtss2sdRR {
-                dst: Operand::Reg(dst),
-                src: Operand::Reg(src),
-            }])
+            Ok(with_merge_broken(
+                dst,
+                src,
+                MachInst::Cvtss2sdRR {
+                    dst: Operand::Reg(dst),
+                    src: Operand::Reg(src),
+                },
+            ))
         }
 
         // x86 FP comparison ops. The composite-code forms emit the same
@@ -1500,7 +1549,11 @@ pub(super) fn lower_block_pure_ops(
     // parallel copy: with `mov edx,eax` for the quotient emitted first, the
     // remainder is gone before the copy that reads it. `sequentialize_copies`
     // exists for exactly this and breaks the cycle through the scratch register.
-    let mut handled_with_division: BTreeSet<VReg> = BTreeSet::new();
+    //
+    // By position, not by result VReg: after coalescing one VReg can be the
+    // result of several instructions, and `rem + 1` merged with the remainder
+    // it adds to was skipped as if it were the projection.
+    let mut handled_with_division: BTreeSet<usize> = BTreeSet::new();
     for (idx, inst) in insts.iter().enumerate() {
         if matches!(
             inst.op,
@@ -1522,14 +1575,12 @@ pub(super) fn lower_block_pure_ops(
                 }),
                 "a division's projections must follow it directly, or the register                  holding a result can be reallocated before the projection reads it"
             );
-            for p in projs {
-                handled_with_division.insert(p.dst);
-            }
+            handled_with_division.extend(idx + 1..idx + 1 + projs.len());
         }
     }
 
     for (idx, inst) in insts.iter().enumerate() {
-        if handled_with_division.contains(&inst.dst) {
+        if handled_with_division.contains(&idx) {
             continue;
         }
 

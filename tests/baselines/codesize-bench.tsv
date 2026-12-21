@@ -6,8 +6,8 @@ bitcount.c	O0	286	1395	72	89	58
 bitcount.c	O1	68	276	0	0	18
 crc32.c	O0	252	1278	67	79	47
 crc32.c	O1	66	286	0	0	18
-dot_product.c	O0	296	1786	75	89	46
-dot_product.c	O1	94	565	4	4	15
+dot_product.c	O0	298	1794	75	89	46
+dot_product.c	O1	96	501	4	4	15
 fib_memo.c	O0	332	1559	80	105	65
 fib_memo.c	O1	131	529	1	2	38
 hash_table.c	O0	501	2804	126	166	97
@@ -16,8 +16,8 @@ loop_nest.c	O0	514	2878	123	164	108
 loop_nest.c	O1	147	674	0	0	23
 matmul.c	O0	489	2795	115	159	101
 matmul.c	O1	137	547	1	1	31
-nbody_step.c	O0	655	4158	165	217	102
-nbody_step.c	O1	173	852	4	4	32
+nbody_step.c	O0	658	4170	165	217	102
+nbody_step.c	O1	176	852	4	4	32
 queens.c	O0	394	2237	102	142	59
 queens.c	O1	157	645	7	25	30
 sieve.c	O0	254	1425	63	84	42

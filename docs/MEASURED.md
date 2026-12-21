@@ -8,6 +8,34 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A scalar SSE result merged into its register's old contents
+
+`cvtsi2sd`, `cvtsi2ss`, `sqrtsd`, `sqrtss`, `cvtsd2ss` and `cvtss2sd` write
+the low lane and keep the rest of the destination, so each waits for whatever
+last wrote it. Lowering now puts `pxor dst, dst` in front unless the
+destination is also the source (`lower::with_merge_broken`), as gcc does, and
+`MachInst::uses` lists the destination for all six -- recorded as a full
+write, the dead-instruction pass would have deleted the `pxor` as a value
+nobody reads.
+
+It was latent: whether it bit depended on the register the allocator chose.
+`float_convert`'s loop converts, multiplies and adds into a temporary and
+accumulates it; with the temporary in `xmm0` it ran at 3.7 cycles an
+iteration, and the allocator change that put it in `xmm1` made it 10.2 --
+`2.7x` the kernel's cycles, identical instructions and placement. With the
+breaker both choices run at 3.7.
+
+```
+cycles, 24 live kernels against HEAD, min of 3 interleaved
+  geomean +0.24%; the two largest moves, sort_search +3.9% and
+  pointer_chase +2.6%, are on byte-identical code
+O1 codesize over changed rows: insts +1.03%
+```
+
+That last line is why `compare_perf.sh` now marks a kernel whose emitted code
+did not change as `same code`: `sort_search` and `pointer_chase` measured 3%
+to 4% apart with identical `.text`, three times the noise the script claimed.
+
 ## Loop pads decided one loop at a time
 
 `emit::align` decided every loop's pad from one layout, applied them all, and
