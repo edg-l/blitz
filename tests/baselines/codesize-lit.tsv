@@ -75,7 +75,7 @@ arrays/struct_array.c	O1	25	111	0	0	2
 asm/alu_imm32.c	O0	30	133	8	8	4
 asm/alu_imm32.c	O1	10	41	0	0	2
 asm/bit_ops.c	O0	290	1272	71	77	76
-asm/bit_ops.c	O1	104	383	9	10	37
+asm/bit_ops.c	O1	98	362	7	10	33
 asm/call_instruction.c	O0	24	100	6	7	4
 asm/call_instruction.c	O1	7	26	0	0	1
 asm/carry_mask.c	O0	270	1337	64	82	38
@@ -690,6 +690,12 @@ optimization/lsr_exit_test.c	O0	835	4792	199	269	162
 optimization/lsr_exit_test.c	O1	197	714	2	8	28
 optimization/sccp_constant_through_loop_nest.c	O0	298	1690	77	98	56
 optimization/sccp_constant_through_loop_nest.c	O1	90	437	0	0	16
+optimization/specialize_break_call.c	O0	200	1021	61	66	26
+optimization/specialize_break_call.c	O1	73	284	0	0	19
+optimization/specialize_irreducible.c	O0	273	1553	83	93	41
+optimization/specialize_irreducible.c	O1	62	196	0	0	19
+optimization/specialize_state_machine.c	O0	382	2179	117	135	47
+optimization/specialize_state_machine.c	O1	134	518	1	3	18
 optimization/string_dedup.c	O0	22	97	5	4	6
 optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
@@ -765,7 +771,7 @@ regalloc/entry_param_parallel_copy.c	O1	57	226	0	0	22
 regalloc/entry_param_stack_scratch.c	O0	194	1217	43	41	3
 regalloc/entry_param_stack_scratch.c	O1	139	749	9	9	5
 regalloc/float_sum_guard_seed23.c	O0	1801	11505	562	662	208
-regalloc/float_sum_guard_seed23.c	O1	428	1972	14	25	53
+regalloc/float_sum_guard_seed23.c	O1	428	1953	13	23	56
 regalloc/folded_addr_under_pressure.c	O0	1341	8063	328	452	238
 regalloc/folded_addr_under_pressure.c	O1	247	1109	3	8	22
 regalloc/high_pressure_with_calls.c	O0	41	172	10	9	9

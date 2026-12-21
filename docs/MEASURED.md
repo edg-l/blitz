@@ -1839,3 +1839,53 @@ in the loop's recurrence waited on it.
 It exposed a wrong answer at fuzz `args` seed 112: `spill::SpillPlacement`
 kept one definition per VReg, so a constant coalesced with the add that updates
 it was rematerialized as the constant (`fuzz/corpus/fixed/args-seed112.c`).
+
+
+## Loop specialization by state
+
+`compile::specialize` copies an innermost loop once per value of a header
+parameter that only ever holds constants. In a copy the tests of the state are
+decided, so an arm jumps to the next state's code and the branches left are the
+ones that read input.
+
+```
+cycles      geomean -2.33%  state_machine -42.0%; one other of the 24 kernels
+            changes code (tail_recursion, -0.2%, from the reserve below)
+vs gcc -O2  state_machine x1.77 -> x1.03   geomean x1.125 -> x1.104
+compile     +2.7% on the 6048-line big.c, which has no such loop
+```
+
+Threading the C source by hand had given about -30 to -40%. The pass's first version read `+127%` on compile time: it derived the loops, the
+predecessors and the dominators again for every loop header.
+
+Machines entered in more than one state are refused, because their copies form
+an irreducible loop.
+
+**The call-crossing budget is a clique, and a colouring can need one more.**
+Values joined by coalescing and registers the ABI fixes are not in the count,
+so a function with six values across a call could fail to colour with nothing
+for the splitter to relieve, and `-O1` reported a pressure overshoot (`state`
+seeds 42, 177 and 512 in `fuzz/corpus/fixed/`). A colouring that fails after an
+empty plan now sends the splitter back with one callee-saved register held in
+reserve. A fixed budget of five compiled the same programs and gave up the
+register everywhere.
+
+```
+fuzz state  1498 -> 1500 of 1500 compile
+O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
+            spills -17.65%  reloads -5.06%  copies -3.45%
+```
+
+
+## Raising the speculation budget to 2 loses on inlined code
+
+`call_hot`'s `mix` keeps a branch because its arms cost two speculated
+operations against `ifconv::SPECULATION_BUDGET` of 1. At 2 it converts, and
+`cmp t, c` and `t - c` already share one `sub`, so counting that subtraction as
+free changes nothing further:
+
+```
+call_hot -28%   branchy_filter -4 to -5%   mixed_width +4.6%   call_inlinable +14.5%
+```
+
+`call_inlinable` is the same function inlined. Not landed.

@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | abi | all  (default all)
+#   shape   mixed | args | pressure | state | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -29,6 +29,9 @@
 # directory of its own. Failures are printed after the progress dots, in seed
 # order whatever order the jobs finished in. `JOBS=1` is the sequential run, for
 # when a failure might be the parallelism itself.
+#
+# `state` comes from gen_state.py: loops driven by a variable that only holds a
+# few constants, which `compile::specialize` copies and gen_c.py seldom builds.
 #
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
@@ -94,7 +97,13 @@ if [ "$1" = --one ]; then
         src="$WORK/p$shape$seed.c"
         key="$shape-$seed"
         label="$shape seed $seed"
-        if ! python3 "$SCRIPT_DIR/gen_c.py" --seed "$seed" --shape "$shape" --out "$src" 2>/dev/null; then
+        if [ "$shape" = state ]; then
+            generate="gen_state.py"
+        else
+            generate="gen_c.py --shape $shape"
+        fi
+        # shellcheck disable=SC2086 -- a script and its arguments on purpose.
+        if ! python3 "$SCRIPT_DIR/"$generate --seed "$seed" --out "$src" 2>/dev/null; then
             echo skip > "$WORK/verdict"
             exit 0
         fi
@@ -116,7 +125,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure"
+    SHAPES="abi mixed args pressure state"
 else
     SHAPES="$SHAPE"
 fi

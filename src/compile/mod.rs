@@ -73,6 +73,7 @@ mod rotate;
 mod terminator;
 use terminator::{lower_terminator, remove_fallthrough_jumps, thread_branches};
 pub mod alias;
+mod specialize;
 pub(crate) mod split;
 pub use alias::{AddrBase, AliasInfo};
 pub mod dse;
@@ -167,6 +168,9 @@ pub struct CompileOptions {
     /// A branch whose arms only choose the value a join receives becomes a
     /// `Select`; see `compile::ifconv`.
     pub enable_ifconv: bool,
+    /// Copy a loop's body per value of a parameter that only holds constants;
+    /// see `compile::specialize`.
+    pub enable_specialize: bool,
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
@@ -277,6 +281,7 @@ impl CompileOptions {
                 "store-forwarding" => self.enable_store_forwarding = on,
                 "dse" => self.enable_dse = on,
                 "ifconv" => self.enable_ifconv = on,
+                "specialize" => self.enable_specialize = on,
                 "branch-cond" => self.enable_branch_cond = on,
                 "phi-removal" => self.enable_phi_removal = on,
                 "sccp" => self.enable_sccp = on,
@@ -294,7 +299,7 @@ impl CompileOptions {
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
-                         lsr, store-forwarding, dse, branch-cond, ifconv, phi-removal, sccp, inlining, \
+                         lsr, store-forwarding, dse, branch-cond, specialize, ifconv, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
                          loop-rotation, idiom, index-range"
                     ));
@@ -324,6 +329,7 @@ impl CompileOptions {
             enable_store_forwarding: false,
             enable_dse: false,
             enable_ifconv: false,
+            enable_specialize: false,
             enable_branch_cond: false,
             enable_phi_removal: true,
             enable_sccp: false,
@@ -357,6 +363,7 @@ impl CompileOptions {
             enable_store_forwarding: true,
             enable_dse: true,
             enable_ifconv: true,
+            enable_specialize: true,
             enable_branch_cond: true,
             enable_phi_removal: true,
             enable_sccp: true,
@@ -687,6 +694,13 @@ pub(super) fn run_ir_passes(
     // if-conversion, so the branches it judges are the real ones.
     if opts.enable_branch_cond && branch_cond::run_branch_cond(func, egraph) {
         crate::verify::verify_stage("branch-cond", func, egraph);
+    }
+
+    // A copy of the loop per state. Before if-conversion, which would turn the
+    // choice between two next states into a `Select` no copy can be named by.
+    if opts.enable_specialize && specialize::run_specialize(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("specialize", func, egraph);
     }
 
     // If-conversion: before LICM, so loop detection sees the arms gone, and
@@ -1397,10 +1411,17 @@ pub fn compile(
         } else {
             split::MAX_SPLIT_ROUNDS
         };
-        for _round in 0..split_rounds {
+        // Counting values live across a call finds the largest clique, and
+        // coalescing and the ABI's fixed registers can make the colouring need
+        // one register more than that. Only the colouring can say so, and what
+        // it says goes back to the splitter as a register held in reserve: the
+        // allocator's own spilling cannot take a block parameter, which is
+        // usually what is in the way.
+        let mut call_crossing_reserve = 0;
+        for round in 0..split_rounds {
             use crate::regalloc::coloring::{AVAILABLE_XMM_COLORS, available_gpr_colors};
 
-            if _round > 0 && !opts.enable_fast_regalloc {
+            if round > 0 && !opts.enable_fast_regalloc {
                 let bp = collect_alloc_block_params(
                     func,
                     &egraph,
@@ -1458,6 +1479,7 @@ pub fn compile(
                 &split_global_liveness,
                 gpr_budget,
                 xmm_budget,
+                call_crossing_reserve,
                 next_vreg,
                 &mut slots,
                 &mut vreg_types,
@@ -1690,7 +1712,14 @@ pub fn compile(
             phi_uses = barrier::terminator_uses(&block_schedules);
 
             if converged {
-                break;
+                // Round 0 plans without colouring first, so an empty plan there
+                // has not been checked against the colouring yet.
+                if round > 0 {
+                    if call_crossing_reserve > 0 {
+                        break;
+                    }
+                    call_crossing_reserve = 1;
+                }
             }
         }
 

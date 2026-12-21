@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Generate a loop driven by a state variable, with its answer.
+
+The shape `compile::specialize` copies loops for and `gen_c.py` seldom builds: a
+variable that only ever holds a few constants, assigned in the arms of a chain
+that tests it. Around it goes everything a copy of the loop has to carry
+correctly -- loads, stores and calls in the arms, accumulators that cross from
+one state to another, a second constant-valued flag, ways out of the middle of
+the loop, and values read after it.
+
+Free of undefined behavior by construction: every value is masked to 16 bits
+after each step, so no expression overflows; indices are masked into bounds;
+every loop has a constant trip count or counts up to one; everything is
+initialized. Because no value is ever negative, each statement means the same in
+C and in Python, and the program is run here to get the answer it predicts.
+"""
+import argparse, random
+
+ACCS = ["a", "b", "k"]
+MASK = 65535
+
+
+class Gen:
+    """Writes one body twice, as C and as Python, a line at a time."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.c, self.py = [], []
+
+    def line(self, depth, c, py=None):
+        self.c.append("    " * depth + c)
+        self.py.append("    " * depth + (py if py is not None else c.rstrip(";")))
+
+    def block(self, depth, cond, body, orelse=None):
+        self.c.append("    " * depth + f"if ({cond}) {{")
+        self.py.append("    " * depth + f"if {cond}:")
+        self.py.append("    " * (depth + 1) + "pass")
+        body(depth + 1)
+        if orelse:
+            self.c.append("    " * depth + "} else {")
+            self.py.append("    " * depth + "else:")
+            self.py.append("    " * (depth + 1) + "pass")
+            orelse(depth + 1)
+        self.c.append("    " * depth + "}")
+
+    def condition(self):
+        r = self.r
+        return r.choice([
+            lambda: f"(c & {r.choice([1, 2, 4, 6, 8])}) != 0",
+            lambda: f"c > {r.randrange(20, 230)}",
+            lambda: f"(c & 7) == {r.randrange(8)}",
+            lambda: f"({r.choice(ACCS)} & {r.choice([1, 3, 5])}) == 0",
+            lambda: f"i > {r.randrange(1, 60)}",
+        ])()
+
+    def effect(self, depth):
+        r = self.r
+        x, y = r.choice(ACCS), r.choice(ACCS)
+        kind = r.randrange(6)
+        if kind == 0:
+            self.line(depth, f"{x} = ({x} + c * {r.randrange(1, 9)}) & {MASK};")
+        elif kind == 1:
+            self.line(depth, f"{x} = ({x} ^ ({y} + {r.randrange(1, 99)})) & {MASK};")
+        elif kind == 2:
+            self.line(depth, f"out[{x} & 63] = (unsigned char)(c & 127);",
+                      f"out[{x} & 63] = c & 127")
+        elif kind == 3:
+            at = f"(i + {r.randrange(64)}) & 63"
+            self.line(depth, f"{x} = ({x} + (int)out[{at}]) & {MASK};",
+                      f"{x} = ({x} + out[{at}]) & {MASK}")
+        elif kind == 4:
+            self.line(depth, f"{x} = step({y}, c);")
+        else:
+            self.line(depth, f"{x} = ({x} + 1) & {MASK};")
+
+    def go(self, depth, states, codes, flag):
+        """Assign the next state: outright, by a choice, or not at all."""
+        r = self.r
+
+        def assign(d):
+            if r.random() < 0.85:
+                self.line(d, f"s = {codes[r.randrange(states)]};")
+            if flag and r.random() < 0.4:
+                self.line(d, f"f = {r.randrange(2)};")
+
+        if r.random() < 0.65:
+            self.block(depth, self.condition(), assign, assign if r.random() < 0.8 else None)
+        else:
+            assign(depth)
+
+    def machine(self, depth):
+        r = self.r
+        states = r.randrange(2, 6)
+        codes = r.sample(range(0, 12), states)
+        flag = r.random() < 0.4
+        n = r.randrange(1, 64)
+        self.line(depth, f"s = {codes[0]};")
+        self.line(depth, "f = 0;")
+        self.line(depth, "i = 0;")
+        self.c.append("    " * depth + f"while (i < {n}) {{")
+        self.py.append("    " * depth + f"while i < {n}:")
+        d = depth + 1
+        self.line(d, "c = (int)in[i];", "c = inp[i]")
+
+        def arm(k):
+            def body(d):
+                for _ in range(r.randrange(0, 3)):
+                    self.effect(d)
+                if r.random() < 0.15:
+                    def leave(d):
+                        if r.random() < 0.5:
+                            self.effect(d)
+                        self.line(d, "break;")
+                    self.block(d, self.condition(), leave)
+                if flag and r.random() < 0.5:
+                    self.block(d, f"f == {r.randrange(2)}", self.effect)
+                self.go(d, states, codes, flag)
+            return body
+
+        def chain(k):
+            if k == states - 1:
+                return arm(k)
+            return lambda d: self.block(d, f"s == {codes[k]}", arm(k), chain(k + 1))
+
+        chain(0)(d)
+        if r.random() < 0.3:
+            self.effect(d)
+        self.line(d, "i = i + 1;")
+        self.c.append("    " * depth + "}")
+        # Read after the loop: the counter, the state and the accumulators.
+        self.line(depth, f"a = (a + i * 3 + s) & {MASK};")
+        if r.random() < 0.5:
+            self.block(depth, f"s == {r.choice(codes)}", self.effect)
+
+    def program(self):
+        r = self.r
+        mul, add = r.randrange(3, 99, 2), r.randrange(256)
+        if r.random() < 0.5:
+            trips = r.randrange(2, 5)
+            self.c.append(f"    for (int r = 0; r < {trips}; r = r + 1) {{")
+            self.py.append(f"    for r in range({trips}):")
+            self.line(2, "b = (b + r) & 65535;")
+            self.machine(2)
+            self.c.append("    }")
+        else:
+            self.machine(1)
+
+        env = {}
+        exec("def step(x, y):\n    return ((x * 3) ^ y) & 65535\n"
+             "def run(inp, out):\n    a = b = k = s = f = c = i = 0\n"
+             + "\n".join(self.py) + "\n    return a, b, k, s, i\n", env)
+        inp = [(j * mul + add) & 255 for j in range(64)]
+        out = [0] * 64
+        a, b, k, s, i = env["run"](inp, out)
+        total = sum(v * (j + 1) for j, v in enumerate(out)) & MASK
+        body = "\n".join(self.c)
+        return f"""// EXIT: 0
+// OUTPUT: {a} {b} {k} {s} {i} {total}
+// GENERATED by tests/fuzz/gen_state.py -- do not edit by hand.
+
+extern int printf(char* fmt, ...);
+
+__attribute__((noinline))
+int step(int x, int y) {{
+    return ((x * 3) ^ y) & 65535;
+}}
+
+int main(int argc, char** argv) {{
+    unsigned char in[64];
+    unsigned char out[64];
+    for (int j = 0; j < 64; j = j + 1) {{
+        in[j] = (unsigned char)((j * {mul} + {add}) & 255);
+        out[j] = (unsigned char)0;
+    }}
+    int a = 0;
+    int b = 0;
+    int k = 0;
+    int s = 0;
+    int f = 0;
+    int c = 0;
+    int i = 0;
+{body}
+    int total = 0;
+    for (int j = 0; j < 64; j = j + 1) {{
+        total = (total + (int)out[j] * (j + 1)) & 65535;
+    }}
+    printf("%d %d %d %d %d %d\\n", a, b, k, s, i, total);
+    return 0;
+}}
+"""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    with open(args.out, "w") as f:
+        f.write(Gen(args.seed).program())
+
+
+if __name__ == "__main__":
+    main()

@@ -833,6 +833,10 @@ fn apply_splits_for_overshoot(
 /// `slots` is the function's slot allocator: every slot this plan spills to comes
 /// from it, so the numbers cannot collide with another pass's.
 ///
+/// `call_crossing_reserve` is how many callee-saved registers to leave out of
+/// the count of values allowed to live across a call. Zero is the machine's own
+/// limit; a caller whose colouring failed with nothing left over it asks for more.
+///
 /// `dom` is the function's dominator tree, supplied by the caller because the
 /// splitter rewrites schedules rather than blocks: the tree is the same in every
 /// round, so deriving it here would rebuild an unchanged answer a dozen times.
@@ -846,6 +850,7 @@ pub(super) fn plan_splits(
     global_liveness: &GlobalLiveness,
     gpr_budget: u32,
     xmm_budget: u32,
+    call_crossing_reserve: u32,
     mut next_vreg: u32,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
@@ -874,8 +879,8 @@ pub(super) fn plan_splits(
     // Callee-saved budget: GPR values that can stay live across a call.
     // Values exceeding this budget at any call site cause chromatic overshoot
     // even when raw pressure is below gpr_budget.
-    let callee_saved_budget =
-        gpr_budget.saturating_sub(allocatable_caller_saved_gprs().count() as u32);
+    let callee_saved_budget = gpr_budget
+        .saturating_sub(allocatable_caller_saved_gprs().count() as u32 + call_crossing_reserve);
 
     // Function-wide VReg -> RegClass. Must match what the allocator uses, or
     // the splitter measures a different graph than the one being colored.
@@ -2573,6 +2578,7 @@ mod tests {
             &global_liveness,
             15, // gpr_budget
             16, // xmm_budget
+            0,
             100,
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
@@ -2626,6 +2632,7 @@ mod tests {
             &global_liveness,
             15,
             16, // xmm_budget; 17 live XMMs > 16
+            0,
             200,
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
