@@ -450,6 +450,15 @@ pub enum PseudoOp {
     /// reload against it, and both other passes read the answer instead of
     /// recomputing it.
     TerminatorArgs(Vec<u32>),
+    /// A block's conditional branch reading its condition's flags, as the last
+    /// instruction of the schedule. Emits nothing: the `jcc` is the
+    /// terminator's. It exists so that the read is an operand everything that
+    /// walks a schedule sees -- `flags_remat` re-emits the compare when a call
+    /// or any other EFLAGS write lands between the two, and
+    /// `verify_flags_liveness` checks it. While the read was only in the CFG,
+    /// a compare placed before a call was branched on after it, reading the
+    /// call's flags.
+    BranchCond,
 }
 
 /// An operation, in whichever of the three worlds it belongs to.
@@ -478,6 +487,7 @@ impl PseudoOp {
             PseudoOp::StoreBarrier
                 | PseudoOp::VoidCallBarrier
                 | PseudoOp::TerminatorArgs(_)
+                | PseudoOp::BranchCond
                 // A spill store writes memory. Its consumers read the slot back
                 // through a `SpillLoad`, never its `dst`.
                 | PseudoOp::SpillStore(_)
@@ -1197,7 +1207,8 @@ impl Op {
 
             Op::Pseudo(PseudoOp::StoreBarrier)
             | Op::Pseudo(PseudoOp::VoidCallBarrier)
-            | Op::Pseudo(PseudoOp::TerminatorArgs(_)) => Type::I64,
+            | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+            | Op::Pseudo(PseudoOp::BranchCond) => Type::I64,
         }
     }
 

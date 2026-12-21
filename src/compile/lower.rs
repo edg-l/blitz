@@ -1318,7 +1318,8 @@ fn lower_op(
 
         Op::Pseudo(PseudoOp::StoreBarrier)
         | Op::Pseudo(PseudoOp::VoidCallBarrier)
-        | Op::Pseudo(PseudoOp::TerminatorArgs(_)) => {
+        | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+        | Op::Pseudo(PseudoOp::BranchCond) => {
             unreachable!("barrier pseudo-ops are skipped by lower_block_pure_ops")
         }
     }
@@ -1514,6 +1515,7 @@ pub(super) fn lower_block_pure_ops(
             Op::Pseudo(PseudoOp::StoreBarrier)
                 | Op::Pseudo(PseudoOp::VoidCallBarrier)
                 | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+                | Op::Pseudo(PseudoOp::BranchCond)
         ) {
             continue;
         }

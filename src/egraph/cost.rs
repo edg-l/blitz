@@ -448,7 +448,8 @@ impl CostModel {
 
             Op::Pseudo(PseudoOp::StoreBarrier)
             | Op::Pseudo(PseudoOp::VoidCallBarrier)
-            | Op::Pseudo(PseudoOp::TerminatorArgs(_)) => {
+            | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+            | Op::Pseudo(PseudoOp::BranchCond) => {
                 unreachable!("barrier pseudo-ops are not part of the e-graph")
             }
         }

@@ -307,7 +307,8 @@ impl AliasInfo {
             // Barrier pseudo-ops
             Op::Pseudo(PseudoOp::StoreBarrier)
             | Op::Pseudo(PseudoOp::VoidCallBarrier)
-            | Op::Pseudo(PseudoOp::TerminatorArgs(_)) => AddrBase::Unknown,
+            | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+            | Op::Pseudo(PseudoOp::BranchCond) => AddrBase::Unknown,
         }
     }
 

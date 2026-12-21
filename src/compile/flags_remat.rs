@@ -57,6 +57,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | PseudoOp::LoadResult(..)
                 | PseudoOp::StoreBarrier
                 | PseudoOp::TerminatorArgs(..)
+                | PseudoOp::BranchCond
         )
         // `lea` computes an address without touching flags, which is most of
         // why it is worth selecting. `cmov` and `setcc` read them and write

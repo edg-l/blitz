@@ -1008,13 +1008,26 @@ pub fn compile(
             assign_barrier_groups(sched, &vreg_to_result_of_barrier, &vreg_to_arg_of_barrier);
 
         // Identify the branch condition's flags-producing instruction so it
-        // sorts to the end of its barrier group. On x86, any ALU instruction
-        // clobbers EFLAGS, so the flags-producing instruction must be the
-        // last ALU op before the terminator. We only move the immediate
-        // flags chain (proj1 + its parent ALU op), not the full transitive
+        // sorts to the end of its barrier group, next to the branch, where no
+        // other ALU op can write EFLAGS in between. Only the immediate flags
+        // chain (proj1 + its parent ALU op) moves, not the full transitive
         // operand tree, to avoid disrupting scheduling of shared operands.
+        //
+        // Placement only, and only when the branch is the flags' sole reader:
+        // moving a compare to the end of its group puts it after any other
+        // reader in that group, a read before its definition. A compare the
+        // branch shares stays where the dependences put it, and `flags_remat`
+        // re-emits it before `BranchCond` if anything writes EFLAGS between.
         let mut branch_cond_chain: BTreeSet<VReg> = BTreeSet::new();
-        if let Some(EffectfulOp::Branch { cond, .. }) = block.ops.last() {
+        let branch_cond = match block.ops.last() {
+            Some(EffectfulOp::Branch { cond, .. }) => cond.vreg(),
+            _ => None,
+        };
+        let shared =
+            branch_cond.is_some_and(|vreg| sched.iter().any(|inst| inst.operands.contains(&vreg)));
+        if let Some(EffectfulOp::Branch { cond, .. }) = block.ops.last()
+            && !shared
+        {
             // The VReg the CFG states. This asked the function-wide map at the
             // block's exit while `mark_branch_cond_barrier` asked the block's own
             // snapshot at its entry -- two derivations of one answer, and a
@@ -1067,8 +1080,16 @@ pub fn compile(
             };
             (g, param_order, *orig_idx)
         });
-        let reordered: Vec<ScheduledInst> =
+        let mut reordered: Vec<ScheduledInst> =
             indexed.into_iter().map(|(_, inst)| inst.clone()).collect();
+        if let Some(vreg) = branch_cond {
+            reordered.push(ScheduledInst {
+                op: Op::Pseudo(PseudoOp::BranchCond),
+                dst: VReg(next_vreg),
+                operands: vec![vreg],
+            });
+            next_vreg += 1;
+        }
         block_schedules[block_idx] = reordered;
 
         if crate::trace::is_enabled("sched") && crate::trace::fn_matches(&func.name) {

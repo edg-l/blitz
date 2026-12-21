@@ -172,6 +172,7 @@ pub fn fmt_op(op: &Op) -> String {
         // Barrier pseudo-ops
         Op::Pseudo(PseudoOp::StoreBarrier) => "store_barrier".into(),
         Op::Pseudo(PseudoOp::TerminatorArgs(_)) => "terminator_args".into(),
+        Op::Pseudo(PseudoOp::BranchCond) => "branch_cond".into(),
         Op::Pseudo(PseudoOp::VoidCallBarrier) => "void_call_barrier".into(),
     }
 }
@@ -316,6 +317,7 @@ pub fn print_function_ir(
                     Op::Pseudo(PseudoOp::StoreBarrier)
                         | Op::Pseudo(PseudoOp::VoidCallBarrier)
                         | Op::Pseudo(PseudoOp::TerminatorArgs(_))
+                        | Op::Pseudo(PseudoOp::BranchCond)
                 ) {
                     continue;
                 }
