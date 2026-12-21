@@ -23,6 +23,7 @@ use structs::{StructRegistry, build_struct_registry, compute_global_size_align};
 mod stmts;
 use stmts::compile_fn;
 mod expr;
+mod place;
 
 pub struct Codegen {
     pub functions: Vec<Function>,
@@ -222,26 +223,6 @@ impl<'b> FnCtx<'b> {
             loop_stack: Vec::new(),
             strings,
         }
-    }
-
-    /// Look up the C type for a variable, checking stack-allocated, SSA, and global variables.
-    pub(super) fn local_type(&self, name: &str) -> CType {
-        if let Some((_, ty)) = self.stack_slots.get(name) {
-            ty.clone()
-        } else if let Some(ty) = self.local_types.get(name) {
-            ty.clone()
-        } else if let Some(ty) = self.global_types.get(name) {
-            ty.clone()
-        } else {
-            panic!("local_type: undefined variable '{name}'");
-        }
-    }
-
-    /// Returns true if the named variable is a global.
-    pub(super) fn is_global(&self, name: &str) -> bool {
-        !self.stack_slots.contains_key(name)
-            && !self.locals.contains_key(name)
-            && self.global_types.contains_key(name)
     }
 
     pub(super) fn is_terminated(&self) -> bool {

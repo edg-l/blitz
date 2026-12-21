@@ -506,9 +506,10 @@ impl Parser {
             let stmt = self.parse_stmt()?; // parses VarDecl including trailing `;`
             Some(stmt)
         } else {
-            let stmt = self.parse_expr_or_assign()?;
+            let e_span = *self.span();
+            let e = self.parse_expr()?;
             self.expect(Token::Semi)?;
-            Some(stmt)
+            Some(Stmt::ExprStmt(e, e_span))
         };
 
         // cond: expression or empty (infinite loop)
@@ -526,7 +527,7 @@ impl Parser {
         let update = if self.at(Token::RParen) {
             None
         } else {
-            Some(self.parse_expr_or_assign()?)
+            Some(self.parse_expr()?)
         };
         self.expect(Token::RParen)?;
 
@@ -534,7 +535,7 @@ impl Parser {
 
         let for_stmt = Stmt::For {
             cond,
-            update: update.map(Box::new),
+            update,
             body,
             span: for_span,
         };
@@ -544,8 +545,11 @@ impl Parser {
         })
     }
 
-    fn try_compound_assign_op(&mut self) -> Option<BinOp> {
-        let op = match self.peek() {
+    /// The operator of an assignment token: `Some(None)` for `=`, `Some(Some(op))`
+    /// for a compound assignment, `None` for anything else.
+    fn assignment_op(tok: &Token) -> Option<Option<BinOp>> {
+        Some(Some(match tok {
+            Token::Assign => return Some(None),
             Token::PlusAssign => BinOp::Add,
             Token::MinusAssign => BinOp::Sub,
             Token::StarAssign => BinOp::Mul,
@@ -557,102 +561,7 @@ impl Parser {
             Token::ShlAssign => BinOp::Shl,
             Token::ShrAssign => BinOp::Shr,
             _ => return None,
-        };
-        self.advance();
-        Some(op)
-    }
-
-    /// Parse an expression, then optionally an `= value` or `op= value` turning it into an assignment statement.
-    fn parse_expr_or_assign(&mut self) -> Result<Stmt, TinyErr> {
-        let lhs_span = *self.span();
-        let sexpr = self.parse_expr()?;
-
-        // Check for compound assignment (+=, -=, etc.)
-        if let Some(bin_op) = self.try_compound_assign_op() {
-            let rhs = self.parse_expr()?;
-            // Desugar: lhs op= rhs -> lhs = lhs op rhs
-            let lhs_copy = SpannedExpr::new(sexpr.expr.clone(), sexpr.span);
-            let combined = SpannedExpr::new(
-                Expr::BinOp {
-                    op: bin_op,
-                    lhs: Box::new(lhs_copy),
-                    rhs: Box::new(rhs),
-                },
-                lhs_span,
-            );
-            return match sexpr.expr {
-                Expr::Var(name) => Ok(Stmt::Assign {
-                    name,
-                    expr: combined,
-                    span: lhs_span,
-                }),
-                Expr::Index { base, index } => Ok(Stmt::IndexAssign {
-                    base: *base,
-                    index: *index,
-                    value: combined,
-                    span: lhs_span,
-                }),
-                Expr::FieldAccess { expr: e, field } => Ok(Stmt::FieldAssign {
-                    expr: *e,
-                    field,
-                    value: combined,
-                    span: lhs_span,
-                }),
-                Expr::UnaryOp {
-                    op: UnaryOp::Deref, ..
-                } => Ok(Stmt::DerefAssign {
-                    addr_expr: sexpr,
-                    value: combined,
-                    span: lhs_span,
-                }),
-                _ => Err(TinyErr {
-                    line: lhs_span.line,
-                    col: lhs_span.col,
-                    msg: "invalid compound assignment target".into(),
-                }),
-            };
-        }
-
-        if self.at(Token::Assign) {
-            self.advance();
-            let value = self.parse_expr()?;
-            match sexpr.expr {
-                Expr::Var(name) => Ok(Stmt::Assign {
-                    name,
-                    expr: value,
-                    span: lhs_span,
-                }),
-                Expr::Index { base, index } => Ok(Stmt::IndexAssign {
-                    base: *base,
-                    index: *index,
-                    value,
-                    span: lhs_span,
-                }),
-                Expr::FieldAccess { expr: e, field } => Ok(Stmt::FieldAssign {
-                    expr: *e,
-                    field,
-                    value,
-                    span: lhs_span,
-                }),
-                Expr::UnaryOp {
-                    op: UnaryOp::Deref, ..
-                } => Ok(Stmt::DerefAssign {
-                    addr_expr: sexpr,
-                    value,
-                    span: lhs_span,
-                }),
-                _ => {
-                    let span = *self.span();
-                    Err(TinyErr {
-                        line: span.line,
-                        col: span.col,
-                        msg: "invalid assignment target".into(),
-                    })
-                }
-            }
-        } else {
-            Ok(Stmt::ExprStmt(sexpr, lhs_span))
-        }
+        }))
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, TinyErr> {
@@ -767,12 +676,6 @@ impl Parser {
                     cond,
                     span: stmt_span,
                 })
-            }
-            Token::Star | Token::Ident(_) | Token::Increment | Token::Decrement => {
-                // Parse LHS expression, then decide: assign, compound assign, or expr stmt.
-                let stmt = self.parse_expr_or_assign()?;
-                self.expect(Token::Semi)?;
-                Ok(stmt)
             }
             _ => {
                 let e = self.parse_expr()?;
@@ -914,6 +817,26 @@ impl Parser {
                         cond: Box::new(lhs),
                         then_expr: Box::new(then_expr),
                         else_expr: Box::new(else_expr),
+                    },
+                    op_span,
+                );
+                continue;
+            }
+
+            // Assignment, right-associative: `a = b = c` stores c in b, then
+            // b's new value in a. Taken at the assignment level and below; the
+            // target is checked to be an lvalue when it is compiled.
+            if let Some(op) = Self::assignment_op(self.peek()) {
+                if min_bp > BP_ASSIGN {
+                    break;
+                }
+                self.advance();
+                let value = self.parse_assignment_expr()?;
+                lhs = SpannedExpr::new(
+                    Expr::Assign {
+                        target: Box::new(lhs),
+                        op,
+                        value: Box::new(value),
                     },
                     op_span,
                 );

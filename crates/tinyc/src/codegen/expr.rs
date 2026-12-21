@@ -7,7 +7,7 @@ use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::structs::{emit_struct_copy, resolve_field, type_byte_size};
+use super::structs::{emit_struct_copy, type_byte_size};
 use super::{FnCtx, err};
 
 impl<'b> FnCtx<'b> {
@@ -276,85 +276,19 @@ impl<'b> FnCtx<'b> {
                 let addr = self.builder.global_addr(&label);
                 Ok((addr, CType::Ptr(Box::new(CType::Char))))
             }
-            Expr::Var(name) => {
-                if let Some((slot, ty)) = self.stack_slots.get(name) {
-                    let slot = *slot;
-                    let ty = ty.clone();
-                    let addr = self.builder.stack_addr(slot);
-                    if ty.is_array() {
-                        // Array: decay to pointer
-                        return Ok((addr, ty.decay()));
-                    }
-                    if ty.is_struct() {
-                        // Struct: return address, do not load
-                        return Ok((addr, ty));
-                    }
-                    let ir_ty = ty.to_ir_type().unwrap();
-                    let val = self.builder.load(addr, ir_ty);
-                    Ok((val, ty))
-                } else if let Some(var) = self.locals.get(name) {
-                    let var = *var;
-                    let ty = self.local_types[name].clone();
-                    let val = self.builder.use_var(var);
-                    Ok((val, ty))
-                } else if let Some(ty) = self.global_types.get(name) {
-                    let ty = ty.clone();
-                    let addr = self.builder.global_addr(name);
-                    if ty.is_array() {
-                        return Ok((addr, ty.decay()));
-                    }
-                    if ty.is_struct() {
-                        return Ok((addr, ty));
-                    }
-                    let ir_ty = ty.to_ir_type().unwrap();
-                    let val = self.builder.load(addr, ir_ty);
-                    Ok((val, ty))
-                } else {
-                    Err(err(span, format!("undefined variable '{name}'")))
-                }
+            Expr::Var(_)
+            | Expr::Index { .. }
+            | Expr::FieldAccess { .. }
+            | Expr::UnaryOp {
+                op: UnaryOp::Deref, ..
+            } => {
+                let place = self.compile_place(sexpr)?;
+                Ok(self.load_place(place))
             }
             Expr::UnaryOp {
                 op: UnaryOp::AddrOf,
                 expr: inner,
-            } => {
-                // &var_name: look up the stack slot for the variable, or global
-                if let Expr::Var(name) = &inner.expr {
-                    if let Some((slot, var_ty)) = self.stack_slots.get(name) {
-                        let slot = *slot;
-                        let var_ty = var_ty.clone();
-                        let addr = self.builder.stack_addr(slot);
-                        Ok((addr, CType::Ptr(Box::new(var_ty))))
-                    } else if let Some(ty) = self.global_types.get(name) {
-                        let ty = ty.clone();
-                        let addr = self.builder.global_addr(name);
-                        Ok((addr, CType::Ptr(Box::new(ty))))
-                    } else {
-                        Err(err(
-                            span,
-                            format!("address-of variable '{name}' not in stack slots or globals"),
-                        ))
-                    }
-                } else if let Expr::FieldAccess { expr, field } = &inner.expr {
-                    // &s.field: compute field address
-                    let (struct_addr, struct_ty) = self.compile_expr(expr)?;
-                    let struct_name = match &struct_ty {
-                        CType::Struct(name) => name.clone(),
-                        other => {
-                            return Err(err(
-                                span,
-                                format!("field access on non-struct type {:?}", other),
-                            ));
-                        }
-                    };
-                    let (offset, field_ty) =
-                        resolve_field(self.struct_registry, &struct_name, field, span)?;
-                    let offset_val = self.builder.iconst(offset as i64, Type::I64);
-                    let field_addr = self.builder.add(struct_addr, offset_val);
-                    Ok((field_addr, CType::Ptr(Box::new(field_ty))))
-                } else {
-                    Err(err(span, "address-of applied to non-variable expression"))
-                }
-            }
+            } => self.compile_addr_of(inner),
             Expr::UnaryOp { op, expr } => {
                 let (val, ty) = self.compile_expr(expr)?;
                 match op {
@@ -390,23 +324,8 @@ impl<'b> FnCtx<'b> {
                         let all_ones = self.builder.iconst(-1, ty.to_ir_type().unwrap());
                         Ok((self.builder.xor(val, all_ones), ty))
                     }
-                    UnaryOp::Deref => {
-                        // *expr: inner must be a pointer type
-                        let pointee = ty.pointee().clone();
-                        if pointee.is_array() {
-                            // Deref pointer-to-array: decay one more level, return address
-                            Ok((val, pointee.decay()))
-                        } else if pointee.is_struct() {
-                            // Struct pointer deref: return address, don't load
-                            Ok((val, pointee))
-                        } else {
-                            let ir_ty = pointee.to_ir_type().unwrap();
-                            let loaded = self.builder.load(val, ir_ty);
-                            Ok((loaded, pointee))
-                        }
-                    }
-                    UnaryOp::AddrOf => {
-                        unreachable!("AddrOf handled by earlier match arm")
+                    UnaryOp::Deref | UnaryOp::AddrOf => {
+                        unreachable!("lvalue operators are matched above")
                     }
                 }
             }
@@ -435,190 +354,20 @@ impl<'b> FnCtx<'b> {
                 let val = self.builder.iconst(size, Type::I64);
                 Ok((val, CType::ULong))
             }
-            Expr::Index { base, index } => {
-                let (base_val, base_ty) = self.compile_expr(base)?;
-                let pointee = base_ty.pointee().clone();
-                if pointee == CType::Void {
-                    return Err(err(span, "pointer arithmetic on void* is not allowed"));
-                }
-                let elem_size = self.pointee_elem_size(&pointee)?;
-                let (idx_val, idx_ty) = self.compile_expr(index)?;
-                let idx_val = self.emit_convert(idx_val, &idx_ty, &CType::Long);
-                let scale = self.builder.iconst(elem_size, Type::I64);
-                let offset = self.builder.mul(idx_val, scale);
-                let addr = self.builder.add(base_val, offset);
-                if pointee.is_array() {
-                    // Multidimensional: decay one more level, return address
-                    Ok((addr, pointee.decay()))
-                } else if pointee.is_struct() {
-                    Ok((addr, pointee))
-                } else {
-                    let ir_ty = pointee.to_ir_type().unwrap();
-                    let loaded = self.builder.load(addr, ir_ty);
-                    Ok((loaded, pointee))
-                }
-            }
             Expr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
             } => self.compile_ternary(cond, then_expr, else_expr),
-            Expr::FieldAccess { expr, field } => {
-                let (struct_addr, struct_ty) = self.compile_expr(expr)?;
-                let struct_name = match &struct_ty {
-                    CType::Struct(name) => name.clone(),
-                    other => {
-                        return Err(err(
-                            span,
-                            format!("field access on non-struct type {:?}", other),
-                        ));
-                    }
-                };
-                let (offset, field_ty) =
-                    resolve_field(self.struct_registry, &struct_name, field, span)?;
-                let offset_val = self.builder.iconst(offset as i64, Type::I64);
-                let field_addr = self.builder.add(struct_addr, offset_val);
-                if field_ty.is_array() {
-                    // Array field: decay to pointer
-                    Ok((field_addr, field_ty.decay()))
-                } else if field_ty.is_struct() {
-                    // Nested struct: return address without loading
-                    Ok((field_addr, field_ty))
-                } else {
-                    let ir_ty = field_ty.to_ir_type().unwrap();
-                    let loaded = self.builder.load(field_addr, ir_ty);
-                    Ok((loaded, field_ty))
-                }
-            }
-            Expr::PreIncrement(inner) | Expr::PreDecrement(inner) => {
-                let is_inc = matches!(&sexpr.expr, Expr::PreIncrement(_));
-                self.compile_inc_dec(inner, is_inc, true, span)
-            }
-            Expr::PostIncrement(inner) | Expr::PostDecrement(inner) => {
-                let is_inc = matches!(&sexpr.expr, Expr::PostIncrement(_));
-                self.compile_inc_dec(inner, is_inc, false, span)
-            }
+            Expr::PreIncrement(inner) => self.compile_inc_dec(inner, true, true),
+            Expr::PreDecrement(inner) => self.compile_inc_dec(inner, false, true),
+            Expr::PostIncrement(inner) => self.compile_inc_dec(inner, true, false),
+            Expr::PostDecrement(inner) => self.compile_inc_dec(inner, false, false),
+            Expr::Assign { target, op, value } => self.compile_assign(target, *op, value, span),
             Expr::Comma(left, right) => {
                 self.compile_expr(left)?;
                 self.compile_expr(right)
             }
-        }
-    }
-
-    /// Compile pre/post increment/decrement. `is_pre` = true means return new value.
-    fn compile_inc_dec(
-        &mut self,
-        inner: &SpannedExpr,
-        is_inc: bool,
-        is_pre: bool,
-        span: Span,
-    ) -> Result<(Value, CType), TinyErr> {
-        match &inner.expr {
-            Expr::Var(name) => {
-                let ty = self.local_type(name);
-                if ty.is_struct() || ty.is_array() {
-                    return Err(err(span, "cannot increment/decrement struct or array"));
-                }
-                // Read current value
-                let old_val = if self.is_global(name) {
-                    let addr = self.builder.global_addr(name);
-                    self.builder.load(addr, ty.to_ir_type().unwrap())
-                } else if let Some((slot, _)) = self.stack_slots.get(name) {
-                    let slot = *slot;
-                    let addr = self.builder.stack_addr(slot);
-                    self.builder.load(addr, ty.to_ir_type().unwrap())
-                } else {
-                    let var = *self
-                        .locals
-                        .get(name)
-                        .ok_or_else(|| err(span, format!("undefined variable '{name}'")))?;
-                    self.builder.use_var(var)
-                };
-                // Compute new value
-                let new_val = if ty.is_float() {
-                    let one = if ty == CType::Float {
-                        self.builder.fconst_f32(1.0f32)
-                    } else {
-                        self.builder.fconst(1.0f64)
-                    };
-                    if is_inc {
-                        self.builder.fadd(old_val, one)
-                    } else {
-                        self.builder.fsub(old_val, one)
-                    }
-                } else if ty.is_pointer() {
-                    // Pointer increment: advance by pointee size
-                    let pointee = ty.pointee();
-                    let elem_size = self.pointee_elem_size(pointee)?;
-                    let step = self.builder.iconst(elem_size, Type::I64);
-                    if is_inc {
-                        self.builder.add(old_val, step)
-                    } else {
-                        self.builder.sub(old_val, step)
-                    }
-                } else {
-                    let ir_ty = ty.to_ir_type().unwrap();
-                    let one = self.builder.iconst(1, ir_ty);
-                    if is_inc {
-                        self.builder.add(old_val, one)
-                    } else {
-                        self.builder.sub(old_val, one)
-                    }
-                };
-                // Write back
-                if self.is_global(name) {
-                    let addr = self.builder.global_addr(name);
-                    self.builder.store(addr, new_val);
-                } else if let Some((slot, _)) = self.stack_slots.get(name) {
-                    let slot = *slot;
-                    let addr = self.builder.stack_addr(slot);
-                    self.builder.store(addr, new_val);
-                } else {
-                    let var = *self.locals.get(name).unwrap();
-                    self.builder.def_var(var, new_val);
-                };
-                Ok(if is_pre { (new_val, ty) } else { (old_val, ty) })
-            }
-            Expr::UnaryOp {
-                op: UnaryOp::Deref,
-                expr: addr_expr,
-            } => {
-                let (addr, ptr_ty) = self.compile_expr(addr_expr)?;
-                let pointee = ptr_ty.pointee().clone();
-                let ir_ty = pointee
-                    .to_ir_type()
-                    .ok_or_else(|| err(span, "cannot increment/decrement void pointer deref"))?;
-                let old_val = self.builder.load(addr, ir_ty.clone());
-                let new_val = if pointee.is_float() {
-                    let one = if pointee == CType::Float {
-                        self.builder.fconst_f32(1.0f32)
-                    } else {
-                        self.builder.fconst(1.0f64)
-                    };
-                    if is_inc {
-                        self.builder.fadd(old_val, one)
-                    } else {
-                        self.builder.fsub(old_val, one)
-                    }
-                } else {
-                    let one = self.builder.iconst(1, ir_ty);
-                    if is_inc {
-                        self.builder.add(old_val, one)
-                    } else {
-                        self.builder.sub(old_val, one)
-                    }
-                };
-                self.builder.store(addr, new_val);
-                Ok(if is_pre {
-                    (new_val, pointee)
-                } else {
-                    (old_val, pointee)
-                })
-            }
-            _ => Err(err(
-                span,
-                "increment/decrement requires a variable or dereference",
-            )),
         }
     }
 
@@ -685,21 +434,37 @@ impl<'b> FnCtx<'b> {
                 self.builder.set_block(bb_merge);
                 Ok((merge_val, CType::Int))
             }
+            _ => {
+                let l = self.compile_expr(lhs)?;
+                let r = self.compile_expr(rhs)?;
+                self.apply_binop(op, l, r, lhs.span)
+            }
+        }
+    }
+
+    /// A binary operator other than `&&` and `||` applied to two values, with
+    /// C's conversions (C17 6.5.5 through 6.5.12). Shared by the operator
+    /// itself and by compound assignment, whose left operand is a place that
+    /// must be evaluated once.
+    pub(super) fn apply_binop(
+        &mut self,
+        op: BinOp,
+        (l, lt): (Value, CType),
+        (r, rt): (Value, CType),
+        span: Span,
+    ) -> Result<(Value, CType), TinyErr> {
+        match op {
             // Shift operators: promote independently, result type is promoted left type.
             BinOp::Shl => {
-                let (l, lt) = self.compile_expr(lhs)?;
                 let (l, lt) = self.emit_promote(l, &lt);
-                let (r, _rt) = self.compile_expr(rhs)?;
-                let (r, _rt) = self.emit_promote(r, &_rt);
-                let r = self.emit_convert(r, &_rt, &lt);
+                let (r, rt) = self.emit_promote(r, &rt);
+                let r = self.emit_convert(r, &rt, &lt);
                 Ok((self.builder.shl(l, r), lt))
             }
             BinOp::Shr => {
-                let (l, lt) = self.compile_expr(lhs)?;
                 let (l, lt) = self.emit_promote(l, &lt);
-                let (r, _rt) = self.compile_expr(rhs)?;
-                let (r, _rt) = self.emit_promote(r, &_rt);
-                let r = self.emit_convert(r, &_rt, &lt);
+                let (r, rt) = self.emit_promote(r, &rt);
+                let r = self.emit_convert(r, &rt, &lt);
                 if lt.is_signed() {
                     Ok((self.builder.sar(l, r), lt))
                 } else {
@@ -707,12 +472,10 @@ impl<'b> FnCtx<'b> {
                 }
             }
             BinOp::Add => {
-                let (l, lt) = self.compile_expr(lhs)?;
-                let (r, rt) = self.compile_expr(rhs)?;
                 if lt.is_pointer() && rt.is_integer() {
-                    self.emit_ptr_arith(l, &lt, r, lhs.span, &rt, false)
+                    self.emit_ptr_arith(l, &lt, r, span, &rt, false)
                 } else if lt.is_integer() && rt.is_pointer() {
-                    self.emit_ptr_arith(r, &rt, l, rhs.span, &lt, false)
+                    self.emit_ptr_arith(r, &rt, l, span, &lt, false)
                 } else {
                     let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
                     if common.is_float() {
@@ -723,10 +486,8 @@ impl<'b> FnCtx<'b> {
                 }
             }
             BinOp::Sub => {
-                let (l, lt) = self.compile_expr(lhs)?;
-                let (r, rt) = self.compile_expr(rhs)?;
                 if lt.is_pointer() && rt.is_integer() {
-                    self.emit_ptr_arith(l, &lt, r, lhs.span, &rt, true)
+                    self.emit_ptr_arith(l, &lt, r, span, &rt, true)
                 } else if lt.is_pointer() && rt.is_pointer() {
                     // C17 6.5.6p9: the difference of two pointers into the same
                     // array is the number of *elements* between them, and its
@@ -734,7 +495,7 @@ impl<'b> FnCtx<'b> {
                     // which is the same answer only for a one-byte pointee.
                     let pointee = lt.pointee().clone();
                     if pointee == CType::Void {
-                        return Err(err(lhs.span, "pointer arithmetic on void* is not allowed"));
+                        return Err(err(span, "pointer arithmetic on void* is not allowed"));
                     }
                     let elem_size = self.pointee_elem_size(&pointee)?;
                     let bytes = self.builder.sub(l, r);
@@ -765,8 +526,6 @@ impl<'b> FnCtx<'b> {
                 }
             }
             _ => {
-                let (l, lt) = self.compile_expr(lhs)?;
-                let (r, rt) = self.compile_expr(rhs)?;
                 let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
                 match op {
                     BinOp::Mul => {
@@ -788,7 +547,7 @@ impl<'b> FnCtx<'b> {
                     BinOp::Mod => {
                         if common.is_float() {
                             return Err(err(
-                                lhs.span,
+                                span,
                                 "modulo operator '%' not supported on float types (use fmod from libm)",
                             ));
                         }
@@ -863,8 +622,11 @@ impl<'b> FnCtx<'b> {
                     BinOp::BitAnd => Ok((self.builder.and(l, r), common)),
                     BinOp::BitOr => Ok((self.builder.or(l, r), common)),
                     BinOp::BitXor => Ok((self.builder.xor(l, r), common)),
-                    BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr => {
-                        unreachable!()
+                    BinOp::Add | BinOp::Sub | BinOp::Shl | BinOp::Shr => {
+                        unreachable!("matched above")
+                    }
+                    BinOp::And | BinOp::Or => {
+                        unreachable!("the short-circuit operators are compiled by compile_binop")
                     }
                 }
             }

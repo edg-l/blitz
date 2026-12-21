@@ -329,7 +329,7 @@ pub enum Stmt {
     },
     For {
         cond: SpannedExpr,
-        update: Option<Box<Stmt>>,
+        update: Option<SpannedExpr>,
         body: Vec<Stmt>,
         span: Span,
     },
@@ -342,28 +342,6 @@ pub enum Stmt {
         ty: CType,
         name: String,
         init: Option<SpannedExpr>,
-        span: Span,
-    },
-    Assign {
-        name: String,
-        expr: SpannedExpr,
-        span: Span,
-    },
-    DerefAssign {
-        addr_expr: SpannedExpr,
-        value: SpannedExpr,
-        span: Span,
-    },
-    IndexAssign {
-        base: SpannedExpr,
-        index: SpannedExpr,
-        value: SpannedExpr,
-        span: Span,
-    },
-    FieldAssign {
-        expr: SpannedExpr,
-        field: String,
-        value: SpannedExpr,
         span: Span,
     },
     Break(Span),
@@ -428,6 +406,14 @@ pub enum Expr {
     PreDecrement(Box<SpannedExpr>),
     PostIncrement(Box<SpannedExpr>),
     PostDecrement(Box<SpannedExpr>),
+    /// `target = value`, or `target op= value` with `op` set (C17 6.5.16).
+    /// `target` is evaluated once, which is what makes `a[i++] += 1` differ
+    /// from `a[i++] = a[i++] + 1`. Its value is the target's after the store.
+    Assign {
+        target: Box<SpannedExpr>,
+        op: Option<BinOp>,
+        value: Box<SpannedExpr>,
+    },
     /// Comma operator: evaluates left operand (discarding result), then right operand.
     /// Returns the value of the right operand. Left-to-right associativity.
     /// Example: `(a = 1, b = 2, a + b)` returns `a + b` after both assignments.

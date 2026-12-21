@@ -404,7 +404,7 @@ functions/zero_args_computed.c	O0	19	88	4	4	0
 functions/zero_args_computed.c	O1	2	3	0	0	0
 functions/zero_arg_void_mixed.c	O0	130	627	21	29	16
 functions/zero_arg_void_mixed.c	O1	99	510	12	6	18
-globals/addr_of.c	O0	18	84	5	6	0
+globals/addr_of.c	O0	18	83	5	6	0
 globals/addr_of.c	O1	6	30	0	0	0
 globals/array.c	O0	58	241	15	20	6
 globals/array.c	O1	24	69	0	0	7
@@ -584,6 +584,8 @@ operators/comma_side_effects.c	O0	27	115	7	5	6
 operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	30	119	7	8	0
 operators/comma_ternary.c	O1	2	3	0	0	0
+operators/lvalues.c	O0	501	2870	111	140	97
+operators/lvalues.c	O1	193	769	4	15	47
 operators/ternary_result_type.c	O0	226	1347	66	57	15
 operators/ternary_result_type.c	O1	95	408	0	0	19
 optimization/branch_on_materialized_condition.c	O0	75	312	18	18	16

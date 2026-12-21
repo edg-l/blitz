@@ -83,6 +83,10 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
             walk_expr(left, set);
             walk_expr(right, set);
         }
+        Expr::Assign { target, value, .. } => {
+            walk_expr(target, set);
+            walk_expr(value, set);
+        }
     }
 }
 
@@ -100,24 +104,6 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
             if let Some(init) = init {
                 walk_expr(init, set);
             }
-        }
-        Stmt::Assign { expr, .. } => walk_expr(expr, set),
-        Stmt::DerefAssign {
-            addr_expr, value, ..
-        } => {
-            walk_expr(addr_expr, set);
-            walk_expr(value, set);
-        }
-        Stmt::IndexAssign {
-            base, index, value, ..
-        } => {
-            walk_expr(base, set);
-            walk_expr(index, set);
-            walk_expr(value, set);
-        }
-        Stmt::FieldAssign { expr, value, .. } => {
-            walk_expr(expr, set);
-            walk_expr(value, set);
         }
         Stmt::If {
             cond,
@@ -146,7 +132,7 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
         } => {
             walk_expr(cond, set);
             if let Some(update) = update {
-                walk_stmt(update, set);
+                walk_expr(update, set);
             }
             for s in body {
                 walk_stmt(s, set);

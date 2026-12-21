@@ -5,12 +5,10 @@ use blitzgen::ir::function::{Function, StackSlot};
 use blitzgen::ir::types::Type;
 
 use crate::addr_analysis::find_addressed_vars;
-use crate::ast::{CType, Expr, FnDef, SpannedExpr, Stmt, UnaryOp};
+use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
 use crate::error::TinyErr;
 
-use super::structs::{
-    StructRegistry, emit_struct_copy, resolve_field, type_alignment, type_byte_size,
-};
+use super::structs::{StructRegistry, emit_struct_copy, type_alignment, type_byte_size};
 use super::{FnCtx, LoopContext, err};
 
 pub(super) fn compile_fn(
@@ -237,46 +235,6 @@ fn compile_stmt(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
                 }
             }
         }
-        Stmt::Assign {
-            name, expr, span, ..
-        } => {
-            let local_ty = ctx.local_type(name);
-            if local_ty.is_array() {
-                return Err(err(*span, "cannot assign to array variable"));
-            }
-            if let Some(struct_name) = local_ty.struct_name() {
-                let struct_name = struct_name.to_owned();
-                let (src_addr, _) = ctx.compile_expr(expr)?;
-                if ctx.is_global(name) {
-                    let dst_addr = ctx.builder.global_addr(name);
-                    emit_struct_copy(ctx, dst_addr, src_addr, &struct_name, *span)?;
-                } else {
-                    let (slot, _) = ctx.stack_slots.get(name).ok_or_else(|| {
-                        err(
-                            *span,
-                            format!("struct variable '{name}' not in stack slots"),
-                        )
-                    })?;
-                    let slot = *slot;
-                    let dst_addr = ctx.builder.stack_addr(slot);
-                    emit_struct_copy(ctx, dst_addr, src_addr, &struct_name, *span)?;
-                }
-            } else {
-                let (val, expr_ty) = ctx.compile_expr(expr)?;
-                let converted = ctx.emit_convert(val, &expr_ty, &local_ty);
-                if ctx.is_global(name) {
-                    let addr = ctx.builder.global_addr(name);
-                    ctx.builder.store(addr, converted);
-                } else if let Some((slot, _)) = ctx.stack_slots.get(name) {
-                    let slot = *slot;
-                    let addr = ctx.builder.stack_addr(slot);
-                    ctx.builder.store(addr, converted);
-                } else {
-                    let var = *ctx.locals.get(name).expect("undefined variable in assign");
-                    ctx.builder.def_var(var, converted);
-                }
-            }
-        }
         Stmt::If {
             cond,
             then_body,
@@ -291,7 +249,7 @@ fn compile_stmt(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
         Stmt::For {
             cond, update, body, ..
         } => {
-            compile_for(ctx, cond, update.as_deref(), body)?;
+            compile_for(ctx, cond, update.as_ref(), body)?;
         }
         Stmt::DoWhile { body, cond, .. } => {
             compile_do_while(ctx, body, cond)?;
@@ -311,96 +269,6 @@ fn compile_stmt(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
                 .ok_or_else(|| err(*span, "'continue' outside of loop"))?;
             let header = lc.header_block;
             ctx.builder.jump(header, &[]);
-        }
-        Stmt::DerefAssign {
-            addr_expr,
-            value,
-            span,
-            ..
-        } => {
-            let ptr_expr = match &addr_expr.expr {
-                Expr::UnaryOp {
-                    op: UnaryOp::Deref,
-                    expr: inner,
-                } => inner.as_ref(),
-                _ => addr_expr,
-            };
-            let (addr_val, addr_ty) = ctx.compile_expr(ptr_expr)?;
-            let pointee = addr_ty.pointee().clone();
-            if pointee.is_array() {
-                return Err(err(*span, "cannot assign to array via deref"));
-            }
-            if let Some(inner_name) = pointee.struct_name() {
-                let inner_name = inner_name.to_owned();
-                let (src_addr, _) = ctx.compile_expr(value)?;
-                emit_struct_copy(ctx, addr_val, src_addr, &inner_name, *span)?;
-            } else {
-                let (val, val_ty) = ctx.compile_expr(value)?;
-                let converted = ctx.emit_convert(val, &val_ty, &pointee);
-                ctx.builder.store(addr_val, converted);
-            }
-        }
-        Stmt::FieldAssign {
-            expr,
-            field,
-            value,
-            span,
-            ..
-        } => {
-            let (struct_addr, struct_ty) = ctx.compile_expr(expr)?;
-            let struct_name = match &struct_ty {
-                CType::Struct(name) => name.clone(),
-                other => {
-                    return Err(err(
-                        *span,
-                        format!("field assign on non-struct type {:?}", other),
-                    ));
-                }
-            };
-            let (offset, field_ty) =
-                resolve_field(ctx.struct_registry, &struct_name, field, *span)?;
-            let offset_val = ctx.builder.iconst(offset as i64, Type::I64);
-            let field_addr = ctx.builder.add(struct_addr, offset_val);
-            if field_ty.is_array() {
-                return Err(err(*span, "cannot assign directly to array field"));
-            }
-            if let Some(inner_name) = field_ty.struct_name() {
-                let inner_name = inner_name.to_owned();
-                let (src_addr, _) = ctx.compile_expr(value)?;
-                emit_struct_copy(ctx, field_addr, src_addr, &inner_name, *span)?;
-            } else {
-                let (val, val_ty) = ctx.compile_expr(value)?;
-                let converted = ctx.emit_convert(val, &val_ty, &field_ty);
-                ctx.builder.store(field_addr, converted);
-            }
-        }
-        Stmt::IndexAssign {
-            base,
-            index,
-            value,
-            span,
-            ..
-        } => {
-            let (base_val, base_ty) = ctx.compile_expr(base)?;
-            let pointee = base_ty.pointee().clone();
-            if pointee == CType::Void {
-                return Err(err(*span, "pointer arithmetic on void* is not allowed"));
-            }
-            let elem_size = ctx.pointee_elem_size(&pointee)?;
-            let (idx_val, idx_ty) = ctx.compile_expr(index)?;
-            let idx_val = ctx.emit_convert(idx_val, &idx_ty, &CType::Long);
-            let scale = ctx.builder.iconst(elem_size, Type::I64);
-            let offset = ctx.builder.mul(idx_val, scale);
-            let addr = ctx.builder.add(base_val, offset);
-            if let Some(inner_name) = pointee.struct_name() {
-                let inner_name = inner_name.to_owned();
-                let (src_addr, _) = ctx.compile_expr(value)?;
-                emit_struct_copy(ctx, addr, src_addr, &inner_name, *span)?;
-            } else {
-                let (val, val_ty) = ctx.compile_expr(value)?;
-                let converted = ctx.emit_convert(val, &val_ty, &pointee);
-                ctx.builder.store(addr, converted);
-            }
         }
     }
     Ok(())
@@ -479,7 +347,7 @@ fn compile_while(ctx: &mut FnCtx, cond: &SpannedExpr, body: &[Stmt]) -> Result<(
 fn compile_for(
     ctx: &mut FnCtx,
     cond: &SpannedExpr,
-    update: Option<&Stmt>,
+    update: Option<&SpannedExpr>,
     body: &[Stmt],
 ) -> Result<(), TinyErr> {
     let header_block = ctx.builder.create_block();
@@ -507,7 +375,7 @@ fn compile_for(
     ctx.builder.seal_block(latch_block);
     ctx.builder.set_block(latch_block);
     if let Some(upd) = update {
-        compile_stmt(ctx, upd)?;
+        ctx.compile_expr(upd)?;
     }
     ctx.builder.jump(header_block, &[]);
 
