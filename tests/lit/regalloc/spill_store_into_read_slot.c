@@ -7,7 +7,7 @@
 //
 //   cc -O0 and cc -O2   83
 //   blitz -O1           179
-//   blitz -O0           cannot allocate registers (ROADMAP P0)
+//   blitz -O0           cannot allocate registers
 //
 // 44 lines. Reduced from gen_c.py seed 32 with reduce.py, then re-initialised by
 // hand TWICE: the reducer deleted the `arr[i] = ...` stores both times, and
@@ -44,7 +44,7 @@
 // spill created -- with a later VReg, and the allocator filled the hole with the
 // idiv divisor. The merged value is only valid in part of its own range.
 //
-// This is the landmine ROADMAP P0 records: the coalesce-alias step collapses a
+// The coalesce-alias step collapses a
 // class to one VReg and discards the ranges. The next step is NOT to guess at
 // coalescing: build the missing machine-verifier check first -- no two
 // overlapping live ranges may share a physical register -- which names this

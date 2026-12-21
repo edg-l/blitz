@@ -25,7 +25,7 @@
 //
 // tests/fuzz/gen_c.py seed 34 (post loop-counter fix), shape mixed, verbatim.
 // cc -O0 and -O2 both print 2567. Pinned to -O0: blitz -O1 cannot allocate
-// registers for this program (ROADMAP P0), a separate failure.
+// registers for this program, a separate failure.
 //
 // FLAGS: -O0
 // OUTPUT: 2567

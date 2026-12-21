@@ -37,8 +37,8 @@ Measured against tests/lit, which has at most 7 parameters on any function and
 at most ~13 live locals:
 
   args      functions of 7-12 parameters, crossing the 6-GPR / 8-XMM argument
-            register boundary into stack arguments, whose callee read side
-            ROADMAP lists as unverified
+            register boundary into stack arguments, read back on the
+            callee's side
   mixed     interleaved int and double parameters, so the GPR and XMM argument
             indices advance independently -- the shape that produced the
             `cvtsi2sd xmm0, rsp` bug

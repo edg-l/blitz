@@ -18,8 +18,9 @@ extraction picks one by cost.
 
 ## How the graph is rewritten
 
-The graph is built raw by the frontend, and the passes that need the raw form
-run on it first: LICM, the index-range proof, and SCCP.
+The graph is built raw by the frontend, and every CFG and loop pass from
+forwarding to the index-range proof reads that raw form first, because they match
+generic ops (`docs/LAYOUT.md` has the order).
 
 The rewrite is a rebuild (`egraph/build.rs`, `rebuild_with_rules`): the graph is
 copied children first into a fresh one with rules switched on, so every node is
@@ -66,10 +67,12 @@ committed folded into the access rather than given a register.
 
 ## Not done yet
 
-Extraction cannot see register pressure: a shared value costs the same whether
-it is live for one instruction or across a loop. That is the next piece of
-work, starting with an exact-extraction oracle to bound how far greedy is from
-optimal (`docs/WORKING-NOTES.md`).
+Extraction prices nodes one at a time. It cannot see register pressure (a shared
+value costs the same whether it is live for one instruction or across a loop) or
+the critical path (a cycle saved on a loop's longest chain counts like any other).
+An exhaustive search over forms and orders put what choosing better could give at
+about 2% over the `live` kernels, so the open item is narrow: a latency price on
+loop recurrences (`docs/WORKING-NOTES.md`).
 
 ## Debugging
 

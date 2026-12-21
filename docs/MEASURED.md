@@ -1,12 +1,103 @@
 # Measured and closed
 
 Everything tried in blitz and closed, with what it measured: the wins and the
-losses. An entry here is a decision with its evidence; reopen one only with a
-new measurement that beats it. Open work is in
+losses. This is a lookup, not reading: find the topic below before trying something,
+and add an entry when something is settled. An entry is a decision with its evidence.
+Reopen one only with a new measurement that beats it, and check first that the code it
+measured still exists: names in older entries may be gone. Open work is in
 `docs/WORKING-NOTES.md`.
 
-These stay because what they measured is the reason the next attempt should not
-start where they did.
+**E-graph, rules and cost**
+
+- [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
+- [Conversions of a constant, folded as the IR is built](#conversions-of-a-constant-folded-as-the-ir-is-built)
+- [A two-address cost model](#a-two-address-cost-model)
+- [A cost model that can see a constant being materialized](#a-cost-model-that-can-see-a-constant-being-materialized)
+- [A constant multiply had no immediate form](#a-constant-multiply-had-no-immediate-form)
+- [Dominance-scoped elaboration](#dominance-scoped-elaboration)
+- [`setcc` arithmetic for a select of two constants](#setcc-arithmetic-for-a-select-of-two-constants)
+- [`movzx` for `x & 255` and `x & 65535`](#movzx-for-x--255-and-x--65535)
+- [A loop index proved non-negative, and a price near zero](#a-loop-index-proved-non-negative-and-a-price-near-zero)
+- [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
+- [Distribution and reassociation rules](#distribution-and-reassociation-rules)
+- [Saturating the e-graph](#saturating-the-e-graph)
+- [A total masked where it is read: 5.9%](#a-total-masked-where-it-is-read-59)
+
+**Loops**
+
+- [A multiple of the counter as a running sum](#a-multiple-of-the-counter-as-a-running-sum)
+- [A preheader with one entry passes its values through](#a-preheader-with-one-entry-passes-its-values-through)
+- [Loop strength reduction](#loop-strength-reduction)
+- [A stored value carried to the next iteration's load](#a-stored-value-carried-to-the-next-iterations-load)
+- [SCCP](#sccp)
+- [Inner-loop parameters that only forward the outer loop's](#inner-loop-parameters-that-only-forward-the-outer-loops)
+- [Loop specialization by state](#loop-specialization-by-state)
+- [Weighting class placement by loop depth](#weighting-class-placement-by-loop-depth)
+
+**Vectorizer**
+
+- [Outer-loop vectorization](#outer-loop-vectorization)
+- [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
+- [Records: interleaved loads and stores](#records-interleaved-loads-and-stores)
+- [Reductions over add, and, or, xor, and masked steps](#reductions-over-add-and-or-xor-and-masked-steps)
+- [Vectorizer legality as one dependence rule](#vectorizer-legality-as-one-dependence-rule)
+- [Vectorized init loops, and loop placement in real lines](#vectorized-init-loops-and-loop-placement-in-real-lines)
+
+**Branches and if-conversion**
+
+- [If-conversion's speculation budget](#if-conversions-speculation-budget)
+- [If-conversion of value-only branches](#if-conversion-of-value-only-branches)
+- [A branch on a materialized condition](#a-branch-on-a-materialized-condition)
+- [`&&` and `||` in a condition are branches, not a value](#-and--in-a-condition-are-branches-not-a-value)
+- [A speculation budget of 2, once `cmov` stopped costing copies](#a-speculation-budget-of-2-once-cmov-stopped-costing-copies)
+
+**Layout and alignment**
+
+- [Loop pads decided one loop at a time](#loop-pads-decided-one-loop-at-a-time)
+- [Where the trace goes when it runs out](#where-the-trace-goes-when-it-runs-out)
+- [The layout trace ranked a loop's exit above its body](#the-layout-trace-ranked-a-loops-exit-above-its-body)
+- [Loop rotation](#loop-rotation)
+- [Loop bodies were laid out where dominance put them](#loop-bodies-were-laid-out-where-dominance-put-them)
+- [Loop headers were aligned by accident](#loop-headers-were-aligned-by-accident)
+- [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
+- [Return-tail duplication](#return-tail-duplication)
+
+**Registers, spills and copies**
+
+- [Early-barrier spills deleted](#early-barrier-spills-deleted)
+- [Two-address results coalesced with their operand](#two-address-results-coalesced-with-their-operand)
+- [Slot routing ranked by cost, not by count](#slot-routing-ranked-by-cost-not-by-count)
+- [Register copies in loops: sorted, and not a cycle cost](#register-copies-in-loops-sorted-and-not-a-cycle-cost)
+- [Reload reuse](#reload-reuse)
+- [Belady's rule for the spill victim](#beladys-rule-for-the-spill-victim)
+- [Correcting LICM's pressure estimate](#correcting-licms-pressure-estimate)
+- [Exempting the rematerializable classes from the placement threshold](#exempting-the-rematerializable-classes-from-the-placement-threshold)
+- [The last capacity failure](#the-last-capacity-failure)
+- [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
+- [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
+- [Everything was live at a `ret`](#everything-was-live-at-a-ret)
+- [The call-crossing budget counts the registers the allocator has](#the-call-crossing-budget-counts-the-registers-the-allocator-has)
+- [Iterated coalescing](#iterated-coalescing)
+- [What longer live ranges cost](#what-longer-live-ranges-cost)
+- [A folded address took a register](#a-folded-address-took-a-register)
+
+**Memory, calls and frames**
+
+- [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
+- [A scalar SSE result merged into its register's old contents](#a-scalar-sse-result-merged-into-its-registers-old-contents)
+- [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
+- [Tail call optimization](#tail-call-optimization)
+- [Dead call elimination](#dead-call-elimination)
+- [Dead instructions in the final stream](#dead-instructions-in-the-final-stream)
+- [No stack adjustment without a returning call](#no-stack-adjustment-without-a-returning-call)
+- [A register-pressure check on the inliner](#a-register-pressure-check-on-the-inliner)
+
+**`-O0`, tests and tools**
+
+- [Finish the `-O0` allocator](#finish-the--o0-allocator)
+- [Array loops hid four defects that every other gate passed](#array-loops-hid-four-defects-that-every-other-gate-passed)
+- [`-O0` compile time against `-O1`](#-o0-compile-time-against--o1)
+
 
 ## Upper bounds beside the known bits, and a swap worth 6.5%
 
@@ -445,7 +536,7 @@ to the scalar loop, since a vector over it reads one element past the last the
 scalar loop reads (`tests/lit/optimization/vectorize_stride2.c` puts that
 element past the array). `array_stride` `-9.5%`, the rest within 1%.
 
-## ~~A two-address cost model~~
+## A two-address cost model
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
 two-address, so `lower.rs` emits `mov dst, src` whenever the result did not get
@@ -645,7 +736,7 @@ load/store architecture: `a[i]` costs one `movsxd` and reducing it trades a free
 expression for a live register. What is left is the subscript the addressing
 mode cannot hold.
 
-## ~~Where the trace goes when it runs out~~
+## Where the trace goes when it runs out
 
 **Landed.** `block_layout_order` resumed a dead trace from the first unvisited
 block in RPO, which is depth-blind: on a nested loop RPO offers the function's
@@ -673,7 +764,7 @@ addresses differ. Shifting `main` by one cold block flips the sign
 of that kernel measures where its loop landed. **Any layout change needs the
 perturbation before a per-kernel number is believed.**
 
-## ~~Reload reuse~~
+## Reload reuse
 
 **Landed** (`721c58e`). Both spill paths reloaded before every use with a VReg
 each, deduplicated only across the operands of a single instruction, so a
@@ -711,7 +802,7 @@ of 1010 rows**, because contiguous uses do not occur in that pass's domain.
 `BLITZ_DEBUG=slots` names the owning pass per slot and is what settles this in one
 run -- every slot in `early_exit` reads `splitter`.
 
-## ~~Belady's rule for the spill victim~~
+## Belady's rule for the spill victim
 
 **Measured four ways, all worse, reverted.** `split::score_victim` is
 `live_range_length / 10^loop_depth`, and this document records its failure: on
@@ -755,7 +846,7 @@ Three directions are now closed by measurement rather than one: the Chaitin rati
 (use count, three attempts, 35 regressed rows against 12), Belady's distance, and
 depth-first ordering.
 
-## ~~Correcting LICM's pressure estimate~~
+## Correcting LICM's pressure estimate
 
 **The overcount is load-bearing. Written, correct, measured, and reverted.**
 
@@ -806,7 +897,7 @@ frame-address `lea` is 72 of the 204 recomputed instructions in `live`'s inner
 loops. **That hypothesis was then built, and the entry below is what it
 measured.** It is wrong, and its error is the interesting part.
 
-## ~~Exempting the rematerializable classes from the placement threshold~~
+## Exempting the rematerializable classes from the placement threshold
 
 **Measured and reverted, and it settles the whole hoisting family.**
 
@@ -852,7 +943,7 @@ already loop-carried, so nothing new becomes live and there is no register to
 lose. That is the argument for ranking it first, and it is now an argument from
 three measurements rather than from its name.
 
-## ~~Finish the `-O0` allocator~~
+## Finish the `-O0` allocator
 
 **It is the `-O0` default** (`regalloc::fast`) and it is correct.
 `BLITZ_PASSES=-fast-regalloc` puts `-O0` back on the colouring path, and
@@ -909,7 +1000,7 @@ every cross-block value first is worse (refusals 55 to 67), because spilling
 converts a spillable value into reloads and a reload cannot be spilled in turn,
 so the pressure is relabelled rather than removed.
 
-## ~~The last capacity failure~~
+## The last capacity failure
 
 `args` seed 88 compiles, and **200 seeds a shape is clean on all three for the
 first time**: `mixed` 200/200, `args` 200/200, `pressure` 200/200. (At 400
@@ -930,7 +1021,7 @@ changed rows, and `live` does not move at all.
 the other end: a pre-pass relieving pressure against a different graph than the
 allocator enforces. It was under-relieving here rather than over-relieving.
 
-## ~~The allocator's liveness disagrees with the emitted code's~~
+## The allocator's liveness disagrees with the emitted code's
 
 **It did not.** `verify_register_sharing` was reading one of its inputs from a
 copy taken before the allocator's spill loop, and `BLITZ_VERIFY` is green at
@@ -964,7 +1055,7 @@ sessions as an allocator bug. Related sub-item it also carried, now stale: the
 pre-coloring conflict assertion exists (`coloring::check_precolorings`, under
 `BLITZ_VERIFY`), and `interval_color` no longer exists to need one.
 
-## ~~Copies were a third of what blitz emitted~~
+## Copies were a third of what blitz emitted
 
 **The fix was optimistic coalescing.** Over the `bench` kernels, counted off
 the disassembly so blitz and the references are counted the same way: blitz
@@ -1045,7 +1136,7 @@ three-operand `lea` that existed to dodge a copy blitz no longer makes:
 
 What remains in `cp_other` is 150 of 371 on `bench`, no longer one shape.
 
-## ~~Folding a stack slot into the addressing mode that reads it~~
+## Folding a stack slot into the addressing mode that reads it
 
 **Written, correct, and measured out.** `lea r, [rsp+d]` followed by
 `mov [r + idx*s], v` is `mov [rsp + idx*s + d], v` in one operand -- x86 encodes
@@ -1084,7 +1175,7 @@ first.** What would have to change for it to pay: an accounting that says the
 front end, not the instruction count, is what a tight loop is bound by -- which
 is a measurement this repo does not currently take.
 
-## ~~Weighting class placement by loop depth~~
+## Weighting class placement by loop depth
 
 `linearize::class_placement` decides whether a subtree is emitted once above its
 users or re-emitted in each block that names it, and the gate is a static
@@ -1112,7 +1203,7 @@ the corpus whose kernels a reference compiler can fold -- comes out ahead.
 to hoist it. The address is `[rsp + idx*scale + disp]`, which x86 encodes in one
 operand, so the instruction should not be emitted at all. See the open item.
 
-## ~~A constant multiply had no immediate form~~
+## A constant multiply had no immediate form
 
 `imul r, r/m, imm32` is the 3-operand signed multiply, `MachInst::Imul3RRI`
 existed and encoded, and **nothing emitted it**. `X86Imul3` lowered to
@@ -1150,7 +1241,7 @@ the binding constraint costs nothing to remove and buys nothing back.
 the shape of an isel gap worth closing -- the decomposition rules were doing
 their half and nothing did the other.
 
-## ~~Everything was live at a `ret`~~
+## Everything was live at a `ret`
 
 `emit::dead_inst` removes an instruction whose only effect is a register write
 nothing reads, and it exists because lowering folds an address into the
@@ -1194,7 +1285,7 @@ regresses nothing on the other.
 Six unit tests pin the exit rule, one per case, because being wrong there
 deletes live code rather than keeping dead code.
 
-## ~~The layout trace ranked a loop's exit above its body~~
+## The layout trace ranked a loop's exit above its body
 
 **`cfg::block_loop_depths` called an edge a back edge when it pointed at a lower
 block index**, and block indices are not in loop order -- `licm::insert_preheader`
@@ -1233,7 +1324,7 @@ the optimization level.
 backward `jmp` in a nested loop that no rule of the pass explained, and the
 explanation was that the header had been laid the wrong way round all along.
 
-## ~~Loop rotation~~
+## Loop rotation
 
 **135 of 135 back edges in `live` closed on an unconditional `jmp`**, and 130
 of the 135 carried no phi copy, so the header's test could be copied onto the
@@ -1283,7 +1374,7 @@ entry above reads flat on instructions while moving cycles 8%.
 alignment pass is told which header each rotation replaced, since a rotated
 header runs once as a guard and padding it pads a block outside the loop.
 
-## ~~Loop bodies were laid out where dominance put them~~
+## Loop bodies were laid out where dominance put them
 
 **RPO is a dominance order and says nothing about what should follow a block in
 memory.** Its DFS finishes a branch's second successor first, so the reversal
@@ -1335,7 +1426,7 @@ false-header pad. **`MAX_SKIP` is owed a re-measurement**: its own entry says a
 padding budget is priced against the code it pads, and this moved both the code
 and which headers get padded.
 
-## ~~A cost model that can see a constant being materialized~~
+## A cost model that can see a constant being materialized
 
 **`Iconst` still costs 0.0, and that was never the bug.** Whether a constant is
 free is the *consumer's* question -- an immediate field costs nothing, a
@@ -1401,7 +1492,7 @@ and `Balanced` weights `size` at 0.1. Giving up an x86-64 form for a generic
 one to gain nothing is the wrong trade, so the relative pricing stays and
 `tests/lit/asm/bit_ops.c` is what says so.
 
-## ~~SCCP~~
+## SCCP
 
 **A parameter every predecessor passes the same constant to *is* that
 constant**, and `compile::sccp` now removes it: unions its class with an
@@ -1466,7 +1557,7 @@ Four lit tests changed because the constant folded *past* what they checked:
 `iconst(7)`, and both `inline/` tests fold their whole `main` to `xor eax,eax;
 ret`.
 
-## ~~Dominance-scoped elaboration~~
+## Dominance-scoped elaboration
 
 **The premise was wrong, which is why it cost a placement rule rather than a
 rewrite.**
@@ -1508,7 +1599,7 @@ per-block re-emission machinery and shrink the "one class maps to several
 VRegs" hazard. It is no longer justified by GVN, because there is no GVN
 here to win.
 
-## ~~Tail call optimization~~
+## Tail call optimization
 
 A tail self-call is now a `jmp` to the label bound *after* the prologue:
 arguments into their ABI registers exactly as a call needs them, and control
@@ -1567,7 +1658,7 @@ where the recursion's frames are what a debugger walks.
 `lit/functions/tail_self_call.c` pins it, with `n * f(n - 1)` as the control
 that must keep its call.
 
-## ~~Loop headers were aligned by accident~~
+## Loop headers were aligned by accident
 
 **It was worth up to 20%.**
 `emit::align_loop_headers` was written, exported from `emit/mod.rs`, and
@@ -1653,7 +1744,7 @@ credited or blamed for up to 20% that has nothing to do with it, and
 `run_perf.sh` results are not comparable across changes that move code. Wire
 the pass up, then re-measure anything the layout could have decided.
 
-## ~~Dead instructions in the final stream~~
+## Dead instructions in the final stream
 
 `emit::dead_inst` deletes
 instructions that compute a value nothing reads, over backward register
@@ -1693,7 +1784,7 @@ arguments in their ABI registers were dead. That deleted the argument setup
 of every call in the corpus, 248 of 576 lit tests, and is why `call_reads`
 exists.
 
-## ~~Dead call elimination~~
+## Dead call elimination
 
 For provably pure functions.
 `dce::pure_functions` is the greatest fixpoint over the module -- a function
@@ -1717,7 +1808,7 @@ It found a stale test on the way: `zero_arg_void_mixed.c`'s `void nop()
 were removed -- correctly, and leaving the test asserting nothing about the
 call-point detection it was written for. Its callee now stores.
 
-## ~~Inner-loop parameters that only forward the outer loop's~~
+## Inner-loop parameters that only forward the outer loop's
 
 **tinyc makes every live variable a parameter of every loop header**, so an
 inner loop's header takes the outer loop's values and passes them straight
@@ -1748,7 +1839,7 @@ global address is re-emitted at each use instead of stored to a slot
 (`split::cross_block_remat_op`). Together, against the binary before the
 session: `x2.10 -> x1.86` against `gcc -O2`.
 
-## ~~A folded address took a register~~
+## A folded address took a register
 
 A Load or Store address that extracts to `Addr` was a VReg of its own, the
 barrier's address role, with base and index appended to keep them live; the
@@ -1775,7 +1866,7 @@ dead-difference `cmp` downgrade missed a split pair's store as a reader
 (`mixed-seed151`).
 
 
-## ~~Aligning loop headers to 32 or 64 bytes~~
+## Aligning loop headers to 32 or 64 bytes
 
 Measured against 16 over the 24 `live` kernels, `compare_perf.sh` 3 rounds,
 `LOOP_ALIGN` (`emit::align`, which also aligns functions and `.text`) the only
@@ -1872,7 +1963,7 @@ O1 rows changed: insts -9.3%  bytes -7.2%  copies -13.1%, all 12 better
 is data dependent. The `&&` join that remained was fixed where it came from;
 see the next entry.
 
-## ~~`setcc` arithmetic for a select of two constants~~
+## `setcc` arithmetic for a select of two constants
 
 `Select(c, K1, K2)` given `K2 + (K1 - K2) * zext(setcc(c))` beside its `cmov`,
 for extraction to choose: `c ? 1 : 0` becomes `setcc; movzx` where the `cmov`
@@ -2065,7 +2156,7 @@ the fixes 682 of 1000 seeds failed; on the one after, none.
 where nothing writes it") and is silent on the first two, which are wrong values.
 
 
-## ~~`movzx` for `x & 255` and `x & 65535`~~
+## `movzx` for `x & 255` and `x & 65535`
 
 gcc writes both masks as `movzx`, where blitz emits `mov` and a six-byte `and`.
 Offered as an equal form in `isel::alu_imm`, with `movzx` priced at its real
@@ -2169,3 +2260,176 @@ Pricing that zero extension as free, latency 0 and size 1, regressed 234 rows
 across all four corpora and improved none. **A node priced near zero is an
 attractor**: every class holding one looks cheap, and extraction routes subtrees
 through it. It is priced at its honest two bytes.
+
+
+## Distribution and reassociation rules
+
+**Exploration-shaped rules do not pay here, and the experiment has a number.**
+Written, measured, reverted. Two rules, both exact in wrapping arithmetic so
+neither needed the `nsw`/`nuw` flags: **distribution**
+`Mul(a, Add(b, c)) -> Add(Mul(a, b), Mul(a, c))`, the direction
+`distributive.rs` deliberately omits, and **reassociation**
+`Add(Add(a, b), c) -> Add(a, Add(b, c))`.
+
+| measure | result |
+| --- | --- |
+| cycles, geometric mean over 24 `live` kernels | **`+1.45%`, worse** |
+| kernels past the `~1%` noise floor, better | **1 of 24** (`funnel_mix`, `-1.2%`) |
+| kernels past it, worse | 4, two of them badly: `float_convert` `+19.1%`, `struct_fields` `+17.3%` |
+| `bench` instructions | 4 of 7 changed rows worse; `matmul` and `loop_nest` improve at `-6.7%` and `-6.4%` *copies* |
+| compile time over `bench` | 194ms to 226ms, `+16.5%` |
+| correctness | 348/348 differential with the `cc` oracle clean, so the rules are sound |
+
+**Two mechanisms, and the first one is the more interesting.**
+
+1. **They do not saturate.** Reassociating an n-term chain produces a grouping
+   that is itself reassociable, so `changed` comes back true every round and the
+   saturation loop runs its full 16 iterations over a graph that grows each
+   time. Before the caller was changed to explore *once*, 4 of the 15 `bench`
+   kernels did not finish compiling in 15 seconds. The class ceiling cannot
+   brake it: `max_classes` is 500_000 and a kernel has a few hundred classes, so
+   the guard is never reached while the CPU is. **So the equality-saturation
+   framing does not even apply to the rules it is supposed to be for** -- the
+   alternatives have to be *present*, which is one pass, not a fixpoint.
+2. **The cost model cannot price what they offer.** It prices nodes, and the
+   distributed form's cost is in *register pressure* -- more values live at once
+   -- which no per-node cost can see. `struct_fields` and `float_convert` are
+   both cases where extraction took the distributed form and the allocator paid
+   for it, `+10.1%` and `+1.2%` instructions for `+17%` and `+19%` cycles.
+
+**What would have to change first**: a cost model that can see register
+pressure, which nothing on this list provides -- the constant-materialization
+item that used to be cited here was about immediates and has landed without
+touching pressure. Do not write more exploration rules until one exists. The two that already pay -- commutativity and
+constant-multiply decomposition -- both offer alternatives whose cost *is*
+visible per node, which is now the distinguishing property rather than a
+coincidence.
+
+
+## A register-pressure check on the inliner
+
+**A register-pressure check on the inliner is measured out, after four
+models.** The case where refusing an inline helps and the cases where it hurts
+are *indistinguishable in pressure terms*, so no arrangement of the arithmetic
+separates them. Do not attempt a fifth.
+
+What the four models were, and what each did:
+
+| model | result |
+| --- | --- |
+| charge the inlined side only | `lit` insts `-3.2%` spills `-26.1%`, `fuzz` `-1.9%` / `-24.9%`, **`bench` unchanged**, 61 rows worse |
+| require the call side to fit too | refuses nothing, zero changes anywhere |
+| compare overflow magnitudes symmetrically | `fuzz` `-4.8%` / `-30.2%`, `lit` and `bench` unchanged, 13 rows worse |
+| refuse where the enclosing loop already overflows by more than the callee adds | `live` `call_in_pressure` `-4.4%` insts / `-19.1%` reloads and `-3.7%` cycles, `bench` unchanged, **15 of 18 changed `fuzz` rows worse, to `+30.7%`** |
+
+The fourth is the one built on the right region: the values live across a call
+in a loop are the *header's* parameters, not the calling block's, and the
+calling block reports 5 where its loop carries 18. It gets both `live` kernels
+right -- `call_inlinable` inlines and keeps its `1.42x`, `call_in_pressure`
+refuses and takes the `3.7%`. Then `pressure-seed19` has callers overflowing by
+8 to 20 against callees bringing 4 to 6, which is the same shape as
+`call_in_pressure`'s 23 against 6, and refusing there costs `+28.7%`
+instructions.
+
+**Why no model can work**: the cost of refusing is mostly *lost optimization*,
+not pressure. Inlining lets constant propagation and DCE run through the call
+-- `args` seed 3 refused one inline and kept 187 instructions that would
+otherwise have folded, taking spills from 7 to 63. A pressure estimate cannot
+see that, and the two situations present identical pressure.
+
+**The asymmetry is the reason it is not worth more attempts.** Measured on
+`live`, inlining is worth `1.42x` where it wins and `3.8%` where it loses. A
+check that is wrong in the expensive direction once pays for every time it is
+right ten times over.
+
+Kept from the attempt: `tests/lit/live/call_inlinable.c` and
+`call_in_pressure.c`, which are why any of this has a cycle number --
+before them `live` had no inlinable call site at all. `src/compile/pressure.rs`
+stays for LICM, which is still budgeted by it.
+
+**The old criterion was also void, for an unrelated reason.** "Done when `-O1`
+beats `-O0` on all 15 `bench` kernels" became true when `-O0` moved to
+`regalloc::fast`, which puts every value in a frame slot -- `-O1` now wins by
+2 to 3x on every kernel without the inliner changing at all. A criterion
+another optimization level can satisfy was never measuring this pass.
+
+
+## Iterated coalescing
+
+**Iterated coalescing is worthless here.** George & Appel's leverage is
+`simplify`, which removes every node of degree < k so the rest fall below the
+threshold the two tests are stated against. Simulated on the `bench` kernels
+it removes 62 of 165 nodes on `queens` and 80 of 297 on `hash_table`, and
+**zero** refused copies would pass afterwards: the survivors have their
+endpoints in the dense core, which simplification does not touch. Do not write
+the worklist allocator for this.
+
+**This is not an argument against optimistic coalescing, which landed and is
+worth `-28.5%` copies.** The two answers to a conservative test refusing too
+much are opposite: iterated coalescing makes the test *smarter* by improving
+the graph it reads, and optimistic coalescing *removes* the test and undoes
+what does not colour. Only the first was measured out.
+
+
+## Saturating the e-graph
+
+**Equality saturation converged in two rounds and was worth 0.39%**, which is
+why it was replaced by rewriting each node once at creation (`egraph::build`).
+The measurement that decided it:
+**What would have to change first**: a materially larger rule set -- this
+prices the rules that exist. Measured
+by setting `-O1`'s `saturation_limit` to 16, 8, 4, 2 and 1 and comparing the
+emitted code over `live` + `bench`: 16, 8, 4 and 2 are byte-identical (4390
+instructions, 15996 bytes) and 1 costs +17 instructions and +42 bytes. Nothing
+in the lit corpus hits the limit, and the loop exits on `!changed`, so 16 is a
+safety cap that costs nothing -- **do not tune it, and do not expect more
+rounds to find anything.** The rules are all "cleanup" rules, each an
+unambiguous improvement, and a rewrite that is always better does not need an
+e-graph to hold the alternative. What the e-graph is actually earning its keep
+as is the *instruction selector*: dumping multi-node classes shows they are
+projections and machine forms (`Add | Addr{scale:1} | Addr{scale:4} | X86Lea2
+| X86Lea3{scale:4}`), where the winner genuinely depends on context and the
+cost model has to choose. Average class size is 2.009 against Cranelift's
+measured 1.13, so blitz is in a wider regime than theirs -- see the
+exploration-rules entry above before concluding anything from that.
+
+
+## `-O0` compile time against `-O1`
+
+**`-O0` is not slower than `-O1`, and the reason it used to be is settled.**
+Compile time is `~(B*C)^0.86` with both levels on one curve, so `-O1` was
+never intrinsically cheaper -- it handed the same pipeline a smaller IR. DCE
+was the whole of it: on a 6048-line input it deletes 2519 of 3763 blocks and
+zero dead loads. The CFG half of DCE now runs at every level and the dead-load
+half stays on `-O1`. Do not re-open this as a profiling question.
+
+
+## What longer live ranges cost
+
+**Five measurements say so.** Each of these is a transform
+that provably removes work from a loop body, and each was reverted because of
+what the allocator charged for the live range it created -- never because the
+transform was wrong:
+
+| what was tried | what it cost |
+| --- | --- |
+| LICM hoisting every invariant it can prove | net loss |
+| LICM's pressure budget, arithmetic corrected | `+5.0%` cycles |
+| `class_placement` unrestricted | `+6.5%` spills, `+10.1%` reloads, `+13.8%` cycles |
+| `class_placement` exempting the remat-free classes | `+9.4%` cycles |
+| inlining refusing where the loop already overflows | 15 of 18 `fuzz` rows worse, to `+30.7%` |
+
+The optimizer gaps are real and the price of collecting them is set here.
+The literature frames it the same way -- register allocation and instruction scheduling are standardly described as
+contradicting optimizations, and blitz runs a pressure-blind DAG scheduler into a
+Chaitin-Briggs colourer whose spill pass is spill-everywhere.
+
+**The order is *not* backwards, and an earlier draft of this section said it
+was.** `split.rs` is already the spill-before-colour pass Braun-Hack (CC 2009,
+*Register Spilling and Live-Range Splitting for SSA-Form Programs*) describes:
+pressure-driven, run ahead of allocation, and gated on a real colouring probe
+(`spill_rounds` of 0). `allocate_global`'s colour-then-spill loop is the
+*fallback* for what the splitter could not relieve, not the primary path. So the
+Braun-Hack import that looked available here is the eviction **rule**, not the
+ordering -- and the Belady entry in `docs/MEASURED.md` is what happened when
+that rule was tried.

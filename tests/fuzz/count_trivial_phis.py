@@ -19,7 +19,7 @@ place in the block's parameter clique, and -- once the splitter routes what cann
 be coloured -- a store and a reload per iteration for a value nothing reads.
 
 This counts what the *rule* permits, not what is *sound* to remove: one e-class is
-one expression, not one value. See "Step 2 notes" in `docs/REGALLOC.md`.
+one expression, not one value. See `docs/REGALLOC.md`.
 """
 import os, re, sys, subprocess
 

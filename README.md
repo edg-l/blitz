@@ -97,16 +97,17 @@ branches are taken and no static count models that. Folding a stack slot into
 the addressing mode that reads it took 3% of the instructions off the loop
 corpus and moved cycles by nothing, so it was measured and shelved.
 
-The `clang` instruction figure is not a victory lap: clang unrolls and vectorizes
-where blitz does not, which inflates its count on these kernels. Blitz has no
-vectorizer, and that is worth about 12% of the cycles gap — the rest is scalar
-codegen.
+Read both columns with care. These are small kernels written for this project,
+and most mask their totals to stay clear of overflow, a pattern blitz optimizes
+and gcc does not; that alone is worth 5.9%. The `clang` instruction figure is
+clang unrolling and vectorizing more, which inflates its count while it runs
+faster.
 
 ## What's in it
 
-- **E-graph optimizer** — union-find, hashcons, typed e-classes, phased
-  rewrites, and cost-based extraction with DAG-sharing awareness. Optimization
-  goals: latency, throughput, size, balanced.
+- **E-graph optimizer** — union-find, hashcons, typed e-classes, every rewrite
+  rule run on a node as it is created, known bits and value bounds per class, and
+  cost-based extraction.
 - **Function-scope register allocator** — Chaitin-Briggs coloring with MCS
   ordering, optimistic coalescing, rematerialization, loop-aware spill choice,
   and pressure-driven live-range splitting across blocks.
@@ -114,20 +115,25 @@ codegen.
   and borrows registers one instruction at a time. Two implementations of one
   contract is what makes an allocation bug a disagreement the differential
   harness can see, rather than an answer both levels give.
-- **Hand-written encoder** — 93 x86-64 instruction forms with correct REX,
+- **Hand-written encoder** — x86-64 instruction forms with correct REX,
   ModRM, SIB and displacement encoding, plus branch relaxation.
 - **SysV AMD64 ABI** — register and stack arguments, callee-saved preservation,
   16-byte frames, parallel-copy sequentialization for phi elimination.
-- **Optimization passes** — inlining, SCCP, LICM, store-to-load and load-to-load
-  forwarding, dead store elimination with offset-aware alias analysis, DCE,
-  block layout, peephole, dead-instruction removal, loop-header alignment.
+- **Scalar and memory passes** — inlining, SCCP, if-conversion, store-to-load and
+  load-to-load forwarding, dead store elimination with offset-aware alias
+  analysis, DCE, tail calls.
+- **Loop passes** — an SSE2 vectorizer with reductions, interleaved records and
+  outer loops; LICM, strength reduction, loop-carried forwarding, loop
+  specialization by state, and masks moved out of running totals.
+- **Machine passes** — block layout, loop rotation, in-place memory updates,
+  peephole, dead-instruction removal, loop placement.
 
 ## Pipeline
 
 ```
-  IR  →  inline  →  DCE  →  memory  →  LICM  →  SCCP  →  e-graph  →  extract
-                                                                       ↓
-  ELF  ←  encode  ←  layout  ←  post-RA  ←  regalloc  ←  split  ←  schedule
+  IR  →  inline  →  DCE  →  memory  →  branches  →  loops  →  e-graph  →  extract
+                                                                            ↓
+  ELF  ←  encode  ←  machine passes  ←  regalloc  ←  split  ←  schedule  ←  linearize
 ```
 
 The IR is dual: the e-graph holds pure values, the CFG holds effectful ops and
@@ -138,21 +144,21 @@ order** and everything up to register allocation reads it; **block layout is a
 greedy trace** that puts a loop body directly after its header, so the header's
 conditional leaves the loop and the fallthrough enters it.
 
-[`docs/ROADMAP.md`](docs/ROADMAP.md) has the goal, the non-goals and the settled decisions;
-[`docs/MEASURED.md`](docs/MEASURED.md) has what previous attempts measured,
-including the ones that lost; [`docs/WORKING-NOTES.md`](docs/WORKING-NOTES.md)
-is the current state and what is next; [`docs/LAYOUT.md`](docs/LAYOUT.md) is
-where the code lives.
+[`docs/WORKING-NOTES.md`](docs/WORKING-NOTES.md) is the roadmap: where blitz stands
+and what is next. [`docs/DECISIONS.md`](docs/DECISIONS.md) has the goal, the
+non-goals and what is settled; [`docs/MEASURED.md`](docs/MEASURED.md) has what
+previous attempts measured, including the ones that lost;
+[`docs/LAYOUT.md`](docs/LAYOUT.md) is the full pass order and where the code lives.
 
 ## Testing
 
 ```console
-$ cargo test --all-targets --workspace   # 1079 unit and codegen tests
-$ bash tests/lit/run_tests.sh            # 728 FileCheck-style tests
-$ bash tests/lit/run_diff.sh             # 423 comparisons: -O0 vs -O1 vs cc
+$ cargo test --all-targets --workspace   # unit and codegen tests
+$ bash tests/lit/run_tests.sh            # FileCheck-style tests
+$ bash tests/lit/run_diff.sh             # values: -O0 vs -O1 vs cc
 $ bash tests/fuzz/run_fuzz.sh            # 2552 random UB-free programs
 $ bash tests/fuzz/run_corpus.sh          # the saved failures, in seconds
-$ bash tests/run_codesize.sh --check     # 1020 rows of code quality, vs baselines
+$ bash tests/run_codesize.sh --check     # code size and spills, vs baselines
 $ bash tests/compare_perf.sh <ref> [new] # cycles of two compilers, kernel by kernel
 $ bash tests/gates.sh [--full]           # every gate above, one verdict line each
 ```

@@ -27,11 +27,17 @@ Source (C via tinyc)
      value a loop carries unchanged is invariant to them -- an outer counter
      threaded through an inner header is one -- and again after the rewrite,
      which then runs again)
+  -> Mask sinking (-O1; a running total masked every iteration is masked where
+     it is read; after if-conversion, before the vectorizer)
   -> Vectorization (-O1; a counted loop whose stores are lane-wise gets a
      16-byte vector loop spliced in front of it, the scalar loop left as the
      tail; a loop holding one inner loop is done a vector of outer
      iterations at a time)
   -> LICM (-O1; runs on the raw e-graph, BEFORE the rewrite)
+  -> Loop-carried forwarding (-O1; a load of what the previous iteration
+     stored takes it from a register; after LICM, whose preheaders it uses)
+  -> Loop strength reduction (-O1; an address or a multiple of the counter
+     becomes a value the loop carries and steps)
   -> Index range (-O1; a counting loop's index proved non-negative from its
      exit test, recorded as a known-zero sign bit so `sext` becomes `zext`)
   -> E-graph rewrite (`egraph::build::rebuild_with_rules`: the graph copied
@@ -64,7 +70,8 @@ Source (C via tinyc)
   -> Return-tail duplication (-O1; a jump to a short block that returns becomes
      a copy of it)
   -> Dead-instruction removal (-O1; a register write nothing reads, which is
-     what address folding leaves behind)
+     what address folding leaves behind) and memory updates folded into one
+     instruction (-O1)
   -> Loop placement (-O1; each loop header padded onto a 16-byte boundary,
      then moved by whole 16-byte steps where that leaves fewer branches past
      the op cache's limit in the 64-byte lines the loop touches; before
@@ -197,10 +204,10 @@ Source (C via tinyc)
 ## Docs
 
 - `README.md`: what blitz is, building, the test harnesses.
-- `docs/ROADMAP.md`: goal, non-goals, known bugs, decisions.
-- `docs/WORKING-NOTES.md`: the one plan: current state, what is next, how to work.
-- `docs/MEASURED.md`: everything tried and closed, with its numbers.
-- `docs/REGALLOC.md`: the back end's step-by-step record.
+- `docs/WORKING-NOTES.md`: the roadmap and the one plan: where it stands, what is next, how to work.
+- `docs/DECISIONS.md`: goal, non-goals, known bugs, what is settled and what would reopen it.
+- `docs/MEASURED.md`: everything tried and closed, with its numbers, indexed by topic.
+- `docs/REGALLOC.md`: linearization, splitting and allocation: the rules, and what lost.
 - `docs/EGRAPH.md`: how the e-graph is built, rewritten and extracted.
 - `docs/DEBUGGING.md`: how miscompiles get found here.
 - `docs/ir.md`: the IR, with worked examples.

@@ -1,30 +1,29 @@
-# Working notes
+# Roadmap and working notes
 
-The one plan. Forward-looking only: current state, what is next, and how to work. Rewrite
-sections in place; history is git and `docs/MEASURED.md`. Where code lives:
-`docs/LAYOUT.md`.
+The one plan: where blitz stands, what is next in order, and how to work. Forward-looking
+only. Finished work is deleted from here; what it measured is in `docs/MEASURED.md`,
+and what is settled is in `docs/DECISIONS.md`.
 
-## Current state
+**Picking this up**: read this file, take the first open item, and do its "first" line.
+Nothing else is needed to start, except `docs/REGALLOC.md` before touching the
+allocator, the splitter or block parameters, and `docs/DEBUGGING.md` when an answer is
+wrong.
 
-- Cycles: `x1.001` against `gcc -O2`, `x1.278` against `clang -O2`, geomean
-  over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
+## Where it stands
+
+- **`x1.001` against `gcc -O2`, `x1.278` against `clang -O2`**: cycles, geomean over
+  the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
   Worst against gcc: `branchy_filter` and `sort_search` (`x1.17`),
   `struct_fields` (`x1.16`), `byte_copy` (`x1.15`), `float_reduce` (`x1.14`),
   `tail_recursion` (`x1.13`). Worst against clang: `tail_recursion` (`x3.55`),
   `branchy_filter` (`x3.21`), `array_stride` (`x3.18`), `bitscan` (`x2.34`).
-  `PERF_NOVEC=1` (the references' vectorizers off) gives the scalar gap; read
-  both before attributing a change to either.
-- The kernels mask their totals to stay clear of overflow, which gcc does not
-  optimize and blitz does (`compile::mask_sink`). That is worth 5.9% here and will
-  be worth less on programs that do not.
-- Every gate is green (`tests/gates.sh --full`), codesize baselines current.
-- **Single-kernel cycle swings of 10-50% on this machine are layout until
-  shown otherwise.** Loop placement removes the op-cache share of them where a
-  shift can; read `stalled-cycles-frontend` and
-  `ic_oc_mode_switch.oc_ic_mode_switch` beside cycles for the rest.
-- The e-graph is the instruction selector plus a cleanup rewriter, rewritten
-  once per node at creation (`docs/EGRAPH.md`). Iterating to a fixpoint was
-  worth 0.39% and is gone.
+- **Level with gcc on these kernels is not level with gcc.** They are small, they are
+  ours, and most mask their totals to stay clear of overflow, which blitz optimizes
+  and gcc does not. That alone is worth 5.9% here.
+- **The e-graph earns its place as the instruction selector**, not yet as a source of
+  speed gcc cannot reach. Better choices of form and order were searched exhaustively
+  and are worth 2.0% to 2.2%, under the 3% set for building on it.
+- Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
   0.29s at `-O1` and 0.17s at `-O0`. The profile is flat now: SCCP, if-conversion,
   the rewrite and linearization at 7-10% each. The quadratic sites so far were
@@ -35,25 +34,40 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   <src> [flags]` is the way in; it symbolizes with `--no-inline`, because the
   inlined frames perf otherwise reports credit the wrong pass.
 
-## Next
+## Roadmap
 
-In order. Iterate on the kernels a change touches: `run_identity.sh` names them,
-then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
-in seconds; the full 24 is for the commit. Finished items are deleted from this
-file, not ticked.
+In order. Two threads run through it: close the gaps where the cause is known, and find
+where one target and one e-graph can do what gcc and clang do not.
 
-1. **A self tail call as a loop in the IR.** `step` in `tail_recursion` masks its
-  total in a call argument, where `mask_sink` cannot see a loop, and its loop only
-  exists after lowering, so no loop pass runs on it. Turned into a back edge before
-  inlining, it gets all of them. clang also inlines `even_step`/`odd_step` into one
-  loop, which needs mutual tail calls merged; measure what is left first.
+1. **A self tail call as a loop in the IR.** `step` in `tail_recursion` masks its total in
+  a call argument, and its loop only exists after lowering, so no loop pass sees it.
+  *First*: turn a self tail call into a back edge before inlining, in
+  `compile/mod.rs`'s pass order, and see which loop passes then fire.
+  *Worth*: removing its masks by hand gave 40.5% on that kernel.
+  *Then*: `even_step`/`odd_step` call each other, which clang also merges into one loop.
+  Measure what is left before doing it.
 
-2. **A summing loop replaced by its formula**: clang computes `step`'s sum
-  directly, which is most of the `x3.55`. Needs item 1.
+2. **A summing loop replaced by its formula.** clang computes `step`'s sum directly,
+  which is most of the `x3.55`. Needs item 1.
+  *First*: write the formula by hand in the C and time it.
 
-3. **clang's `x3.2` on `branchy_filter` and `array_stride`**: diagnose first.
+3. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
+  *First*: read clang's code for both; vectorized loops with branches in the body are the
+  suspect for the first.
 
-4. **Vectorizer: what is left.** Legality is one rule
+4. **A price that sees the critical path.** The one form the search found that is
+  explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
+  `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
+  node cannot tell that chain from any other.
+  *First*: mark the classes on a loop's recurrence before extraction and charge latency
+  only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
+  *Stop if* it does not take each form only where it wins.
+
+5. **Programs that are not ours.** Every number above is from 24 kernels written for this
+  project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
+  add them to the ranking as a separate corpus.
+
+6. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -69,38 +83,34 @@ file, not ticked.
   loop if-converts into a `Select`, which `reduce::step_of` does not read as
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
+  *First*: count again which refusal blocks the most kernels.
 
-5. **Small, each measured or seen once:** `x * 7` is `imul` (3 cycles) where
-  `mov; shl; sub` is 2, which costs `call_in_pressure` 9% because the multiply is
-  on the loop's longest chain; pricing it by size and latency alone cannot tell
-  such a chain from any other (`docs/MEASURED.md`, forms and orders); the scheduler can put
-  an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
-  then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
-  `a + b` arm); `compile::carry` proves its
-  preheader load safe only inside a stack slot, so an array behind a pointer
-  keeps reloading what it stored (guard the first load with the loop's own
-  entry test instead); a zeroing loop gcc turns into
-  `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte
-  store, which the store's truncation makes redundant; a 32-bit value
-  zero-extended by `mov` for an index when its producer already cleared the
-  upper half; a 64-bit store of a small constant through a register
-  (`tests/lit/asm/store_imm.c`); a byte or word updated in place, which
-  `emit::mem_fold` leaves as three instructions because the flags differ; the
-  splitter may still pick an ALU pair VReg as
-  a victim (correct, possibly wasteful).
-  Spill traffic is not on this list: 28 of the 1022 innermost-loop instructions
-  over the 24 `live` kernels touch `[rsp+disp]`, and removing 18 of them moved
-  no cycles (`docs/MEASURED.md`).
+### Small, each measured or seen once
 
-## Ideas, unmeasured
+- A zeroing loop gcc turns into `rep stos` (`state_machine`'s `kept[i] = 0`).
+- An `and 0xff` before a byte store, which the store's truncation makes redundant.
+- A 32-bit value zero-extended by `mov` for an index when its producer already cleared
+  the upper half.
+- A 64-bit store of a small constant through a register (`tests/lit/asm/store_imm.c`).
+- A byte or word updated in place: `emit::mem_fold` leaves three instructions because
+  the flags differ.
+- `compile::carry` proves its preheader load safe only inside a stack slot, so an array
+  behind a pointer keeps reloading what it stored. Guard the first load with the loop's
+  own entry test instead.
+- The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
+  `flags_remat` then emits a `cmp` of the same operands.
+- The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
-Not in order and not scheduled. The first step for any of them is to measure what
-it is worth.
+Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the
+`live` kernels touch the stack, and removing 18 of them moved no cycles.
 
-- Choosing form and order together against a model of the CPU: a ceiling of 2.0% to
-  2.2% was measured, under the 3% set for it, and `llvm-mca` cannot predict the
-  largest order effect (`docs/MEASURED.md`). Reopen if the cause of that effect is
-  found, since it is worth 5% to 8% on three kernels.
+### Ideas, unmeasured
+
+Not scheduled. The first step for any of them is to measure what it is worth.
+
+- Why swapping two independent instructions moves a tight loop 6.5%. `llvm-mca` does not
+  see it. Knowing would reopen choosing form and order together, worth 7% to 8% on three
+  kernels.
 - Memory analysis across blocks (memory SSA): forwarding, DSE and dead-load
   elimination are intra-block. Count what they decline for want of it first. A
   call also clobbers every stack slot, including ones whose address never escapes.
@@ -109,8 +119,8 @@ it is worth.
   zero. The `mov r32,r32` left there is eliminated at rename, so expect little.
 - Narrowing by width, `(min_bits, signed)` per class: `(uint8_t)x + 1` need not
   promote to `i32`. Needs a cost model that sees the critical path.
-- `nsw`/`nuw` op flags, a prerequisite for the signed rewrites the ROADMAP's
-  decisions reject. Count how often their patterns occur first.
+- `nsw`/`nuw` op flags, a prerequisite for the signed rewrites `docs/DECISIONS.md`
+  rejects. Count how often their patterns occur first.
 - Rematerializing long-lived constants instead of holding a register: one
   `Iconst(3)` can span twenty blocks. A splitter pre-pass at cross-block uses was
   sound but its segment points went stale when coalescing moved instructions;
@@ -135,30 +145,39 @@ it is worth.
   carries no visibility.
 - tinyc, only where it blocks an experiment: `switch` and jump tables, variadic
   definitions, SysV struct passing, `sizeof(expr)`.
-- DWARF, wanted eventually; the ROADMAP's non-goals say what it constrains now.
-- Tidying: two types named `VRegSet` (`regalloc::interference`,
+- DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
+- Tidying: a leftover `BLITZ_PROBE` print in `compile/mod.rs`; comments in
+  `egraph/cost.rs` naming a `Balanced` goal that no longer exists; two types named `VRegSet` (`regalloc::interference`,
   `regalloc::vregset`) and two alias chases (`coalesce::chase_alias`,
   `global_allocator::chase_u32`).
 
-**Do not start in the register allocator, the splitter, or the block-parameter
-machinery without reading `docs/REGALLOC.md` first.** It is the record of what
-eleven steps measured, including the predictions that were wrong.
-
 ## How to work
 
-- Build and test commands, the gates and the lit-test conventions are in
-  `CLAUDE.md` (local) and `README.md`. Every harness runs the `checked` profile.
-- **Every gate in one command**: `CARGO="cargo gc" bash tests/gates.sh [--full]`
-  before each commit; `--full` adds the fuzz sweep.
-- **Is it faster**: `bash tests/compare_perf.sh <ref-tinyc> [new] [rounds]`,
-  copying the reference binary out of `target/` first. Cycles rank; static
-  instruction counts (`run_codesize.sh`) are a diagnostic and invert on
-  latency trades. ~1% per kernel is noise.
-- **Did output change at all**: `bash tests/run_identity.sh <ref> <new>`, the
-  check for a refactor.
-- One change per measurement. A change that moves code a few bytes can swing a
-  kernel by a double-digit percentage on its own.
-- A wrong answer or a compile failure: `docs/DEBUGGING.md` first, and save the
-  program under `tests/fuzz/corpus/` before chasing it.
-- Record wins and losses in `docs/MEASURED.md` with the numbers and the
-  mechanism, and interesting results in `blog-ideas.md` (local).
+**Before building an optimization, measure what it could be worth.** Edit the C by hand,
+force the form (`BLITZ_FORCE`), or patch the binary, and time that. It costs minutes, and
+it has killed more ideas than implementing them has. Under 3% over the kernels it is aimed
+at, record it and move on.
+
+**When a form that should win loses, read the code first.** Two copy bugs made `cmov`
+conversion look 14.5% slower; with them fixed it was a gain.
+
+**One change per measurement.** Moving code by a few bytes can swing a kernel by 10% to 50%
+on its own. Read `stalled-cycles-frontend` beside cycles, and shift the code
+(`tests/explore_forms.py` does) before believing a surprise.
+
+| to answer | run |
+| --- | --- |
+| Is everything still right? | `CARGO="cargo gc" bash tests/gates.sh [--full]`, before every commit; `--full` adds the fuzz sweep |
+| Is it faster? | `KERNELS="a b" bash tests/compare_perf.sh <ref-tinyc> [new] [rounds]`; copy the reference out of `target/` first |
+| Did the output change at all? | `bash tests/run_identity.sh <ref> <new>`, which also names the kernels to time |
+| Where do we stand? | `bash tests/run_perf.sh`; `PERF_NOVEC=1` turns the references' vectorizers off and shows the scalar gap |
+| What would better forms or orders give? | `python3 tests/explore_forms.py <kernel>` |
+
+The timers share `tests/cycles.py`, which picks a quiet core, repeats runs that something else
+disturbed and marks what it could not get clean. The machine runs other services, so trust a
+row without `disturbed`, and re-time one with it.
+
+A new pass gets a `BLITZ_PASSES` name, a line in `docs/LAYOUT.md`, a lit test, and random
+programs of the shape it consumes: a gap in the generators hid 682 failures of 1000 once. Plant
+a bug in the pass and check that the generator catches it. Save any failing program under
+`tests/fuzz/corpus/` before chasing it.

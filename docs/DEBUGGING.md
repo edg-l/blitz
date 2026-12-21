@@ -277,8 +277,8 @@ miscompiles; that was progress, and the fuzzer reported them either way.
 `reduce.py` and `perturb.py` take `--opt=-O0`, not `--opt -O0`. argparse reads the
 separated form as a flag and dies with "expected one argument".
 - `gdb -batch -ex run -ex 'x/1i $pc' ./prog` -- names the faulting instruction.
-- Pass bisection with the existing flags (`-O0 --enable-inlining`,
-  `--disable-store-forwarding`) localises a bug faster than reasoning does.
+- Pass bisection with `BLITZ_PASSES` (`+inlining` at `-O0`, `-store-forwarding` at
+  `-O1`) localises a bug faster than reasoning does.
 
 ## Things known to be fragile
 

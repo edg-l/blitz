@@ -41,7 +41,7 @@
 // source register is expected here, not a bug.
 //
 // Pinned to -O0: blitz -O1 still cannot allocate registers for this program
-// (ROADMAP P0), which is a separate failure from the one under test here.
+// which is a separate failure from the one under test here.
 //
 // FLAGS: -O0
 // OUTPUT: -134
