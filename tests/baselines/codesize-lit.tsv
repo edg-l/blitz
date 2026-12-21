@@ -584,6 +584,8 @@ operators/comma_side_effects.c	O0	27	115	7	5	6
 operators/comma_side_effects.c	O1	2	3	0	0	0
 operators/comma_ternary.c	O0	30	119	7	8	0
 operators/comma_ternary.c	O1	2	3	0	0	0
+operators/ternary_result_type.c	O0	226	1347	66	57	15
+operators/ternary_result_type.c	O1	95	408	0	0	19
 optimization/branch_on_materialized_condition.c	O0	75	312	18	18	16
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11
 optimization/cmp_const_lhs.c	O0	48	188	11	12	8

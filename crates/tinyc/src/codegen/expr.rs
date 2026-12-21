@@ -981,9 +981,6 @@ impl<'b> FnCtx<'b> {
         self.builder.set_block(then_block);
         self.builder.seal_block(then_block);
         let (then_val, then_ty) = self.compile_expr(then_expr)?;
-        let then_ir_ty = then_ty
-            .to_ir_type()
-            .ok_or_else(|| err(then_expr.span, "ternary operand must be a scalar type"))?;
         let then_exit = self.builder.current_block();
         let then_terminated = self.is_terminated();
 
@@ -994,22 +991,37 @@ impl<'b> FnCtx<'b> {
         let else_exit = self.builder.current_block();
         let else_terminated = self.is_terminated();
 
-        // Merge
-        let (merge_block, merge_params) = self.builder.create_block_with_params(&[then_ir_ty]);
-        let result = merge_params[0];
+        // C17 6.5.15p5: two arithmetic operands meet at their usual arithmetic
+        // conversion, and a pointer operand, on either side, makes the result
+        // that pointer type (the other being a null pointer constant or a
+        // pointer too).
+        let arithmetic = |ty: &CType| ty.is_integer() || ty.is_float();
+        let result_ty = if arithmetic(&then_ty) && arithmetic(&else_ty) {
+            CType::usual_arithmetic_conversion(&then_ty.promoted(), &else_ty.promoted())
+        } else if else_ty.is_pointer() && !then_ty.is_pointer() {
+            else_ty.clone()
+        } else {
+            then_ty.clone()
+        };
+        let result_ir_ty = result_ty
+            .to_ir_type()
+            .ok_or_else(|| err(then_expr.span, "ternary operand must be a scalar type"))?;
 
-        if !then_terminated {
-            self.builder.set_block(then_exit.unwrap());
-            self.builder.jump(merge_block, &[then_val]);
-        }
-        if !else_terminated {
-            self.builder.set_block(else_exit.unwrap());
-            let converted = self.emit_convert(else_val, &else_ty, &then_ty);
-            self.builder.jump(merge_block, &[converted]);
+        let (merge_block, merge_params) = self.builder.create_block_with_params(&[result_ir_ty]);
+        let result = merge_params[0];
+        for (terminated, exit, val, ty) in [
+            (then_terminated, then_exit, then_val, &then_ty),
+            (else_terminated, else_exit, else_val, &else_ty),
+        ] {
+            if !terminated {
+                self.builder.set_block(exit.unwrap());
+                let converted = self.emit_convert(val, ty, &result_ty);
+                self.builder.jump(merge_block, &[converted]);
+            }
         }
 
         self.builder.seal_block(merge_block);
         self.builder.set_block(merge_block);
-        Ok((result, then_ty.clone()))
+        Ok((result, result_ty))
     }
 }
