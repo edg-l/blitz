@@ -135,6 +135,22 @@ impl OpSize {
     }
 }
 
+/// An integer operation that can update memory in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AluOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+}
+
+impl AluOp {
+    pub fn is_commutative(self) -> bool {
+        self != AluOp::Sub
+    }
+}
+
 /// A physical register or virtual register operand.
 ///
 /// Before register allocation operands may be `VReg`. After allocation they
@@ -192,11 +208,6 @@ pub enum MachInst {
         dst: Operand,
         imm: i32,
     },
-    AddRM {
-        size: OpSize,
-        dst: Operand,
-        addr: Addr,
-    },
     SubRR {
         size: OpSize,
         dst: Operand,
@@ -235,6 +246,22 @@ pub enum MachInst {
     XorRI {
         size: OpSize,
         dst: Operand,
+        imm: i32,
+    },
+
+    // ── ALU updating memory ───────────────────────────────────────────────────
+    /// `[addr] = [addr] op src`
+    AluMR {
+        op: AluOp,
+        size: OpSize,
+        addr: Addr,
+        src: Operand,
+    },
+    /// `[addr] = [addr] op imm`
+    AluMI {
+        op: AluOp,
+        size: OpSize,
+        addr: Addr,
         imm: i32,
     },
 
@@ -726,7 +753,8 @@ impl MachInst {
     pub fn mem_load_addr(&self) -> Option<&Addr> {
         match self {
             MachInst::MovRM { addr, .. }
-            | MachInst::AddRM { addr, .. }
+            | MachInst::AluMR { addr, .. }
+            | MachInst::AluMI { addr, .. }
             | MachInst::MovzxBRM { addr, .. }
             | MachInst::MovzxWRM { addr, .. }
             | MachInst::MovsdRM { addr, .. }
@@ -741,6 +769,8 @@ impl MachInst {
         match self {
             MachInst::MovMR { addr, .. }
             | MachInst::MovMI { addr, .. }
+            | MachInst::AluMR { addr, .. }
+            | MachInst::AluMI { addr, .. }
             | MachInst::MovsdMR { addr, .. }
             | MachInst::MovdquMR { addr, .. }
             | MachInst::MovssMR { addr, .. } => Some(addr),
@@ -833,7 +863,7 @@ impl MachInst {
             MachInst::MovsdRM { dst, .. } => collect(&[dst]),
             MachInst::MovdquRM { dst, .. } => collect(&[dst]),
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
-            MachInst::AddRM { dst, .. } => collect(&[dst]),
+            MachInst::AluMR { .. } | MachInst::AluMI { .. } => Vec::new(),
             MachInst::MovMR { .. } => Vec::new(),
             MachInst::MovMI { .. } => Vec::new(),
             MachInst::MovsdMR { .. } => Vec::new(),
@@ -967,17 +997,12 @@ impl MachInst {
             MachInst::MovsdRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovdquRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovssRM { dst: _, addr, .. } => addr_regs(addr),
-            MachInst::AddRM { dst, addr, .. } => {
-                let mut v = addr_regs(addr);
-                v.extend(collect(&[dst]));
-                v
-            }
-            MachInst::MovMR { addr, src, .. } => {
+            MachInst::MovMR { addr, src, .. } | MachInst::AluMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));
                 v
             }
-            MachInst::MovMI { addr, .. } => addr_regs(addr),
+            MachInst::MovMI { addr, .. } | MachInst::AluMI { addr, .. } => addr_regs(addr),
             MachInst::MovsdMR { addr, src, .. } | MachInst::MovdquMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));

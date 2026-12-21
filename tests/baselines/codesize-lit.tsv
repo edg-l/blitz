@@ -223,7 +223,7 @@ control/for_loop_countdown.c	O1	11	27	0	0	1
 control/for_loop_expr_init.c	O0	38	156	11	12	5
 control/for_loop_expr_init.c	O1	25	106	0	0	0
 control/for_loop_index_update.c	O0	64	260	14	22	7
-control/for_loop_index_update.c	O1	19	58	0	0	0
+control/for_loop_index_update.c	O1	15	51	0	0	0
 control/for_loop_infinite.c	O0	26	105	7	8	3
 control/for_loop_infinite.c	O1	9	26	0	0	0
 control/for_loop_nested.c	O0	86	380	22	29	16
@@ -235,7 +235,7 @@ control/for_loop_no_update.c	O1	10	26	0	0	1
 control/for_loop_pointer_update.c	O0	98	476	25	32	16
 control/for_loop_pointer_update.c	O1	53	226	0	0	10
 control/for_loop_struct_field.c	O0	40	162	10	12	5
-control/for_loop_struct_field.c	O1	14	36	0	0	1
+control/for_loop_struct_field.c	O1	12	33	0	0	1
 control/if_else.c	O0	4	16	1	1	0
 control/if_else.c	O1	2	6	0	0	0
 control/if_else_false.c	O0	4	16	1	1	0
@@ -261,7 +261,7 @@ control/nested_while.c	O1	19	51	0	0	4
 control/short_circuit_and.c	O0	4	16	1	1	0
 control/short_circuit_and.c	O1	2	3	0	0	0
 control/short_circuit_as_branches.c	O0	244	1208	56	75	40
-control/short_circuit_as_branches.c	O1	92	309	0	0	27
+control/short_circuit_as_branches.c	O1	86	297	0	0	27
 control/short_circuit_or.c	O0	4	16	1	1	0
 control/short_circuit_or.c	O1	2	3	0	0	0
 control/ternary_and_blocks.c	O0	155	792	41	44	20
@@ -301,7 +301,7 @@ csurface/float_conversions.c	O1	137	636	0	0	25
 csurface/float_edges.c	O0	408	2452	99	114	51
 csurface/float_edges.c	O1	199	953	5	5	23
 csurface/globals.c	O0	160	796	38	47	24
-csurface/globals.c	O1	47	218	0	0	7
+csurface/globals.c	O1	43	170	0	0	7
 csurface/increment_compound.c	O0	258	1305	53	61	65
 csurface/increment_compound.c	O1	111	452	0	0	39
 csurface/integer_promotion.c	O0	140	643	29	29	39
@@ -329,11 +329,11 @@ csurface/shifts.c	O1	68	293	0	0	24
 csurface/shifts_variable.c	O0	264	1400	61	77	62
 csurface/shifts_variable.c	O1	87	324	0	0	27
 csurface/short_circuit.c	O0	405	2149	95	136	67
-csurface/short_circuit.c	O1	76	282	0	0	26
+csurface/short_circuit.c	O1	66	262	0	0	26
 csurface/struct_layout.c	O0	129	638	26	34	33
 csurface/struct_layout.c	O1	47	220	0	0	15
 csurface/structs.c	O0	541	2918	116	175	98
-csurface/structs.c	O1	117	521	0	0	23
+csurface/structs.c	O1	115	505	0	0	23
 dce/branch_fold_comparison.c	O0	4	16	1	1	0
 dce/branch_fold_comparison.c	O1	2	6	0	0	0
 dce/branch_fold_false.c	O0	4	16	1	1	0
@@ -483,7 +483,7 @@ globals/global_across_calls.c	O1	39	153	0	0	11
 globals/initialized.c	O0	7	30	2	2	0
 globals/initialized.c	O1	3	10	0	0	0
 globals/inline_global.c	O0	43	186	11	12	6
-globals/inline_global.c	O1	10	29	0	0	0
+globals/inline_global.c	O1	8	25	0	0	0
 globals/multi_fn.c	O0	20	92	5	5	0
 globals/multi_fn.c	O1	9	43	0	0	0
 globals/multiple_globals.c	O0	42	181	11	13	5
@@ -688,6 +688,8 @@ optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
 optimization/lsr_exit_test.c	O1	197	714	2	8	28
+optimization/memory_update.c	O0	363	1814	87	112	66
+optimization/memory_update.c	O1	85	315	0	0	27
 optimization/return_tail_duplicated.c	O0	105	426	25	30	24
 optimization/return_tail_duplicated.c	O1	35	129	0	0	12
 optimization/sccp_constant_through_loop_nest.c	O0	298	1690	77	98	56

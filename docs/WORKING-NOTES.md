@@ -6,17 +6,18 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.105` against `gcc -O2`, `x1.401` against `clang -O2`, geomean
+- Cycles: `x1.089` against `gcc -O2`, `x1.387` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `call_hot` `x1.30`, `branchy_filter` `x1.29`, `transpose` and
-  `tail_recursion` `x1.26`, `byte_copy` `x1.14`; the middle three move by 5-8%
+  Worst: `call_hot` `x1.39` (`x1.22` to `x1.39` between runs of one binary),
+  `tail_recursion` `x1.22`, `branchy_filter`, `byte_copy` and `call_inlinable`
+  `x1.18`; `branchy_filter`, `tail_recursion` and `call_hot` move by 5% or more
   between runs. `PERF_NOVEC=1` (the
-  references' vectorizers off) gives the scalar gap: `x0.970` and `x1.182`.
+  references' vectorizers off) gives the scalar gap: `x0.956` and `x1.165`.
   Read both before attributing a change to either. Where gcc's vectorizer is
-  still worth most: `byte_copy` (`x0.53` without it), `transpose` (`x1.02`),
-  `struct_fields` (`x0.96`); the largest scalar gaps are `call_hot`,
-  `tail_recursion` (`x1.22`) and `branchy_filter` (`x1.19`).
-- Every gate green: 1086 Rust tests, 740 lit, 428 differential (no skips, gcc
+  still worth most: `byte_copy` (`x0.51` without it), `transpose` (`x0.86`),
+  `struct_fields` (`x0.96`); the largest scalar gaps are `tail_recursion`
+  (`x1.23`), `call_hot` (`x1.22`) and `branchy_filter` (`x1.20`).
+- Every gate green: 1095 Rust tests, 742 lit, 429 differential (no skips, gcc
   and clang oracles), 30 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure`/`state` 400 each, both `BLITZ_VERIFY` modes, codesize baselines
   current.
@@ -52,7 +53,8 @@ seconds; the full 24 is for the commit.
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
   branch or have blocks off the chain (most loops), a stride no interleave
-  covers (`transpose`'s column walk, 128 bytes), a value that is not
+  covers (`transpose`'s column walk, 128 bytes, which `gcc -O2` and `clang -O2`
+  leave scalar too), a value that is not
   lane-wise (division, a gather), recurrences that are not reductions.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load proved apart from every
@@ -81,10 +83,10 @@ seconds; the full 24 is for the commit.
   store, which the store's truncation makes redundant; a 32-bit value
   zero-extended by `mov` for an index when its producer already cleared the
   upper half; a 64-bit store of a small constant through a register
-  (`tests/lit/asm/store_imm.c`); the splitter may still pick an ALU pair VReg as
-  a victim (correct, possibly wasteful); `transpose` is +2.4% against the
-  build before parameter removal while running 12% fewer instructions, with
-  instruction-fetch stalls up 30% under `perf stat`: placement, not its loop.
+  (`tests/lit/asm/store_imm.c`); a byte or word updated in place, which
+  `emit::mem_fold` leaves as three instructions because the flags differ; the
+  splitter may still pick an ALU pair VReg as
+  a victim (correct, possibly wasteful).
   Spill traffic is not on this list: 28 of the 1022 innermost-loop instructions
   over the 24 `live` kernels touch `[rsp+disp]`, and removing 18 of them moved
   no cycles (`docs/MEASURED.md`).

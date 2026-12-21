@@ -108,50 +108,11 @@ fn dead_value_moves_round(
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
 
-    // Backward liveness over physical registers. A register is live at a point if
-    // some path from there reads it before writing it, so successors are met with
-    // union -- the opposite of the intersection the def-before-use check uses,
-    // and for the opposite reason: that one asks what is guaranteed, this asks
-    // what is possible.
-    let n = blocks.len();
-    let mut live_in: Vec<BTreeSet<Reg>> = vec![BTreeSet::new(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in (0..n).rev() {
-            let mut live: BTreeSet<Reg> = BTreeSet::new();
-            for &s in &succs[b] {
-                live.extend(live_in[s].iter().copied());
-            }
-            if succs[b].is_empty() {
-                live.extend(exit_live_out(insts, &blocks[b], frame_pointer));
-            }
-            for i in blocks[b].clone().rev() {
-                if already.contains(&i) {
-                    continue;
-                }
-                for r in insts[i].defs() {
-                    live.remove(&r);
-                }
-                live.extend(insts[i].uses());
-            }
-            if live_in[b] != live {
-                live_in[b] = live;
-                changed = true;
-            }
-        }
-    }
+    let live_out = live_out_sets(insts, &blocks, &succs, already, frame_pointer);
 
     let mut found = BTreeSet::new();
-    for b in 0..n {
-        let mut live: BTreeSet<Reg> = BTreeSet::new();
-        for &s in &succs[b] {
-            live.extend(live_in[s].iter().copied());
-        }
-        if succs[b].is_empty() {
-            live.extend(exit_live_out(insts, &blocks[b], frame_pointer));
-        }
-        for i in blocks[b].clone().rev() {
+    for (block, mut live) in blocks.into_iter().zip(live_out) {
+        for i in block.rev() {
             if already.contains(&i) {
                 continue;
             }
@@ -170,6 +131,55 @@ fn dead_value_moves_round(
         }
     }
     found
+}
+
+/// The registers live out of each block, with the instructions in `already`
+/// taken as absent.
+pub(crate) fn live_out_sets(
+    insts: &[MachInst],
+    blocks: &[std::ops::Range<usize>],
+    succs: &[Vec<usize>],
+    already: &BTreeSet<usize>,
+    frame_pointer: bool,
+) -> Vec<BTreeSet<Reg>> {
+    // Backward liveness over physical registers. A register is live at a point if
+    // some path from there reads it before writing it, so successors are met with
+    // union -- the opposite of the intersection the def-before-use check uses,
+    // and for the opposite reason: that one asks what is guaranteed, this asks
+    // what is possible.
+    let n = blocks.len();
+    let mut live_in: Vec<BTreeSet<Reg>> = vec![BTreeSet::new(); n];
+    let live_out = |b: usize, live_in: &[BTreeSet<Reg>]| {
+        let mut live: BTreeSet<Reg> = BTreeSet::new();
+        for &s in &succs[b] {
+            live.extend(live_in[s].iter().copied());
+        }
+        if succs[b].is_empty() {
+            live.extend(exit_live_out(insts, &blocks[b], frame_pointer));
+        }
+        live
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..n).rev() {
+            let mut live = live_out(b, &live_in);
+            for i in blocks[b].clone().rev() {
+                if already.contains(&i) {
+                    continue;
+                }
+                for r in insts[i].defs() {
+                    live.remove(&r);
+                }
+                live.extend(insts[i].uses());
+            }
+            if live_in[b] != live {
+                live_in[b] = live;
+                changed = true;
+            }
+        }
+    }
+    (0..n).map(|b| live_out(b, &live_in)).collect()
 }
 
 /// What is live where control leaves the function.

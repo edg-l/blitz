@@ -1123,19 +1123,23 @@ fn verify_spill_slots(
     errors
 }
 
-/// Instruction indices that begin a basic block: the entry, every label, and
-/// whatever follows a branch or return.
+/// Instruction indices that begin a basic block: the entry, every label a branch
+/// targets, and whatever follows a branch or return.
+///
+/// Every IR block binds a label, so most name a point control only falls into;
+/// starting a block there would split a straight line in two.
 pub(crate) fn block_leaders(insts: &[MachInst], labels: &BTreeMap<u32, usize>) -> Vec<usize> {
     let mut set: BTreeSet<usize> = BTreeSet::new();
     if !insts.is_empty() {
         set.insert(0);
     }
-    for &pos in labels.values() {
-        if pos < insts.len() {
+    for (i, inst) in insts.iter().enumerate() {
+        if let MachInst::Jmp { target } | MachInst::Jcc { target, .. } = inst
+            && let Some(&pos) = labels.get(target)
+            && pos < insts.len()
+        {
             set.insert(pos);
         }
-    }
-    for (i, inst) in insts.iter().enumerate() {
         if matches!(
             inst,
             MachInst::Jmp { .. }

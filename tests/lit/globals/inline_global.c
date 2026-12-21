@@ -11,8 +11,9 @@
 // CHECK-NOT: call
 // RIP-relative LEA for the global address
 // CHECK: lea    {{[a-z0-9]+}},[rip+{{.*}}]
-// The two increment(5) and increment(3) calls, each added in place
-// CHECK: add    {{[a-z0-9]+}},0x5
+// increment(5)'s result is unused, so it is added in memory; increment(3)'s is
+// returned, so it is added in a register
+// CHECK: add    DWORD PTR [{{[a-z0-9]+}}],0x5
 // CHECK: add    {{[a-z0-9]+}},0x3
 // CHECK: ret
 

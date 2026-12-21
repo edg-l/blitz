@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::ir::condcode::CondCode;
 
 use super::addr::Addr;
-use super::inst::{LabelId, MachInst, OpSize, Operand};
+use super::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
 use super::reg::Reg;
 
 // ── Relocation ────────────────────────────────────────────────────────────────
@@ -421,8 +421,21 @@ impl Encoder {
             MachInst::AddRI { size, dst, imm } => {
                 self.encode_add_ri(*size, Self::expect_reg(dst), *imm);
             }
-            MachInst::AddRM { size, dst, addr } => {
-                self.encode_add_rm(*size, Self::expect_reg(dst), addr);
+            MachInst::AluMR {
+                op,
+                size,
+                addr,
+                src,
+            } => {
+                self.encode_alu_mr(*op, *size, addr, Self::expect_reg(src));
+            }
+            MachInst::AluMI {
+                op,
+                size,
+                addr,
+                imm,
+            } => {
+                self.encode_alu_mi(*op, *size, addr, *imm);
             }
             MachInst::SubRR { size, dst, src } => {
                 self.encode_sub_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));

@@ -1,0 +1,429 @@
+//! A load, one operation on it and a store back become one instruction.
+//!
+//! `mov r, [m]; add r, s; mov [m], r` is `add [m], s`: two instructions fewer in
+//! the loops that update an array element in place.
+//!
+//! **Why at machine level.** Loads and stores are effects of the CFG, so the
+//! e-graph never holds one beside the arithmetic it feeds, and before allocation
+//! a value read once in its block may still be read in another. Register liveness
+//! answers that here, the same one [`crate::emit::dead_inst`] uses.
+//!
+//! **What must hold.** The load and the arithmetic both move down to the store. So
+//! between them nothing may write memory or an address register, and the loaded
+//! value may have no other reader. The arithmetic's flag write moves too, so only
+//! instructions that neither read nor write EFLAGS may lie between it and the
+//! store; every reader after the store then sees the same flags.
+//!
+//! **A load alone is not folded into the operation reading it.** `add d, [m]`
+//! saves one instruction and measured no cycles; `docs/MEASURED.md` has the
+//! numbers.
+//!
+//! Only 32- and 64-bit accesses fold. A narrow one is a widening load, 32-bit
+//! arithmetic and a truncating store, whose flags are those of the wide result.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use crate::emit::dead_inst::live_out_sets;
+use crate::x86::addr::Addr;
+use crate::x86::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
+use crate::x86::reg::Reg;
+
+/// Replaces each foldable store in `insts` with the memory form and adds the load
+/// and the arithmetic it absorbs to `removed`. Indices already in `removed` are
+/// treated as absent.
+pub fn fold_memory_updates(
+    insts: &mut [MachInst],
+    labels: &BTreeMap<LabelId, usize>,
+    frame_pointer: bool,
+    removed: &mut BTreeSet<usize>,
+) {
+    let leaders = crate::verify::block_leaders(insts, labels);
+    let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
+    let live_out = live_out_sets(insts, &blocks, &succs, removed, frame_pointer);
+    for (range, live_out) in blocks.into_iter().zip(&live_out) {
+        let mut block = Block {
+            insts,
+            range,
+            live_out,
+            removed,
+        };
+        for at in block.range.clone() {
+            block.fold_into_store(at);
+        }
+    }
+}
+
+struct Block<'a> {
+    insts: &'a mut [MachInst],
+    range: Range<usize>,
+    live_out: &'a BTreeSet<Reg>,
+    removed: &'a mut BTreeSet<usize>,
+}
+
+/// The second operand of an arithmetic instruction whose first is a register.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Reg(Reg),
+    Imm(i32),
+}
+
+impl Block<'_> {
+    /// Instructions before `at` in the block, nearest first.
+    fn before(&self, at: usize) -> impl Iterator<Item = (usize, &MachInst)> {
+        (self.range.start..at)
+            .rev()
+            .filter(|i| !self.removed.contains(i))
+            .map(|i| (i, &self.insts[i]))
+    }
+
+    fn dead_after(&self, at: usize, reg: Reg) -> bool {
+        for i in at + 1..self.range.end {
+            if self.removed.contains(&i) {
+                continue;
+            }
+            if self.insts[i].uses().contains(&reg) {
+                return false;
+            }
+            if self.insts[i].defs().contains(&reg) {
+                return true;
+            }
+        }
+        !self.live_out.contains(&reg)
+    }
+
+    /// The load `value = [addr]` that reaches `at`, if the access can move down to
+    /// `at` and nothing between reads `value`.
+    fn load_reaching(&self, at: usize, value: Reg, size: OpSize) -> Option<(usize, Addr)> {
+        let mut written: Vec<Reg> = Vec::new();
+        for (i, inst) in self.before(at) {
+            if let MachInst::MovRM {
+                size: s,
+                dst: Operand::Reg(d),
+                addr,
+            } = inst
+                && *d == value
+            {
+                let moves = *s == size && !written.iter().any(|r| reads(addr, *r));
+                return moves.then(|| (i, addr.clone()));
+            }
+            let defs = inst.defs();
+            if writes_memory(inst) || defs.contains(&value) || inst.uses().contains(&value) {
+                return None;
+            }
+            written.extend(defs);
+        }
+        None
+    }
+
+    /// `mov r, [m]; op r, s; mov [m], r` becomes `op [m], s`.
+    fn fold_into_store(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let MachInst::MovMR {
+            size,
+            addr,
+            src: Operand::Reg(value),
+        } = self.insts[at].clone()
+        else {
+            return None;
+        };
+        if !foldable(size) || reads(&addr, value) {
+            return None;
+        }
+
+        // The arithmetic that computed the stored value, with nothing between it
+        // and the store that the flag write moving down would disturb.
+        let mut written: Vec<Reg> = Vec::new();
+        let mut read: Vec<Reg> = Vec::new();
+        let mut found = None;
+        for (i, inst) in self.before(at) {
+            if inst.defs().contains(&value) {
+                found = arithmetic(inst).map(|parts| (i, parts));
+                break;
+            }
+            if !leaves_flags(inst) {
+                return None;
+            }
+            written.extend(inst.defs());
+            read.extend(inst.uses());
+        }
+        let (op_at, (op, op_size, _, source)) = found?;
+        if op_size != size
+            || source == Source::Reg(value)
+            || read.contains(&value)
+            || written.iter().any(|r| reads(&addr, *r))
+            || !self.dead_after(at, value)
+        {
+            return None;
+        }
+
+        let same_cell = |load: &(usize, Addr)| load.1 == addr;
+        let (load_at, source) =
+            if let Some((i, _)) = self.load_reaching(op_at, value, size).filter(same_cell) {
+                if let Source::Reg(s) = source
+                    && written.contains(&s)
+                {
+                    return None;
+                }
+                (i, source)
+            } else if let Source::Reg(s) = source
+            && op.is_commutative()
+            // The load gave `s` a new value, so the store's address is another one.
+            && !reads(&addr, s)
+            && !read.contains(&s)
+            && (written.contains(&s) || self.dead_after(at, s))
+            {
+                let (i, _) = self.load_reaching(op_at, s, size).filter(same_cell)?;
+                (i, Source::Reg(value))
+            } else {
+                return None;
+            };
+
+        self.insts[at] = match source {
+            Source::Reg(s) => MachInst::AluMR {
+                op,
+                size,
+                addr,
+                src: Operand::Reg(s),
+            },
+            Source::Imm(imm) => MachInst::AluMI {
+                op,
+                size,
+                addr,
+                imm,
+            },
+        };
+        self.removed.extend([load_at, op_at]);
+        Some(())
+    }
+}
+
+fn foldable(size: OpSize) -> bool {
+    matches!(size, OpSize::S32 | OpSize::S64)
+}
+
+fn reads(addr: &Addr, reg: Reg) -> bool {
+    addr.base == Some(reg) || addr.index == Some(reg)
+}
+
+/// Whether a load may not move down past `inst`.
+fn writes_memory(inst: &MachInst) -> bool {
+    inst.mem_store_addr().is_some()
+        || matches!(
+            inst,
+            MachInst::CallDirect { .. }
+                | MachInst::CallIndirect { .. }
+                | MachInst::Push { .. }
+                | MachInst::Pop { .. }
+        )
+}
+
+/// Moves and address computations: neither read nor write EFLAGS or write memory.
+fn leaves_flags(inst: &MachInst) -> bool {
+    matches!(
+        inst,
+        MachInst::MovRR { .. }
+            | MachInst::MovRI { .. }
+            | MachInst::MovRM { .. }
+            | MachInst::MovzxBRM { .. }
+            | MachInst::MovzxWRM { .. }
+            | MachInst::MovzxBR { .. }
+            | MachInst::MovzxWR { .. }
+            | MachInst::MovsxBR { .. }
+            | MachInst::MovsxWR { .. }
+            | MachInst::MovsxDR { .. }
+            | MachInst::Lea { .. }
+    )
+}
+
+/// `dst = dst op source`, for the operations with memory forms.
+fn arithmetic(inst: &MachInst) -> Option<(AluOp, OpSize, Reg, Source)> {
+    let (op, size, dst, source) = match inst {
+        MachInst::AddRR { size, dst, src } => (AluOp::Add, size, dst, Ok(src)),
+        MachInst::SubRR { size, dst, src } => (AluOp::Sub, size, dst, Ok(src)),
+        MachInst::AndRR { size, dst, src } => (AluOp::And, size, dst, Ok(src)),
+        MachInst::OrRR { size, dst, src } => (AluOp::Or, size, dst, Ok(src)),
+        MachInst::XorRR { size, dst, src } => (AluOp::Xor, size, dst, Ok(src)),
+        MachInst::AddRI { size, dst, imm } => (AluOp::Add, size, dst, Err(*imm)),
+        MachInst::SubRI { size, dst, imm } => (AluOp::Sub, size, dst, Err(*imm)),
+        MachInst::AndRI { size, dst, imm } => (AluOp::And, size, dst, Err(*imm)),
+        MachInst::OrRI { size, dst, imm } => (AluOp::Or, size, dst, Err(*imm)),
+        MachInst::XorRI { size, dst, imm } => (AluOp::Xor, size, dst, Err(*imm)),
+        // `inc` and `dec` leave CF alone and stand only where no flag they
+        // write is read, so `add` and `sub` of 1 replace them exactly.
+        MachInst::Inc { size, dst } => (AluOp::Add, size, dst, Err(1)),
+        MachInst::Dec { size, dst } => (AluOp::Sub, size, dst, Err(1)),
+        _ => return None,
+    };
+    let Operand::Reg(dst) = dst else { return None };
+    let source = match source {
+        Ok(Operand::Reg(s)) => Source::Reg(*s),
+        Ok(Operand::VReg(_)) => return None,
+        Err(imm) => Source::Imm(imm),
+    };
+    Some((op, *size, *dst, source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: OpSize = OpSize::S32;
+
+    fn at(base: Reg) -> Addr {
+        Addr::new(Some(base), None, 1, 0)
+    }
+    fn load(dst: Reg, base: Reg) -> MachInst {
+        MachInst::MovRM {
+            size: S,
+            dst: Operand::Reg(dst),
+            addr: at(base),
+        }
+    }
+    fn store(base: Reg, src: Reg) -> MachInst {
+        MachInst::MovMR {
+            size: S,
+            addr: at(base),
+            src: Operand::Reg(src),
+        }
+    }
+    fn add(dst: Reg, src: Reg) -> MachInst {
+        MachInst::AddRR {
+            size: S,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        }
+    }
+    fn sub(dst: Reg, src: Reg) -> MachInst {
+        MachInst::SubRR {
+            size: S,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        }
+    }
+    fn mov(dst: Reg, src: Reg) -> MachInst {
+        MachInst::MovRR {
+            size: S,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        }
+    }
+    fn to_mem(op: AluOp, base: Reg, src: Reg) -> MachInst {
+        MachInst::AluMR {
+            op,
+            size: S,
+            addr: at(base),
+            src: Operand::Reg(src),
+        }
+    }
+    /// `insts` followed by a `ret`, folded, without the `ret`.
+    fn fold(mut insts: Vec<MachInst>) -> Vec<MachInst> {
+        insts.push(MachInst::Ret);
+        let mut removed = BTreeSet::new();
+        fold_memory_updates(&mut insts, &BTreeMap::new(), false, &mut removed);
+        insts.pop();
+        insts
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !removed.contains(i))
+            .map(|(_, inst)| inst)
+            .collect()
+    }
+
+    use Reg::{RAX, RCX, RDI, RDX, RSI};
+
+    #[test]
+    fn load_op_store_becomes_one_instruction() {
+        assert_eq!(
+            fold(vec![load(RCX, RDI), sub(RCX, RSI), store(RDI, RCX)]),
+            [to_mem(AluOp::Sub, RDI, RSI)]
+        );
+    }
+
+    #[test]
+    fn the_loaded_value_may_be_either_operand_of_a_commutative_op() {
+        assert_eq!(
+            fold(vec![load(RDX, RDI), add(RCX, RDX), store(RDI, RCX)]),
+            [to_mem(AluOp::Add, RDI, RCX)]
+        );
+        // `x - [m]` is not `[m] - x`.
+        let insts = vec![load(RDX, RDI), sub(RCX, RDX), store(RDI, RCX)];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    #[test]
+    fn an_increment_becomes_an_immediate() {
+        let inc = MachInst::Inc {
+            size: S,
+            dst: Operand::Reg(RCX),
+        };
+        assert_eq!(
+            fold(vec![load(RCX, RDI), inc, store(RDI, RCX)]),
+            [MachInst::AluMI {
+                op: AluOp::Add,
+                size: S,
+                addr: at(RDI),
+                imm: 1
+            }]
+        );
+    }
+
+    /// RAX is the return value, so it is live after the store.
+    #[test]
+    fn a_value_read_after_the_store_stays_in_its_register() {
+        let insts = vec![load(RAX, RDI), add(RAX, RSI), store(RDI, RAX)];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    #[test]
+    fn a_load_does_not_move_past_a_store_or_a_new_address() {
+        let insts = vec![
+            load(RCX, RDI),
+            store(RSI, RDX),
+            add(RCX, RSI),
+            store(RDI, RCX),
+        ];
+        assert_eq!(fold(insts.clone()), insts);
+        let insts = vec![
+            load(RCX, RDI),
+            mov(RDI, RSI),
+            add(RCX, RSI),
+            store(RDI, RCX),
+        ];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    /// The addend is overwritten before the store, where the fold would read it.
+    #[test]
+    fn an_addend_overwritten_before_the_store_blocks_the_fold() {
+        let insts = vec![
+            load(RCX, RDI),
+            add(RCX, RSI),
+            mov(RSI, RDX),
+            store(RDI, RCX),
+            mov(RAX, RSI),
+        ];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    /// Moving the `add` down to the store would leave the `cmp`'s flags stale.
+    #[test]
+    fn a_flag_write_before_the_store_blocks_the_fold() {
+        let cmp = MachInst::CmpRR {
+            size: S,
+            dst: Operand::Reg(RSI),
+            src: Operand::Reg(RDX),
+        };
+        let insts = vec![load(RCX, RDI), add(RCX, RSI), cmp, store(RDI, RCX)];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    /// The load overwrites its own address, so the store names another cell.
+    #[test]
+    fn a_store_through_the_loaded_value_is_kept() {
+        let insts = vec![load(RDI, RDI), add(RSI, RDI), store(RDI, RSI)];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+}

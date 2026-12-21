@@ -164,20 +164,39 @@ impl Encoder {
         }
     }
 
-    /// Encode reg-mem ALU op.
-    /// `opcode` is the r, r/m form (e.g. 0x03 for ADD).
-    fn encode_alu_rm(&mut self, size: OpSize, opcode: u8, dst: Reg, addr: &Addr) {
-        let d = dst.hw_enc();
+    /// `op r/m, r`.
+    pub fn encode_alu_mr(&mut self, op: AluOp, size: OpSize, addr: &Addr, src: Reg) {
+        let opcode = op.mr_opcode();
+        let s = src.hw_enc();
         let idx = addr.index.map_or(0u8, |r| r.hw_enc());
         let base = addr.base.map_or(0u8, |r| r.hw_enc());
-        self.emit_prefix_and_rex(size, d, idx, base);
-        let op = if size == OpSize::S8 {
+        self.emit_prefix_and_rex(size, s, idx, base);
+        self.emit_byte(if size == OpSize::S8 {
             opcode & !1
         } else {
             opcode
-        };
-        self.emit_byte(op);
-        self.emit_addr(d, addr);
+        });
+        self.emit_addr(s, addr);
+    }
+
+    /// `op r/m, imm`, sign-extended from eight bits where that holds the value.
+    pub fn encode_alu_mi(&mut self, op: AluOp, size: OpSize, addr: &Addr, imm: i32) {
+        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
+        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        self.emit_prefix_and_rex(size, 0, idx, base);
+        let short = Self::fits_i8(imm);
+        self.emit_byte(match size {
+            OpSize::S8 => 0x80,
+            _ if short => 0x83,
+            _ => 0x81,
+        });
+        self.emit_addr(op.imm_extension(), addr);
+        match size {
+            OpSize::S8 => self.emit_byte(imm as u8),
+            _ if short => self.emit_byte(imm as u8),
+            OpSize::S16 => self.emit_le16(imm as u16),
+            OpSize::S32 | OpSize::S64 => self.emit_le32(imm),
+        }
     }
 
     pub fn encode_add_rr(&mut self, size: OpSize, dst: Reg, src: Reg) {
@@ -186,10 +205,6 @@ impl Encoder {
 
     pub fn encode_add_ri(&mut self, size: OpSize, dst: Reg, imm: i32) {
         self.encode_alu_ri(size, 0, 0x05, dst, imm);
-    }
-
-    pub fn encode_add_rm(&mut self, size: OpSize, dst: Reg, addr: &Addr) {
-        self.encode_alu_rm(size, 0x03, dst, addr);
     }
 
     pub fn encode_sub_rr(&mut self, size: OpSize, dst: Reg, src: Reg) {
@@ -565,5 +580,29 @@ impl Encoder {
         self.emit_rex(true, d, 0, s);
         self.emit_byte(0x63);
         self.emit_modrm(0b11, d, s);
+    }
+}
+
+impl AluOp {
+    /// The `op r/m, r` opcode.
+    fn mr_opcode(self) -> u8 {
+        match self {
+            AluOp::Add => 0x01,
+            AluOp::Or => 0x09,
+            AluOp::And => 0x21,
+            AluOp::Sub => 0x29,
+            AluOp::Xor => 0x31,
+        }
+    }
+
+    /// The ModRM `/n` that selects this operation in the immediate group.
+    fn imm_extension(self) -> u8 {
+        match self {
+            AluOp::Add => 0,
+            AluOp::Or => 1,
+            AluOp::And => 4,
+            AluOp::Sub => 5,
+            AluOp::Xor => 6,
+        }
     }
 }

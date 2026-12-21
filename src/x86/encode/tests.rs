@@ -1258,3 +1258,54 @@ fn sse2_integer_encodings_match_the_assembler() {
     assert_eq!(e.relocations[0].offset, 5);
     assert_eq!(e.relocations[0].addend, -4);
 }
+
+// ALU with a memory operand ───────────────────────────────────────────────
+
+/// Checked against `as`: `sub [rdi+rsi*4],r9d`, `xor [rsp+8],r12`,
+/// `add dword ptr [rsp],1`, `and qword ptr [r13],0x12345678`.
+#[test]
+fn alu_memory_forms() {
+    let cases: [(MachInst, &[u8]); 4] = [
+        (
+            MachInst::AluMR {
+                op: AluOp::Sub,
+                size: OpSize::S32,
+                addr: Addr::new(Some(Reg::RDI), Some(Reg::RSI), 4, 0),
+                src: Operand::Reg(Reg::R9),
+            },
+            &[0x44, 0x29, 0x0C, 0xB7],
+        ),
+        (
+            MachInst::AluMR {
+                op: AluOp::Xor,
+                size: OpSize::S64,
+                addr: Addr::new(Some(Reg::RSP), None, 1, 8),
+                src: Operand::Reg(Reg::R12),
+            },
+            &[0x4C, 0x31, 0x64, 0x24, 0x08],
+        ),
+        (
+            MachInst::AluMI {
+                op: AluOp::Add,
+                size: OpSize::S32,
+                addr: Addr::new(Some(Reg::RSP), None, 1, 0),
+                imm: 1,
+            },
+            &[0x83, 0x04, 0x24, 0x01],
+        ),
+        (
+            MachInst::AluMI {
+                op: AluOp::And,
+                size: OpSize::S64,
+                addr: Addr::new(Some(Reg::R13), None, 1, 0),
+                imm: 0x12345678,
+            },
+            &[0x49, 0x81, 0x65, 0x00, 0x78, 0x56, 0x34, 0x12],
+        ),
+    ];
+    for (inst, bytes) in cases {
+        let mut e = enc();
+        e.encode_inst(&inst);
+        check(&e.buf, bytes);
+    }
+}

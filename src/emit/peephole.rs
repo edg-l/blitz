@@ -17,7 +17,8 @@ fn writes_flags(inst: &MachInst) -> bool {
         inst,
         MachInst::AddRR { .. }
             | MachInst::AddRI { .. }
-            | MachInst::AddRM { .. }
+            | MachInst::AluMR { .. }
+            | MachInst::AluMI { .. }
             | MachInst::SubRR { .. }
             | MachInst::SubRI { .. }
             | MachInst::AndRR { .. }

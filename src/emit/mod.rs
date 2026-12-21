@@ -1,6 +1,7 @@
 pub mod align;
 pub mod dead_inst;
 pub mod elf;
+pub mod mem_fold;
 pub mod object;
 pub mod peephole;
 pub mod phi_elim;

@@ -8,6 +8,45 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A memory update as one instruction, and why a load alone is not folded
+
+`emit::mem_fold` turns `mov r, [m]; add r, s; mov [m], r` into `add [m], s`
+(also sub, and, or, xor, and an immediate `s`) on the final stream, where
+register liveness proves `r` dead.
+
+```
+cycles      transpose -14.9%  histogram -2.0%  (9 rounds; the other 22
+            kernels emit the same code)
+code size   changed O1 rows: insts -3.90%, bytes -7.57%, none larger
+```
+
+This was `transpose`'s whole gap that a loop change could reach. `gcc -O2`
+does not vectorize the 128-byte column walk either; its loop had 6 instructions
+where blitz had 8. Patching the two instructions into the binary by hand gave
+the number before any code was written, and leaving a `nop` in their place hid
+three quarters of it.
+
+The same pass also folded a load into the operation reading it
+(`mov r, [m]; add d, r` to `add d, [m]`), and that half is out:
+
+```
+pointer_chase -6.8%  array_stride 0.0%  struct_fields 0.0%  matmul_rt +0.1%
+nested_carried +2.9%  hash_mix +10.9%
+```
+
+`hash_mix` is not latency: a folded load on a dependence chain costs the same
+as a split one in isolation. It is not alignment either: over 16 offsets of the
+same loop, folded averages 7.65 cycles an iteration and split 7.14. One `nop`
+added to the folded loop takes most of the loss back (+1.3% instead of +9.5%),
+so it follows how the loop's op count falls into dispatch groups. Dropping one
+op in about twenty is worth nothing on average and moves single kernels both
+ways. Packed operations could not fold in any case: an SSE2 memory operand must
+be 16-byte aligned.
+
+A label no branch targets does not start a block in `verify::block_leaders`.
+Every IR block binds one, and splitting there hid loads from the arithmetic
+right after them.
+
 ## Outer-loop vectorization
 
 `vectorize::outer` does a loop holding one inner loop a vector of outer

@@ -218,6 +218,9 @@ pub struct CompileOptions {
     /// Drop instructions from the final stream whose result nothing reads.
     /// Off at `-O0`, where a value nobody reads is still one somebody may inspect.
     pub enable_dead_insts: bool,
+    /// Turn a load, an operation and a store back into one instruction:
+    /// `emit::mem_fold`.
+    pub enable_mem_fold: bool,
     /// Maximum inlining rescan iterations per caller function. Each rescan inlines one level
     /// of calls; a depth-3 chain A->B->C->D needs 3 rescans. Note: this limits rescans,
     /// not true nesting depth; a function with many independent leaf calls also consumes
@@ -293,6 +296,7 @@ impl CompileOptions {
                 "inlining" => self.enable_inlining = on,
                 "tail-calls" => self.enable_tail_calls = on,
                 "dead-insts" => self.enable_dead_insts = on,
+                "mem-fold" => self.enable_mem_fold = on,
                 "peephole" => self.enable_peephole = on,
                 "vectorize" => self.enable_vectorize = on,
                 "index-range" => self.enable_index_range = on,
@@ -306,7 +310,7 @@ impl CompileOptions {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
                          lsr, store-forwarding, dse, branch-cond, specialize, ifconv, phi-removal, sccp, inlining, \
-                         peephole, fast-regalloc, tail-calls, dead-insts, loop-align, \
+                         peephole, fast-regalloc, tail-calls, dead-insts, mem-fold, loop-align, \
                          loop-rotation, tail-dup, idiom, index-range"
                     ));
                 }
@@ -344,6 +348,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: false,
             enable_dead_insts: false,
+            enable_mem_fold: false,
             max_inline_depth: 3,
             max_inline_nodes: 50,
             inline_cost_threshold: 0,
@@ -379,6 +384,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: true,
             enable_dead_insts: true,
+            enable_mem_fold: true,
             max_inline_depth: 3,
             max_inline_nodes: 50,
             inline_cost_threshold: 100,
@@ -2341,7 +2347,9 @@ pub fn compile(
     // when every consumer folds, the `lea` is left behind with nothing reading it.
     // No earlier pass can see that -- DCE runs on the CFG before scheduling and
     // the e-graph never sees an effectful op.
-    if opts.enable_dead_insts {
+    // Memory updates fold on the same stream, after the dead `lea`s are out of
+    // the way: one reading a loaded register would count as a use of it.
+    if opts.enable_dead_insts || opts.enable_mem_fold {
         let mut scratch: Vec<MachInst> = Vec::new();
         let mut scratch_labels: BTreeMap<LabelId, usize> = BTreeMap::new();
         let mut origin: Vec<(usize, usize)> = Vec::new();
@@ -2360,16 +2368,29 @@ pub fn compile(
                 }
             }
         }
-        let dead = crate::emit::dead_inst::dead_value_moves(
-            &scratch,
-            &scratch_labels,
-            frame_layout.uses_frame_pointer,
-        );
+        let frame_pointer = frame_layout.uses_frame_pointer;
+        let mut dead = if opts.enable_dead_insts {
+            crate::emit::dead_inst::dead_value_moves(&scratch, &scratch_labels, frame_pointer)
+        } else {
+            BTreeSet::new()
+        };
+        if opts.enable_mem_fold {
+            crate::emit::mem_fold::fold_memory_updates(
+                &mut scratch,
+                &scratch_labels,
+                frame_pointer,
+                &mut dead,
+            );
+        }
         if !dead.is_empty() {
             let mut drop_at: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); block_items.len()];
-            for &flat in &dead {
+            for (flat, inst) in scratch.into_iter().enumerate() {
                 let (b, item) = origin[flat];
-                drop_at[b].insert(item);
+                if dead.contains(&flat) {
+                    drop_at[b].insert(item);
+                } else {
+                    block_items[b][item] = BlockItem::Inst(inst);
+                }
             }
             for (b, items) in block_items.iter_mut().enumerate() {
                 let mut idx = 0;
