@@ -16,9 +16,14 @@
 #   target directory of its own, leaving `target/checked` alone -- rebuilding that
 #   would also invalidate the symbolization of any earlier recording.
 #
-#   `perf script`, never `perf report`. The interactive report hangs on these
-#   profiles. Symbols are resolved into a text file immediately, while the binary
-#   on disk still matches the samples, so a later rebuild cannot spoil them.
+#   `perf script --no-inline`, never `perf report`. The interactive report hangs
+#   on these profiles. Symbols are resolved into a text file immediately, while
+#   the binary on disk still matches the samples, so a later rebuild cannot spoil
+#   them. Without `--no-inline`, perf expands each address into the inlined
+#   frames the debug info names there, and with most of a pass inlined into
+#   `compile` those chains are wrong: a BTreeMap lookup in the idiom pass was
+#   credited to `cfg::successor_indices` at 17.9%. Only real frames are kept, so
+#   a pass shows as the function it was not inlined into.
 #
 #   Repetition for short programs. A 200ms compile yields too few samples to read.
 #   `REPEAT=n` runs the compile n times under one recording; the aggregate is what
@@ -68,7 +73,7 @@ perf record -q --call-graph fp -F "$FREQ" -o "$OUT/perf.data" -- \
 
 # Resolve symbols now: a later rebuild of the profiled binary would leave the
 # samples pointing at addresses that no longer mean anything.
-perf script -i "$OUT/perf.data" > "$OUT/samples.txt" 2>/dev/null
+perf script --no-inline -i "$OUT/perf.data" > "$OUT/samples.txt" 2>/dev/null
 
 if command -v inferno-collapse-perf > /dev/null 2>&1; then
     inferno-collapse-perf "$OUT/samples.txt" > "$OUT/folded.txt" 2>/dev/null
@@ -78,7 +83,9 @@ if command -v inferno-collapse-perf > /dev/null 2>&1; then
     fi
 else
     # Collapse to `frame;frame;frame count` with awk: one stack per blank-line
-    # separated record in `perf script` output, innermost frame first.
+    # separated record in `perf script` output, innermost frame first. The
+    # `+0x...` offset is cut from each frame, or every call site of a function
+    # counts as a function of its own.
     awk '
         /^[^ \t]/ { next }
         /^[ \t]*$/ {
@@ -86,6 +93,7 @@ else
             n = 0; next
         }
         { sym = $2; for (i = 3; i <= NF; i++) { if ($i ~ /^\(/) break; sym = sym " " $i }
+          sub(/\+0x[0-9a-f]+$/, "", sym)
           n++; f[n] = sym }
         END { if (n > 0) { s = ""; for (i = n; i >= 1; i--) s = s (s == "" ? "" : ";") f[i]; print s " 1" } }
     ' "$OUT/samples.txt" > "$OUT/folded.txt"
