@@ -537,7 +537,7 @@ Everything before it was judged by correctness and capacity, both of which exist
 Step 2's tier 2 is the project's first genuine **cost** decision: recompute here
 versus copy there. `compare_ref.sh` cannot referee that — it reports whether a
 program is correct and whether it allocates, not whether the code got better. So
-ROADMAP P0-Measurement was a prerequisite of *this* step, and it is now
+A code-quality measurement was a prerequisite of *this* step, and it is now
 `bash tests/run_codesize.sh`: instructions, `.text` bytes, spills and reloads per
 (program, level), 888 baseline rows across `lit`, `bench` and `fuzz`. Without it
 the dial's default is unfalsifiable and the 85-94% number measures parameters
@@ -547,8 +547,7 @@ removed rather than code improved.
 corpus `-O1` emits *worse* code than `-O0` on 7 of 15 programs, spills and
 reloads every time — `hash_table` 223 instructions at `-O0` against 415 at `-O1`,
 `matmul` 0 reloads against 23. Attributed with `FLAGS=--disable-licm`: LICM is
-60% of the reloads and inlining most of the rest, with the other four passes flat
-(ROADMAP P1 carries the per-kernel numbers).
+60% of the reloads and inlining most of the rest, with the other four passes flat.
 
 That is a *policy* gap rather than a representation one, so it does not reorder
 this document — but it bounds the claim at the top of this step. Removing 85-94%
@@ -852,7 +851,7 @@ is the pass with the least verification. Closing it means comparing each merge a
 liveness measured **on the schedules as emitted**, not on the post-coalesce naming.
 Step 6 folded the allocators without closing this: the fold deleted a duplicate
 rather than changing what coalescing is checked against, so the gap is untouched.
-The `P0` entry that used to be cited here as the same gap seen from the reporting
+The entry that used to be cited here as the same gap seen from the reporting
 end -- "the allocator's liveness disagrees with the emitted code's" -- was neither:
 it was the check reading its terminator uses from a pre-spill-loop snapshot, and
 it is closed. This one is still open and no reproducer names it.
@@ -1377,7 +1376,7 @@ with `regalloc/param_shadow_seed13.c` at `-O0` losing 4.4% of its instructions a
 
 **Closed.** The step was "one allocator, not two", and there is one. The code-size
 cost it exposed is a victim heuristic rather than a structural seam, so it moved to
-`ROADMAP.md` P3 with the measurements that close two of its directions; baselines
+the ideas in `docs/WORKING-NOTES.md`; baselines
 record the 12 rows. What follows is the record.
 
 `allocator.rs` (per-block, spill rounds, interval colouring) and
@@ -1567,8 +1566,8 @@ has a baseline too: `bash tests/run_codesize.sh --check`, 892 rows.
 **Every step is done: 0, 1, 2, 3, 3b, 4, 5, 5b, 5c, 6 and 7.** What each measured
 is in its own notes above, including the predictions that were stated first and
 the ones that were wrong. What outlived the roadmap is not refactoring: the
-splitter's victim heuristic moved to `ROADMAP.md` P3, and the open miscompiles
-are in its Known bugs.
+splitter's victim heuristic is among the ideas in `docs/WORKING-NOTES.md`, and
+open miscompiles go in `ROADMAP.md`'s Known bugs.
 
 Generated corpus at 30 seeds a shape: **`mixed` 30/30, `args` 30/30,
 `pressure` 30/30** -- every generated program compiles and prints what the
@@ -1657,7 +1656,7 @@ an unfinished pass. Step 2 removed it with `phi_simplify.rs`.
   1, 3, 3b and 4, which change no behaviour or only delete. It does **not** hold for
   step 2: its tier 2 is a cost decision, recompute here versus copy there, and no
   existing gate can referee it. See "This step needs a code-quality metric" under the
-  step 2 notes. ROADMAP P0-Measurement is therefore a prerequisite of step 2, not a
+  step 2 notes. That measurement is therefore a prerequisite of step 2, not a
   follow-on to step 5.
 - **Redo the constant-remat pass.** Unblocked by step 4, and the next quality lever
   after step 2. It failed twice on the seam step 4 removes, never on its policy.

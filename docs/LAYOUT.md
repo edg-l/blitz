@@ -194,8 +194,8 @@ Source (C via tinyc)
 ## Docs
 
 - `README.md`: what blitz is, building, the test harnesses.
-- `docs/ROADMAP.md`: goal, priorities, non-goals, decisions.
-- `docs/WORKING-NOTES.md`: current state, what is next, how to work.
+- `docs/ROADMAP.md`: goal, non-goals, known bugs, decisions.
+- `docs/WORKING-NOTES.md`: the one plan: current state, what is next, how to work.
 - `docs/MEASURED.md`: everything tried and closed, with its numbers.
 - `docs/REGALLOC.md`: the back end's step-by-step record.
 - `docs/EGRAPH.md`: how the e-graph is built, rewritten and extracted.

@@ -138,7 +138,7 @@ order** and everything up to register allocation reads it; **block layout is a
 greedy trace** that puts a loop body directly after its header, so the header's
 conditional leaves the loop and the fallthrough enters it.
 
-[`docs/ROADMAP.md`](docs/ROADMAP.md) has the priorities and the non-goals;
+[`docs/ROADMAP.md`](docs/ROADMAP.md) has the goal, the non-goals and the settled decisions;
 [`docs/MEASURED.md`](docs/MEASURED.md) has what previous attempts measured,
 including the ones that lost; [`docs/WORKING-NOTES.md`](docs/WORKING-NOTES.md)
 is the current state and what is next; [`docs/LAYOUT.md`](docs/LAYOUT.md) is

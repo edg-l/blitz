@@ -1,6 +1,6 @@
 # Working notes
 
-Forward-looking only: current state, what is next, and how to work. Rewrite
+The one plan. Forward-looking only: current state, what is next, and how to work. Rewrite
 sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 `docs/LAYOUT.md`.
 
@@ -19,8 +19,6 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   and clang oracles), 33 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure`/`state`/`index` 400 each, both `BLITZ_VERIFY` modes, codesize
   baselines current.
-- No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
-  reproducer names.
 - **Single-kernel cycle swings of 10-50% on this machine are layout until
   shown otherwise.** Loop placement removes the op-cache share of them where a
   shift can; read `stalled-cycles-frontend` and
@@ -40,20 +38,44 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Next
 
-The queue, top to bottom, biggest measured gap first. Each entry names its tier
-from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
-`run_identity.sh` names them, then
-`KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
-seconds; the full 24 is for the commit.
+In order. Iterate on the kernels a change touches: `run_identity.sh` names them,
+then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
+in seconds; the full 24 is for the commit. Finished items are deleted from this
+file, not ticked.
 
-0. **`call_inlinable`'s last 12%**, measured by hand-editing the C
-  (`docs/MEASURED.md`, the `movzx` entry): `i * 7` carried as a running sum
-  instead of `shl; sub` each iteration (-9%), which is `compile::lsr` for a
-  multiply that feeds no address, and a mask dropped because its operand cannot
-  reach it (`((i & 255) * 3 + s) & 1023` with `s <= 63`), which needs an upper
-  bound beside the known bits. Both together match gcc.
+1. **Running sums and value ranges**, measured by hand-editing `call_inlinable`
+  (`docs/MEASURED.md`, the `movzx` entry); both together match gcc there.
+  `i * 7` carried as a running sum instead of `shl; sub` each iteration (-9%),
+  which is `compile::lsr` for a multiply that feeds no address. Then a mask
+  dropped because its operand cannot reach it (`((i & 255) * 3 + s) & 1023` with
+  `s <= 63`), which needs an upper bound beside the known bits. Ranges come
+  before the experiment below because the rules read such facts, so more forms
+  become available to choose from.
 
-1. **Vectorizer: what is left** -- `P1`. Legality is one rule
+2. **Measure what a better choice of form could be worth.** Take the hot loops of
+  6 to 8 `live` kernels (`sort_search`, `call_inlinable`, `hash_mix`,
+  `pointer_chase` among them), add a debug switch that forces a chosen e-graph
+  form instead of the cheapest, and time the alternatives per loop. Report the
+  best found against what extraction picks. Under 3% is noise until repeated with
+  shifted code layout. When a form that should win loses, read the code for an
+  ordinary flaw first: two copy bugs made the `cmov` conversion look 14.5% slower.
+  A general flaw found here is fixed before going on.
+
+3. **A cost model for x86-64, only if item 2 finds 3% geomean or more.**
+  Extraction sums a price per node and cannot see the critical path, a copy a
+  two-operand instruction forces, or register pressure. Add those one at a time,
+  each measured; exact use counts were tried and lose (`docs/MEASURED.md`).
+  Latency-aware scheduling shares the numbers and belongs here. Retest `setcc`,
+  `movzx`, load folding and the reassociation rules that lost `+1.45%`. Success
+  is choosing each only where it wins. Prior work: *Exact Pattern-Aware
+  Extraction for Equality Saturation via Bounded-Depth Tree Covering*
+  (Algorithms, May 2026) and arXiv 2602.16707. Under the cutoff, record it in
+  `docs/MEASURED.md` and go on to item 4.
+
+4. **clang's lead on `tail_recursion` (`x3.51`) and `early_exit` (`x2.30`)**:
+  diagnose first. Loop unrolling is a suspect, unmeasured.
+
+5. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -70,16 +92,7 @@ seconds; the full 24 is for the commit.
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
-2. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
-  e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
-  exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
-  exact-extraction oracle (LP via glpk/cbc if installed, else brute force on
-  small functions) to bound greedy's gap; a pressure term; a cost that tells
-  latency on a dependence chain from work beside it, which is what the `setcc`
-  experiment needed; then retest the reassociation rules that lost `+1.45%`.
-  CFG passes recording aliases instead of merging stays deferred.
-
-3. **Small, each measured or seen once:** the scheduler can put
+6. **Small, each measured or seen once:** the scheduler can put
   an `add` between a `sub` and the `cmov` reading its flags, and `flags_remat`
   then emits a `cmp` of the same operands (`t = a - b; if (a > b)` with an
   `a + b` arm); `compile::carry` proves its
@@ -99,6 +112,50 @@ seconds; the full 24 is for the commit.
   Spill traffic is not on this list: 28 of the 1022 innermost-loop instructions
   over the 24 `live` kernels touch `[rsp+disp]`, and removing 18 of them moved
   no cycles (`docs/MEASURED.md`).
+
+## Ideas, unmeasured
+
+Not in order and not scheduled. The first step for any of them is to measure what
+it is worth.
+
+- Memory analysis across blocks (memory SSA): forwarding, DSE and dead-load
+  elimination are intra-block. Count what they decline for want of it first. A
+  call also clobbers every stack slot, including ones whose address never escapes.
+- The loop index and its zero extension in one register: needs Chaitin's move rule
+  (a copy's two ends do not interfere) and a proof that the index's upper half is
+  zero. The `mov r32,r32` left there is eliminated at rename, so expect little.
+- Narrowing by width, `(min_bits, signed)` per class: `(uint8_t)x + 1` need not
+  promote to `i32`. Needs item 3's cost model.
+- `nsw`/`nuw` op flags, a prerequisite for the signed rewrites the ROADMAP's
+  decisions reject. Count how often their patterns occur first.
+- Rematerializing long-lived constants instead of holding a register: one
+  `Iconst(3)` can span twenty blocks. A splitter pre-pass at cross-block uses was
+  sound but its segment points went stale when coalescing moved instructions;
+  re-emitting per block failed 62 lit tests. `StackAddr`/`GlobalAddr` defeat
+  `build_mem_addr`'s folding, and a terminator use needs a copy at block end.
+- The splitter's victim choice (`split::score_victim`) cannot tell a value read
+  twice from one read twenty times. The Chaitin ratio is closed: 35 regressed
+  codesize rows against 12, tried three times.
+- Allocator: hints for return and argument registers, splits at loop boundaries,
+  more remat shapes, per-parameter precoloring in blocks that call.
+- Branch layout beyond loops: a diamond's arms are ordered by RPO position.
+- A `subsume` marker so an isel rule's result replaces the generic node.
+- `bt`, `popcnt`, `bswap`, BMI and carry chains: blocked on tinyc having no
+  builtins or idiom that reaches them, and BMI on a CPU feature setting.
+- Correctness: an audit for facts derived in two places; a reference IR
+  interpreter; `gen_c.py` generating structs, which would also let the corpus price
+  offset-aware alias analysis.
+- Diagnostics, built when an absence next costs a session: `f0:v14` instead of a
+  bare `v14` in dumps, a `BLITZ_DEBUG=spill` category (read the choice off the
+  list the colouring ran on, not off the result).
+- `static` functions kept in a separate compilation, because `ir::Function`
+  carries no visibility.
+- tinyc, only where it blocks an experiment: `switch` and jump tables, variadic
+  definitions, SysV struct passing, `sizeof(expr)`.
+- DWARF, wanted eventually; the ROADMAP's non-goals say what it constrains now.
+- Tidying: two types named `VRegSet` (`regalloc::interference`,
+  `regalloc::vregset`) and two alias chases (`coalesce::chase_alias`,
+  `global_allocator::chase_u32`).
 
 **Do not start in the register allocator, the splitter, or the block-parameter
 machinery without reading `docs/REGALLOC.md` first.** It is the record of what

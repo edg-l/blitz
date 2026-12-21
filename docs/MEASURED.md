@@ -2,7 +2,7 @@
 
 Everything tried in blitz and closed, with what it measured: the wins and the
 losses. An entry here is a decision with its evidence; reopen one only with a
-new measurement that beats it. Open work is in `docs/ROADMAP.md` and
+new measurement that beats it. Open work is in
 `docs/WORKING-NOTES.md`.
 
 These stay because what they measured is the reason the next attempt should not
@@ -2025,3 +2025,23 @@ as written                             43.2M
 `i * 7` as a running sum               39.2M
 both                                   38.1M    gcc -O2 on the original: 38.0M
 ```
+
+
+## A loop index proved non-negative, and a price near zero
+
+`Sext(x)` is `Zext(x)` when known bits cover the sign, and `mov r32, r32` is
+eliminated at rename where `movsxd` occupies an ALU. Known bits alone never prove
+it for a loop index, since `i + 1` may carry, so the fact comes from the exit
+test: a parameter that enters `>= 0`, steps up and is tested `i < n` stays in
+range (`indvar::record_nonnegative_indices`, `BLITZ_PASSES=-index-range`).
+
+```
+movsxd over the 24 live kernels   80 -> 32
+cycles                            geomean -1.55%  branchy_filter -10.5%
+                                  bitscan -5.4%  histogram -4.8%
+```
+
+Pricing that zero extension as free, latency 0 and size 1, regressed 234 rows
+across all four corpora and improved none. **A node priced near zero is an
+attractor**: every class holding one looks cheap, and extraction routes subtrees
+through it. It is priced at its honest two bytes.

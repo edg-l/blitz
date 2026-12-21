@@ -245,7 +245,7 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   propagating a successor's block parameters into its predecessor's live-out (four
   reproducers), the second was its terminator-use set taken from a copy made
   before the allocator's spill loop renamed a rematerialized argument (three
-  sessions, recorded in the ROADMAP as an allocator bug). It recomputes the
+  sessions, recorded as an allocator bug). It recomputes the
   pipeline's hardest analysis; it is not the simpler party.
   Both inputs are now derived inside the check from the schedules it is handed,
   and the report carries each value's own def/use sites beside the clash, so the
