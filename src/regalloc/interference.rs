@@ -225,6 +225,11 @@ pub fn build_interference_into(
     //   from `operands[0]` before the instruction reads them, so a second
     //   operand sharing `dst` is read after it has been overwritten.
     //
+    // The same value named twice is not another operand. `x + x` and
+    // `punpcklbw x, x` read one VReg in both places; when the result takes its
+    // register no copy is emitted, and the instruction reads the register
+    // before it writes it, so both reads see `x`.
+    //
     // A commutative op (`Op::commutes`) is the one widening: its second operand
     // qualifies when the first does not, because lowering then swaps them and
     // emits `op dst, operands[0]` with no copy -- nothing reads `dst` before the
@@ -243,16 +248,13 @@ pub fn build_interference_into(
         } else {
             &liveness.live_out
         };
-        let dies_here_alone = |v: &&VReg| {
-            !live_after.contains(v.0 as usize)
-                && inst.operands.iter().filter(|o| o == v).count() == 1
-        };
+        let dies_here = |v: &&VReg| !live_after.contains(v.0 as usize);
         let commuted = inst.op.commutes().then_some(1);
         let reusable = result_shares_operand(inst, &div_dsts)
             .into_iter()
             .chain(commuted)
             .filter_map(|k| inst.operands.get(k))
-            .find(dies_here_alone)
+            .find(dies_here)
             .map(|v| v.0 as usize);
         let dst_class = graph.reg_class[dst_idx];
         for live_idx in &liveness.live_at[i] {
