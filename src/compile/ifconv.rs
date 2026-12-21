@@ -41,6 +41,19 @@
 //! The arguments must be integers; a float `Select` needs a parity-aware
 //! `cmov` that isel does not have.
 //!
+//! An arm may also compute one cheap operation the branch would have skipped
+//! (`SPECULATION_BUDGET`), but not for a value that steers -- one a branch
+//! condition or a memory address is computed from, following block parameters
+//! back through their incoming edges. The branch it would replace is one the
+//! predictor runs ahead of; as a `cmov` over a computed value it is a data
+//! dependence that every later iteration's exit test or load waits on.
+//! `byte_copy`'s `i = 256` against `i + 1`, which ends a compare loop, and
+//! `histogram`'s bucket index lost `+40%` and `+4.5%` cycles that way, where
+//! `hash_mix`'s coin-flip counter, which steers nothing, won `-56%`. A choice
+//! between values that exist already is taken whether it steers or not:
+//! `state_machine`'s next state is three of those, and refusing them cost it
+//! `4%`.
+//!
 //! Nested `if`s convert innermost first and stop there: an outer arm passes
 //! the inner `Select`, which is a computation rather than a value that exists,
 //! and it sits behind the inner join, which is a block of its own.
@@ -57,19 +70,28 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
-use super::cfg::{block_id_to_idx, predecessor_indices};
+use super::cfg::{block_id_to_idx, collect_block_roots, predecessor_indices};
 
 /// Convert every qualifying branch. Returns whether anything changed.
 pub(super) fn run_ifconv(func: &mut Function, egraph: &mut EGraph) -> bool {
     let id_to_idx = block_id_to_idx(func);
     let preds = predecessor_indices(func);
+    let steering = steering_classes(func, egraph);
 
     // Arms belong to exactly one branching block (their only predecessor), and
     // a branching block is never an arm (an arm holds nothing but a jump), so
     // the conversions found here never overlap and can all be applied.
     let mut conversions: Vec<(usize, Conversion)> = Vec::new();
     for (a, block) in func.blocks.iter().enumerate() {
-        if let Some(c) = find_conversion(func, egraph, &id_to_idx, &preds, a, block.ops.last()) {
+        if let Some(c) = find_conversion(
+            func,
+            egraph,
+            &id_to_idx,
+            &preds,
+            &steering,
+            a,
+            block.ops.last(),
+        ) {
             conversions.push((a, c));
         }
     }
@@ -127,6 +149,7 @@ fn find_conversion(
     egraph: &mut EGraph,
     id_to_idx: &BTreeMap<BlockId, usize>,
     preds: &[Vec<usize>],
+    steering: &BTreeSet<ClassId>,
     a: usize,
     terminator: Option<&EffectfulOp>,
 ) -> Option<Conversion> {
@@ -172,9 +195,21 @@ fn find_conversion(
     if t.join != f.join || t.join == func.blocks[a].id || (t.arm.is_none() && f.arm.is_none()) {
         return None;
     }
-    let speculated =
-        |s: &Side| s.arm.is_none() || s.args.iter().all(|&c| exists_already(egraph, c));
-    if !speculated(&t) || !speculated(&f) {
+    // What runs on every path costs nothing to make unconditional: what the
+    // branching block computes, and what both sides pass the join.
+    let mut computed_anyway = reachable(egraph, &collect_block_roots(&func.blocks[a], egraph));
+    let both = reachable(egraph, &t.args)
+        .intersection(&reachable(egraph, &f.args))
+        .copied()
+        .collect::<Vec<_>>();
+    computed_anyway.extend(both);
+    let arm_args: Vec<ClassId> = [&t, &f]
+        .into_iter()
+        .filter(|s| s.arm.is_some())
+        .flat_map(|s| s.args.iter().copied())
+        .collect();
+    let speculated = speculation_cost(egraph, &arm_args, &computed_anyway)?;
+    if speculated > SPECULATION_BUDGET {
         return None;
     }
     if t.args
@@ -182,6 +217,22 @@ fn find_conversion(
         .chain(&f.args)
         .any(|&c| !class_type(egraph, c).is_integer())
     {
+        return None;
+    }
+    // A parameter the two sides pass different values becomes a `Select`.
+    let params = egraph.block_param_classes();
+    let selects_steering = t
+        .args
+        .iter()
+        .zip(&f.args)
+        .enumerate()
+        .any(|(i, (&tv, &fv))| {
+            egraph.unionfind.find_immutable(tv) != egraph.unionfind.find_immutable(fv)
+                && params
+                    .get(&(t.join, i as u32))
+                    .is_some_and(|&p| steering.contains(&egraph.unionfind.find_immutable(p)))
+        });
+    if speculated > 0 && selects_steering {
         return None;
     }
     let flags = flags_of(egraph, cond.class());
@@ -193,6 +244,135 @@ fn find_conversion(
         false_args: f.args,
         arms: t.arm.into_iter().chain(f.arm).collect(),
     })
+}
+
+/// The most pure operations an arm may make unconditional.
+///
+/// Converting runs both arms' computations on every path, so the budget is what
+/// a branch is worth when it predicts well against what it costs when it does
+/// not. Measured on the 24 `live` kernels; see `docs/MEASURED.md`.
+const SPECULATION_BUDGET: usize = 1;
+
+/// How many operations computing `roots` unconditionally adds, or `None` when
+/// one of them cannot be computed on a path that did not ask for it.
+///
+/// A value that already exists, or one the branching block computes anyway,
+/// adds nothing. Anything else must be a pure integer operation that cannot
+/// trap -- a division would divide on a path the program never took -- built
+/// from values that qualify in turn, and costs one.
+fn speculation_cost(
+    egraph: &EGraph,
+    roots: &[ClassId],
+    computed_anyway: &BTreeSet<ClassId>,
+) -> Option<usize> {
+    let mut added: BTreeSet<ClassId> = BTreeSet::new();
+    let mut stack: Vec<ClassId> = roots.to_vec();
+    while let Some(class) = stack.pop() {
+        if class == ClassId::NONE {
+            continue;
+        }
+        let canon = egraph.unionfind.find_immutable(class);
+        if computed_anyway.contains(&canon) || exists_already(egraph, canon) || !added.insert(canon)
+        {
+            continue;
+        }
+        let node = egraph
+            .class(canon)
+            .nodes
+            .iter()
+            .find(|n| speculable(egraph, n))?;
+        stack.extend(node.children.iter().copied());
+    }
+    Some(added.len())
+}
+
+fn speculable(egraph: &EGraph, node: &ENode) -> bool {
+    let Op::Pure(op) = &node.op else {
+        return false;
+    };
+    !matches!(
+        op,
+        PureOp::SDiv | PureOp::UDiv | PureOp::SRem | PureOp::URem
+    ) && node.children.iter().all(|&c| {
+        c == ClassId::NONE || {
+            let ty = class_type(egraph, c);
+            ty.is_integer() || ty == Type::Flags
+        }
+    })
+}
+
+/// Every class a branch condition or a memory address is computed from: the
+/// e-graph's children, and at a block parameter, what every incoming edge
+/// passes it. A loop counter reaches its exit test only through the header's
+/// parameter, which the e-graph does not link to the values that feed it.
+fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
+    let canon = |c: ClassId| egraph.unionfind.find_immutable(c);
+    let param_classes = egraph.block_param_classes();
+    let mut incoming: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
+    let mut roots: Vec<ClassId> = Vec::new();
+    for block in &func.blocks {
+        for op in &block.ops {
+            match op {
+                EffectfulOp::Branch { cond, .. } => roots.push(cond.class()),
+                EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
+                    roots.push(addr.class());
+                }
+                _ => {}
+            }
+            for (target, args) in super::barrier::terminator_edges(op) {
+                for (i, arg) in args.class_ids().enumerate() {
+                    if let Some(&p) = param_classes.get(&(target, i as u32)) {
+                        incoming.entry(canon(p)).or_default().push(arg);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut stack = roots;
+    while let Some(class) = stack.pop() {
+        if class == ClassId::NONE {
+            continue;
+        }
+        let class = canon(class);
+        if !seen.insert(class) {
+            continue;
+        }
+        stack.extend(
+            egraph
+                .class(class)
+                .nodes
+                .iter()
+                .flat_map(|n| n.children.iter().copied()),
+        );
+        if let Some(args) = incoming.get(&class) {
+            stack.extend(args.iter().copied());
+        }
+    }
+    seen
+}
+
+/// Every class `roots` are built from, themselves included.
+fn reachable(egraph: &EGraph, roots: &[ClassId]) -> BTreeSet<ClassId> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<ClassId> = roots.to_vec();
+    while let Some(class) = stack.pop() {
+        if class == ClassId::NONE {
+            continue;
+        }
+        let canon = egraph.unionfind.find_immutable(class);
+        if seen.insert(canon) {
+            stack.extend(
+                egraph
+                    .class(canon)
+                    .nodes
+                    .iter()
+                    .flat_map(|n| n.children.iter().copied()),
+            );
+        }
+    }
+    seen
 }
 
 /// A value that exists before the branch runs: making it unconditional

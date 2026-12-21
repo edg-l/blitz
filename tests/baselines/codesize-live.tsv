@@ -25,7 +25,7 @@ float_reduce.c	O1	89	369	0	0	19
 funnel_mix.c	O0	422	2489	117	144	84
 funnel_mix.c	O1	98	388	1	3	34
 hash_mix.c	O0	426	2562	125	152	74
-hash_mix.c	O1	91	338	0	0	29
+hash_mix.c	O1	96	360	1	3	31
 histogram.c	O0	706	4370	211	245	109
 histogram.c	O1	136	555	1	2	35
 int_divide.c	O0	358	2076	100	119	64

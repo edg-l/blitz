@@ -48,6 +48,32 @@ payoff, and the case that wants it -- `p + 4` on a strength-reduced pointer --
 is better fixed by making the update and the parameter share a register than by
 pricing.
 
+## If-conversion's speculation budget
+
+**Landed.** An arm may make one cheap, non-trapping integer operation
+unconditional (`ifconv::SPECULATION_BUDGET`), and what both arms pass, or what
+the branching block computes anyway, costs nothing. Alone it was `hash_mix
+-61%` -- 6.9M branch misses to 0.13M, its `if (h & 1) odd++` a coin flip --
+and `byte_copy +40%`, `histogram +4.5%`. **Both losses were one shape**: the
+selected value steers, feeding a loop's exit test (`i = 256` against `i + 1`)
+or a load address (a bucket index), so a branch the predictor ran ahead of
+became a data dependence every later iteration waits on.
+
+So a speculating conversion is refused when its selected value steers --
+anything a branch condition or a memory address is computed from, followed
+back through block parameters' incoming edges (`ifconv::steering_classes`).
+**The guard is for speculation only, and that was measured too**: applied to
+every conversion it refused `state_machine`'s three next-state selects between
+constants, which `HEAD` already made, and cost it `+4.17%` over 7 rounds.
+
+```
+live: 1 of 24 kernels changes, hash_mix -56.37% (5 rounds); 23 identical
+all corpora, changed rows: insts -0.19%  bytes -0.26%  copies +0.96%
+```
+
+The copies rise because a `cmov` is two-address; see the next entry for why
+that is not a cost.
+
 ## Register copies in loops: sorted, and not a cycle cost
 
 **191 of the 1049 instructions in the innermost loops of the 24 `live`
