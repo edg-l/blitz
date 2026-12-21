@@ -6,15 +6,17 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.158` against `gcc -O2`, `x1.483` against `clang -O2`, geomean
+- Cycles: `x1.125` against `gcc -O2`, `x1.437` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `matmul_rt` `x2.19`, `state_machine` `x1.78`, `call_hot` `x1.39`,
-  `transpose` `x1.27`, `branchy_filter` `x1.23`; `byte_copy` is `x0.75`
-  against clang. `PERF_NOVEC=1` (the references' vectorizers off) gives the
-  scalar gap: `x1.021` and `x1.244`. Read both before attributing a change
-  to either. Where gcc's vectorizer is worth most: `matmul_rt` (`x1.09`
-  without it), `byte_copy` (`x0.51`), `nested_carried` (`x0.59`),
-  `transpose` (`x1.01`), `state_machine` (`x1.56`).
+  Worst: `state_machine` `x1.77`, `call_hot` `x1.40`, `transpose` `x1.31`,
+  `branchy_filter` `x1.23`, `tail_recursion` `x1.22`; `byte_copy` is
+  `x0.79` against clang. `PERF_NOVEC=1` (the references' vectorizers off)
+  gives the scalar gap: `x1.032` and `x1.186`. Read both before attributing
+  a change to either. Where gcc's vectorizer is still worth most:
+  `byte_copy` (`x1.19`, `x0.46` without it), `transpose` (`x1.31`, `x1.01`),
+  `struct_fields` (`x1.15`, `x0.96`); the largest scalar gaps are
+  `state_machine` (`x1.59` without it), `call_hot` (`x1.41`) and
+  `call_inlinable` (`x1.68`, noisy between runs).
 - Every gate green: 1079 Rust tests, 728 lit, 423 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
