@@ -201,36 +201,13 @@ struct Plan {
 /// is control flow inside the loop, and a store under an `if` is not a store
 /// every lane makes.
 fn body_of(func: &Function, loop_info: &LoopInfo) -> Result<Vec<EffectfulOp>, String> {
-    let header = &func.blocks[loop_info.header_idx];
-    if header.ops.len() != 1 {
-        return Err("the header does more than test the counter".into());
-    }
-    let Some(EffectfulOp::Branch { bb_true, .. }) = header.ops.last() else {
-        return Err("the header does not end in a branch".into());
-    };
-    let mut effects = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut at = *bb_true;
-    while at != header.id {
-        let idx = func
-            .blocks
-            .iter()
-            .position(|b| b.id == at)
-            .ok_or("a jump to a block that does not exist")?;
-        let block = &func.blocks[idx];
-        if !loop_info.body.contains(&idx) || !visited.insert(idx) || !block.param_types.is_empty() {
-            return Err("the body is not one straight-line chain of blocks".into());
-        }
-        let Some(EffectfulOp::Jump { target, .. }) = block.ops.last() else {
-            return Err("the body branches".into());
-        };
-        effects.extend(block.ops[..block.ops.len() - 1].iter().cloned());
-        at = *target;
-    }
-    if visited.len() + 1 != loop_info.body.len() {
+    let (inside, _) = header_test(func, loop_info)?;
+    let header_id = func.blocks[loop_info.header_idx].id;
+    let blocks = chain(func, inside, header_id, &loop_info.body)?;
+    if blocks.len() + 1 != loop_info.body.len() {
         return Err("the loop has blocks off the body's chain".into());
     }
-
+    let effects = effects_of(func, &blocks);
     for op in &effects {
         match op {
             EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
@@ -241,6 +218,64 @@ fn body_of(func: &Function, loop_info: &LoopInfo) -> Result<Vec<EffectfulOp>, St
         }
     }
     Ok(effects)
+}
+
+/// The header's two successors, `(taken, not taken)`, when the header does
+/// nothing but test: the taken one starts the body, the other leaves the loop.
+fn header_test(func: &Function, loop_info: &LoopInfo) -> Result<(BlockId, BlockId), String> {
+    let header = &func.blocks[loop_info.header_idx];
+    if header.ops.len() != 1 {
+        return Err("the header does more than test the counter".into());
+    }
+    let Some(EffectfulOp::Branch {
+        bb_true, bb_false, ..
+    }) = header.ops.last()
+    else {
+        return Err("the header does not end in a branch".into());
+    };
+    Ok((*bb_true, *bb_false))
+}
+
+/// The blocks from `from` to the jump into `to`: unconditional jumps leading
+/// block by block, every block on the way in `within` and taking no
+/// parameters. Anything that branches is control flow, and a store under an
+/// `if` is not a store every lane makes.
+fn chain(
+    func: &Function,
+    from: BlockId,
+    to: BlockId,
+    within: &BTreeSet<usize>,
+) -> Result<Vec<usize>, String> {
+    let mut blocks = Vec::new();
+    let mut at = from;
+    while at != to {
+        let idx = func
+            .blocks
+            .iter()
+            .position(|b| b.id == at)
+            .ok_or("a jump to a block that does not exist")?;
+        let block = &func.blocks[idx];
+        if !within.contains(&idx) || blocks.contains(&idx) || !block.param_types.is_empty() {
+            return Err("the body is not one straight-line chain of blocks".into());
+        }
+        let Some(EffectfulOp::Jump { target, .. }) = block.ops.last() else {
+            return Err("the body branches".into());
+        };
+        blocks.push(idx);
+        at = *target;
+    }
+    Ok(blocks)
+}
+
+/// The effects of `blocks`, in order, without their terminators.
+fn effects_of(func: &Function, blocks: &[usize]) -> Vec<EffectfulOp> {
+    blocks
+        .iter()
+        .flat_map(|&idx| {
+            let ops = &func.blocks[idx].ops;
+            ops[..ops.len() - 1].iter().cloned()
+        })
+        .collect()
 }
 
 fn vectorize_loop(
@@ -565,7 +600,8 @@ fn splice(
         counter: counter.class,
         induction,
         used_induction: false,
-        substitution: &substitution,
+        substitution,
+        uniform: BTreeSet::new(),
         groups,
         loads,
         group_fields: HashMap::new(),

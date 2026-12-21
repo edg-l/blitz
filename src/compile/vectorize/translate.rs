@@ -26,8 +26,14 @@ pub(super) struct Translator<'a> {
     /// The vector header's induction vector, `{i, ..., i+L-1}`.
     pub(super) induction: ClassId,
     pub(super) used_induction: bool,
-    /// The scalar header's parameters, as the vector header's.
-    pub(super) substitution: &'a BTreeMap<ClassId, ClassId>,
+    /// What a scalar class is in the vector loop's terms: the scalar
+    /// header's parameters as the vector header's, and any uniform value the
+    /// vector loop recomputes, such as a load from an address every lane
+    /// shares.
+    pub(super) substitution: BTreeMap<ClassId, ClassId>,
+    /// Values the loop defines that are the same in every lane, which a
+    /// lane-wise expression splats like an invariant.
+    pub(super) uniform: BTreeSet<ClassId>,
     pub(super) groups: &'a [Group],
     /// Each lane-typed load the body makes, by result class: its group and
     /// field.
@@ -58,7 +64,7 @@ impl Translator<'_> {
         rebuild_at_entry(
             egraph,
             c,
-            self.substitution,
+            &self.substitution,
             self.loop_defined,
             &mut self.rebuild_memo,
         )
@@ -124,13 +130,15 @@ impl Translator<'_> {
         if let Some(&(group, field)) = self.loads.get(&c) {
             return self.fields_of(egraph, group).map(|fields| fields[field]);
         }
-        if is_invariant(
-            egraph,
-            c,
-            self.param_steps,
-            self.loop_defined,
-            &mut self.invariant_cache,
-        ) {
+        if self.uniform.contains(&c)
+            || is_invariant(
+                egraph,
+                c,
+                self.param_steps,
+                self.loop_defined,
+                &mut self.invariant_cache,
+            )
+        {
             let scalar = self.scalar(egraph, c)?;
             return Some(Self::vec(egraph, VecOp::Splat(lanes), &[scalar]));
         }
