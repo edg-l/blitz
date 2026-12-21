@@ -11,7 +11,7 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x1.089` against `gcc -O2` and `x1.387` against `clang -O2`**,
+**Where that stands: `x1.089` against `gcc -O2` and `x1.390` against `clang -O2`**,
 geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
 `bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst is
 `call_hot` at `x1.39`, then `tail_recursion` at `x1.22`, and `branchy_filter`,
