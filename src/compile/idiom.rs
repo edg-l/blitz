@@ -155,11 +155,11 @@ fn vectorize(
 
     // Unit stride on every address, which is what makes sixteen consecutive
     // iterations sixteen consecutive bytes.
-    let block_params = egraph.block_param_classes();
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body, &block_params);
-    let param_steps = header_param_steps(func, egraph, loop_info, &block_params);
+    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let param_steps = header_param_steps(func, egraph, loop_info);
     let iv = super::indvar::InductionVar {
         class: counter.class,
+        param_idx: counter.param_idx,
         step: 1,
     };
     let mut inv_cache = HashMap::new();
@@ -239,8 +239,7 @@ fn counter_of(
     // Every parameter is either the counter or something the loop carries
     // unchanged. One that is neither -- an accumulator, a second index -- is a
     // recurrence the vector loop would have to reproduce, and it does not.
-    let block_params = egraph.block_param_classes();
-    let ivs = induction_vars(func, egraph, loop_info, &block_params);
+    let ivs = induction_vars(func, egraph, loop_info);
     if ivs.len() != header.param_types.len() {
         return None;
     }
@@ -248,12 +247,7 @@ fn counter_of(
         return None;
     }
     let iv = ivs.iter().find(|iv| iv.step == 1)?;
-    let header_id = header.id;
-    let param_idx = (0..header.param_types.len()).find(|&i| {
-        block_params
-            .get(&(header_id, i as u32))
-            .is_some_and(|&c| egraph.unionfind.find_immutable(c) == iv.class)
-    })?;
+    let param_idx = iv.param_idx;
     let ty = header.param_types[param_idx].clone();
 
     // `i < limit`, with the body on the taken side.
@@ -354,10 +348,8 @@ fn body_idiom(func: &Function, egraph: &EGraph, loop_info: &LoopInfo) -> Option<
             })
         }
         None => {
-            let block_params = egraph.block_param_classes();
-            let loop_defined =
-                collect_loop_defined_classes(func, egraph, &loop_info.body, &block_params);
-            let param_steps = header_param_steps(func, egraph, loop_info, &block_params);
+            let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+            let param_steps = header_param_steps(func, egraph, loop_info);
             let mut cache = HashMap::new();
             if !is_invariant(egraph, val, &param_steps, &loop_defined, &mut cache) {
                 return None;
@@ -373,9 +365,8 @@ fn header_param_steps(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    block_params: &BTreeMap<(BlockId, u32), ClassId>,
 ) -> BTreeMap<ClassId, i64> {
-    induction_vars(func, egraph, loop_info, block_params)
+    induction_vars(func, egraph, loop_info)
         .into_iter()
         .map(|iv| (iv.class, iv.step))
         .collect()

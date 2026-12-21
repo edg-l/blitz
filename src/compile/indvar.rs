@@ -27,6 +27,8 @@ use super::licm::{LoopInfo, detect_loops, insert_preheader};
 pub(super) struct InductionVar {
     /// The `BlockParam` class, canonical.
     pub class: ClassId,
+    /// Which parameter of the header it is.
+    pub param_idx: usize,
     pub step: i64,
 }
 /// The loop's edges into its header, split by which side of the back edge they
@@ -84,7 +86,6 @@ pub(super) fn induction_vars(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    block_params: &BTreeMap<(BlockId, u32), ClassId>,
 ) -> Vec<InductionVar> {
     let header_id = func.blocks[loop_info.header_idx].id;
     let param_count = func.blocks[loop_info.header_idx].param_types.len();
@@ -95,10 +96,9 @@ pub(super) fn induction_vars(
 
     let mut ivs = Vec::new();
     for param_idx in 0..param_count {
-        let Some(&class) = block_params.get(&(header_id, param_idx as u32)) else {
+        let Some(class) = egraph.block_param_class(header_id, param_idx as u32) else {
             continue;
         };
-        let class = egraph.unionfind.find_immutable(class);
 
         let mut step: Option<i64> = None;
         let mut consistent = true;
@@ -117,7 +117,11 @@ pub(super) fn induction_vars(
         }
 
         if let (true, Some(step)) = (consistent, step) {
-            ivs.push(InductionVar { class, step });
+            ivs.push(InductionVar {
+                class,
+                param_idx,
+                step,
+            });
         }
     }
     ivs
@@ -149,7 +153,6 @@ pub(super) fn nonnegative_induction_vars(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    block_params: &BTreeMap<(BlockId, u32), ClassId>,
     preds: &[Vec<usize>],
 ) -> Vec<ClassId> {
     let header = &func.blocks[loop_info.header_idx];
@@ -189,7 +192,7 @@ pub(super) fn nonnegative_induction_vars(
     }
 
     let mut found = Vec::new();
-    for iv in induction_vars(func, egraph, loop_info, block_params) {
+    for iv in induction_vars(func, egraph, loop_info) {
         if iv.step <= 0 {
             continue;
         }
@@ -222,14 +225,7 @@ pub(super) fn nonnegative_induction_vars(
         }
 
         let header_id = header.id;
-        let param_idx = (0..header.param_types.len()).find(|&i| {
-            block_params
-                .get(&(header_id, i as u32))
-                .is_some_and(|&c| egraph.unionfind.find_immutable(c) == iv.class)
-        });
-        let Some(param_idx) = param_idx else {
-            continue;
-        };
+        let param_idx = iv.param_idx;
         let enters_nonnegative = outside.iter().all(|&pred| {
             header_arg(func, pred, header_id, param_idx)
                 .is_some_and(|arg| is_nonnegative(func, egraph, preds, arg, &mut BTreeSet::new()))
@@ -292,13 +288,12 @@ fn is_nonnegative(
 /// parameter is otherwise opaque to them: what turns `sext` of an array index
 /// into the zero-extension that costs nothing is this one bit.
 pub(super) fn record_nonnegative_indices(func: &Function, egraph: &mut EGraph) {
-    let block_params = egraph.block_param_classes();
     // Outermost first, as `detect_loops` returns them, and recorded before the
     // next loop is read: an inner loop that starts at the outer index sees the
     // outer loop's fact.
     let preds = predecessor_indices(func);
     for loop_info in detect_loops(func) {
-        for class in nonnegative_induction_vars(func, egraph, &loop_info, &block_params, &preds) {
+        for class in nonnegative_induction_vars(func, egraph, &loop_info, &preds) {
             let sign_bit = 1u64 << (egraph.class(class).ty.bit_width() - 1);
             egraph.add_known_bits(
                 class,
@@ -476,7 +471,6 @@ pub(super) fn entry_values(
     edges: &HeaderEdges,
 ) -> Option<BTreeMap<ClassId, ClassId>> {
     let header_id = func.blocks[loop_info.header_idx].id;
-    let block_params = egraph.block_param_classes();
     let args: Vec<ClassId> = match func.blocks[edges.preheader_idx].ops.last()? {
         EffectfulOp::Jump { target, args } if *target == header_id => args.class_ids().collect(),
         _ => return None,
@@ -484,14 +478,11 @@ pub(super) fn entry_values(
 
     let mut entry = BTreeMap::new();
     for idx in 0..func.blocks[loop_info.header_idx].param_types.len() {
-        let Some(&param) = block_params.get(&(header_id, idx as u32)) else {
+        let Some(param) = egraph.block_param_class(header_id, idx as u32) else {
             continue;
         };
         let arg = *args.get(idx)?;
-        entry.insert(
-            egraph.unionfind.find_immutable(param),
-            egraph.unionfind.find_immutable(arg),
-        );
+        entry.insert(param, egraph.unionfind.find_immutable(arg));
     }
     Some(entry)
 }

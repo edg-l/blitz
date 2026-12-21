@@ -25,11 +25,15 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 - The e-graph is the instruction selector plus a cleanup rewriter, rewritten
   once per node at creation (`docs/EGRAPH.md`). Iterating to a fixpoint was
   worth 0.39% and is gone.
-- **Compile time is superlinear in blocks x classes**: `secs ~ (B*C)^0.86`,
-  R2=0.92, both levels on one line at different `B*C`. The remaining
+- **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
+  0.29s at `-O1` and 0.17s at `-O0`. The profile is flat now: SCCP, if-conversion,
+  the rewrite and linearization at 7-10% each. The quadratic sites so far were
+  all one shape, a whole-function structure rebuilt per loop or per candidate
+  (a scan of the e-class arena, every block's predecessor list, every
+  parameter re-evaluated each round), so look for that first. The remaining
   Theta(B*C) site is the splitter's pressure scan. `bash tests/profile.sh
-  <src> [flags]` is the way in; `perf report` hangs on these profiles,
-  `perf script` does not.
+  <src> [flags]` is the way in; it symbolizes with `--no-inline`, because the
+  inlined frames perf otherwise reports credit the wrong pass.
 
 ## Next
 

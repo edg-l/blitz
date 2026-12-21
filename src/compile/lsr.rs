@@ -107,11 +107,10 @@ fn reduce_loop(
         return 0;
     }
 
-    let block_params = egraph.block_param_classes();
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body, &block_params);
+    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let mut invariant_cache: HashMap<ClassId, bool> = HashMap::new();
 
-    let ivs = induction_vars(func, egraph, loop_info, &block_params);
+    let ivs = induction_vars(func, egraph, loop_info);
     if ivs.is_empty() {
         return 0;
     }

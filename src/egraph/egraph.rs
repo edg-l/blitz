@@ -448,6 +448,25 @@ impl EGraph {
             .collect()
     }
 
+    /// The canonical class naming parameter `index` of `block`, if a
+    /// `BlockParam` node for it exists.
+    ///
+    /// The point query: a pass asking about one position reads the index the
+    /// memo keeps, where [`Self::block_param_classes`] copies all of it.
+    pub fn block_param_class(&self, block: BlockId, index: u32) -> Option<ClassId> {
+        self.block_params
+            .get(&(block, index))
+            .map(|&class| self.find_immutable(class))
+    }
+
+    /// Every parameter of `block` that has a `BlockParam` node, as
+    /// `(index, canonical class)` in index order.
+    pub fn block_params_of(&self, block: BlockId) -> impl Iterator<Item = (u32, ClassId)> + '_ {
+        self.block_params
+            .range((block, 0)..=(block, u32::MAX))
+            .map(|(&(_, index), &class)| (index, self.find_immutable(class)))
+    }
+
     /// Renumber `Op::BlockParam` nodes after parameter positions are removed.
     ///
     /// `keep[block]` lists the surviving positions in their original order, so

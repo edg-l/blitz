@@ -220,7 +220,6 @@ fn find_conversion(
         return None;
     }
     // A parameter the two sides pass different values becomes a `Select`.
-    let params = egraph.block_param_classes();
     let selects_steering = t
         .args
         .iter()
@@ -228,9 +227,9 @@ fn find_conversion(
         .enumerate()
         .any(|(i, (&tv, &fv))| {
             egraph.unionfind.find_immutable(tv) != egraph.unionfind.find_immutable(fv)
-                && params
-                    .get(&(t.join, i as u32))
-                    .is_some_and(|&p| steering.contains(&egraph.unionfind.find_immutable(p)))
+                && egraph
+                    .block_param_class(t.join, i as u32)
+                    .is_some_and(|p| steering.contains(&p))
         });
     if speculated > 0 && selects_steering {
         return None;
@@ -306,8 +305,6 @@ fn speculable(egraph: &EGraph, node: &ENode) -> bool {
 /// passes it. A loop counter reaches its exit test only through the header's
 /// parameter, which the e-graph does not link to the values that feed it.
 fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
-    let canon = |c: ClassId| egraph.unionfind.find_immutable(c);
-    let param_classes = egraph.block_param_classes();
     let mut incoming: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
     let mut roots: Vec<ClassId> = Vec::new();
     for block in &func.blocks {
@@ -321,8 +318,8 @@ fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
             }
             for (target, args) in super::barrier::terminator_edges(op) {
                 for (i, arg) in args.class_ids().enumerate() {
-                    if let Some(&p) = param_classes.get(&(target, i as u32)) {
-                        incoming.entry(canon(p)).or_default().push(arg);
+                    if let Some(p) = egraph.block_param_class(target, i as u32) {
+                        incoming.entry(p).or_default().push(arg);
                     }
                 }
             }
@@ -335,7 +332,7 @@ fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
         if class == ClassId::NONE {
             continue;
         }
-        let class = canon(class);
+        let class = egraph.unionfind.find_immutable(class);
         if !seen.insert(class) {
             continue;
         }
