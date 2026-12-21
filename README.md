@@ -87,7 +87,7 @@ fold one away and print the answer.
 <table>
 <tr><th align="left">geomean over 24 kernels</th><th>vs <code>gcc -O2</code></th><th>vs <code>clang -O2</code></th></tr>
 <tr><td><b>cycles</b> &nbsp;<code>tests/run_perf.sh</code></td><td align="center"><b>x1.00</b></td><td align="center"><b>x1.28</b></td></tr>
-<tr><td>instructions &nbsp;<code>run_codesize.sh --gap</code></td><td align="center">x1.05</td><td align="center">x0.72</td></tr>
+<tr><td>instructions &nbsp;<code>run_codesize.sh --gap</code></td><td align="center">x1.13</td><td align="center">x0.77</td></tr>
 </table>
 
 **Cycles is the ranking; instructions is a diagnostic.** They disagree often
