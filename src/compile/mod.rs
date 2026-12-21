@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::build::rebuild_with_rules;
 use crate::egraph::cost::CostModel;
-use crate::egraph::extract::{VReg, extract};
+use crate::egraph::extract::{ExtractPolicy, VReg, extract_with_policy};
 use crate::emit::object::{FunctionInfo, ObjectFile};
 use crate::emit::peephole::peephole;
 use crate::ir::effectful::{BlockId, EffectfulOp};
@@ -153,6 +153,14 @@ pub struct CompileOptions {
     /// already makes. `BLITZ_PASSES=+list-sched` at `-O0` and `-list-sched`
     /// at `-O1` swap them.
     pub enable_list_scheduling: bool,
+    /// Extract the cheapest node of each class. Off, extraction keeps the
+    /// first legal one (`extract::ExtractPolicy::FirstLegal`), the operation as
+    /// written: a second implementation of extraction, and with it an oracle
+    /// for every rewrite rule, since a rule that changes a value then makes the
+    /// two levels disagree. Off at `-O0`, for that reason and the one
+    /// `enable_list_scheduling` gives. `BLITZ_PASSES=+cost-extract` at `-O0`
+    /// and `-cost-extract` at `-O1` swap them.
+    pub enable_cost_extraction: bool,
     /// Enable intra-block store-to-load and load-to-load forwarding.
     pub enable_store_forwarding: bool,
     /// Enable intra-block dead store elimination.
@@ -280,6 +288,7 @@ impl CompileOptions {
                 "index-range" => self.enable_index_range = on,
                 "fast-regalloc" => self.enable_fast_regalloc = on,
                 "list-sched" => self.enable_list_scheduling = on,
+                "cost-extract" => self.enable_cost_extraction = on,
                 "loop-align" => self.enable_nop_alignment = on,
                 "loop-rotation" => self.enable_loop_rotation = on,
                 other => {
@@ -310,6 +319,7 @@ impl CompileOptions {
             enable_index_range: false,
             enable_fast_regalloc: true,
             enable_list_scheduling: false,
+            enable_cost_extraction: false,
             enable_store_forwarding: false,
             enable_dse: false,
             enable_ifconv: false,
@@ -341,6 +351,7 @@ impl CompileOptions {
             enable_index_range: true,
             enable_fast_regalloc: false,
             enable_list_scheduling: true,
+            enable_cost_extraction: true,
             enable_store_forwarding: true,
             enable_dse: true,
             enable_ifconv: true,
@@ -532,7 +543,7 @@ pub(super) fn run_egraph_and_extract(
         rewrite_egraph(func, egraph, extra_roots)?;
     }
 
-    extract_from_egraph(func, egraph)
+    extract_from_egraph(func, egraph, opts)
 }
 
 /// Choose one node per class, and say which class names each block parameter.
@@ -544,6 +555,7 @@ pub(super) fn run_egraph_and_extract(
 pub(super) fn extract_from_egraph(
     func: &Function,
     egraph: &EGraph,
+    opts: &CompileOptions,
 ) -> Result<ExtractionOutput, CompileError> {
     let block_param_map = egraph.block_param_classes();
 
@@ -553,15 +565,21 @@ pub(super) fn extract_from_egraph(
     all_roots.dedup();
 
     let cost_model = CostModel::new();
-    let extraction = extract(egraph, &all_roots, &cost_model).map_err(|e| CompileError {
-        phase: "extraction".into(),
-        message: e.to_string(),
-        location: Some(IrLocation {
-            function: func.name.clone(),
-            block: None,
-            inst: None,
-        }),
-    })?;
+    let policy = if opts.enable_cost_extraction {
+        ExtractPolicy::Cheapest
+    } else {
+        ExtractPolicy::FirstLegal
+    };
+    let extraction =
+        extract_with_policy(egraph, &all_roots, &cost_model, policy).map_err(|e| CompileError {
+            phase: "extraction".into(),
+            message: e.to_string(),
+            location: Some(IrLocation {
+                function: func.name.clone(),
+                block: None,
+                inst: None,
+            }),
+        })?;
 
     // After saturation *and* isel closure, which is the one point where every
     // alternative exists side by side and extraction has said which it wants.
@@ -887,7 +905,7 @@ pub fn compile(
                 crate::verify::verify_stage("phi-removal", &func, &egraph);
                 // The chosen node for a parameter's class carried its old
                 // position, and a removed parameter has no node at all now.
-                let (new_map, new_extraction) = extract_from_egraph(&func, &egraph)?;
+                let (new_map, new_extraction) = extract_from_egraph(&func, &egraph, opts)?;
                 let pinned = removal.pinned_roots(&egraph, &extra_roots);
                 let new_lin =
                     linearize::linearize(&func, &egraph, &new_extraction, &new_map, &pinned);
@@ -1028,21 +1046,20 @@ pub fn compile(
         // chain (proj1 + its parent ALU op) moves, not the full transitive
         // operand tree, to avoid disrupting scheduling of shared operands.
         //
-        // Placement only, and only when the branch is the flags' sole reader:
-        // moving a compare to the end of its group puts it after any other
-        // reader in that group, a read before its definition. A compare the
-        // branch shares stays where the dependences put it, and `flags_remat`
-        // re-emits it before `BranchCond` if anything writes EFLAGS between.
+        // Placement only, and only when nothing outside the chain reads a
+        // member of it: moving the chain to the end of its group puts it after
+        // every other instruction there, so another reader -- a second
+        // consumer of the flags, or the value half of the pair whose flags the
+        // branch reads (`n = n - 1; ... while (n > 0)`) -- would read it before
+        // its definition. A chain something else reads stays where the
+        // dependences put it, and `flags_remat` re-emits the compare before
+        // `BranchCond` if anything writes EFLAGS between.
         let mut branch_cond_chain: BTreeSet<VReg> = BTreeSet::new();
         let branch_cond = match block.ops.last() {
             Some(EffectfulOp::Branch { cond, .. }) => cond.vreg(),
             _ => None,
         };
-        let shared =
-            branch_cond.is_some_and(|vreg| sched.iter().any(|inst| inst.operands.contains(&vreg)));
-        if let Some(EffectfulOp::Branch { cond, .. }) = block.ops.last()
-            && !shared
-        {
+        if let Some(EffectfulOp::Branch { cond, .. }) = block.ops.last() {
             // The VReg the CFG states. This asked the function-wide map at the
             // block's exit while `mark_branch_cond_barrier` asked the block's own
             // snapshot at its entry -- two derivations of one answer, and a
@@ -1064,6 +1081,14 @@ pub fn compile(
                     }
                 }
             }
+        }
+
+        let read_outside_chain = sched.iter().any(|inst| {
+            !branch_cond_chain.contains(&inst.dst)
+                && inst.operands.iter().any(|v| branch_cond_chain.contains(v))
+        });
+        if read_outside_chain {
+            branch_cond_chain.clear();
         }
 
         // Stable-sort by group to reorder while preserving within-group order.

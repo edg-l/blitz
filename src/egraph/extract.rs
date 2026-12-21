@@ -436,6 +436,21 @@ pub struct ExtractionResult {
 
 // ── Bottom-up extractor ───────────────────────────────────────────────────────
 
+/// Which node extraction keeps when a class offers several legal ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractPolicy {
+    /// The cheapest subtree by the cost model.
+    Cheapest,
+    /// The first node in the class with an x86-64 form whose children could be
+    /// extracted. A class's nodes are in creation order and instruction
+    /// selection runs on every node as it is created, so this is in practice
+    /// the direct selection of the operation as written, before any rewrite
+    /// rule's alternative. The second implementation of extraction: no cost
+    /// model, and none of the rewrites' results unless nothing else is legal,
+    /// so a rewrite that changes a value is a difference against `Cheapest`.
+    FirstLegal,
+}
+
 /// Extract the cheapest subtree reachable from each root class.
 ///
 /// Uses bottom-up dynamic programming: each class is processed once and its
@@ -446,6 +461,16 @@ pub fn extract(
     egraph: &EGraph,
     roots: &[ClassId],
     cost_model: &CostModel,
+) -> Result<ExtractionResult, ExtractionError> {
+    extract_with_policy(egraph, roots, cost_model, ExtractPolicy::Cheapest)
+}
+
+/// `extract` under `policy`.
+pub fn extract_with_policy(
+    egraph: &EGraph,
+    roots: &[ClassId],
+    cost_model: &CostModel,
+    policy: ExtractPolicy,
 ) -> Result<ExtractionResult, ExtractionError> {
     // Canonicalize roots.
     let roots: Vec<ClassId> = roots
@@ -524,12 +549,12 @@ pub fn extract(
 
                 let dominated = match &best {
                     None => true,
-                    Some(prev) if total < prev.cost => true,
+                    Some(prev) if policy == ExtractPolicy::Cheapest && total < prev.cost => true,
                     // On ties, prefer non-BlockParam. BlockParam is only valid
                     // in its specific block; the per-block fixup in compile/mod.rs
                     // ensures the right block gets BlockParam VRegInsts.
                     Some(prev)
-                        if total == prev.cost
+                        if (total == prev.cost || policy == ExtractPolicy::FirstLegal)
                             && matches!(prev.op, Op::Pure(PureOp::BlockParam(..)))
                             && !matches!(candidate.op, Op::Pure(PureOp::BlockParam(..))) =>
                     {

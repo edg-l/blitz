@@ -85,6 +85,10 @@ struct Frame<'a> {
     /// `rol rax,7`.
     types: &'a mut BTreeMap<VReg, Type>,
     next_vreg: u32,
+    /// A pair whose value half is projected is emitted under a fresh VReg that
+    /// holds a register; this names it, so a projection of the pair's flags,
+    /// which is kept as it is, can name the instruction that set them.
+    emitted_pair: BTreeMap<VReg, VReg>,
 }
 
 impl Frame<'_> {
@@ -145,6 +149,7 @@ pub fn allocate_fast(
         assignment: BTreeMap::new(),
         types: vreg_types,
         next_vreg,
+        emitted_pair: BTreeMap::new(),
     };
 
     // A pair VReg holds neither of the halves it names, so it gets one slot per
@@ -531,6 +536,26 @@ fn expand(
         return Ok(());
     }
 
+    // A projection of flags from a pair whose value half is projected too.
+    // That pair has no slot -- its producer stores the value half and nothing
+    // else -- so reading it as an ordinary operand asked for storage that does
+    // not exist. The flags are where the producer left them, and the
+    // projection names the producer as it was emitted.
+    if matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1))
+        && ctx.is_flags(inst.dst)
+        && let Some(&pair) = inst
+            .operands
+            .first()
+            .and_then(|v| frame.emitted_pair.get(v))
+    {
+        out.push(ScheduledInst {
+            op: inst.op.clone(),
+            dst: inst.dst,
+            operands: vec![pair],
+        });
+        return Ok(());
+    }
+
     // A register-passed parameter is already in its argument register before
     // the function's first instruction runs, so the store to its slot reads
     // that register and the parameter needs none of its own. Giving it a
@@ -686,6 +711,7 @@ fn expand(
         taken.insert(pair_reg);
         let pair = frame.fresh_like(inst.dst);
         frame.assignment.insert(pair, Assignment::Reg(pair_reg));
+        frame.emitted_pair.insert(inst.dst, pair);
         out.push(ScheduledInst {
             op: inst.op.clone(),
             dst: pair,

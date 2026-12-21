@@ -293,7 +293,21 @@ what makes attribution possible here.
       two schedulers (`BLITZ_PASSES=+list-sched` / `-list-sched` swap them). On
       the corpus as it stands they agree everywhere: diff, both verify modes,
       fuzz and the saved corpus were green on the swap before it became the
-      default. The extractor is next.
+      default.
+
+      **So is the extractor's**: `extract::ExtractPolicy::FirstLegal` keeps
+      each class's first node with an x86-64 form -- the operation as written,
+      before any rewrite's alternative -- and `-O0` uses it, so the
+      `-O0`-vs-`-O1` comparison is also an oracle for every rewrite rule
+      (`BLITZ_PASSES=+cost-extract` / `-cost-extract`). It found two bugs on
+      its first run, both invisible to cost extraction, which rarely takes a
+      `sub`'s own flags when its value is used too: the barrier sort moving a
+      branch's flags chain past the `proj0` that reads it (wrong code under the
+      colouring allocator), and the fast allocator loading a flags
+      projection's pair, which keeps no slot (`control/branch_on_pair_flags.c`).
+      `-O0` code is 15% larger for it, which buys nothing anyone measures.
+      Every pass that has a cheap second form is now covered; leave the item
+      open as the standing strategy it is.
 - [x] **Enumerate the ABI surface rather than sampling it.** `tests/fuzz/gen_abi.py`
       walks counts 0..25 x {int, double, mixed} x {leaf, calls printf}: 152
       programs, 7.8s, the fourth shape of `run_fuzz.sh` rather than a fifth gate.
