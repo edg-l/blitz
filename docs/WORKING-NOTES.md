@@ -44,9 +44,32 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
-  45 of the 1207 innermost-loop instructions (26 `movsxd`, 16 multiplies by a
-  constant, 3 frame `lea`s), and the pass fires in `struct_fields` alone; the
+1. **Vectorization** -- worth 13.7% of the `gcc` geomean (`x1.50` against
+  `x1.32` with the references' vectorizers off), the largest single item.
+  `gcc -fopt-info-vec` names the loops, and two shapes carry it: **affine init
+  stores** `a[i] = f(i, inv)`, in all 7 kernels it vectorizes (`byte_copy`,
+  `matmul_rt`, `nested_carried`, `array_stride`, `transpose`, `struct_fields`,
+  `mixed_width`), and **add reductions** `sum += g(a[i], i)` (`byte_copy` with
+  a u8 widening, `nested_carried`, `array_stride` at stride 2, `transpose`).
+  Out of scope: `matmul_rt`'s inner product, which `gcc` vectorizes across `j`.
+  The plan is `vectorize.plan.md`: lane-wise ops as e-graph nodes with SSE2
+  isel, then a counted-loop vectorizer for single-block loops with constant
+  bounds. Baseline x86-64 first, as `gcc`/`clang` default; v2/v3/v4 and
+  `native` follow as target levels.
+  - **Done**: `Type::V128` loads and stores (`movdqu`), spills whole, and crosses
+    a block edge -- a phi copy moves the whole register with `movaps` and an XMM
+    copy cycle breaks by swapping with three `pxor`s
+    (`compile::tests::e2e_vector_block_params_rotate_at_both_levels`). The byte
+    copy and fill are recognized (`compile::idiom`, `BLITZ_PASSES=-idiom`).
+  - **Not recognized yet**: the backward byte copy (step -1), every reduction,
+    and every init loop.
+  - **Not a general loop vectorizer**: no dependence analysis beyond what the
+    two shapes need. SSE2 is architectural on x86-64, so this is the
+    single-target thesis rather than an exception to it.
+
+2. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
+  34 of the 1022 innermost-loop instructions (19 `movsxd`, 15 multiplies by a
+  constant), and the pass fires in `struct_fields` alone; the
   frame-index fold and SCCP's loop-nest constants took the rest. What remains
   is index widening (a 32-bit index promoted to a 64-bit induction variable
   kills the `movsxd` and the zero-extending copies) and the exit-test rewrite
@@ -78,36 +101,6 @@ seconds; the full 24 is for the commit.
     the parameter it feeds are the same storage, so the fix is that they share a
     register, which is coalescing's question and not extraction's.
 
-2. **Vectorization, starting at the memcpy shapes** -- **previously
-  absent**, worth about `-13%` of the geomean, the largest single item in this
-  document. **`Type::V128` exists and a load or store of one lowers to
-  `movdqu`, and one spills and reloads whole**; nothing produces one yet, and
-  the two pieces below are what stand between that and a kernel getting faster.
-  - **A `V128` block parameter is refused, not lowered.** A phi copy between two
-    registers has no 128-bit move on its list -- the widths there are `OpSize`,
-    which stops at 64 bits -- and a cycle among the copies breaks through the GPR
-    scratch, which holds half a vector. All sixteen XMM registers are
-    allocatable, so there is no scratch to park one in either. A vectorized
-    reduction carries its accumulator across the back edge, so this is due before
-    the reductions, not before the copy. `terminator.rs` returns a compile error
-    naming it.
-  - **The byte copy and the byte fill are recognized** (`compile::idiom`,
-    `BLITZ_PASSES=-idiom`), worth `-9.8%` cycles on `byte_copy` measured
-    min-of-N interleaved, which is `x13.5 -> x12.2`. Static instruction count
-    goes **up** 15.6% there and that is the shape of the transform rather than a
-    cost: the vector loop is spliced in front of the scalar one, which stays as
-    the tail. What is **not** recognized: the backward copy (step `-1`, a third
-    of `byte_copy`'s loops), and the reductions and the compare loop, which need
-    real SIMD and a `V128` block parameter for the accumulator. `byte_copy` is
-    `x12.2` and `gcc` emits 171 packed instructions in
-  its `main`; `struct_fields` is 57% packed and `mixed_width` 36%. **Do not open
-  with a general loop vectorizer.** The shapes that carry most of it are a
-  unit-stride byte copy, a fill, and a unit-stride reduction -- memcpy/memset
-  idiom recognition plus one reduction form, against a general dependence
-  analysis. Needs a vector type in the IR and SSE2 isel, and **SSE2 is
-  architectural on x86-64**, so this is the single-target thesis rather than an
-  exception to it. It unblocks nothing else, which is why it is second.
-
 3. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);
   exact use counts were tried and lose (`docs/MEASURED.md`). In order: an
@@ -117,7 +110,11 @@ seconds; the full 24 is for the commit.
   experiment needed; then retest the reassociation rules that lost `+1.45%`.
   CFG passes recording aliases instead of merging stays deferred.
 
-4. **Small, each measured or seen once:** a zeroing loop gcc turns into
+4. **Small, each measured or seen once:** `struct_fields`' record-update
+  loop spills and reloads through `[rsp]` though it holds a handful of values,
+  about a fifth of that kernel's samples under `perf annotate`; `byte_copy`'s
+  init loop stores each zero byte from a register it clears first
+  (`xor al,al; mov [..],al`) where `mov byte [..],0` needs none; a zeroing loop gcc turns into
   `rep stos` (`state_machine`'s `kept[i] = 0`); an `and 0xff` before a byte
   store, which the store's truncation makes redundant; a 32-bit value
   zero-extended by `mov` for an index when its producer already cleared the

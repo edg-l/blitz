@@ -3754,3 +3754,88 @@ fn early_spill_multiple_consumers_uses_earliest() {
     assert!(add.operands.contains(&reload_vreg));
     assert!(sub.operands.contains(&reload_vreg));
 }
+
+// A `V128` carried around a loop as a block parameter. Three vectors rotate
+// through the header's parameters every iteration, `(a, b, c) -> (b, c, a)`,
+// which is a cycle of 128-bit copies on the back edge that no coalescing can
+// remove: at -O1 they are register copies and a swap, at -O0 copies between
+// frame slots. The C side checks every byte, so a copy that moved only the low
+// 64 bits fails.
+fn build_vector_rotation() -> Function {
+    use crate::ir::condcode::CondCode;
+
+    let mut b = FunctionBuilder::new(
+        "blitz_rotate_vectors",
+        &[Type::I64, Type::I64, Type::I64, Type::I64],
+        &[],
+    );
+    let p = b.params().to_vec();
+    let (pa, pb, pc, n) = (p[0], p[1], p[2], p[3]);
+    let va = b.load(pa, Type::V128);
+    let vb = b.load(pb, Type::V128);
+    let vc = b.load(pc, Type::V128);
+    let zero = b.iconst(0, Type::I64);
+    let (header, hp) = b.create_block_with_params(&[Type::V128, Type::V128, Type::V128, Type::I64]);
+    let exit = b.create_block();
+    b.jump(header, &[va, vb, vc, zero]);
+
+    b.set_block(header);
+    let one = b.iconst(1, Type::I64);
+    let next = b.add(hp[3], one);
+    let more = b.icmp(CondCode::Slt, next, n);
+    b.branch(more, header, exit, &[hp[1], hp[2], hp[0], next], &[]);
+
+    b.set_block(exit);
+    b.store(pa, hp[1]);
+    b.store(pb, hp[2]);
+    b.store(pc, hp[0]);
+    b.ret(None);
+    b.finalize().expect("build blitz_rotate_vectors")
+}
+
+#[test]
+fn e2e_vector_block_params_rotate_at_both_levels() {
+    // `n` iterations run the header `n` times and the exit stores the rotation
+    // the last one passed, so the arrays end rotated `n` places: 4 is one place,
+    // 5 is two, 6 is none.
+    let c_main = r#"
+        #include <string.h>
+        void blitz_rotate_vectors(unsigned char*, unsigned char*, unsigned char*, long);
+        static int run(long n, int shift) {
+            unsigned char v[3][16], want[3][16];
+            for (int k = 0; k < 3; k++)
+                for (int j = 0; j < 16; j++)
+                    v[k][j] = (unsigned char)(k * 64 + j * 3 + 1);
+            for (int k = 0; k < 3; k++)
+                memcpy(want[k], v[(k + shift) % 3], 16);
+            blitz_rotate_vectors(v[0], v[1], v[2], n);
+            return memcmp(v, want, sizeof v) != 0;
+        }
+        int main(void) {
+            if (run(4, 1)) return 1;
+            if (run(5, 2)) return 2;
+            if (run(6, 0)) return 3;
+            return 0;
+        }
+    "#;
+    for (name, opts) in [
+        ("vec_rotate_o0", CompileOptions::o0()),
+        ("vec_rotate_o1", CompileOptions::o1()),
+    ] {
+        let obj = compile(build_vector_rotation(), &opts, None)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        if let Some(code) = link_and_run_obj(name, &obj, c_main) {
+            assert_eq!(code, 0, "{name}: rotation case {code} came back wrong");
+        }
+        // At -O1 the rotation is a cycle of register copies, which only swaps
+        // can carry: two of them, six `pxor`s, and no plain move at all.
+        if opts.opt_level == OptLevel::O1
+            && let Some(disasm) = crate::test_utils::objdump_disasm(&obj.code)
+        {
+            assert!(
+                disasm.contains("pxor"),
+                "{name}: the back edge breaks no 128-bit cycle:\n{disasm}"
+            );
+        }
+    }
+}
