@@ -15,7 +15,7 @@
 #   shape   mixed | args | pressure | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
-# sample, so it ignores `count` and emits the same 98 programs every run (see
+# sample, so it ignores `count` and emits the same programs every run (see
 # gen_abi.py). It lives here rather than in a gate of its own because the oracles
 # and the driver are the same ones -- `bash tests/fuzz/run_fuzz.sh 0 abi` is the
 # way to run just it.
@@ -24,9 +24,11 @@
 # it is a different and much weaker one: at 30 seeds a shape all three shapes
 # were green while seven programs miscompiled, and the -O1 allocator bug in
 # corpus/fixed/args-seed310.c is at seed 310 and appears in one shape only.
-# Every default here is measured rather than chosen -- 400 seeds is 51s for
-# `args`, 49s for `mixed` and 64s for `pressure`, so the whole sweep is under
-# three minutes, which is what the other harnesses cost.
+#
+# One program per job, `JOBS` jobs at a time (default: every core), each in a
+# directory of its own. Failures are printed after the progress dots, in seed
+# order whatever order the jobs finished in. `JOBS=1` is the sequential run, for
+# when a failure might be the parallelism itself.
 #
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
@@ -64,6 +66,7 @@ COUNT="${1:-400}"
 SHAPE="${2:-all}"
 # Seconds any single compile may take before it counts as a hang.
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 if [ ! -x "$TINYC" ]; then
     echo "error: tinyc not found at $TINYC (run 'cargo build --profile checked -p tinyc' first)" >&2
@@ -71,6 +74,40 @@ if [ ! -x "$TINYC" ]; then
 fi
 
 . "$SCRIPT_DIR/oracles.sh"
+
+# One job: `--one <dir> <shape> <seed or abi stem>`. Leaves what it printed in
+# <dir>/out, its verdict (pass, fail or skip) in <dir>/verdict and its RESULTS
+# lines in <dir>/results.
+if [ "$1" = --one ]; then
+    WORK="$2"
+    shape="$3"
+    seed="$4"
+    mkdir -p "$WORK"
+    if [ -n "$RESULTS" ]; then
+        RESULTS="$WORK/results"
+    fi
+    if [ "$shape" = abi ]; then
+        src="$WORK/../abi/$seed.c"
+        key="$seed"
+        label="$seed"
+    else
+        src="$WORK/p$shape$seed.c"
+        key="$shape-$seed"
+        label="$shape seed $seed"
+        if ! python3 "$SCRIPT_DIR/gen_c.py" --seed "$seed" --shape "$shape" --out "$src" 2>/dev/null; then
+            echo skip > "$WORK/verdict"
+            exit 0
+        fi
+    fi
+    st=0
+    check_program "$key" "$label" "$src" > "$WORK/out" || st=$?
+    case "$st" in
+        0) echo pass > "$WORK/verdict"; printf "." ;;
+        2) echo skip > "$WORK/verdict"; printf "s" ;;
+        *) echo fail > "$WORK/verdict"; printf "F" ;;
+    esac
+    exit 0
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/blitz_fuzz_XXXXXX")"
 
@@ -84,55 +121,57 @@ else
     SHAPES="$SHAPE"
 fi
 
+# The programs of one shape, in the order they are reported.
+#
+# `abi` is enumerated: a fixed set, so the count says nothing about it. First in
+# the sweep because it covers the calling convention every other shape depends
+# on -- a broken ABI makes the random programs fail in ways that read as
+# anything but.
+programs() {
+    if [ "$1" = abi ]; then
+        mkdir -p "$WORK/abi"
+        python3 "$SCRIPT_DIR/gen_abi.py" --out-dir "$WORK/abi"
+    else
+        seq 1 "$COUNT"
+    fi
+}
+
+export TINYC CC COMPILE_TIMEOUT RESULTS
 total_fail=0
 
 for shape in $SHAPES; do
     pass=0
     fail=0
     skip=0
+    programs "$shape" | tr -s ' ' '\n' > "$WORK/$shape.list"
+    sed "s|.*|$WORK/$shape-& $shape &|" "$WORK/$shape.list" \
+        | xargs -P "$JOBS" -L 1 sh "$SCRIPT_DIR/run_fuzz.sh" --one
+    printf "\n"
 
-    # The enumerated shape: a fixed set of programs walked in order, so the count
-    # says nothing about it. First in the sweep because it is the cheap one and it
-    # covers the calling convention every other shape depends on -- a broken ABI
-    # makes the random programs fail in ways that read as anything but.
-    if [ "$shape" = abi ]; then
-        mkdir -p "$WORK/abi"
-        for stem in $(python3 "$SCRIPT_DIR/gen_abi.py" --out-dir "$WORK/abi"); do
-            st=0
-            check_program "$stem" "$stem" "$WORK/abi/$stem.c" || st=$?
-            case "$st" in
-                0) pass=$((pass + 1)); printf "." ;;
-                2) skip=$((skip + 1)) ;;
-                *) fail=$((fail + 1)) ;;
-            esac
-        done
-        printf "\n\n%d programs (abi, enumerated): %d passed, %d failed, %d skipped\n" \
-            "$((pass + fail + skip))" "$pass" "$fail" "$skip"
-        total_fail=$((total_fail + fail))
-        continue
-    fi
-
-    seed=1
-    while [ "$seed" -le "$COUNT" ]; do
-        src="$WORK/p$shape$seed.c"
-        if ! python3 "$SCRIPT_DIR/gen_c.py" --seed "$seed" --shape "$shape" --out "$src" 2>/dev/null; then
-            skip=$((skip + 1))
-            seed=$((seed + 1))
-            continue
-        fi
-
-        st=0
-        check_program "$shape-$seed" "$shape seed $seed" "$src" || st=$?
-        case "$st" in
-            0) pass=$((pass + 1)); printf "." ;;
-            2) skip=$((skip + 1)) ;;
-            *) fail=$((fail + 1)) ;;
+    while read -r seed; do
+        dir="$WORK/$shape-$seed"
+        # A job that died left no verdict, and that is a failure of the check.
+        case "$(cat "$dir/verdict" 2>/dev/null)" in
+            pass) pass=$((pass + 1)) ;;
+            skip) skip=$((skip + 1)) ;;
+            fail) fail=$((fail + 1)) ;;
+            *) fail=$((fail + 1)); printf "\nFAIL %s %s: the check itself died\n" "$shape" "$seed" ;;
         esac
-        seed=$((seed + 1))
-    done
+        if [ -s "$dir/out" ]; then
+            cat "$dir/out"
+        fi
+        if [ -n "$RESULTS" ] && [ -f "$dir/results" ]; then
+            cat "$dir/results" >> "$RESULTS"
+        fi
+    done < "$WORK/$shape.list"
 
-    printf "\n\n%s programs (%s): %d passed, %d failed, %d ungeneratable\n" \
-        "$COUNT" "$shape" "$pass" "$fail" "$skip"
+    if [ "$shape" = abi ]; then
+        printf "\n%d programs (abi, enumerated): %d passed, %d failed, %d skipped\n" \
+            "$((pass + fail + skip))" "$pass" "$fail" "$skip"
+    else
+        printf "\n%s programs (%s): %d passed, %d failed, %d ungeneratable\n" \
+            "$COUNT" "$shape" "$pass" "$fail" "$skip"
+    fi
     total_fail=$((total_fail + fail))
 done
 

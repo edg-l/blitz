@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Line-based delta debugger for a C program that blitz miscompiles.
 
-Repeatedly deletes lines and keeps any deletion that leaves the program still
-failing, until nothing more can go. A candidate counts as still failing when
+Repeatedly deletes lines, brace blocks and brace pairs, and keeps any deletion
+that leaves the program still failing, until nothing more can go. A candidate counts as still failing when
 
   * the reference compiler accepts it,
   * `cc -O0` and `cc -O2` agree, which is the cheap check that the reduction has
@@ -19,13 +19,26 @@ crash on purpose.
 
 Usage: reduce.py INPUT.c [-o OUT.c] [--opt -O0] [--cc cc]
 
+Candidates are tested JOBS at a time (default: every core). Every deletion in a
+batch that fails on its own is tried together with the others, and when the
+combination does not fail the first of them is kept alone. With -o the best
+program so far is written after every step, so an interrupted run keeps its
+progress.
+
 The generator's own `// OUTPUT:` prediction stops being valid the moment a line
 is deleted, so the reference compiler is the oracle here.
 """
 import argparse, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
-def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, **kw)
+# Deleting a loop's increment makes a program that never ends.
+TIMEOUT = 10
+
+def run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
 
 class Oracle:
     def __init__(self, cc, blitz, opt, want_compile_failure=False):
@@ -35,10 +48,11 @@ class Oracle:
         self.dir = tempfile.mkdtemp(prefix="reduce_")
 
     def _build_run(self, compiler_cmd, binary):
-        if run(compiler_cmd).returncode != 0:
+        built = run(compiler_cmd)
+        if built is None or built.returncode != 0:
             return None
         p = run([binary])
-        return (p.returncode, p.stdout)
+        return p and (p.returncode, p.stdout)
 
     # Reductions that fall off the end of a non-void function, or read a local
     # the reducer just stopped initialising, are undefined -- and both are
@@ -71,7 +85,8 @@ class Oracle:
         if not self.ub_check:
             return True
         cmd = [self.cc, "-O2", "-c", "-o", os.devnull] + self.UB_WARNINGS + [src]
-        return run(cmd).returncode == 0
+        checked = run(cmd)
+        return checked is not None and checked.returncode == 0
 
     def calibrate_ub_check(self, text):
         """Enable the UB check only if the starting program passes it.
@@ -92,13 +107,17 @@ class Oracle:
                   file=sys.stderr)
 
     def fails(self, text):
-        src = os.path.join(self.dir, "c.c")
+        with tempfile.TemporaryDirectory(dir=self.dir) as work:
+            return self._fails_in(work, text)
+
+    def _fails_in(self, work, text):
+        src = os.path.join(work, "c.c")
         with open(src, "w") as f:
             f.write(text)
         if not self._is_well_defined(src):
             return False
-        ref0 = os.path.join(self.dir, "ref0")
-        ref2 = os.path.join(self.dir, "ref2")
+        ref0 = os.path.join(work, "ref0")
+        ref2 = os.path.join(work, "ref2")
         r0 = self._build_run([self.cc, "-w", "-O0", src, "-o", ref0], ref0)
         if r0 is None:
             return False
@@ -108,27 +127,77 @@ class Oracle:
         # right answer to hold blitz to.
         if r2 is None or r0 != r2:
             return False
-        out = os.path.join(self.dir, "b")
+        out = os.path.join(work, "b")
         b = self._build_run([self.blitz, self.opt, src, "-o", out], out)
         if b is None:
             return self.want_compile_failure
         return not self.want_compile_failure and b != r0
 
-def reduce_lines(lines, oracle):
-    n = len(lines)
-    chunk = max(n // 2, 1)
-    while chunk >= 1:
-        i = 0
-        while i < len(lines):
-            candidate = lines[:i] + lines[i + chunk:]
-            if oracle.fails("".join(candidate)):
-                lines = candidate
-            else:
-                i += chunk
-        if chunk == 1:
-            break
-        chunk = max(chunk // 2, 1)
-    return lines
+def line_runs(size):
+    """Candidates deleting each run of `size` lines."""
+    return lambda lines: [
+        set(range(start, min(start + size, len(lines))))
+        for start in range(0, len(lines), size)
+    ]
+
+def blocks(lines):
+    """Candidates deleting a whole brace block, and its braces alone.
+
+    Neither is a run of lines whose deletion parses on the way there: taking
+    the `if (x) {` without its `}` never does. Outermost first, so a block that
+    can go takes everything inside it along. A block closed by `} else {` is one
+    candidate with the arms after it; its braces do not come off on their own.
+    """
+    whole, unwrapped, opened = [], [], []
+    for i, line in enumerate(lines):
+        text = line.strip()
+        if text.startswith("}") and opened:
+            if text.endswith("{"):
+                opened[-1][1] = False
+                continue
+            start, plain = opened.pop()
+            whole.append(set(range(start, i + 1)))
+            if plain:
+                unwrapped.append({start, i})
+        elif text.endswith("{"):
+            opened.append([i, True])
+    return sorted(whole, key=len, reverse=True) + unwrapped
+
+def sweep(lines, candidates, oracle, pool, jobs, save):
+    """Try every candidate deletion once, `jobs` at a time."""
+    todo = candidates(lines)
+    gone = set()
+
+    def fails_without(deleted):
+        return oracle.fails("".join(l for i, l in enumerate(lines) if i not in deleted))
+
+    while todo:
+        # What an earlier deletion already took is no longer a candidate.
+        todo = [c for c in todo if not c <= gone]
+        batch, todo = todo[:jobs], todo[jobs:]
+        verdicts = pool.map(lambda c: fails_without(gone | c), batch)
+        good = [c for c, failed in zip(batch, verdicts) if failed]
+        if not good:
+            continue
+        together = gone.union(*good)
+        if len(good) > 1 and not fails_without(together):
+            together = gone | good[0]
+            todo = good[1:] + todo
+        gone = together
+        save([l for i, l in enumerate(lines) if i not in gone])
+    return [l for i, l in enumerate(lines) if i not in gone]
+
+def reduce_lines(lines, oracle, jobs, save):
+    with ThreadPoolExecutor(jobs) as pool:
+        while True:
+            before = len(lines)
+            lines = sweep(lines, blocks, oracle, pool, jobs, save)
+            chunk = max(len(lines) // 2, 1)
+            while chunk >= 1:
+                lines = sweep(lines, line_runs(chunk), oracle, pool, jobs, save)
+                chunk //= 2
+            if len(lines) == before:
+                return lines
 
 def main():
     ap = argparse.ArgumentParser()
@@ -145,6 +214,9 @@ def main():
         "--blitz",
         default=os.path.join(os.path.dirname(__file__), "../../target/debug/tinyc"),
     )
+    ap.add_argument(
+        "--jobs", type=int, default=int(os.environ.get("JOBS", os.cpu_count()))
+    )
     args = ap.parse_args()
 
     text = open(args.input).read()
@@ -158,13 +230,17 @@ def main():
 
     lines = text.splitlines(keepends=True)
     print(f"start: {len(lines)} lines", file=sys.stderr)
-    lines = reduce_lines(lines, oracle)
-    result = "".join(lines)
+
+    def save(lines):
+        if args.out:
+            with open(args.out, "w") as f:
+                f.write("".join(lines))
+
+    save(lines)
+    lines = reduce_lines(lines, oracle, args.jobs, save)
     print(f"done:  {len(lines)} lines", file=sys.stderr)
-    if args.out:
-        open(args.out, "w").write(result)
-    else:
-        sys.stdout.write(result)
+    if not args.out:
+        sys.stdout.write("".join(lines))
     return 0
 
 if __name__ == "__main__":

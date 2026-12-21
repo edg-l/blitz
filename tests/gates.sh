@@ -3,7 +3,7 @@
 #
 #   bash tests/gates.sh           # the fast gates, about a minute
 #   bash tests/gates.sh --full    # also run_fuzz.sh and the verify-mode unit
-#                                 # tests, about four minutes more
+#                                 # tests, about a minute more
 #
 #   CARGO="cargo gc"   how to run cargo (default `cargo`)
 #
