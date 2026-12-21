@@ -45,16 +45,15 @@ seconds; the full 24 is for the commit.
 
 1. **Vectorization: the remaining shapes** -- init loops and sums are done
   (`compile::vectorize`; `-8.31%` and then `-3.32%` geomean,
-  `docs/MEASURED.md`). Left: **strided loops** (`array_stride`'s `i += 2` sum:
-  a counter stepping by more than one), **a product by a non-constant**
+  `docs/MEASURED.md`). Left: **a product by a non-constant**
   (`transpose`'s `b[i] * ((i & 3) + 1)`: SSE2 has no 32-bit lane multiply, so
   `pmuludq` on even and odd lanes and a shuffle), a **sign-extended sum**
   (`(int)halves[i]`), and `struct_fields`' strided fields. `byte_copy`'s
   remaining time is its `first_diff` search, an early-exit loop that `gcc`
-  does not vectorize either. Out of scope:
-  `matmul_rt`'s inner product, which `gcc` vectorizes across `j`. Plan:
-  `vectorize.plan.md`. Baseline x86-64 first; v2/v3/v4 and `native` follow
-  as target levels.
+  does not vectorize either. Out of scope: `matmul_rt`'s inner product, which
+  `gcc` vectorizes across `j`. Baseline x86-64 throughout; v2/v3/v4 and
+  `native` follow as target levels, with lane ops already defined against a
+  width so a wider level is a lowering.
   - **Not a general loop vectorizer**: no dependence analysis beyond what the
     shapes need. SSE2 is architectural on x86-64, so this is the single-target
     thesis rather than an exception to it.

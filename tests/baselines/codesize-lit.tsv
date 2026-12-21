@@ -694,6 +694,8 @@ optimization/vectorize_descending.c	O0	442	2546	111	137	82
 optimization/vectorize_descending.c	O1	201	883	0	0	30
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	229	944	0	0	53
+optimization/vectorize_stride2.c	O0	196	1066	50	59	37
+optimization/vectorize_stride2.c	O1	90	406	0	0	19
 pointers/cast_and_deref.c	O0	24	102	6	7	1
 pointers/cast_and_deref.c	O1	9	32	0	0	0
 pointers/char_ptr.c	O0	11	48	3	3	0

@@ -350,6 +350,16 @@ fn vectorize_loop(
         .find(|l| l.count() == per_vector)
         .expect("a count some lane width has");
     let elem_bytes = i64::from(lanes.lane_bits() / 8);
+    // Elements per iteration. At 2 only a sum of loads is done: a vector is
+    // read whole and every lane summed, and the fold at the exit takes the even
+    // lanes alone. A store would be a scatter, and a byte sum's `psadbw` sums
+    // every byte it is given.
+    let stride = counter.step.abs();
+    if stride == 2
+        && (!stores.is_empty() || reductions.iter().any(|r| r.kind == ReductionKind::Bytes))
+    {
+        return Err("a stride-2 loop that does more than sum loads".into());
+    }
 
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
@@ -417,20 +427,29 @@ fn vectorize_loop(
     }
 
     // At least one whole vector, or the vector loop is a test nothing passes.
-    let per_vector = i64::from(per_vector);
+    // Iterations per vector: a vector holds `L` elements, `stride` apart.
+    let per_vector = i64::from(per_vector) / stride;
     let (lo, hi) = counter.range();
-    let iterations = hi
-        .checked_sub(lo)
-        .filter(|&n| n >= per_vector)
-        .ok_or("fewer iterations than one vector holds")?;
-    let whole = (iterations / per_vector) * per_vector;
+    let iterations = (hi - lo + stride - 1) / stride;
+    // At stride 2 a vector reads one element past the iteration it ends on,
+    // and on the last iteration that element can be past the array: leave it
+    // to the scalar loop.
+    let vectorizable = if stride == 2 {
+        iterations - 1
+    } else {
+        iterations
+    };
+    if vectorizable < per_vector {
+        return Err("fewer iterations than one vector holds".into());
+    }
+    let whole = (vectorizable / per_vector) * per_vector;
     // Where the vector loop stops: below this the counter has no whole vector
     // left. Counting up, a vector at `v` covers `v..v+L` and runs while
-    // `v < lo + whole`. Counting down it covers `v-L+1..=v` and runs while
-    // `v >= hi - whole + L - 1`. Either way the counter it leaves with is the
-    // scalar loop's next `i`.
+    // `v < lo + whole * stride`. Counting down it covers `v-L+1..=v` and runs
+    // while `v >= hi - whole + L - 1`. Either way the counter it leaves with
+    // is the scalar loop's next `i`.
     let vec_bound = if counter.step > 0 {
-        lo + whole
+        lo + whole * stride
     } else {
         hi - whole + per_vector - 1
     };
@@ -443,6 +462,7 @@ fn vectorize_loop(
         &edges,
         &counter,
         lanes,
+        per_vector,
         &stores,
         &reductions,
         &loads,
@@ -454,7 +474,7 @@ fn vectorize_loop(
         vec_header,
         format!(
             "b{header_id}: {} store(s) and {} sum(s) in {lanes:?} lanes, elements {lo}..{hi} \
-             stepping {}, {whole} of them vectorized{}",
+             stepping {}, {whole} iterations vectorized{}",
             stores.len(),
             reductions.len(),
             counter.step,
@@ -483,7 +503,7 @@ fn counter_of(
     if ivs.iter().filter(|iv| iv.step != 0).count() != 1 {
         return None;
     }
-    let iv = ivs.iter().find(|iv| iv.step.abs() == 1)?;
+    let iv = ivs.iter().find(|iv| iv.step.abs() == 1 || iv.step == 2)?;
     let param_idx = iv.param_idx;
     let ty = header.param_types[param_idx].clone();
     // The test that keeps the loop going, for the direction it counts.
@@ -701,6 +721,7 @@ fn splice(
     edges: &HeaderEdges,
     counter: &Counter,
     lanes: Lanes,
+    per_vector: i64,
     stores: &[LaneStore],
     reductions: &[Reduction],
     loads: &BTreeMap<ClassId, ClassId>,
@@ -728,7 +749,6 @@ fn splice(
         .map(|(idx, ty)| param(egraph, vec_header_id, idx, ty))
         .collect();
     let induction = param(egraph, vec_header_id, param_types.len(), &Type::V128);
-    let per_vector = i64::from(lanes.count());
     let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
         egraph.add(ENode {
             op: Op::Pure(PureOp::Iconst(v, ty.clone())),
@@ -812,6 +832,9 @@ fn splice(
         ));
     }
     let used_induction = tr.used_induction;
+    if used_induction && counter.step.abs() != 1 {
+        return Err("a value that reads a counter stepping by more than one".into());
+    }
     let mut body_ops = tr.effects;
     body_ops.extend(vec_stores);
 
@@ -881,7 +904,12 @@ fn splice(
             .collect();
         let mut to_scalar: Vec<ClassId> = exit_params[..scalar_arity].to_vec();
         for (k, r) in reductions.iter().enumerate() {
-            let total = horizontal_sum(egraph, r.acc_lanes(), exit_params[scalar_arity + k]);
+            let total = horizontal_sum(
+                egraph,
+                r.acc_lanes(),
+                counter.step.abs() == 2,
+                exit_params[scalar_arity + k],
+            );
             let total = if egraph.class(total).ty == r.ty {
                 total
             } else {
@@ -943,9 +971,11 @@ fn splice(
     Ok((vec_header_id, used_induction))
 }
 
-/// The sum of every lane of `v`, as a scalar of the lane type: fold the high
-/// half onto the low with a dword shuffle and an add, until one lane holds it.
-fn horizontal_sum(egraph: &mut EGraph, lanes: Lanes, v: ClassId) -> ClassId {
+/// The sum of every lane of `v`, or of its even lanes alone, as a scalar of the
+/// lane type: fold the high half onto the low with a dword shuffle and an add,
+/// until one lane holds it. The even lanes are what is left before the last
+/// fold, which would add each odd lane to its even neighbour.
+fn horizontal_sum(egraph: &mut EGraph, lanes: Lanes, even_only: bool, v: ClassId) -> ClassId {
     // `0x4E` swaps the two quadwords; `0xB1` swaps the dwords within each.
     let shuffles: &[u8] = match lanes {
         Lanes::I64x2 => &[0x4E],
@@ -954,6 +984,7 @@ fn horizontal_sum(egraph: &mut EGraph, lanes: Lanes, v: ClassId) -> ClassId {
             unreachable!("reductions_of admits only 32- and 64-bit sums")
         }
     };
+    let shuffles = &shuffles[..shuffles.len() - usize::from(even_only)];
     let mut acc = v;
     for &imm in shuffles {
         let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);

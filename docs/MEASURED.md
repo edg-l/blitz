@@ -63,6 +63,13 @@ is done from the top, each vector covering `v-L+1..=v`. It needed
 `i + k`, so no pass saw a descending loop's counter. `byte_copy` `-28.3%` (its
 backward copy), everything else within 1%, geomean `-1.31%`.
 
+**Stride-2 sums followed**: a sum of loads over every other element reads the
+vectors whole, sums every lane, and folds only the even lanes at the exit --
+one shuffle-add fewer than a full fold, no gather. The last iteration is left
+to the scalar loop, since a vector over it reads one element past the last the
+scalar loop reads (`tests/lit/optimization/vectorize_stride2.c` puts that
+element past the array). `array_stride` `-9.5%`, the rest within 1%.
+
 ## ~~A two-address cost model~~
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
