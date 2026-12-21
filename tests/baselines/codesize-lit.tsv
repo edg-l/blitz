@@ -321,7 +321,7 @@ csurface/narrow_wrap.c	O1	124	485	0	0	35
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
 csurface/pointer_arithmetic.c	O1	148	589	1	6	39
 csurface/pointer_arrays.c	O0	597	3278	138	190	108
-csurface/pointer_arrays.c	O1	153	660	2	4	31
+csurface/pointer_arrays.c	O1	165	664	2	4	28
 csurface/recursion.c	O0	293	1312	67	81	58
 csurface/recursion.c	O1	106	438	1	2	32
 csurface/shifts.c	O0	134	667	31	26	33
@@ -702,8 +702,10 @@ optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	257	1062	0	0	58
 optimization/vectorize_mul32.c	O0	349	1751	87	106	68
 optimization/vectorize_mul32.c	O1	168	747	0	0	41
+optimization/vectorize_outer.c	O0	851	4686	213	271	169
+optimization/vectorize_outer.c	O1	253	1077	0	0	44
 optimization/vectorize_records.c	O0	727	3613	177	222	146
-optimization/vectorize_records.c	O1	359	1537	0	0	67
+optimization/vectorize_records.c	O1	359	1538	0	0	67
 optimization/vectorize_reductions.c	O0	606	3039	155	184	115
 optimization/vectorize_reductions.c	O1	254	1136	0	0	46
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37

@@ -15,7 +15,7 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
   to either. Where gcc's vectorizer is worth most: `matmul_rt` (`x1.09`
   without it), `byte_copy` (`x0.51`), `nested_carried` (`x0.59`),
   `transpose` (`x1.01`), `state_machine` (`x1.56`).
-- Every gate green: 1079 Rust tests, 726 lit, 422 differential (no skips, gcc
+- Every gate green: 1079 Rust tests, 728 lit, 423 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
@@ -52,9 +52,12 @@ seconds; the full 24 is for the commit.
   branch or have blocks off the chain (most loops), a stride no interleave
   covers (`transpose`'s column walk, 128 bytes), a value that is not
   lane-wise (division, a gather), recurrences that are not reductions.
-  Outer-loop vectorization (`matmul_rt`, gcc vectorizes across `j`) is the
-  next decision, with fresh `run_perf.sh` numbers. Not reachable yet: min/max
-  reductions (no scalar op; the body branches before if-conversion runs).
+  Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
+  with the inner loop storing nothing and every load proved apart from every
+  store; a pointer-parameter nest is refused on aliasing alone, where gcc
+  emits a runtime overlap check. Not reachable yet: min/max reductions (a max
+  loop if-converts into a `Select`, which `reduce::step_of` does not read as
+  smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
 2. **Pressure- and latency-aware extraction** -- the novel part of the acyclic

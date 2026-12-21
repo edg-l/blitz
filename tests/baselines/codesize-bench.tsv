@@ -15,7 +15,7 @@ hash_table.c	O1	145	571	0	0	32
 loop_nest.c	O0	514	2878	123	164	108
 loop_nest.c	O1	185	786	0	0	31
 matmul.c	O0	489	2795	115	159	101
-matmul.c	O1	133	531	1	1	18
+matmul.c	O1	168	727	1	1	25
 nbody_step.c	O0	658	4170	165	217	102
 nbody_step.c	O1	168	852	4	4	24
 queens.c	O0	394	2237	102	142	59

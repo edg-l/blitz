@@ -69,6 +69,12 @@
 //! those fields in the record after, so for one the vector loop leaves the
 //! last iteration to the scalar loop, whose accesses bound what it read.
 //!
+//! # A loop holding a loop
+//!
+//! A loop with one inner loop is done a vector of *outer* iterations at a
+//! time instead, in `outer`: the inner loop's counter stays scalar and what
+//! varies with the outer counter is carried in lanes.
+//!
 //! # Why it runs before LICM
 //!
 //! A splat of an invariant is loop-invariant work that belongs in the
@@ -94,12 +100,13 @@ use super::indvar::{
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
 mod group;
+mod outer;
 mod reduce;
 mod translate;
 
-use group::{Group, group_moves, groups_of, interleave};
+use group::{Group, group_moves, groups_of, store_effects};
 use reduce::{Reduction, ReductionKind, horizontal, reductions_of};
-use translate::{Translator, lane_of, offset};
+use translate::Translator;
 
 /// Vectorize every loop that has the shape. Returns how many were.
 pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
@@ -122,10 +129,18 @@ pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     {
         done.insert(func.blocks[loop_info.header_idx].id);
         let blocks_before = func.blocks.len();
-        match vectorize_loop(func, egraph, &loop_info, &alias) {
-            Ok((vec_header, done_how)) => {
-                // The vector loop it made is a loop too, and already done.
-                done.insert(vec_header);
+        let holds_a_loop = loops.iter().any(|l| {
+            l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
+        });
+        let done_how = if holds_a_loop {
+            outer::vectorize_outer(func, egraph, &loop_info, &loops, &alias)
+        } else {
+            vectorize_loop(func, egraph, &loop_info, &alias)
+        };
+        match done_how {
+            Ok((vec_headers, done_how)) => {
+                // The vector loops it made are loops too, and already done.
+                done.extend(vec_headers);
                 count += 1;
                 if trace {
                     eprintln!("[vectorize] fn={}: {done_how}", func.name);
@@ -283,7 +298,7 @@ fn vectorize_loop(
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     alias: &AliasInfo,
-) -> Result<(BlockId, String), String> {
+) -> Result<(Vec<BlockId>, String), String> {
     // The entry block has no predecessor outside the loop, so there is nowhere
     // to enter a vector loop from.
     if loop_info.header_idx == 0 {
@@ -360,7 +375,7 @@ fn vectorize_loop(
         })
         .collect();
 
-    let groups = groups_of(&effects, &accesses, &iv, lanes)?;
+    let groups = groups_of(&effects, &accesses, &iv, lanes, &|_| false)?;
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
@@ -411,7 +426,7 @@ fn vectorize_loop(
     let header_id = func.blocks[loop_info.header_idx].id;
     let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
     Ok((
-        vec_header,
+        vec![vec_header],
         format!(
             "b{header_id}: {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
              {interleaved} interleaved record(s), elements {lo}..{hi} stepping {step}, \
@@ -613,51 +628,7 @@ fn splice(
         effects: Vec::new(),
     };
 
-    // Each store group's values over lanes, then its addresses in the vector
-    // header's terms. Every vector access takes its group's place in the body,
-    // the order `dependence::window_conflict` proved a window may run in.
-    let mut vec_stores = Vec::new();
-    for g in groups.iter().filter(|g| g.is_store) {
-        let mut values = Vec::new();
-        for m in &g.members {
-            let val = tr
-                .of(egraph, m.value)
-                .ok_or("a stored value that is not lane-wise")?;
-            let addr = tr
-                .scalar(egraph, m.addr)
-                .ok_or("an address not in the header's terms")?;
-            values.push((m, val, addr));
-        }
-        let store = |addr, val, ty| EffectfulOp::Store {
-            addr: EffOperand::Class(addr),
-            val: EffOperand::Class(val),
-            ty,
-        };
-        if g.fields == 1 || g.is_whole() {
-            // Whole vectors: the fields interleaved back into memory order.
-            let mut fields = vec![values[0].1; g.fields];
-            for &(m, val, _) in &values {
-                fields[m.field] = val;
-            }
-            let start = tr
-                .scalar(egraph, g.start)
-                .ok_or("an address not in the header's terms")?;
-            for (j, v) in interleave(egraph, lanes, fields).into_iter().enumerate() {
-                let addr = offset(egraph, start, 16 * j as i64);
-                vec_stores.push(((g.position(), j), store(addr, v, Type::V128)));
-            }
-        } else {
-            // Some fields alone: each lane to its own record, in place.
-            let record = (g.fields as i64) * i64::from(lanes.lane_bits() / 8);
-            for &(m, val, addr) in &values {
-                for k in 0..lanes.count() as usize {
-                    let lane = lane_of(egraph, lanes, val, k);
-                    let addr = offset(egraph, addr, record * k as i64);
-                    vec_stores.push(((m.position, k), store(addr, lane, lanes.lane_type())));
-                }
-            }
-        }
-    }
+    let vec_stores = store_effects(&mut tr, egraph, groups)?;
     // Each reduction's next accumulator: this vector's worth of the addend,
     // combined lane by lane, or summed into wider lanes first.
     let mut next_accs = Vec::new();

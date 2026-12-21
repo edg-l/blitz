@@ -14,6 +14,11 @@ use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
 use super::group::{Group, deinterleave};
 
+/// An effect of a vector body, keyed by the position of the scalar effect it
+/// stands for and its place among that one's vector effects; sorting by the
+/// key puts the vector body in the scalar body's order.
+pub(super) type Placed = ((usize, usize), EffectfulOp);
+
 /// A scalar value of the body, said over lanes.
 ///
 /// `of` answers with the vector whose lane `k` is the scalar's value at
@@ -47,7 +52,7 @@ pub(super) struct Translator<'a> {
     pub(super) memo: HashMap<ClassId, Option<ClassId>>,
     /// The vector loads, each keyed by its group's position in the body and
     /// its place among the group's vectors.
-    pub(super) effects: Vec<((usize, usize), EffectfulOp)>,
+    pub(super) effects: Vec<Placed>,
 }
 
 impl Translator<'_> {

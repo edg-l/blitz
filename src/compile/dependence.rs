@@ -34,6 +34,7 @@ use super::alias::AliasInfo;
 use super::indvar::{InductionVar, Linear};
 
 /// One load or store of the loop body.
+#[derive(Clone)]
 pub(super) struct Access {
     pub addr: ClassId,
     /// The address over the counter and loop-invariant leaves, or `None` when
@@ -129,6 +130,17 @@ fn relation(
         },
         _ => Relation::Unknown,
     }
+}
+
+/// Whether `a` and `b` share no byte at any pair of iterations.
+pub(super) fn disjoint(
+    a: &Access,
+    b: &Access,
+    iv: &InductionVar,
+    alias: &AliasInfo,
+    egraph: &EGraph,
+) -> bool {
+    matches!(relation(a, b, iv, alias, egraph), Relation::Disjoint)
 }
 
 /// The first pair of `accesses`, given in body order, that running `window`

@@ -695,6 +695,18 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("ifconv", func, egraph);
     }
 
+    // Parameters that carry one value. Before the vectorizer and LICM, which
+    // both count every header parameter as loop-defined: a value a loop
+    // carries unchanged is a header parameter until this runs -- an outer
+    // loop's counter threaded through the inner header is one, and the outer
+    // loop's back edge then steps the copy -- and an invariant computed from it
+    // is recomputed in the body instead of hoisted. Before the rules, so a
+    // constant is one they fold through.
+    if opts.enable_sccp && sccp::run_sccp(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("sccp", func, egraph);
+    }
+
     // Counted loops a vector at a time. Before LICM, so a splat of an
     // invariant is hoisted out of the vector loop like any other invariant, and
     // before the rewrite for the same reason LICM is: the rules then choose the
@@ -704,16 +716,6 @@ pub(super) fn run_ir_passes(
         vectorize::run_vectorize(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("vectorize", func, egraph);
-    }
-
-    // Parameters that carry one value. Before LICM, which counts every header
-    // parameter as loop-defined: a value the loop carries unchanged is a header
-    // parameter until this runs, and an invariant computed from it is then
-    // recomputed in the body instead of hoisted. Before the rules, so a constant
-    // is one they fold through.
-    if opts.enable_sccp && sccp::run_sccp(func, egraph) {
-        canonicalize_class_refs(func, egraph);
-        crate::verify::verify_stage("sccp", func, egraph);
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.

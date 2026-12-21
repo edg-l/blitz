@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::op::ClassId;
+use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use crate::compile::dependence::Access;
 use crate::compile::indvar::InductionVar;
 
-use super::translate::Translator;
+use super::translate::{Placed, Translator, lane_of, offset};
 
 /// Accesses of one base at one stride whose offsets fit inside one stride: a
 /// record of `fields` lane-sized elements, of which the members are some. A
@@ -67,12 +68,14 @@ impl Group {
 }
 
 /// The body's lane-typed loads and stores as [`Group`]s, or why they cannot be
-/// read and written a vector at a time.
+/// read and written a vector at a time. Positions `scalar` accepts are left
+/// out: loads every lane makes from one address, which stay scalar.
 pub(super) fn groups_of(
     effects: &[EffectfulOp],
     accesses: &[Access],
     iv: &InductionVar,
     lanes: Lanes,
+    scalar: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<Group>, String> {
     let elem = i64::from(lanes.lane_bits() / 8);
     // The interleaves the lane permutations reach: halving by even and odd
@@ -91,7 +94,7 @@ pub(super) fn groups_of(
             EffectfulOp::Store { val, ty, .. } => (true, val.class(), ty),
             _ => unreachable!("`body_of` admits only loads and stores"),
         };
-        if Lanes::of(ty) != Some(lanes) {
+        if Lanes::of(ty) != Some(lanes) || scalar(position) {
             continue;
         }
         let kind = if is_store { "store" } else { "load" };
@@ -238,4 +241,59 @@ pub(super) fn interleave(egraph: &mut EGraph, lanes: Lanes, fields: Vec<ClassId>
             ]
         })
         .collect()
+}
+
+/// Each store group's vector stores, keyed by position like the loads: its
+/// values over lanes, then its addresses in the vector loop's terms. Every
+/// vector access takes its group's place in the body, the order
+/// `dependence::window_conflict` proved a window may run in.
+pub(super) fn store_effects(
+    tr: &mut Translator,
+    egraph: &mut EGraph,
+    groups: &[Group],
+) -> Result<Vec<Placed>, String> {
+    let lanes = tr.lanes;
+    let mut out = Vec::new();
+    for g in groups.iter().filter(|g| g.is_store) {
+        let mut values = Vec::new();
+        for m in &g.members {
+            let val = tr
+                .of(egraph, m.value)
+                .ok_or("a stored value that is not lane-wise")?;
+            let addr = tr
+                .scalar(egraph, m.addr)
+                .ok_or("an address not in the header's terms")?;
+            values.push((m, val, addr));
+        }
+        let store = |addr, val, ty| EffectfulOp::Store {
+            addr: EffOperand::Class(addr),
+            val: EffOperand::Class(val),
+            ty,
+        };
+        if g.fields == 1 || g.is_whole() {
+            // Whole vectors: the fields interleaved back into memory order.
+            let mut fields = vec![values[0].1; g.fields];
+            for &(m, val, _) in &values {
+                fields[m.field] = val;
+            }
+            let start = tr
+                .scalar(egraph, g.start)
+                .ok_or("an address not in the header's terms")?;
+            for (j, v) in interleave(egraph, lanes, fields).into_iter().enumerate() {
+                let addr = offset(egraph, start, 16 * j as i64);
+                out.push(((g.position(), j), store(addr, v, Type::V128)));
+            }
+        } else {
+            // Some fields alone: each lane to its own record, in place.
+            let record = (g.fields as i64) * i64::from(lanes.lane_bits() / 8);
+            for &(m, val, addr) in &values {
+                for k in 0..lanes.count() as usize {
+                    let lane = lane_of(egraph, lanes, val, k);
+                    let addr = offset(egraph, addr, record * k as i64);
+                    out.push(((m.position, k), store(addr, lane, lanes.lane_type())));
+                }
+            }
+        }
+    }
+    Ok(out)
 }

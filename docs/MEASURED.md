@@ -8,6 +8,26 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Outer-loop vectorization
+
+`vectorize::outer` does a loop holding one inner loop a vector of outer
+iterations at a time, as gcc does `matmul_rt`'s `j` loop: values that read the
+outer counter are carried in lanes (`sum` becomes a `V128` parameter of the
+inner header, `b[k*n + j]` a vector load), values that do not are computed once
+as scalars and splatted (`a[i*n + k]` is one scalar load). The inner loop may
+not store, and each of its loads must be proved apart from every store of the
+nest, since the inner iterations for the four `j` run interleaved.
+
+```
+cycles      geomean -2.89%  matmul_rt -49.9%  (24 kernels, 5 rounds; the
+            other 23 emit the same code)
+```
+
+It needed SCCP's single-value parameter removal to run before the vectorizer,
+not after: the frontend threads `j` through the inner header unchanged, and
+the outer back edge stepped that copy, so the outer loop had no counter. The
+move alone is cycle-neutral (five kernels changed code, all within 0.2%).
+
 ## A 32-bit lane multiply from `pmuludq`
 
 `egraph::vector::mul_dwords` states `a * b` in 32-bit lanes as `pmuludq` on
