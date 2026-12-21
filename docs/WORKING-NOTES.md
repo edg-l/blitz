@@ -6,10 +6,11 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.335` against `gcc -O2`, `x1.70` against `clang -O2`, geomean
+- Cycles: `x1.309` against `gcc -O2`, `x1.68` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `matmul_rt` `x3.53`, `struct_fields` `x2.50`, `transpose` `x2.45`,
-  `state_machine` `x1.84`. `PERF_NOVEC=1` (the references' vectorizers off)
+  Worst: `matmul_rt` `x3.56`, `struct_fields` `x2.49`, `transpose` `x2.46`,
+  `state_machine` `x1.85`; `byte_copy` is `x1.19` and `x0.78` against clang,
+  `array_stride` `x0.98`. `PERF_NOVEC=1` (the references' vectorizers off)
   gives the scalar gap; before the vectorizer it was `x1.32` and `x1.61` against
   `x1.50` and `x1.92` with them on. Read both before attributing a change to
   either.
