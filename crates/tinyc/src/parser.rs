@@ -29,6 +29,13 @@ const BP_UNARY: u8 = 23;
 /// Postfix `[]`, `.`, `->`, `++` and `--`.
 const BP_POSTFIX: u8 = 25;
 
+/// One entry of a parameter list, as `parse_param_list` reads it.
+struct ParsedParam {
+    ty: CType,
+    name: Option<String>,
+    span: Span,
+}
+
 pub struct Parser {
     tokens: Vec<SpannedToken>,
     pos: usize,
@@ -328,40 +335,8 @@ impl Parser {
 
         if self.at(Token::LParen) {
             // Extern function declaration: extern <type> <name>(<params>);
-            self.expect(Token::LParen)?;
-            let mut params = Vec::new();
-            let mut variadic = false;
-            while !self.at(Token::RParen) {
-                if self.at(Token::Ellipsis) {
-                    self.advance();
-                    variadic = true;
-                    // `...` is the last thing in the list, and C89 wants a
-                    // named parameter before it for `va_start` to work from.
-                    if params.is_empty() {
-                        let sp = *self.span();
-                        return Err(TinyErr {
-                            line: sp.line,
-                            col: sp.col,
-                            msg: "'...' needs at least one parameter before it".into(),
-                        });
-                    }
-                    break;
-                }
-                let mut param_type = self.parse_type()?;
-                // Optional parameter name -- discard if present
-                if let Token::Ident(_) = self.peek() {
-                    self.advance();
-                    // Parse array dimensions and decay to pointer
-                    param_type = self.parse_array_dims(param_type)?.decay();
-                }
-                params.push(param_type);
-                if self.at(Token::Comma) {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            self.expect(Token::RParen)?;
+            let (params, variadic) = self.parse_param_list()?;
+            let params = params.into_iter().map(|p| p.ty).collect();
             self.expect(Token::Semi)?;
             Ok(ExternItem::Func(ExternDecl {
                 name,
@@ -381,6 +356,63 @@ impl Parser {
                 span: extern_span,
             }))
         }
+    }
+
+    /// Parse a parenthesized parameter list (C17 6.7.6.3): `(void)` for none,
+    /// otherwise types each with an optional name, and an optional trailing
+    /// `...`. An array parameter is adjusted to a pointer. Returns the
+    /// parameters and whether the list ends in `...`.
+    fn parse_param_list(&mut self) -> Result<(Vec<ParsedParam>, bool), TinyErr> {
+        self.expect(Token::LParen)?;
+        let mut params = Vec::new();
+        let mut variadic = false;
+        if self.at(Token::Void) && self.tokens[self.pos + 1].token == Token::RParen {
+            self.advance();
+            self.advance();
+            return Ok((params, variadic));
+        }
+        while !self.at(Token::RParen) {
+            let span = *self.span();
+            if self.at(Token::Ellipsis) {
+                self.advance();
+                variadic = true;
+                // `...` is the last thing in the list, and C89 wants a named
+                // parameter before it for `va_start` to work from.
+                if params.is_empty() {
+                    return Err(TinyErr {
+                        line: span.line,
+                        col: span.col,
+                        msg: "'...' needs at least one parameter before it".into(),
+                    });
+                }
+                break;
+            }
+            let ty = self.parse_type()?;
+            if ty == CType::Void {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: "a parameter cannot have type void".into(),
+                });
+            }
+            let name = match self.peek() {
+                Token::Ident(name) => {
+                    let name = name.clone();
+                    self.advance();
+                    Some(name)
+                }
+                _ => None,
+            };
+            let ty = self.parse_array_dims(ty)?.decay();
+            params.push(ParsedParam { ty, name, span });
+            if self.at(Token::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok((params, variadic))
     }
 
     /// Try to parse `__attribute__((noinline))`. Returns true if found.
@@ -415,40 +447,12 @@ impl Parser {
 
         let name = self.expect_ident("function name")?;
 
-        self.expect(Token::LParen)?;
-        let mut params = Vec::new();
-        let mut variadic = false;
-        while !self.at(Token::RParen) {
-            if self.at(Token::Ellipsis) {
-                self.advance();
-                variadic = true;
-                if params.is_empty() {
-                    let sp = *self.span();
-                    return Err(TinyErr {
-                        line: sp.line,
-                        col: sp.col,
-                        msg: "'...' needs at least one parameter before it".into(),
-                    });
-                }
-                break;
-            }
-            let mut param_type = self.parse_type()?;
-            let param_name = self.expect_ident("parameter name")?;
-            // Parse array dimensions and decay to pointer
-            param_type = self.parse_array_dims(param_type)?.decay();
-            params.push((param_type, param_name));
-            if self.at(Token::Comma) {
-                self.advance();
-            } else {
-                break;
-            }
-        }
-        self.expect(Token::RParen)?;
+        let (params, variadic) = self.parse_param_list()?;
 
         // Forward declaration: semicolon instead of body
         if self.at(Token::Semi) {
             self.advance();
-            let param_types = params.into_iter().map(|(ty, _)| ty).collect();
+            let param_types = params.into_iter().map(|p| p.ty).collect();
             return Ok(FnOrForward::Forward(ExternDecl {
                 name,
                 return_type,
@@ -467,6 +471,17 @@ impl Parser {
                 msg: "variadic function definitions are not supported".into(),
             });
         }
+        let params = params
+            .into_iter()
+            .map(|p| match p.name {
+                Some(name) => Ok((p.ty, name)),
+                None => Err(TinyErr {
+                    line: p.span.line,
+                    col: p.span.col,
+                    msg: "a parameter of a function definition needs a name".into(),
+                }),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let body = self.parse_block()?;
         Ok(FnOrForward::Fn(FnDef {
             name,

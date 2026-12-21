@@ -1515,3 +1515,25 @@ fn backward_jump_targets(disasm: &str) -> Vec<usize> {
     }
     out
 }
+
+/// `(void)` is an empty parameter list, in a definition, a forward declaration
+/// and an extern declaration alike (C17 6.7.6.3p10).
+#[test]
+fn test_void_parameter_list() {
+    let src = "
+        extern int getpid(void);
+        int five(void);
+        int five(void) { return 5; }
+        int main(void) { return five() + (getpid() > 0); }";
+    assert_eq!(compile_and_run(src), Some(6));
+}
+
+#[test]
+fn test_parameter_list_errors() {
+    let void_param = compile_source("int f(void x) { return 0; } int main() { return 0; }");
+    assert!(void_param.unwrap_err().msg.contains("type void"));
+    let unnamed = compile_source("int f(int) { return 0; } int main() { return 0; }");
+    assert!(unnamed.unwrap_err().msg.contains("needs a name"));
+    let declared = compile_source("int f(int, long); int main() { return 0; }");
+    assert!(declared.is_ok());
+}
