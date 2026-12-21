@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use smallvec::smallvec;
 
 use crate::egraph::{EGraph, ENode};
-use crate::ir::effectful::{EffOperand, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
@@ -28,9 +28,12 @@ pub(super) type Placed = ((usize, usize), EffectfulOp);
 pub(super) struct Translator<'a> {
     pub(super) lanes: Lanes,
     pub(super) counter: ClassId,
-    /// The vector header's induction vector, `{i, ..., i+L-1}`.
-    pub(super) induction: ClassId,
-    pub(super) used_induction: bool,
+    /// The vector header, and the parameter of it that carries the induction
+    /// vector `{i, ..., i+L-1}` if the loop needs one.
+    pub(super) induction_param: (BlockId, u32),
+    /// That parameter, once a value read the counter. A node made without the
+    /// parameter would claim a position the next pass gives to its own.
+    pub(super) induction: Option<ClassId>,
     /// What a scalar class is in the vector loop's terms: the scalar
     /// header's parameters as the vector header's, and any uniform value the
     /// vector loop recomputes, such as a load from an address every lane
@@ -126,8 +129,12 @@ impl Translator<'_> {
             return None;
         }
         if c == self.counter {
-            self.used_induction = true;
-            return Some(self.induction);
+            let (block, index) = self.induction_param;
+            let node = ENode {
+                op: Op::Pure(PureOp::BlockParam(block, index, Type::V128)),
+                children: smallvec![],
+            };
+            return Some(*self.induction.get_or_insert_with(|| egraph.add(node)));
         }
         if let Some((k, _)) = egraph.get_constant(c) {
             return Some(Self::vec(egraph, VecOp::Const(lanes.splat_bits(k)), &[]));

@@ -111,6 +111,14 @@ pub(super) fn groups_of(
                 "a {kind} stepping {step} bytes, not a whole number of elements"
             ));
         }
+        // Lanes hold ascending counter values whichever way the loop counts, so
+        // memory order is lane order only where the address rises with the
+        // counter. `a[n - i]` would need its lanes reversed.
+        if (step > 0) != (iv.step > 0) {
+            return Err(format!(
+                "a {kind} stepping {step} bytes against its counter"
+            ));
+        }
         let fields = (step.unsigned_abs() / elem.unsigned_abs()) as usize;
         let member = Member {
             position,

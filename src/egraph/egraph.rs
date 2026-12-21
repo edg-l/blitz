@@ -419,7 +419,14 @@ impl EGraph {
     /// here, which is what keeps the index exact.
     fn memo_insert(&mut self, node: ENode, owner: ClassId) {
         if let Op::Pure(PureOp::BlockParam(bid, pidx, _)) = node.op {
-            self.block_params.insert((bid, pidx), owner);
+            // A pass that makes a node for a parameter it then does not add leaves
+            // the position to the next one, and a use of either would read the
+            // other's register.
+            let previous = self.block_params.insert((bid, pidx), owner);
+            debug_assert!(
+                previous.is_none_or(|p| self.class(p).ty == self.class(owner).ty),
+                "parameter {pidx} of b{bid} named by two nodes of different types"
+            );
         }
         self.memo.insert(node, owner);
     }

@@ -572,7 +572,6 @@ fn splice(
         .enumerate()
         .map(|(idx, ty)| param(egraph, vec_header_id, idx, ty))
         .collect();
-    let induction = param(egraph, vec_header_id, param_types.len(), &Type::V128);
     let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
         egraph.add(ENode {
             op: Op::Pure(PureOp::Iconst(v, ty.clone())),
@@ -613,8 +612,8 @@ fn splice(
     let mut tr = Translator {
         lanes,
         counter: counter.class,
-        induction,
-        used_induction: false,
+        induction_param: (vec_header_id, param_types.len() as u32),
+        induction: None,
         substitution,
         uniform: BTreeSet::new(),
         groups,
@@ -662,8 +661,8 @@ fn splice(
             &[acc, addend],
         ));
     }
-    let used_induction = tr.used_induction;
-    if used_induction && counter.step.abs() != 1 {
+    let induction = tr.induction;
+    if induction.is_some() && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
     }
     let mut placed = tr.effects;
@@ -701,7 +700,7 @@ fn splice(
         .iter()
         .map(|r| Translator::vec(egraph, VecOp::Const(r.combine.identity()), &[]))
         .collect();
-    if used_induction {
+    if let Some(induction) = induction {
         param_types.push(Type::V128);
         let first = if counter.step > 0 {
             counter.init
@@ -808,7 +807,7 @@ fn splice(
     func.blocks.push(vec_header);
     func.blocks.push(vec_body);
     func.blocks.extend(new_blocks);
-    Ok((vec_header_id, used_induction))
+    Ok((vec_header_id, induction.is_some()))
 }
 
 /// Two constant vectors added lane by lane, wrapping in each lane.

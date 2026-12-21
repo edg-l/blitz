@@ -492,7 +492,6 @@ fn splice_outer(
         .enumerate()
         .map(|(idx, ty)| param(egraph, vec_outer, idx, ty))
         .collect();
-    let induction = param(egraph, vec_outer, arity, &Type::V128);
     let inner_types: Vec<Type> = shape
         .inner_params
         .iter()
@@ -527,8 +526,8 @@ fn splice_outer(
     let mut tr = Translator {
         lanes,
         counter,
-        induction,
-        used_induction: false,
+        induction_param: (vec_outer, arity as u32),
+        induction: None,
         substitution,
         uniform: shape.uniform.clone(),
         groups,
@@ -593,7 +592,7 @@ fn splice_outer(
         .scalar(egraph, shape.cond)
         .ok_or("an inner test not in the vector nest's terms")?;
     placed.extend(store_effects(&mut tr, egraph, groups)?);
-    let used_induction = tr.used_induction;
+    let induction = tr.induction;
     placed.extend(tr.effects);
     placed.sort_by_key(|&(key, _)| key);
     let mut parts: [Vec<EffectfulOp>; 3] = Default::default();
@@ -620,7 +619,7 @@ fn splice_outer(
     });
     let mut entry_extra = Vec::new();
     let mut outer_types = shape.outer_types.clone();
-    if used_induction {
+    if let Some(induction) = induction {
         outer_types.push(Type::V128);
         let start = lanes_add(lanes, lanes.splat_bits(shape.init), lanes.iota_bits());
         entry_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
