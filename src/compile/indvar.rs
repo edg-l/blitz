@@ -20,7 +20,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
-use super::cfg::{block_id_to_idx, predecessor_indices};
+use super::cfg::predecessor_indices;
 use super::licm::{LoopInfo, detect_loops, insert_preheader};
 
 /// A header parameter the loop advances by a constant.
@@ -48,15 +48,8 @@ pub(super) fn header_edges(
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
 ) -> Option<HeaderEdges> {
-    let split = |func: &Function| -> (Vec<usize>, Vec<usize>) {
-        let preds = predecessor_indices(func);
-        preds[loop_info.header_idx]
-            .iter()
-            .copied()
-            .partition(|idx| loop_info.body.contains(idx))
-    };
-
-    let (latch_indices, outside) = split(func);
+    let latch_indices = loop_info.latches.clone();
+    let outside = &loop_info.entries;
     if latch_indices.is_empty() {
         return None;
     }
@@ -76,11 +69,11 @@ pub(super) fn header_edges(
         }
     }
 
+    // The preheader takes over the entries and leaves the back edges alone.
     let preheader_idx = insert_preheader(func, egraph, loop_info);
     if preheader_idx == loop_info.header_idx {
         return None;
     }
-    let (latch_indices, _) = split(func);
     Some(HeaderEdges {
         preheader_idx,
         latch_indices,
@@ -95,12 +88,7 @@ pub(super) fn induction_vars(
 ) -> Vec<InductionVar> {
     let header_id = func.blocks[loop_info.header_idx].id;
     let param_count = func.blocks[loop_info.header_idx].param_types.len();
-    let preds = predecessor_indices(func);
-    let latches: Vec<usize> = preds[loop_info.header_idx]
-        .iter()
-        .copied()
-        .filter(|idx| loop_info.body.contains(idx))
-        .collect();
+    let latches = &loop_info.latches;
     if latches.is_empty() {
         return vec![];
     }
@@ -114,7 +102,7 @@ pub(super) fn induction_vars(
 
         let mut step: Option<i64> = None;
         let mut consistent = true;
-        for &latch_idx in &latches {
+        for &latch_idx in latches {
             let Some(arg) = header_arg(func, latch_idx, header_id, param_idx) else {
                 consistent = false;
                 break;
@@ -154,11 +142,15 @@ pub(super) fn induction_vars(
 ///   comparison, with `i` the header parameter itself;
 /// - every back edge passes `i + s` for one constant `s > 0`;
 /// - every edge from outside passes a value [`is_nonnegative`] proves.
+///
+/// `preds` is [`predecessor_indices`] of `func`, built once by the caller for
+/// every loop it asks about.
 pub(super) fn nonnegative_induction_vars(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
     block_params: &BTreeMap<(BlockId, u32), ClassId>,
+    preds: &[Vec<usize>],
 ) -> Vec<ClassId> {
     let header = &func.blocks[loop_info.header_idx];
     let Some(EffectfulOp::Branch {
@@ -171,8 +163,7 @@ pub(super) fn nonnegative_induction_vars(
     else {
         return vec![];
     };
-    let idx_of = block_id_to_idx(func);
-    let in_loop = |id: &BlockId| idx_of.get(id).is_some_and(|i| loop_info.body.contains(i));
+    let in_loop = |id: &BlockId| loop_info.body.iter().any(|&i| func.blocks[i].id == *id);
     let body_cc = match (in_loop(bb_true), in_loop(bb_false)) {
         (true, false) => *cc,
         (false, true) => cc.negated(),
@@ -192,12 +183,7 @@ pub(super) fn nonnegative_induction_vars(
         egraph.unionfind.find_immutable(cmp.children[1]),
     );
 
-    let preds = predecessor_indices(func);
-    let outside: Vec<usize> = preds[loop_info.header_idx]
-        .iter()
-        .copied()
-        .filter(|idx| !loop_info.body.contains(idx))
-        .collect();
+    let outside = &loop_info.entries;
     if outside.is_empty() {
         return vec![];
     }
@@ -246,7 +232,7 @@ pub(super) fn nonnegative_induction_vars(
         };
         let enters_nonnegative = outside.iter().all(|&pred| {
             header_arg(func, pred, header_id, param_idx)
-                .is_some_and(|arg| is_nonnegative(func, egraph, &preds, arg, &mut BTreeSet::new()))
+                .is_some_and(|arg| is_nonnegative(func, egraph, preds, arg, &mut BTreeSet::new()))
         });
         if enters_nonnegative {
             found.push(iv.class);
@@ -310,8 +296,9 @@ pub(super) fn record_nonnegative_indices(func: &Function, egraph: &mut EGraph) {
     // Outermost first, as `detect_loops` returns them, and recorded before the
     // next loop is read: an inner loop that starts at the outer index sees the
     // outer loop's fact.
+    let preds = predecessor_indices(func);
     for loop_info in detect_loops(func) {
-        for class in nonnegative_induction_vars(func, egraph, &loop_info, &block_params) {
+        for class in nonnegative_induction_vars(func, egraph, &loop_info, &block_params, &preds) {
             let sign_bit = 1u64 << (egraph.class(class).ty.bit_width() - 1);
             egraph.add_known_bits(
                 class,

@@ -16,9 +16,22 @@ use super::cfg::{compute_rpo, natural_loops, predecessor_indices};
 pub type ExtraRoots = BTreeMap<usize, Vec<ClassId>>;
 
 /// Information about a single natural loop detected in the CFG.
+///
+/// The header's predecessors are split once, at detection, because every
+/// per-loop question asks for one side of that split and rebuilding the whole
+/// function's predecessor lists to answer it made each loop cost every block.
+/// Inserting a preheader redirects edges into its own header and no other, so
+/// the split of every other loop stays exact.
+#[derive(Clone)]
 pub(super) struct LoopInfo {
     pub header_idx: usize,
     pub body: BTreeSet<usize>,
+    /// The header's predecessors inside the body: every back edge's source,
+    /// in block order, once per edge.
+    pub latches: Vec<usize>,
+    /// The header's predecessors outside the body, where the loop is entered,
+    /// in block order, once per edge.
+    pub entries: Vec<usize>,
 }
 
 /// Detect all natural loops in the function's CFG.
@@ -37,9 +50,18 @@ pub(super) fn detect_loops(func: &Function) -> Vec<LoopInfo> {
         rpo_pos[idx] = pos;
     }
 
+    let preds = predecessor_indices(func);
     let mut loops: Vec<LoopInfo> = bodies
         .into_iter()
-        .map(|(header_idx, body)| LoopInfo { header_idx, body })
+        .map(|(header_idx, body)| {
+            let (latches, entries) = preds[header_idx].iter().partition(|idx| body.contains(idx));
+            LoopInfo {
+                header_idx,
+                body,
+                latches,
+                entries,
+            }
+        })
         .collect();
 
     // Sort by RPO position of the header so outermost loops come first.
@@ -136,17 +158,8 @@ pub(super) fn insert_preheader(
 
     // Determine which predecessors of the header are NOT back-edge sources
     // (i.e. they lie outside the loop body).
-    let non_back_edge_preds: Vec<usize> = {
-        let preds = predecessor_indices(func);
-        preds[header_idx]
-            .iter()
-            .copied()
-            .filter(|pred_idx| !loop_info.body.contains(pred_idx))
-            .collect()
-    };
-
     // Redirect those predecessors to point at the preheader instead of the header.
-    redirect_predecessors(func, header_id, preheader_id, &non_back_edge_preds);
+    redirect_predecessors(func, header_id, preheader_id, &loop_info.entries);
 
     // Append the preheader and return its index.
     let preheader_idx = func.blocks.len();
