@@ -7,7 +7,7 @@
 # flamegraph beside the raw samples. Everything lands in
 # `$CACHE_DIR/blitz-perf/<name>/` (default `~/.cache`), whose path it prints.
 #
-# Three things this does that a bare `perf record` does not, each of which cost a
+# Four things this does that a bare `perf record` does not, each of which cost a
 # session to learn:
 #
 #   Frame pointers. A release-profile build omits them, and `--call-graph fp` then
@@ -15,6 +15,11 @@
 #   writes ~8KB per sample. So this builds `-C force-frame-pointers=yes` into a
 #   target directory of its own, leaving `target/checked` alone -- rebuilding that
 #   would also invalidate the symbolization of any earlier recording.
+#
+#   `-C target-cpu=native` beside the frame pointers, because setting
+#   `RUSTFLAGS` replaces the `rustflags` of every cargo config file rather than
+#   adding to them: without it the profile would be of a build other than the
+#   native one used day to day.
 #
 #   `perf script --no-inline`, never `perf report`. The interactive report hangs
 #   on these profiles. Symbols are resolved into a text file immediately, while
@@ -62,7 +67,7 @@ mkdir -p "$OUT"
 
 echo "building a frame-pointer tinyc in $TARGET (target/checked is left alone)"
 ( cd "$ROOT" && CARGO_TARGET_DIR="$TARGET" TMPDIR="$CACHE_DIR/tmp" \
-    RUSTFLAGS="-C force-frame-pointers=yes" \
+    RUSTFLAGS="-C force-frame-pointers=yes -C target-cpu=native" \
     cargo build --profile checked -p tinyc 2>&1 | tail -1 )
 TINYC="$TARGET/checked/tinyc"
 
