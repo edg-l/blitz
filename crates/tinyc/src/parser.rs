@@ -467,19 +467,18 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut stmts = Vec::new();
         while !self.at(Token::RBrace) {
-            if self.at(Token::For) {
-                let for_stmts = self.parse_for()?;
-                stmts.extend(for_stmts);
-            } else {
-                stmts.push(self.parse_stmt()?);
-            }
+            stmts.push(self.parse_stmt()?);
         }
         self.expect(Token::RBrace)?;
         Ok(stmts)
     }
 
     /// Parse `for(init; cond; update) { body }`.
-    fn parse_for(&mut self) -> Result<Vec<Stmt>, TinyErr> {
+    ///
+    /// An init becomes `{ init; for (; cond; update) { body } }`: C scopes a
+    /// declaration in the init to the loop (C11 6.8.5p5), so it must not shadow
+    /// a variable of the same name for the rest of the enclosing block.
+    fn parse_for(&mut self) -> Result<Stmt, TinyErr> {
         let for_span = *self.span();
         self.advance(); // consume `for`
         self.expect(Token::LParen)?;
@@ -518,19 +517,16 @@ impl Parser {
 
         let body = self.parse_block()?;
 
-        // The init is a separate statement before the for loop, so we return
-        // a Vec that may contain [init, for] or just [for].
-        let mut result = Vec::new();
-        if let Some(init_stmt) = init {
-            result.push(init_stmt);
-        }
-        result.push(Stmt::For {
+        let for_stmt = Stmt::For {
             cond,
             update: update.map(Box::new),
             body,
             span: for_span,
-        });
-        Ok(result)
+        };
+        Ok(match init {
+            Some(init) => Stmt::Block(vec![init, for_stmt], for_span),
+            None => for_stmt,
+        })
     }
 
     fn try_compound_assign_op(&mut self) -> Option<BinOp> {
@@ -650,6 +646,9 @@ impl Parser {
         // to write one.
         if self.at(Token::LBrace) {
             return Ok(Stmt::Block(self.parse_block()?, stmt_span));
+        }
+        if self.at(Token::For) {
+            return self.parse_for();
         }
         // Check for type-started variable declaration first.
         if self.peek_is_type() {
