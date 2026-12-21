@@ -38,6 +38,10 @@
 # are then handed on in tail position. The vectorizer, strength reduction and
 # the tail calls all consume that shape.
 #
+# `mask` comes from gen_mask.py: several running totals a loop, masked as they
+# step, read whole and in part inside the loop and after it. `compile::mask_sink`
+# decides from the readers whether a mask may move.
+#
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
 # check.
@@ -106,6 +110,8 @@ if [ "$1" = --one ]; then
             generate="gen_state.py"
         elif [ "$shape" = index ]; then
             generate="gen_index.py"
+        elif [ "$shape" = mask ]; then
+            generate="gen_mask.py"
         else
             generate="gen_c.py --shape $shape"
         fi
@@ -132,7 +138,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index"
+    SHAPES="abi mixed args pressure state index mask"
 else
     SHAPES="$SHAPE"
 fi

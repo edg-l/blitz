@@ -125,6 +125,7 @@ Source (C via tinyc)
   - `branch_cond.rs` -- A branch on a condition read out as a value branches on the condition; the polarity rule is `egraph::algebraic::tested_condition`, shared with the rule that unwinds the same shape as a value
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
+  - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
   - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits
   - `flags_remat.rs` -- Re-emits a comparison wherever its flags would be read after something wrote EFLAGS; `BLITZ_VERIFY` checks the result
@@ -166,7 +167,7 @@ Source (C via tinyc)
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
-  the counter), `oracles.sh` (the
+  the counter), `gen_mask.py` (masked running totals), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -186,7 +187,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py` | UB-free program generators that predict their own output |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output |
 | `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep, saved corpus, the three-oracle check |
 | `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
 | `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |

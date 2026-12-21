@@ -6,13 +6,17 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.060` against `gcc -O2`, `x1.354` against `clang -O2`, geomean
+- Cycles: `x1.001` against `gcc -O2`, `x1.278` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `sort_search`, `struct_fields` and `byte_copy` (`x1.15`),
-  `float_reduce` (`x1.14`), `mixed_width` (`x1.13`), `tail_recursion` (`x1.12`),
-  which is also `x3.46` against clang, unexplained. `PERF_NOVEC=1` (the
-  references' vectorizers off) gives the scalar gap; read both before attributing
-  a change to either.
+  Worst against gcc: `branchy_filter` and `sort_search` (`x1.17`),
+  `struct_fields` (`x1.16`), `byte_copy` (`x1.15`), `float_reduce` (`x1.14`),
+  `tail_recursion` (`x1.13`). Worst against clang: `tail_recursion` (`x3.55`),
+  `branchy_filter` (`x3.21`), `array_stride` (`x3.18`), `bitscan` (`x2.34`).
+  `PERF_NOVEC=1` (the references' vectorizers off) gives the scalar gap; read
+  both before attributing a change to either.
+- The kernels mask their totals to stay clear of overflow, which gcc does not
+  optimize and blitz does (`compile::mask_sink`). That is worth 5.9% here and will
+  be worth less on programs that do not.
 - Every gate is green (`tests/gates.sh --full`), codesize baselines current.
 - **Single-kernel cycle swings of 10-50% on this machine are layout until
   shown otherwise.** Loop placement removes the op-cache share of them where a
@@ -38,18 +42,16 @@ then `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those,
 in seconds; the full 24 is for the commit. Finished items are deleted from this
 file, not ticked.
 
-1. **Move a mask out of a reduction loop.** `acc = (acc + n) & 65535` needs its
-  mask once, after the loop: `add`, `sub`, `mul` and the bitwise ops never carry
-  downward, so the low bits agree either way. It takes an instruction off the
-  chain every iteration waits for. Part of clang's `x3.49` on `tail_recursion`;
-  11 of the 24 `live` kernels have a masked running total, and not all will gain
-  (a use of the masked value inside the loop keeps it). These kernels mask to
-  avoid overflow, so ordinary programs gain less.
+1. **A self tail call as a loop in the IR.** `step` in `tail_recursion` masks its
+  total in a call argument, where `mask_sink` cannot see a loop, and its loop only
+  exists after lowering, so no loop pass runs on it. Turned into a back edge before
+  inlining, it gets all of them. clang also inlines `even_step`/`odd_step` into one
+  loop, which needs mutual tail calls merged; measure what is left first.
 
-2. **A summing loop replaced by its formula**, the other part of that `x3.49`:
-  clang computes `step`'s sum directly and unrolls `even_step`/`odd_step` by two.
+2. **A summing loop replaced by its formula**: clang computes `step`'s sum
+  directly, which is most of the `x3.55`. Needs item 1.
 
-3. **clang's lead on `early_exit` (`x2.32`)**: diagnose first.
+3. **clang's `x3.2` on `branchy_filter` and `array_stride`**: diagnose first.
 
 4. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any

@@ -76,6 +76,7 @@ use terminator::{
     duplicate_return_tails, lower_terminator, remove_fallthrough_jumps, thread_branches,
 };
 pub mod alias;
+mod mask_sink;
 mod specialize;
 pub(crate) mod split;
 pub use alias::{AddrBase, AliasInfo};
@@ -177,6 +178,9 @@ pub struct CompileOptions {
     /// Copy a loop's body per value of a parameter that only holds constants;
     /// see `compile::specialize`.
     pub enable_specialize: bool,
+    /// Mask a running total where it is read rather than on every iteration;
+    /// see `compile::mask_sink`.
+    pub enable_mask_sink: bool,
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
@@ -291,6 +295,7 @@ impl CompileOptions {
                 "dse" => self.enable_dse = on,
                 "ifconv" => self.enable_ifconv = on,
                 "specialize" => self.enable_specialize = on,
+                "mask-sink" => self.enable_mask_sink = on,
                 "branch-cond" => self.enable_branch_cond = on,
                 "phi-removal" => self.enable_phi_removal = on,
                 "sccp" => self.enable_sccp = on,
@@ -310,7 +315,7 @@ impl CompileOptions {
                 other => {
                     return Err(format!(
                         "BLITZ_PASSES: unknown pass `{other}`; known: licm, dce, \
-                         lsr, store-forwarding, dse, branch-cond, specialize, ifconv, phi-removal, sccp, inlining, \
+                         lsr, store-forwarding, dse, branch-cond, specialize, ifconv, mask-sink, phi-removal, sccp, inlining, \
                          peephole, fast-regalloc, tail-calls, dead-insts, mem-fold, loop-align, \
                          loop-rotation, tail-dup, idiom, index-range"
                     ));
@@ -342,6 +347,7 @@ impl CompileOptions {
             enable_dse: false,
             enable_ifconv: false,
             enable_specialize: false,
+            enable_mask_sink: false,
             enable_branch_cond: false,
             enable_phi_removal: true,
             enable_sccp: false,
@@ -378,6 +384,7 @@ impl CompileOptions {
             enable_dse: true,
             enable_ifconv: true,
             enable_specialize: true,
+            enable_mask_sink: true,
             enable_branch_cond: true,
             enable_phi_removal: true,
             enable_sccp: true,
@@ -726,6 +733,14 @@ pub(super) fn run_ir_passes(
     if opts.enable_sccp && sccp::run_sccp(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
+    }
+
+    // A total masked every iteration, masked where it is read. After
+    // if-conversion, so a conditional step is a `Select` it can look through,
+    // and before the vectorizer, which is left a plain sum.
+    if opts.enable_mask_sink && mask_sink::run_mask_sink(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("mask-sink", func, egraph);
     }
 
     // Counted loops a vector at a time. Before LICM, so a splat of an

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::egraph::known_bits::type_mask;
+use crate::egraph::known_bits::{bound_over, type_mask};
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp};
@@ -232,7 +232,7 @@ fn bounded_induction_vars(
             .iter()
             .map(|&pred| {
                 let arg = header_arg(func, pred, header.id, iv.param_idx)?;
-                largest_value(func, egraph, preds, arg, &mut BTreeSet::new())
+                largest_value(func, egraph, preds, arg, &mut BTreeMap::new())
             })
             .try_fold(0, |most: u64, value| Some(most.max(value?)));
         if let Some(entry) = entry.filter(|&v| i128::from(v) <= max) {
@@ -242,23 +242,29 @@ fn bounded_induction_vars(
     found
 }
 
-/// The largest value `c` can hold, read as unsigned, as far as its own bound and
-/// the block parameters it passes through can show.
+/// The largest value `c` can hold, read as unsigned, as far as the arithmetic
+/// that makes it and the block parameters it passes through can show.
 ///
-/// A loop's entry value rarely reaches the header as the constant itself: LICM's
-/// preheader forwards it through a parameter of its own, and an inner loop's
-/// bound or start may be the outer loop's index. So a block parameter is bounded
-/// by the largest its predecessors pass, and a parameter met twice on the way --
-/// a cycle, which only a loop header closes -- has no bound, since that is the
-/// claim being proved rather than evidence for it.
-fn largest_value(
+/// The e-graph records bounds only as the rules run, so before them this works
+/// them out from the operands. A loop's entry value also rarely reaches the header
+/// as the constant itself: LICM's preheader forwards it through a parameter of its
+/// own, and an inner loop's bound or start may be the outer loop's index. So a
+/// block parameter is bounded by the largest its predecessors pass.
+///
+/// `known` holds every answer so far, and `None` for a value still being worked
+/// out. Meeting one of those is a cycle, which only a loop header closes, and it
+/// has no bound: that is the claim being proved rather than evidence for it.
+pub(super) fn largest_value(
     func: &Function,
     egraph: &EGraph,
     preds: &[Vec<usize>],
     c: ClassId,
-    visiting: &mut BTreeSet<ClassId>,
+    known: &mut BTreeMap<ClassId, Option<u64>>,
 ) -> Option<u64> {
     let c = egraph.unionfind.find_immutable(c);
+    if let Some(&answer) = known.get(&c) {
+        return answer;
+    }
     let ty = &egraph.class(c).ty;
     if !ty.is_integer() {
         return None;
@@ -267,21 +273,26 @@ fn largest_value(
     if own < type_mask(ty) {
         return Some(own);
     }
-    let Some(Op::Pure(PureOp::BlockParam(block, idx, _))) = single_node(egraph, c).map(|n| &n.op)
-    else {
-        return None;
+    known.insert(c, None);
+    let node = single_node(egraph, c)?;
+    let answer = if let Op::Pure(PureOp::BlockParam(block, idx, _)) = &node.op {
+        let block_idx = func.blocks.iter().position(|b| b.id == *block)?;
+        if preds[block_idx].is_empty() {
+            return None;
+        }
+        preds[block_idx].iter().try_fold(0, |most: u64, &pred| {
+            let arg = header_arg(func, pred, *block, *idx as usize)?;
+            Some(most.max(largest_value(func, egraph, preds, arg, known)?))
+        })
+    } else {
+        bound_over(egraph, &node.op, &node.children, ty, |child| {
+            let whole = type_mask(&egraph.class(egraph.unionfind.find_immutable(child)).ty);
+            largest_value(func, egraph, preds, child, known).unwrap_or(whole)
+        })
+        .filter(|&most| most < type_mask(ty))
     };
-    if !visiting.insert(c) {
-        return None;
-    }
-    let block_idx = func.blocks.iter().position(|b| b.id == *block)?;
-    if preds[block_idx].is_empty() {
-        return None;
-    }
-    preds[block_idx].iter().try_fold(0, |most: u64, &pred| {
-        let arg = header_arg(func, pred, *block, *idx as usize)?;
-        Some(most.max(largest_value(func, egraph, preds, arg, visiting)?))
-    })
+    known.insert(c, answer);
+    answer
 }
 
 /// Record the range of every loop's counters as an upper bound on their class.

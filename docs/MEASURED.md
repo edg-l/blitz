@@ -2089,6 +2089,35 @@ both                                   38.1M    gcc -O2 on the original: 38.0M
 ```
 
 
+## A total masked where it is read: 5.9%
+
+`acc = (acc + n) & 65535` holds the mask on the chain every iteration waits for.
+`compile::mask_sink` carries the plain sum and masks the readers. Editing the C by
+hand first gave the ceiling per kernel, on the same compiler:
+
+```
+                  by hand   the pass
+early_exit         -42.6%    -42.3%
+tail_recursion     -40.5%     -0.1%   masks in call arguments, no loop in the IR
+accum_pair         -28.7%    -28.6%
+mixed_width        -23.6%    -23.2%
+call_inlinable     -19.3%    -16.6%
+call_in_pressure    -9.1%    -10.7%
+bitscan, call_hot, histogram, int_divide, matmul_rt   under 0.5% either way
+geomean over 24 kernels      -5.87%   compile time (big.c) -1.6% instructions
+```
+
+Instructions fell 0.9% over the changed rows, so nearly all of it is latency:
+`int_divide` lost 11% of its instructions by hand and no cycles, because the
+divide is what it waits for. `call_in_pressure` needs its totals' starting values,
+`(x & 127) + 1`, known to fit the mask before the rules have run, which is why
+`indvar::largest_value` works bounds out from the arithmetic.
+
+The kernels mask to stay clear of signed overflow, which is not how most C is
+written, and `gcc -O2` leaves the mask in the loop. Read the total against gcc with
+that in mind.
+
+
 ## Better forms and better orders, searched: 2% together
 
 `tests/explore_forms.py` forces every form the e-graph holds and extraction

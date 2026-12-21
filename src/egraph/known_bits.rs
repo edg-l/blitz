@@ -1,9 +1,9 @@
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
-use crate::ir::op::{Op, PureOp};
+use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
 /// Tracks which bits of an integer value are provably zero or one.
@@ -277,17 +277,39 @@ pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
 /// Addition and multiplication say nothing once they could wrap. The signed
 /// operations are the unsigned ones when no operand has its sign bit set.
 pub(crate) fn bound(egraph: &EGraph, snap: &NodeSnap) -> Option<u64> {
-    let Op::Pure(op) = &snap.op else {
+    let class = egraph.class(egraph.unionfind.find_immutable(snap.class_id));
+    bound_over(egraph, &snap.op, &snap.children, &class.ty, |c| {
+        egraph.upper_bound(c)
+    })
+}
+
+/// [`bound`] of a node of type `ty`, with `most` saying how large each child can
+/// be, for a caller that knows more about them than the graph has recorded.
+pub(crate) fn bound_over(
+    egraph: &EGraph,
+    op: &Op,
+    children: &[ClassId],
+    ty: &Type,
+    mut most: impl FnMut(ClassId) -> u64,
+) -> Option<u64> {
+    let Op::Pure(op) = op else {
         return None;
     };
-    let ty = &egraph
-        .class(egraph.unionfind.find_immutable(snap.class_id))
-        .ty;
     if !ty.is_integer() {
         return None;
     }
-    let max = |i: usize| egraph.upper_bound(snap.children[i]);
-    let constant = |i: usize| egraph.get_constant(snap.children[i]).map(|_| max(i));
+    // Only these have integer operands and all of them present.
+    let operands = match op {
+        PureOp::Add | PureOp::Mul | PureOp::And => children,
+        PureOp::Shl | PureOp::Shr | PureOp::Sar => children,
+        PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem => children,
+        PureOp::Zext(_) | PureOp::Sext(_) | PureOp::Trunc(_) => children,
+        PureOp::Select(_) => &children[1..],
+        _ => return None,
+    };
+    let limits: SmallVec<[u64; 2]> = operands.iter().map(|&c| most(c)).collect();
+    let max = |i: usize| limits[i];
+    let constant = |i: usize| egraph.get_constant(operands[i]).map(|_| max(i));
     let nonnegative = |i: usize| max(i) <= type_mask(ty) >> 1;
     let fits = |value: Option<u64>| value.filter(|&v| v <= type_mask(ty));
     let shift = || {
@@ -311,12 +333,12 @@ pub(crate) fn bound(egraph: &EGraph, snap: &NodeSnap) -> Option<u64> {
         PureOp::Zext(_) => Some(max(0)),
         PureOp::Sext(_) => {
             let from = &egraph
-                .class(egraph.unionfind.find_immutable(snap.children[0]))
+                .class(egraph.unionfind.find_immutable(children[0]))
                 .ty;
             (max(0) <= type_mask(from) >> 1).then(|| max(0))
         }
         PureOp::Trunc(_) => fits(Some(max(0))),
-        PureOp::Select(_) => Some(max(1).max(max(2))),
+        PureOp::Select(_) => Some(max(0).max(max(1))),
         _ => None,
     }
 }
