@@ -6,14 +6,13 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.50` against `gcc -O2`, `x1.92` against `clang -O2`, geomean over the
-  24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600). Worst:
-  `byte_copy` `x6.41`, `matmul_rt` `x3.72`, `state_machine` `x3.37`.
-  `PERF_NOVEC=1` (the references' vectorizers off) gives the scalar gap:
-  `x1.32` and `x1.61`, so vectorization is worth 13.7% against `gcc`. Worst
-  scalar: `state_machine` `x3.01`, `byte_copy` `x2.81`, `transpose` `x2.24`,
-  `struct_fields` `x2.07`, `matmul_rt` `x1.81`. Read both before attributing a
-  change to either.
+- Cycles: `x1.335` against `gcc -O2`, `x1.70` against `clang -O2`, geomean
+  over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
+  Worst: `matmul_rt` `x3.53`, `struct_fields` `x2.50`, `transpose` `x2.45`,
+  `state_machine` `x1.84`. `PERF_NOVEC=1` (the references' vectorizers off)
+  gives the scalar gap; before the vectorizer it was `x1.32` and `x1.61` against
+  `x1.50` and `x1.92` with them on. Read both before attributing a change to
+  either.
 - Every gate green: 1065 Rust tests, 701 lit, 410 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
