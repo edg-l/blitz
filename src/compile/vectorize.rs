@@ -607,7 +607,13 @@ impl Translator<'_> {
     /// `c` in the vector header's terms, for a value the vector body names
     /// directly (an address, an invariant).
     fn scalar(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
-        rebuild_at_entry(egraph, c, self.substitution, &mut self.rebuild_memo)
+        rebuild_at_entry(
+            egraph,
+            c,
+            self.substitution,
+            self.loop_defined,
+            &mut self.rebuild_memo,
+        )
     }
 
     fn of(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {

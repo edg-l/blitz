@@ -117,11 +117,8 @@ pub struct CompileOptions {
     /// Enable Loop-Invariant Code Motion (LICM) before e-graph optimization.
     pub enable_licm: bool,
     /// Turn an address recomputed from the induction variable into a pointer the
-    /// loop carries, before e-graph optimization.
-    ///
-    /// **Off at every level**: correct, and a measured loss until the loop's
-    /// bound is tested against the pointer instead of the index. See
-    /// `compile::lsr` for the numbers and the two things that have to land first.
+    /// loop carries, before e-graph optimization. On at -O1; `docs/MEASURED.md`
+    /// has the measurement.
     pub enable_lsr: bool,
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.
@@ -345,7 +342,7 @@ impl CompileOptions {
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
             enable_licm: true,
-            enable_lsr: false,
+            enable_lsr: true,
             enable_dce: true,
             enable_vectorize: true,
             enable_index_range: true,

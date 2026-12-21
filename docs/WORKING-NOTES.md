@@ -6,15 +6,14 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.309` against `gcc -O2`, `x1.68` against `clang -O2`, geomean
+- Cycles: `x1.277` against `gcc -O2`, `x1.636` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `matmul_rt` `x3.56`, `struct_fields` `x2.49`, `transpose` `x2.46`,
-  `state_machine` `x1.85`; `byte_copy` is `x1.19` and `x0.78` against clang,
-  `array_stride` `x0.98`. `PERF_NOVEC=1` (the references' vectorizers off)
-  gives the scalar gap; before the vectorizer it was `x1.32` and `x1.61` against
-  `x1.50` and `x1.92` with them on. Read both before attributing a change to
-  either.
-- Every gate green: 1065 Rust tests, 701 lit, 410 differential (no skips, gcc
+  Worst: `matmul_rt` `x2.45`, `struct_fields` `x2.46`, `state_machine` `x1.75`,
+  `nested_carried` `x1.66`, `branchy_filter` `x1.56`; `transpose` is `x1.44`,
+  `byte_copy` `x1.08` and `x0.63` against clang. `PERF_NOVEC=1` (the
+  references' vectorizers off) gives the scalar gap: `x1.088` and `x1.327`.
+  Read both before attributing a change to either.
+- Every gate green: 1075 Rust tests, 714 lit, 416 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
 - No `P0` item is in the queue; `P0` in the ROADMAP still holds the items no
@@ -61,39 +60,20 @@ seconds; the full 24 is for the commit.
   - **Re-measure after every vector change with the whole 24**: the regressions
     the first version showed were all loop placement, not vector code.
 
-2. **Loop strength reduction** -- `P2`. Recomputed address arithmetic is now
-  34 of the 1022 innermost-loop instructions (19 `movsxd`, 15 multiplies by a
-  constant), and the pass fires in `struct_fields` alone; the
-  frame-index fold and SCCP's loop-nest constants took the rest. What remains
-  is index widening (a 32-bit index promoted to a 64-bit induction variable
-  kills the `movsxd` and the zero-extending copies) and the exit-test rewrite
-  below. The history of the entry follows. In
-  `state_machine`'s init loop gcc runs 5 instructions an iteration to blitz's
-  10: an `imul` recomputing `i * 41` where gcc adds 41, and an index re-extended
-  per access where gcc walks a pointer. Over the innermost loop bodies of the 24 `live` kernels, **204 of 1784 instructions
-  (11%) are recomputed address arithmetic**: 72 frame-address `lea [rsp+disp]`,
-  96 index sign-extensions, 36 invariant multiplies. It concentrates on the
-  kernels the cycle ranking cannot otherwise explain -- `state_machine` 32%
-  (`x3.48`), `matmul_rt` 25% (`x3.70`), `nested_carried` 20%, `transpose` 17%.
-  `matmul_rt`'s `k` loop is the worked example: 19 instructions of which `i*n`,
-  `&a` and `&b` are invariant and two `movslq` and one `imul` are
-  strength-reducible, against `gcc`'s 7 with pointer induction variables.
-  **It is not a perfect predictor and the exceptions matter**: `histogram` is
-  21% at `x1.47`, and `sort_search` is 4% at `x4.12` because its problem is
-  spill traffic instead. **Do not reach for a hoist to collect this** -- three
-  routes that move the computation have been measured and all three lose.
-  **The pass is written** (`compile::lsr`, `BLITZ_PASSES=+lsr`) and it loses
-  too; what is left to do is the two things below it that make its argument
-  true, in this order:
-  - **Linear function test replacement.** The pointer replaces nothing while
-    the loop's bound is still tested against the index, so both are carried and
-    the register the claim above says is free is not. Compare the pointer
-    against a limit computed in the preheader and the index dies.
-  - **A register for the pointer's update.** `p + 4` emits `lea` and a copy
-    where `add r, 4` would do. **Do not fix this in the cost model** -- that was
-    tried and reverted at `+3.68%` cycles; see `docs/MEASURED.md`. The update and
-    the parameter it feeds are the same storage, so the fix is that they share a
-    register, which is coalescing's question and not extraction's.
+2. **Linear function test replacement** -- `P2`. Loop strength reduction is
+  on (`compile::lsr`, `docs/MEASURED.md`), and a loop whose index now serves
+  only its exit test still carries it: `transpose`'s transpose loop is 9
+  instructions, two of them `inc ecx; cmp ecx, 0x20` beside two stepped
+  pointers. Compare one pointer against a limit computed in the preheader and
+  the index dies, one register and one instruction an iteration. The limit is
+  `rebuild_at_entry` of the address at the bound's value, so it is the same
+  machinery the pass already has; the condition is that the index has no
+  other use in the loop and the step divides the distance. Then look at
+  `struct_fields`, where the pointers LSR adds took its innermost loop from 4
+  spill instructions to 6 (it still measured 3% faster).
+  **Do not fix the pointer's update in the cost model** -- that was tried and
+  reverted at `+3.68%` cycles (`docs/MEASURED.md`); it is fixed in the
+  allocator, where a `lea` may reuse a dying operand's register.
 
 3. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);

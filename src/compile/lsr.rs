@@ -26,26 +26,22 @@
 //! not reduced: the increment would be a register the loop does not otherwise
 //! need.
 //!
-//! # It is off at every level, and what it costs to turn on
+//! # What it needs from the rest of the backend
 //!
-//! Correct, and it loses on every row it changes: `+8.1%` instructions and
-//! `+10.6%` bytes over the five programs it touched, with `struct_walk` at
-//! `+26.1%` and its reloads at `2 -> 9`. Two things have to land before it pays,
-//! and neither is inside this pass:
+//! The pointer replaces a recurrence only if two things hold outside this
+//! pass, and both are what kept it off until they did:
 //!
-//! 1. **The induction variable survives**, because the loop's bound is still
-//!    tested against it, so the pointer is strictly additional rather than a
-//!    replacement. Linear function test replacement -- comparing the pointer
-//!    against a limit computed in the preheader -- is what makes the argument
-//!    above true, and until it exists the loop carries both.
-//! 2. **The pointer's increment extracts as `lea` and a copy**, not `add r, 4`:
-//!    `PureOp::Addr` is priced at 0 on the assumption that a load or store folds
-//!    it, which is false for a value the loop carries in a register. Pricing it
-//!    honestly makes extraction prefer the two-address `add` everywhere else,
-//!    where it costs a copy the cost model cannot see -- so that fix needs a
-//!    two-address model, not a different number.
+//! 1. **An outer loop's value is available on entry.** `a[i*32 + j]` names `i`,
+//!    the outer header's parameter; [`rebuild_at_entry`] keeps a value defined
+//!    outside the loop as it is, since its definition dominates the preheader.
+//! 2. **The pointer's update shares its register.** `p + 4` extracts as `lea`,
+//!    and its result may take the register of `p` when `p` dies there
+//!    (`Op::reads_operands_before_writing`); without that every back edge paid
+//!    `lea` and a copy.
 //!
-//! `BLITZ_PASSES=+lsr` turns it on.
+//! What it does not do yet is linear function test replacement: the loop's
+//! bound is still tested against the induction variable, so a loop whose index
+//! is used only for addresses carries it for the exit test alone.
 //!
 //! # Why the sign extension is safe to step through
 //!
@@ -170,9 +166,17 @@ fn reduce_loop(
             &mut invariant_cache,
         );
         let Some(entry) = entry_values(func, egraph, loop_info, &edges) else {
+            if trace {
+                eprintln!("[lsr]     {addr:?} skipped: the preheader does not jump to the header");
+            }
             continue;
         };
-        let Some(entry_value) = rebuild_at_entry(egraph, addr, &entry, &mut HashMap::new()) else {
+        let Some(entry_value) =
+            rebuild_at_entry(egraph, addr, &entry, &loop_defined, &mut HashMap::new())
+        else {
+            if trace {
+                eprintln!("[lsr]     {addr:?} skipped: not computable on entry to the loop");
+            }
             continue;
         };
 

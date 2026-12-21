@@ -99,7 +99,7 @@ Source (C via tinyc)
     tail -- why the tail is free, why a short trip count needs no case, and why
     there is no over-read. It builds `VecOp` nodes and leaves the instructions
     to the e-graph. Before LICM, so splats of invariants are hoisted
-  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. **Off at every level** (`BLITZ_PASSES=+lsr`); correct and a measured loss until the loop's bound is tested against the pointer. See ROADMAP
+  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. On at -O1 (`BLITZ_PASSES=-lsr` turns it off). The exit test still reads the index; see ROADMAP
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Intra-block store-to-load and load-to-load forwarding
   - `dse.rs` -- Intra-block dead store elimination

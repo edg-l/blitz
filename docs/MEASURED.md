@@ -285,28 +285,43 @@ not cycles. The ordering stays because it is the right order and costs nothing;
 **do not open a copy-removal project on a static count**. The two-address and
 index shares are the same story -- both are eliminated moves.
 
-## Loop strength reduction, written and off
+## Loop strength reduction
 
 `compile::lsr` turns an address recomputed from the induction variable into a
-pointer the loop carries. It is correct -- 357 differential comparisons, the
-`cc` oracle, the saved corpus and 602 generated programs all pass under
-`BLITZ_VERIFY=strict` with `BLITZ_PASSES=+lsr` -- and it is **off at every
-level**, because it loses on every row it changes:
+pointer the loop carries, and is **on at -O1**:
 
 ```
-+8.1% instructions, +10.6% bytes over the 5 programs it touches
-struct_walk  +26.1% insts, reloads 2 -> 9      matmul  +2.4%
+cycles, 24 live kernels against the build before, min of 5 interleaved
+  geomean -4.06%   faster 13, slower 11; every kernel whose code changed is
+  faster or within 0.6%
+  transpose -43.3%  matmul_rt -30.8%  struct_fields -3.3%  nested_carried -1.6%
+innermost-loop movsxd over the 24 kernels: 21 -> 9
+O1 codesize over the 23 changed rows: insts +3.9%, spills 17 -> 32,
+  reloads 38 -> 49 -- outside the hot loops but for struct_fields (4 -> 6)
 ```
 
-**This is the eighth transform reverted for what the allocator charges rather
-than for being wrong**, and it is the one whose entry in this document predicted
-otherwise: "it replaces the recomputation with a recurrence on a value that is
-already loop-carried, so no new value becomes live". That is false as stated.
-The index is still what the loop's bound is tested against, so the pointer is
-carried *beside* it and the loop's live set grows by one. The queue entry above
-now names the two pieces that make the sentence true.
+It was written and left off for losing on every row it changed (`+8.1%`
+instructions over five programs). Two causes, neither in the pass:
 
-**Two findings worth keeping even if the pass is never turned on.** A
+- **It reduced nothing in a nest.** `indvar::rebuild_at_entry` refused every
+  block parameter, including one from outside the loop, so `a[i*32 + j]` --
+  `i` the outer loop's header parameter -- was "not computable on entry", the
+  subscript shape the pass exists for. A value defined outside the loop is
+  available in the preheader and is now kept as it is.
+- **The pointer's update cost a copy.** `p + 128` extracts as `lea`, and the
+  interference graph gave a result an edge to every value live before it,
+  operands included, so the stepped pointer could never take `p`'s register:
+  `lea rcx, [r9+0x80]; mov r9, rcx` on every back edge. A `lea` reads its
+  operands before writing, and now may reuse one that dies there
+  (`Op::reads_operands_before_writing`); see "Two-address results coalesced
+  with their operand".
+
+`transpose`'s transpose loop went from 13 instructions to 9 with both. What is
+left is linear function test replacement: the index survives only for the exit
+test (`inc ecx; cmp ecx, 0x20`), and comparing a pointer against a limit
+computed in the preheader would remove it.
+
+**Two findings from the pass's first version.** A
 loop-invariant value threaded through an inner header as a block parameter --
 `n` and `i` in `a[i*n + k]` -- is not invariant to
 `licm::is_class_loop_invariant`, whose rule is that every parameter of a

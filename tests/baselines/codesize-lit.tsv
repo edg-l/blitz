@@ -71,7 +71,7 @@ arrays/param_decay.c	O1	27	110	0	0	8
 arrays/sizeof.c	O0	4	16	1	1	0
 arrays/sizeof.c	O1	2	6	0	0	0
 arrays/struct_array.c	O0	136	700	32	44	23
-arrays/struct_array.c	O1	26	112	0	0	3
+arrays/struct_array.c	O1	29	118	0	0	4
 asm/alu_imm32.c	O0	30	133	8	8	4
 asm/alu_imm32.c	O1	10	41	0	0	2
 asm/bit_ops.c	O0	318	1508	85	91	76
@@ -241,7 +241,7 @@ control/if_else.c	O1	2	6	0	0	0
 control/if_else_false.c	O0	4	16	1	1	0
 control/if_else_false.c	O1	2	6	0	0	0
 control/incr_decr_complex.c	O0	303	1777	69	94	39
-control/incr_decr_complex.c	O1	106	453	0	0	5
+control/incr_decr_complex.c	O1	108	469	0	0	6
 control/increment_decrement.c	O0	99	456	24	35	13
 control/increment_decrement.c	O1	47	166	0	0	3
 control/logical_and_or.c	O0	16	58	3	5	4
@@ -273,7 +273,7 @@ control/while_countdown.c	O1	8	23	0	0	0
 control/while_logical_and.c	O0	71	289	18	23	8
 control/while_logical_and.c	O1	23	67	0	0	3
 csurface/arrays_2d.c	O0	444	2430	107	133	88
-csurface/arrays_2d.c	O1	117	508	0	0	22
+csurface/arrays_2d.c	O1	116	506	0	0	23
 csurface/bitwise.c	O0	194	908	45	44	48
 csurface/bitwise.c	O1	80	333	0	0	25
 csurface/block_scope.c	O0	156	731	33	49	26
@@ -309,7 +309,7 @@ csurface/integer_promotion.c	O1	70	283	0	0	27
 csurface/libc_calls.c	O0	266	1453	59	76	58
 csurface/libc_calls.c	O1	97	404	0	0	39
 csurface/linked_structs.c	O0	366	2121	91	114	62
-csurface/linked_structs.c	O1	97	342	0	0	20
+csurface/linked_structs.c	O1	97	390	0	0	20
 csurface/long_arithmetic.c	O0	139	674	29	27	39
 csurface/long_arithmetic.c	O1	70	304	0	0	26
 csurface/loops.c	O0	383	2170	94	137	56
@@ -321,7 +321,7 @@ csurface/narrow_wrap.c	O1	124	485	0	0	35
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
 csurface/pointer_arithmetic.c	O1	123	464	0	0	36
 csurface/pointer_arrays.c	O0	601	3311	140	192	108
-csurface/pointer_arrays.c	O1	152	658	3	5	28
+csurface/pointer_arrays.c	O1	156	658	3	5	29
 csurface/recursion.c	O0	293	1312	67	81	58
 csurface/recursion.c	O1	106	438	1	2	32
 csurface/shifts.c	O0	134	667	31	26	33
@@ -333,7 +333,7 @@ csurface/short_circuit.c	O1	81	301	1	5	25
 csurface/struct_layout.c	O0	129	638	26	34	33
 csurface/struct_layout.c	O1	47	220	0	0	15
 csurface/structs.c	O0	545	2950	118	177	98
-csurface/structs.c	O1	120	564	1	1	23
+csurface/structs.c	O1	123	559	1	1	23
 dce/branch_fold_comparison.c	O0	4	16	1	1	0
 dce/branch_fold_comparison.c	O1	2	6	0	0	0
 dce/branch_fold_false.c	O0	4	16	1	1	0
@@ -491,7 +491,7 @@ globals/multiple_globals.c	O1	9	43	0	0	0
 idiom/byte_copy.c	O0	180	968	46	57	30
 idiom/byte_copy.c	O1	91	439	0	0	16
 idiom/byte_copy_tail.c	O0	408	2413	105	134	61
-idiom/byte_copy_tail.c	O1	188	885	1	8	39
+idiom/byte_copy_tail.c	O1	189	887	1	8	38
 idiom/byte_fill.c	O0	161	865	43	50	24
 idiom/byte_fill.c	O1	80	307	0	0	15
 inline/chain_three_deep.c	O0	90	395	21	24	13
@@ -679,19 +679,19 @@ optimization/ifconv_steering.c	O1	55	273	0	0	15
 optimization/ifconv_triangle.c	O0	68	285	17	17	15
 optimization/ifconv_triangle.c	O1	29	107	0	0	12
 optimization/index_range.c	O0	350	1563	93	106	67
-optimization/index_range.c	O1	96	312	0	0	28
+optimization/index_range.c	O1	95	307	0	0	28
 optimization/known_bits.c	O0	73	323	17	21	8
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/sccp_constant_through_loop_nest.c	O0	298	1690	77	98	56
-optimization/sccp_constant_through_loop_nest.c	O1	85	365	0	0	15
+optimization/sccp_constant_through_loop_nest.c	O1	87	386	0	0	17
 optimization/string_dedup.c	O0	22	97	5	4	6
 optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
-optimization/vectorize_descending.c	O1	199	894	0	0	28
+optimization/vectorize_descending.c	O1	210	993	0	0	36
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	227	933	0	0	51
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37

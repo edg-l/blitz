@@ -491,12 +491,16 @@ pub(super) fn entry_values(
 /// `c` with every header parameter replaced by its value on entry to the loop.
 ///
 /// Returns `None` for an expression that cannot be rebuilt there, which is any
-/// value the loop itself produces: a load result, or a parameter of a block
-/// inside the loop other than the header's.
+/// value the loop itself produces (`loop_defined`) other than the header's
+/// parameters: a load result, or a parameter of a block inside the loop. A
+/// block parameter or effect result from outside the loop is kept as it is: it
+/// is defined before the loop is entered, so its definition dominates the
+/// preheader. An outer loop's index in `a[i*32 + j]` is that case.
 pub(super) fn rebuild_at_entry(
     egraph: &mut EGraph,
     c: ClassId,
     entry: &BTreeMap<ClassId, ClassId>,
+    loop_defined: &BTreeSet<ClassId>,
     memo: &mut HashMap<ClassId, Option<ClassId>>,
 ) -> Option<ClassId> {
     let c = egraph.unionfind.find_immutable(c);
@@ -507,6 +511,13 @@ pub(super) fn rebuild_at_entry(
         return cached;
     }
 
+    if !loop_defined.contains(&c)
+        && egraph.class(c).nodes.iter().any(|n| {
+            matches!(n.op, Op::Pure(PureOp::BlockParam(..))) || is_effect_placeholder(&n.op)
+        })
+    {
+        return Some(c);
+    }
     let node = single_node(egraph, c)?.clone();
     if matches!(node.op, Op::Pure(PureOp::BlockParam(..))) || is_effect_placeholder(&node.op) {
         memo.insert(c, None);
@@ -518,7 +529,7 @@ pub(super) fn rebuild_at_entry(
         if *child == ClassId::NONE {
             continue;
         }
-        let rebuilt = rebuild_at_entry(egraph, *child, entry, memo)?;
+        let rebuilt = rebuild_at_entry(egraph, *child, entry, loop_defined, memo)?;
         if rebuilt != egraph.unionfind.find_immutable(*child) {
             changed = true;
         }

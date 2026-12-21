@@ -11,11 +11,11 @@ is fair game here.
 The measure of success is how fast the emitted code runs against `gcc -O2` /
 `clang -O2` on the same input, in CPU cycles.
 
-**Where that stands: `x1.309` against `gcc -O2` and `x1.68` against `clang -O2`**,
+**Where that stands: `x1.277` against `gcc -O2` and `x1.636` against `clang -O2`**,
 geometric mean of the per-program cycle ratio over the 24 `live` kernels, from
-`bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst is
-`matmul_rt` at `x3.56`, then `struct_fields` at `x2.49` and `transpose` at
-`x2.46`.
+`bash tests/run_perf.sh` (gcc 14.2, on a Zen 3 Ryzen 5 5600). Worst are
+`struct_fields` at `x2.46` and `matmul_rt` at `x2.45`, then `state_machine` at
+`x1.75`.
 
 Read `live`, not `bench`. Both exist, but `bench`'s kernels resist folding only
 by being large enough that `gcc` gives up. Every `live` kernel seeds its data
@@ -95,9 +95,9 @@ blitz's spill-and-reload share of its own instructions:
   `call_in_pressure`, and `sort_search` and `early_exit` have none left in their
   innermost loops. Removing 18 measured no cycles: a slot that hits L1 off the
   critical path costs nothing (`docs/MEASURED.md`).
-- **Recomputed address arithmetic**, `204 of 1784` instructions in the innermost
-  loop bodies -- real, and four routes to it are now measured as losses. Only
-  loop strength reduction is left.
+- **Recomputed address arithmetic** is loop strength reduction's, and it is
+  on: `transpose` -43% and `matmul_rt` -31% (`docs/MEASURED.md`). What is
+  left of it is the exit test, which still reads the index.
 
 Neither of the first two was in this document before 2026-08-08 and
 vectorization was in it nowhere at all, as a goal or a non-goal. Two caveats the
@@ -402,10 +402,10 @@ is what turned the copies item around, what showed the elaboration item was
 resting on a false premise, and what made SCCP three times the win its own entry
 predicted.
 
-- [ ] **Loop strength reduction + induction variable recognition.** Written
-      (`compile::lsr`), correct, off at every level, and a measured loss. See
-      the entry in `docs/WORKING-NOTES.md` for the two pieces it is missing and
-      the one in `docs/MEASURED.md` for its numbers.
+- [x] **Loop strength reduction + induction variable recognition.** On at
+      -O1 (`compile::lsr`), geomean -4.06% (`docs/MEASURED.md`).
+- [ ] **Linear function test replacement.** The exit test still reads the
+      index LSR made redundant; `docs/WORKING-NOTES.md` has the entry.
 
       **The 2-5x this used to claim is the literature's, on other compilers, and
       it does not transfer.** `base + i*scale` is an addressing mode on x86-64,
