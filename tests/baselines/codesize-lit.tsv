@@ -287,7 +287,7 @@ csurface/casts.c	O1	78	323	0	0	29
 csurface/chars_strings.c	O0	237	1174	58	58	50
 csurface/chars_strings.c	O1	83	350	0	0	26
 csurface/control_flow.c	O0	606	3327	156	196	102
-csurface/control_flow.c	O1	197	779	0	0	47
+csurface/control_flow.c	O1	196	719	0	0	47
 csurface/division_pairs.c	O0	426	2133	101	124	104
 csurface/division_pairs.c	O1	100	349	0	0	25
 csurface/division_signs.c	O0	145	715	31	35	35
@@ -313,7 +313,7 @@ csurface/linked_structs.c	O1	102	361	0	0	25
 csurface/long_arithmetic.c	O0	139	674	29	27	39
 csurface/long_arithmetic.c	O1	70	304	0	0	26
 csurface/loops.c	O0	383	2170	94	137	56
-csurface/loops.c	O1	130	486	0	0	28
+csurface/loops.c	O1	130	487	0	0	28
 csurface/mixed_sign_compare.c	O0	118	509	21	26	36
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24
 csurface/narrow_wrap.c	O0	450	2584	116	134	82
@@ -491,7 +491,7 @@ globals/multiple_globals.c	O1	9	43	0	0	0
 idiom/byte_copy.c	O0	180	968	46	57	30
 idiom/byte_copy.c	O1	92	439	0	0	17
 idiom/byte_copy_tail.c	O0	408	2413	105	134	61
-idiom/byte_copy_tail.c	O1	187	880	1	8	39
+idiom/byte_copy_tail.c	O1	188	885	1	8	39
 idiom/byte_fill.c	O0	161	865	43	50	24
 idiom/byte_fill.c	O1	82	307	0	0	17
 inline/chain_three_deep.c	O0	90	395	21	24	13
@@ -691,9 +691,9 @@ optimization/string_dedup.c	O1	10	53	0	0	3
 optimization/string_dedup_edge_cases.c	O0	29	130	7	5	8
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
-optimization/vectorize_descending.c	O1	201	883	0	0	30
+optimization/vectorize_descending.c	O1	201	896	0	0	30
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
-optimization/vectorize_lanes.c	O1	229	944	0	0	53
+optimization/vectorize_lanes.c	O1	229	933	0	0	53
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37
 optimization/vectorize_stride2.c	O1	90	406	0	0	19
 pointers/cast_and_deref.c	O0	24	102	6	7	1
@@ -723,7 +723,7 @@ regalloc/blockparam_live_from_block_entry.c	O1	25	132	0	0	2
 regalloc/call_arg_reemitted_in_block.c	O0	451	2469	110	145	89
 regalloc/call_arg_reemitted_in_block.c	O1	136	490	0	0	30
 regalloc/call_result_two_calls_one_block.c	O0	1445	9681	483	565	126
-regalloc/call_result_two_calls_one_block.c	O1	298	1409	11	20	42
+regalloc/call_result_two_calls_one_block.c	O1	298	1421	11	20	42
 regalloc/cmp_width_reemitted_class.c	O0	94	495	31	34	7
 regalloc/cmp_width_reemitted_class.c	O1	17	56	0	0	1
 regalloc/coalesce_pair_from_schedule.c	O0	2201	14397	658	809	302
@@ -769,7 +769,7 @@ regalloc/mixed_pressure_seed12.c	O1	288	1215	9	14	50
 regalloc/multi_block_param_group.c	O0	1701	10678	412	591	305
 regalloc/multi_block_param_group.c	O1	367	2111	22	40	46
 regalloc/nested_loops_deep_pressure.c	O0	101	457	26	33	15
-regalloc/nested_loops_deep_pressure.c	O1	30	127	0	0	5
+regalloc/nested_loops_deep_pressure.c	O1	30	159	0	0	5
 regalloc/param_shadow_const_v7.c	O0	964	5963	302	344	127
 regalloc/param_shadow_const_v7.c	O1	77	338	6	6	5
 regalloc/param_shadow_seed13.c	O0	982	5997	232	324	180
@@ -777,9 +777,9 @@ regalloc/param_shadow_seed13.c	O1	220	1089	7	11	37
 regalloc/param_shadow_seed16.c	O0	2040	12949	591	730	272
 regalloc/param_shadow_seed16.c	O1	340	1581	7	7	60
 regalloc/param_shadow_seed3.c	O0	4128	27742	1348	1590	417
-regalloc/param_shadow_seed3.c	O1	995	4413	24	57	193
+regalloc/param_shadow_seed3.c	O1	995	4305	24	57	193
 regalloc/phi_dest_from_target_schedule.c	O0	896	6110	342	368	54
-regalloc/phi_dest_from_target_schedule.c	O1	133	488	0	0	17
+regalloc/phi_dest_from_target_schedule.c	O1	133	537	0	0	17
 regalloc/projection_shares_pair_register.c	O0	50	205	13	16	9
 regalloc/projection_shares_pair_register.c	O1	31	111	0	0	3
 regalloc/seed6_truncated_guard_values.c	O0	533	3176	162	187	59

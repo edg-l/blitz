@@ -8,6 +8,38 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Loop pads decided one loop at a time
+
+`emit::align` decided every loop's pad from one layout, applied them all, and
+repeated for eight rounds. A pad moves everything after its header, so each
+decision was made against positions the others then moved, and nested loops
+chased each other without settling: on `branchy_filter` the eight rounds
+never repeated a set of pads, and the last round's mix left the inner loop's
+header at `0x144`, off its 16-byte boundary, with all eight of its branches in
+one 64-byte line -- the op-cache limit `OC_BRANCHES_PER_LINE` exists to avoid.
+Code one instruction shorter elsewhere in the function produced that mix and
+ran `+65.6%` cycles with identical loop code and branch misses. HEAD's good
+placement was the same lottery won.
+
+Each loop is now decided in program order against the layout every decision
+so far produces, shifting the offsets after its header in place
+(`Layout::repad`) rather than re-encoding: re-encoding per loop took the
+6048-line input from 0.17 s to 0.46 s, and the shift brings it back to 0.16 s.
+`nested_loop_pads_are_settled` checks every loop re-decides to its own pad,
+and fails under the simultaneous scheme.
+
+```
+cycles, 24 live kernels against HEAD, min of 5 interleaved
+  geomean +0.03%   faster 11, slower 13
+  byte_copy -3.6%  sort_search -2.2%  ...  transpose +6.3%
+```
+
+`transpose`'s inner loop moved from across two lines into one (`0x190` to
+`0x180`), which the rule prefers, and ran 6% slower at `ARGS=100`; at four
+arguments the same binary is faster, and samples at 100 vary by 6% run to run.
+What the placement costs there is not something the line model sees. The
+change is worth having for the 66% it stops depending on luck.
+
 ## Vectorized init loops, and loop placement in real lines
 
 `compile::vectorize` does a counted loop sixteen bytes at a time when every

@@ -145,62 +145,121 @@ pub fn loop_header_pads(
 
     let mut pads: BTreeMap<LabelId, u8> = BTreeMap::new();
     for _ in 0..MAX_ROUNDS {
-        let padded = apply_pads(insts, label_positions, &pads);
-        let index = padded_indices(label_positions, insts.len(), &pads);
-        let (_, is_short) = super::relax::relax_branches(
-            &padded,
-            &shift_positions(label_positions, insts.len(), &pads),
-            inst_sizes,
-        );
-        let offs = offsets(&padded, &is_short, prologue_size, inst_sizes);
-
-        // Each branch by the byte its last byte is at: the BTB and the op
-        // cache place a branch by the line its last byte is in (AMD 56665,
-        // section 2.8.1.2).
-        let branches: Vec<(usize, usize)> = (0..padded.len())
-            .filter(|&i| is_branch(&padded[i]))
-            .map(|i| (i, offs[i + 1] - 1))
-            .collect();
-
-        let mut next: BTreeMap<LabelId, u8> = BTreeMap::new();
+        let mut layout = Layout::of(insts, label_positions, &pads, prologue_size, inst_sizes);
+        let mut changed = false;
+        // One loop at a time, in program order, each against the layout every
+        // decision so far produces. A loop's pad moves everything after its
+        // header, so deciding all of them from one layout and then applying
+        // them together leaves each decided against positions the others have
+        // since moved: nested loops chased each other that way and never
+        // settled, and the last round's mix left `branchy_filter`'s inner loop
+        // off its alignment with eight branches in one line.
         for (&pos, l) in &sites {
-            // Every offset with this loop's own pad taken out, so each candidate
-            // pad can be tried without re-encoding. The pad is in `padded`, and
-            // a header that is aligned *because* it was padded must not read as
-            // needing nothing, or it loses its pad next round.
-            let header = index[pos];
             let current = pads.get(&l.header).copied().unwrap_or(0) as usize;
-            let bare = |i: usize, at: usize| Bare {
-                at: if i >= header { at - current } else { at },
-                moves: i >= header,
-            };
-            // A block lies wholly on one side of the header, which starts a
-            // block, so its first instruction says whether the whole block
-            // moves. Its end is where its last instruction ends, not where the
-            // next one starts: a pad may sit between the two.
-            let body: Vec<(Bare, Bare)> = l
-                .body
-                .iter()
-                .filter(|r| !r.is_empty())
-                .map(|r| {
-                    let (first, last) = (index[r.start], index[r.end - 1]);
-                    (bare(first, offs[first]), bare(first, offs[last + 1]))
-                })
-                .collect();
-            let branch_ends: Vec<Bare> = branches.iter().map(|&(i, end)| bare(i, end)).collect();
-            let pad = choose_pad(bare(header, offs[header]).at, &body, &branch_ends);
-            if pad > 0 {
-                next.insert(l.header, pad as u8);
+            let pad = layout.choose_pad(pos, l, current);
+            if pad != current {
+                changed = true;
+                layout.repad(pos, current, pad);
+                if pad > 0 {
+                    pads.insert(l.header, pad as u8);
+                } else {
+                    pads.remove(&l.header);
+                }
             }
         }
-
-        if next == pads {
+        if !changed {
             break;
         }
-        pads = next;
     }
 
     pads
+}
+
+/// Where every instruction of the padded stream starts, for deciding pads.
+///
+/// Built once a round, with relaxation run on the round's pads. A pad decided
+/// within the round shifts the offsets after its header in place
+/// ([`Layout::repad`]) instead of re-encoding the function, which made the
+/// pass quadratic in the number of loops; a jump the shift pushes out of rel8
+/// range is widened by the next round's relaxation, as it always was.
+struct Layout {
+    /// Each original instruction's index in the padded stream.
+    index: Vec<usize>,
+    /// Byte offset of each padded instruction, and of the end of the stream.
+    offs: Vec<usize>,
+    /// The padded indices of the branches.
+    branches: Vec<usize>,
+}
+
+impl Layout {
+    fn of(
+        insts: &[MachInst],
+        label_positions: &BTreeMap<LabelId, usize>,
+        pads: &BTreeMap<LabelId, u8>,
+        prologue_size: usize,
+        inst_sizes: &dyn Fn(&MachInst) -> usize,
+    ) -> Self {
+        let padded = apply_pads(insts, label_positions, pads);
+        let index = padded_indices(label_positions, insts.len(), pads);
+        let (_, is_short) = super::relax::relax_branches(
+            &padded,
+            &shift_positions(label_positions, insts.len(), pads),
+            inst_sizes,
+        );
+        let offs = offsets(&padded, &is_short, prologue_size, inst_sizes);
+        let branches = (0..padded.len())
+            .filter(|&i| is_branch(&padded[i]))
+            .collect();
+        Layout {
+            index,
+            offs,
+            branches,
+        }
+    }
+
+    /// The header at instruction `pos` padded by `new` bytes instead of
+    /// `current`: everything from the header on moves by the difference.
+    fn repad(&mut self, pos: usize, current: usize, new: usize) {
+        let header = self.index[pos];
+        for off in &mut self.offs[header..] {
+            *off = *off + new - current;
+        }
+    }
+
+    /// The pad for the loop whose header binds at instruction `pos`, padded by
+    /// `current` bytes in this layout.
+    fn choose_pad(&self, pos: usize, l: &LoopSpan, current: usize) -> usize {
+        let (index, offs) = (&self.index, &self.offs);
+        // Every offset with this loop's own pad taken out, so each candidate
+        // pad can be tried without re-encoding.
+        let header = index[pos];
+        let bare = |i: usize, at: usize| Bare {
+            at: if i >= header { at - current } else { at },
+            moves: i >= header,
+        };
+        // A block lies wholly on one side of the header, which starts a block,
+        // so its first instruction says whether the whole block moves. Its end
+        // is where its last instruction ends, not where the next one starts: a
+        // pad may sit between the two.
+        let body: Vec<(Bare, Bare)> = l
+            .body
+            .iter()
+            .filter(|r| !r.is_empty())
+            .map(|r| {
+                let (first, last) = (index[r.start], index[r.end - 1]);
+                (bare(first, offs[first]), bare(first, offs[last + 1]))
+            })
+            .collect();
+        // Each branch by the byte its last byte is at: the BTB and the op
+        // cache place a branch by the line its last byte is in (AMD 56665,
+        // section 2.8.1.2).
+        let branch_ends: Vec<Bare> = self
+            .branches
+            .iter()
+            .map(|&i| bare(i, offs[i + 1] - 1))
+            .collect();
+        choose_pad(bare(header, offs[header]).at, &body, &branch_ends)
+    }
 }
 
 fn is_branch(inst: &MachInst) -> bool {
@@ -383,6 +442,51 @@ mod tests {
             target: label,
         });
         insts
+    }
+
+    /// Nested loops whose pads each move the other's best placement: an
+    /// outer loop around a branchy inner one, then a sibling. Whatever the
+    /// prologue, the pads returned are settled -- every loop, re-decided
+    /// against the layout they produce, keeps the pad it has.
+    #[test]
+    fn nested_loop_pads_are_settled() {
+        let mut insts = vec![MachInst::Ret; 2];
+        let outer_start = insts.len();
+        insts.extend(vec![MachInst::Ret; 3]);
+        let inner_start = insts.len();
+        insts.extend(branchy_body(2, 7));
+        let inner_end = insts.len();
+        insts.extend(vec![MachInst::Ret; 5]);
+        insts.push(MachInst::Jcc {
+            cc: CondCode::Ne,
+            target: 1,
+        });
+        let outer_end = insts.len();
+        insts.push(MachInst::Ret);
+        let sibling_start = insts.len();
+        insts.extend(branchy_body(3, 6));
+        let sibling_end = insts.len();
+
+        let pos = positions(&[(1, outer_start), (2, inner_start), (3, sibling_start)]);
+        let loops: Vec<LoopSpan> = [
+            one_loop(1, outer_start..outer_end),
+            one_loop(2, inner_start..inner_end),
+            one_loop(3, sibling_start..sibling_end),
+        ]
+        .concat();
+        for prologue in 0..FETCH_LINE {
+            let pads = loop_header_pads(&insts, &pos, &loops, prologue, &size);
+            let layout = Layout::of(&insts, &pos, &pads, prologue, &size);
+            for l in &loops {
+                let current = pads.get(&l.header).copied().unwrap_or(0) as usize;
+                assert_eq!(
+                    layout.choose_pad(pos[&l.header], l, current),
+                    current,
+                    "loop {} at prologue {prologue}: pads {pads:?}",
+                    l.header
+                );
+            }
+        }
     }
 
     #[test]
