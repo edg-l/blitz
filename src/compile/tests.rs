@@ -3724,6 +3724,14 @@ fn e2e_vector_ops_match_scalar_reference() {
         c_type: "uint64_t",
         c_lane: "sum8(a + 8 * i)".into(),
     });
+    // Each 32-bit lane holds the sum of its two signed 16-bit lanes.
+    cases.push(Case {
+        name: "sumwordpairs".into(),
+        op: VecOp::SumWordPairs,
+        shape: Shape::Unary,
+        c_type: "int32_t",
+        c_lane: "(int32_t)((int16_t*)a)[2 * i] + ((int16_t*)a)[2 * i + 1]".into(),
+    });
 
     let ptr = Type::I64;
     let mut functions = Vec::new();

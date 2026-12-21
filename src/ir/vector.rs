@@ -118,6 +118,9 @@ pub enum VecOp {
     Shuffle32(u8),
     /// Lane 0 as a scalar of the lane type.
     Extract0(Lanes),
+    /// The sum of each adjacent pair of 16-bit lanes, sign-extended, in a
+    /// 32-bit lane: `pmaddwd` against a vector of ones.
+    SumWordPairs,
 }
 
 impl VecOp {
@@ -159,6 +162,7 @@ impl VecOp {
             | VecOp::Shr(..)
             | VecOp::Sar(..)
             | VecOp::SumBytes
+            | VecOp::SumWordPairs
             | VecOp::Shuffle32(_) => {
                 expect(1);
                 all_v128();
@@ -204,6 +208,9 @@ pub enum SseOp {
     FromGpr(Lanes),
     /// `movd`/`movq` from lane 0 into a GPR.
     ToGpr(Lanes),
+    /// `pmaddwd`: each 16-bit lane multiplied by the other operand's, signed,
+    /// and adjacent products summed into a 32-bit lane.
+    Pmaddwd,
 }
 
 impl SseOp {
@@ -218,6 +225,7 @@ impl SseOp {
             | SseOp::Por
             | SseOp::Pxor
             | SseOp::Psadbw
+            | SseOp::Pmaddwd
             | SseOp::Punpckl(_) => 2,
             SseOp::PsllI(..)
             | SseOp::PsrlI(..)
@@ -242,7 +250,13 @@ impl SseOp {
     pub fn commutes(&self) -> bool {
         matches!(
             self,
-            SseOp::Padd(_) | SseOp::Pmullw | SseOp::Pand | SseOp::Por | SseOp::Pxor | SseOp::Psadbw
+            SseOp::Padd(_)
+                | SseOp::Pmullw
+                | SseOp::Pand
+                | SseOp::Por
+                | SseOp::Pxor
+                | SseOp::Psadbw
+                | SseOp::Pmaddwd
         )
     }
 
@@ -271,6 +285,7 @@ impl SseOp {
             }
             SseOp::Pmullw => (3.0, 0.5, 4.0),
             SseOp::Psadbw => (3.0, 1.0, 4.0),
+            SseOp::Pmaddwd => (3.0, 0.5, 4.0),
             SseOp::Punpckl(_) => (1.0, 0.5, 4.0),
             SseOp::PsllI(..) | SseOp::PsrlI(..) | SseOp::PsraI(..) => (1.0, 0.5, 5.0),
             SseOp::Pshufd(_) => (1.0, 0.5, 5.0),
@@ -289,6 +304,7 @@ impl SseOp {
             SseOp::Por => "x86_por".into(),
             SseOp::Pxor => "x86_pxor".into(),
             SseOp::Psadbw => "x86_psadbw".into(),
+            SseOp::Pmaddwd => "x86_pmaddwd".into(),
             SseOp::Punpckl(l) => format!("x86_punpckl{}", unpack_suffix(*l)),
             SseOp::PsllI(l, n) => format!("x86_psll{}({n})", l.suffix()),
             SseOp::PsrlI(l, n) => format!("x86_psrl{}({n})", l.suffix()),
@@ -326,6 +342,7 @@ impl std::fmt::Display for VecOp {
             VecOp::Shr(l, n) => write!(f, "vshr.{l:?}({n})"),
             VecOp::Sar(l, n) => write!(f, "vsar.{l:?}({n})"),
             VecOp::SumBytes => write!(f, "vsumbytes"),
+            VecOp::SumWordPairs => write!(f, "vsumwordpairs"),
             VecOp::Shuffle32(imm) => write!(f, "vshuffle32(0x{imm:02x})"),
             VecOp::Extract0(l) => write!(f, "vextract0.{l:?}"),
         }

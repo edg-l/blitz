@@ -11,6 +11,16 @@
 //! becomes shifts and adds there, a splat a short shuffle chain -- so this pass
 //! decides only *whether* the loop can be done in lanes.
 //!
+//! # Reductions
+//!
+//! A header parameter updated `p = p op g`, with `op` an add, and, or or xor,
+//! is accumulated in a vector of partial results that starts at `op`'s
+//! identity and is folded once on the way out ([`Reduction`]). A step masked
+//! by a constant that commutes with `op` is one too: `(p + g) & 0xFFFF` is a
+//! sum modulo 2^16, and the mask is applied once, to the folded total. A sum
+//! of narrower elements is summed into wider lanes by the instruction for it:
+//! `psadbw` for bytes, `pmaddwd` for sign-extended 16-bit values.
+//!
 //! Whether the loads and stores may run a vector's worth of iterations at once
 //! is one rule, [`window_conflict`]: the vector body keeps the scalar body's
 //! effect order, and no access may need what a later access in the body did in
@@ -157,42 +167,141 @@ struct LaneStore {
     position: usize,
 }
 
-/// A header parameter the loop only adds to: `p = p + g` on the back edge,
-/// with `g` not reading `p`. Addition is associative, so sixteen bytes of `g`
-/// can be summed into a vector of partial sums and folded once at the end.
+/// A header parameter the loop only combines into: `p = p op g` on the back
+/// edge, with `op` associative and commutative and `g` not reading `p`. Lanes
+/// of `g` can then be combined into a vector of partial results, folded once
+/// at the end, in whatever order the lanes give.
 struct Reduction {
     param_idx: usize,
     ty: Type,
+    combine: Combine,
     addend: ClassId,
+    /// The constant each step's result is masked with, `p = (p op g) & mask`:
+    /// for a sum, all ones below some bit, which makes it a sum modulo a power
+    /// of two. Applied once, to the folded total.
+    mask: Option<ClassId>,
     kind: ReductionKind,
+}
+
+/// The operation a reduction combines with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combine {
+    Add,
+    And,
+    Or,
+    Xor,
+}
+
+impl Combine {
+    fn of(op: &Op) -> Option<Self> {
+        match op {
+            Op::Pure(PureOp::Add) => Some(Combine::Add),
+            Op::Pure(PureOp::And) => Some(Combine::And),
+            Op::Pure(PureOp::Or) => Some(Combine::Or),
+            Op::Pure(PureOp::Xor) => Some(Combine::Xor),
+            _ => None,
+        }
+    }
+
+    /// The lane value combining leaves the other operand alone with, which
+    /// every accumulator lane starts at.
+    fn identity(self) -> u128 {
+        match self {
+            Combine::And => u128::MAX,
+            Combine::Add | Combine::Or | Combine::Xor => 0,
+        }
+    }
+
+    fn lanes(self, lanes: Lanes) -> VecOp {
+        match self {
+            Combine::Add => VecOp::Add(lanes),
+            Combine::And => VecOp::And,
+            Combine::Or => VecOp::Or,
+            Combine::Xor => VecOp::Xor,
+        }
+    }
+
+    fn scalar(self) -> PureOp {
+        match self {
+            Combine::Add => PureOp::Add,
+            Combine::And => PureOp::And,
+            Combine::Or => PureOp::Or,
+            Combine::Xor => PureOp::Xor,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReductionKind {
-    /// `g` in the accumulator's own width, summed lane by lane.
+    /// `g` in the accumulator's own width, combined lane by lane.
     Lanes(Lanes),
-    /// `g` is a byte zero-extended to the accumulator, the `(int)bytes[i]` of
-    /// a checksum: summed sixteen at a time by `psadbw` against zero, which
-    /// leaves each half's total in a 64-bit lane and never widens a byte.
+    /// A sum of `g`, a byte zero-extended to the accumulator, the
+    /// `(int)bytes[i]` of a checksum: summed sixteen at a time by `psadbw`
+    /// against zero, which leaves each half's total in a 64-bit lane and never
+    /// widens a byte.
     Bytes,
+    /// A sum of `g`, a 16-bit value sign-extended to a 32-bit accumulator:
+    /// eight at a time by `pmaddwd` against ones, which sums each adjacent
+    /// pair into a 32-bit lane.
+    Words,
 }
 
 impl Reduction {
-    /// How many iterations one vector covers.
+    /// How many elements one vector covers.
     fn per_vector(&self) -> u32 {
         match self.kind {
             ReductionKind::Lanes(lanes) => lanes.count(),
             ReductionKind::Bytes => 16,
+            ReductionKind::Words => 8,
         }
     }
 
-    /// The lanes the accumulator vector is added in.
+    /// The lanes the accumulator vector is combined in.
     fn acc_lanes(&self) -> Lanes {
         match self.kind {
             ReductionKind::Lanes(lanes) => lanes,
             ReductionKind::Bytes => Lanes::I64x2,
+            ReductionKind::Words => Lanes::I32x4,
         }
     }
+
+    /// Whether the lanes it reads are narrower than its accumulator's, so a
+    /// vector of them is summed into fewer, wider lanes.
+    fn widens(&self) -> bool {
+        !matches!(self.kind, ReductionKind::Lanes(_))
+    }
+}
+
+/// `c` as `p op g`, with `g` the operand that is not `p`.
+fn step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, ClassId)> {
+    let node = single_node(egraph, c)?;
+    let combine = Combine::of(&node.op)?;
+    let [a, b] = [node.children[0], node.children[1]].map(|k| egraph.unionfind.find_immutable(k));
+    match (a == p, b == p) {
+        (true, false) => Some((combine, b)),
+        (false, true) => Some((combine, a)),
+        _ => None,
+    }
+}
+
+/// `c` as `(p op g) & mask` with `mask` a constant that commutes with
+/// combining by `op`: any constant for a bitwise op, which works bit by bit, and
+/// for a sum the low `k` bits, since the sum's low bits depend only on the
+/// operands' low bits.
+fn masked_step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, ClassId, ClassId)> {
+    let node = single_node(egraph, c)?;
+    if node.op != Op::Pure(PureOp::And) {
+        return None;
+    }
+    let [a, b] = [node.children[0], node.children[1]].map(|k| egraph.unionfind.find_immutable(k));
+    let (inner, mask, value) = match (egraph.get_constant(a), egraph.get_constant(b)) {
+        (None, Some((v, _))) => (a, b, v),
+        (Some((v, _)), None) => (b, a, v),
+        _ => return None,
+    };
+    let (combine, addend) = step_of(egraph, p, inner)?;
+    let low_bits = value == -1 || (value > 0 && (value as u64 + 1).is_power_of_two());
+    (combine != Combine::Add || low_bits).then_some((combine, addend, mask))
 }
 
 /// Every header parameter that is neither the counter nor carried unchanged,
@@ -219,41 +328,50 @@ fn reductions_of(
             .block_param_class(header.id, param_idx as u32)
             .ok_or("a header parameter with no class")?;
         let back = header_arg(func, latch, header.id, param_idx).ok_or("no back-edge value")?;
-        let node = single_node(egraph, back).ok_or("a recurrence that is not one add")?;
-        if node.op != Op::Pure(PureOp::Add) {
-            return Err("a recurrence other than a sum".into());
+        let (combine, addend, mask) =
+            match (step_of(egraph, p, back), masked_step_of(egraph, p, back)) {
+                (Some((combine, addend)), _) => (combine, addend, None),
+                (None, Some((combine, addend, mask))) => (combine, addend, Some(mask)),
+                (None, None) => {
+                    let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
+                    return Err(format!(
+                        "a recurrence by {}, which does not reassociate",
+                        op.as_deref().unwrap_or("more than one operation")
+                    ));
+                }
+            };
+        let lanes = Lanes::of(ty).ok_or("a reduction of a non-integer")?;
+        if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
+            return Err("a reduction narrower than 32 bits".into());
         }
-        let (a, b) = (
-            egraph.unionfind.find_immutable(node.children[0]),
-            egraph.unionfind.find_immutable(node.children[1]),
-        );
-        let addend = match (a == p, b == p) {
-            (true, false) => b,
-            (false, true) => a,
-            _ => return Err("a recurrence that is not p + g".into()),
-        };
-        let lanes = Lanes::of(ty).ok_or("a sum of a non-integer")?;
-        // A zero-extended byte is summed by `psadbw`, however wide the total.
-        let byte = single_node(egraph, addend).filter(|n| {
-            matches!(n.op, Op::Pure(PureOp::Zext(_)))
-                && egraph
-                    .class(egraph.unionfind.find_immutable(n.children[0]))
-                    .ty
-                    == Type::I8
+        // A sum of narrower elements is summed into wider lanes by the
+        // instruction made for it, whatever the accumulator's width.
+        let extended = single_node(egraph, addend).and_then(|n| {
+            let &[narrow] = &n.children[..] else {
+                return None;
+            };
+            let from = egraph
+                .class(egraph.unionfind.find_immutable(narrow))
+                .ty
+                .clone();
+            match (&n.op, from) {
+                (Op::Pure(PureOp::Zext(_)), Type::I8) => Some((narrow, ReductionKind::Bytes)),
+                (Op::Pure(PureOp::Sext(_)), Type::I16) if lanes == Lanes::I32x4 => {
+                    Some((narrow, ReductionKind::Words))
+                }
+                _ => None,
+            }
         });
-        let (addend, kind) = match byte {
-            Some(n) if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) => {
-                (n.children[0], ReductionKind::Bytes)
-            }
-            _ if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) => {
-                (addend, ReductionKind::Lanes(lanes))
-            }
-            _ => return Err("a sum narrower than 32 bits".into()),
+        let (addend, kind) = match extended {
+            Some(widening) if combine == Combine::Add => widening,
+            _ => (addend, ReductionKind::Lanes(lanes)),
         };
         out.push(Reduction {
             param_idx,
             ty: ty.clone(),
+            combine,
             addend,
+            mask,
             kind,
         });
     }
@@ -364,9 +482,7 @@ fn vectorize_loop(
     // lanes alone. A store would be a scatter, and a byte sum's `psadbw` sums
     // every byte it is given.
     let stride = counter.step.abs();
-    if stride == 2
-        && (!stores.is_empty() || reductions.iter().any(|r| r.kind == ReductionKind::Bytes))
-    {
+    if stride == 2 && (!stores.is_empty() || reductions.iter().any(Reduction::widens)) {
         return Err("a stride-2 loop that does more than sum loads".into());
     }
 
@@ -481,7 +597,7 @@ fn vectorize_loop(
     Ok((
         vec_header,
         format!(
-            "b{header_id}: {} store(s) and {} sum(s) in {lanes:?} lanes, elements {lo}..{hi} \
+            "b{header_id}: {} store(s) and {} reduction(s) in {lanes:?} lanes, elements {lo}..{hi} \
              stepping {}, {whole} iterations vectorized{}",
             stores.len(),
             reductions.len(),
@@ -834,21 +950,22 @@ fn splice(
             },
         ));
     }
-    // Each sum's next accumulator: this vector's worth of the addend, added
-    // lane by lane, or a byte sum's two partial totals.
+    // Each reduction's next accumulator: this vector's worth of the addend,
+    // combined lane by lane, or summed into wider lanes first.
     let mut next_accs = Vec::new();
     for (k, r) in reductions.iter().enumerate() {
         let addend = tr
             .of(egraph, r.addend)
-            .ok_or("a summed value that is not lane-wise")?;
+            .ok_or("a reduced value that is not lane-wise")?;
         let addend = match r.kind {
             ReductionKind::Lanes(_) => addend,
             ReductionKind::Bytes => Translator::vec(egraph, VecOp::SumBytes, &[addend]),
+            ReductionKind::Words => Translator::vec(egraph, VecOp::SumWordPairs, &[addend]),
         };
         let acc = vec_params[scalar_arity + k];
         next_accs.push(Translator::vec(
             egraph,
-            VecOp::Add(r.acc_lanes()),
+            r.combine.lanes(r.acc_lanes()),
             &[acc, addend],
         ));
     }
@@ -884,12 +1001,12 @@ fn splice(
         back_args[scalar_arity + k] = next_acc;
     }
 
-    // Every accumulator starts at zero, and the induction vector at the first
+    // Every accumulator starts at its operation's identity, and the induction vector at the first
     // vector's elements in lane order -- `{init, ..., init+L-1}` counting up,
     // `{init-L+1, ..., init}` counting down -- stepping by `L` either way.
     let mut preheader_extra: Vec<ClassId> = reductions
         .iter()
-        .map(|_| Translator::vec(egraph, VecOp::Const(0), &[]))
+        .map(|r| Translator::vec(egraph, VecOp::Const(r.combine.identity()), &[]))
         .collect();
     if used_induction {
         param_types.push(Type::V128);
@@ -927,8 +1044,9 @@ fn splice(
             .collect();
         let mut to_scalar: Vec<ClassId> = exit_params[..scalar_arity].to_vec();
         for (k, r) in reductions.iter().enumerate() {
-            let total = horizontal_sum(
+            let total = horizontal(
                 egraph,
+                r.combine,
                 r.acc_lanes(),
                 counter.step.abs() == 2,
                 exit_params[scalar_arity + k],
@@ -941,10 +1059,17 @@ fn splice(
                     children: smallvec![total],
                 })
             };
-            to_scalar[r.param_idx] = egraph.add(ENode {
-                op: Op::Pure(PureOp::Add),
+            let combined = egraph.add(ENode {
+                op: Op::Pure(r.combine.scalar()),
                 children: smallvec![exit_params[r.param_idx], total],
             });
+            to_scalar[r.param_idx] = match r.mask {
+                Some(mask) => egraph.add(ENode {
+                    op: Op::Pure(PureOp::And),
+                    children: smallvec![combined, mask],
+                }),
+                None => combined,
+            };
         }
         let mut vec_exit = BasicBlock::new(vec_exit_id, param_types.clone());
         vec_exit.ops.push(EffectfulOp::Jump {
@@ -994,24 +1119,30 @@ fn splice(
     Ok((vec_header_id, used_induction))
 }
 
-/// The sum of every lane of `v`, or of its even lanes alone, as a scalar of the
-/// lane type: fold the high half onto the low with a dword shuffle and an add,
-/// until one lane holds it. The even lanes are what is left before the last
-/// fold, which would add each odd lane to its even neighbour.
-fn horizontal_sum(egraph: &mut EGraph, lanes: Lanes, even_only: bool, v: ClassId) -> ClassId {
+/// Every lane of `v` combined by `combine`, or its even lanes alone, as a
+/// scalar of the lane type: fold the high half onto the low with a dword
+/// shuffle, until one lane holds it. The even lanes are what is left before the
+/// last fold, which would combine each odd lane with its even neighbour.
+fn horizontal(
+    egraph: &mut EGraph,
+    combine: Combine,
+    lanes: Lanes,
+    even_only: bool,
+    v: ClassId,
+) -> ClassId {
     // `0x4E` swaps the two quadwords; `0xB1` swaps the dwords within each.
     let shuffles: &[u8] = match lanes {
         Lanes::I64x2 => &[0x4E],
         Lanes::I32x4 => &[0x4E, 0xB1],
         Lanes::I16x8 | Lanes::I8x16 => {
-            unreachable!("reductions_of admits only 32- and 64-bit sums")
+            unreachable!("reductions_of admits only 32- and 64-bit accumulators")
         }
     };
     let shuffles = &shuffles[..shuffles.len() - usize::from(even_only)];
     let mut acc = v;
     for &imm in shuffles {
         let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);
-        acc = Translator::vec(egraph, VecOp::Add(lanes), &[acc, swapped]);
+        acc = Translator::vec(egraph, combine.lanes(lanes), &[acc, swapped]);
     }
     Translator::vec(egraph, VecOp::Extract0(lanes), &[acc])
 }

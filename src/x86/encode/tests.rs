@@ -1200,6 +1200,10 @@ fn sse2_integer_encodings_match_the_assembler() {
         &bin(SseBinary::Psadbw, Reg::XMM11, Reg::XMM12),
         &[0x66, 0x45, 0x0F, 0xF6, 0xDC],
     );
+    check(
+        &bin(SseBinary::Pmaddwd, Reg::XMM1, Reg::XMM9),
+        &[0x66, 0x41, 0x0F, 0xF5, 0xC9],
+    );
 
     let shift = |op, lanes, dst, imm| {
         let mut e = enc();

@@ -203,6 +203,10 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             let zero = vec_node(egraph, VecOp::Const(0), &[]);
             smallvec![sse_node(egraph, SseOp::Psadbw, &[c[0], zero])]
         }
+        VecOp::SumWordPairs => {
+            let ones = vec_node(egraph, VecOp::Const(Lanes::I16x8.splat_bits(1)), &[]);
+            smallvec![sse_node(egraph, SseOp::Pmaddwd, &[c[0], ones])]
+        }
         VecOp::Splat(lanes) => smallvec![splat(egraph, lanes, c[0])],
         // A multiply SSE2 has no instruction for, or a shift it lacks: no
         // machine form here. The algebraic rules above give the ones with a

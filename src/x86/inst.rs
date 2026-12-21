@@ -22,6 +22,7 @@ pub enum SseBinary {
     Pxor,
     Psadbw,
     Punpckl(Lanes),
+    Pmaddwd,
 }
 
 impl SseBinary {
@@ -45,6 +46,7 @@ impl SseBinary {
             SseBinary::Punpckl(Lanes::I16x8) => 0x61,
             SseBinary::Punpckl(Lanes::I32x4) => 0x62,
             SseBinary::Punpckl(Lanes::I64x2) => 0x6C,
+            SseBinary::Pmaddwd => 0xF5,
         }
     }
 }

@@ -8,6 +8,25 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## Reductions over add, and, or, xor, and masked steps
+
+`vectorize::reductions_of` recognizes `p = p op g` for any of the four
+operations, each accumulator starting at the operation's identity, and
+`p = (p op g) & mask` where the mask commutes with the operation (any mask for
+the bitwise three, the low `k` bits for a sum): the mask is applied once to the
+folded total. That second form is the checksum every live kernel ends with,
+`total = (total + c[i]) & 1048575`. A sum of sign-extended 16-bit values is
+summed by `pmaddwd` against ones, as `psadbw` already did for bytes.
+
+```
+cycles      matmul_rt -3.35% (5 rounds); no other live kernel changed code
+codesize    matmul_rt O1 insts 128 -> 144, the vector loop and its fold
+```
+
+Most loops the old recognizer refused still are, for reasons outside it: a
+recurrence that is not a reduction (`lo = (lo + buf[i]) ^ mixed`), a value
+that is not lane-wise (a division, a gather), or a body that branches.
+
 ## Vectorizer legality as one dependence rule
 
 `compile::dependence::window_conflict` replaced the vectorizer's three

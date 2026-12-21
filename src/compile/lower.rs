@@ -335,6 +335,7 @@ fn lower_sse(
         SseOp::Por => Some(SseBinary::Por),
         SseOp::Pxor => Some(SseBinary::Pxor),
         SseOp::Psadbw => Some(SseBinary::Psadbw),
+        SseOp::Pmaddwd => Some(SseBinary::Pmaddwd),
         SseOp::Punpckl(l) => Some(SseBinary::Punpckl(l)),
         _ => None,
     };
@@ -422,6 +423,7 @@ fn lower_sse(
         | SseOp::Por
         | SseOp::Pxor
         | SseOp::Psadbw
+        | SseOp::Pmaddwd
         | SseOp::Punpckl(_) => unreachable!("handled as a binary op above"),
     })
 }

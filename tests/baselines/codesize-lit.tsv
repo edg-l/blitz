@@ -697,9 +697,11 @@ optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4
 optimization/vectorize_dependence.c	O0	433	1837	99	131	93
 optimization/vectorize_dependence.c	O1	263	1126	4	12	45
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
-optimization/vectorize_descending.c	O1	210	993	0	0	36
+optimization/vectorize_descending.c	O1	227	1057	0	0	38
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
 optimization/vectorize_lanes.c	O1	227	933	0	0	51
+optimization/vectorize_reductions.c	O0	606	3039	155	184	115
+optimization/vectorize_reductions.c	O1	254	1136	0	0	46
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37
 optimization/vectorize_stride2.c	O1	90	406	0	0	18
 pointers/cast_and_deref.c	O0	24	102	6	7	1
