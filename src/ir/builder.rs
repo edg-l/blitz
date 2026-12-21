@@ -515,6 +515,70 @@ impl FunctionBuilder {
         self.add_node(node)
     }
 
+    /// Convert an unsigned integer to `F32` or `F64`, rounding to nearest.
+    ///
+    /// x86-64 has no unsigned conversion before AVX-512, only `cvtsi2sd` of a
+    /// signed 32- or 64-bit source. A source narrower than 64 bits is
+    /// zero-extended, after which the signed 64-bit conversion is exact. A `u64`
+    /// with the top bit set is halved first, keeping the bit shifted out as a
+    /// sticky bit (`(x >> 1) | (x & 1)`) so the halved value rounds the way `x`
+    /// would, and the result is doubled, which is exact. The halving is chosen
+    /// by a mask rather than a select, and the doubling is a multiply by
+    /// `top + 1`, because neither has a float-register select to lower to.
+    pub fn uint_to_float(&mut self, val: Value, target: Type) -> Value {
+        let from = self.type_of(val);
+        if from.bit_width() < 64 {
+            let wide = self.zext(val, Type::I64);
+            return self.int_to_float(wide, target);
+        }
+        let zero = self.iconst(0, Type::I64);
+        let one = self.iconst(1, Type::I64);
+        let sixty_three = self.iconst(63, Type::I64);
+        let top = self.shr(val, sixty_three);
+        let half = self.shr(val, one);
+        let sticky = self.and(val, one);
+        let halved = self.or(half, sticky);
+        let mask = self.sub(zero, top);
+        let diff = self.xor(val, halved);
+        let pick = self.and(diff, mask);
+        let source = self.xor(val, pick);
+        let converted = self.int_to_float(source, target.clone());
+        let factor_int = self.add(top, one);
+        let factor = self.int_to_float(factor_int, target);
+        self.fmul(converted, factor)
+    }
+
+    /// Convert a float to an unsigned integer, truncating toward zero. A value
+    /// outside the target's range has no defined result (C17 6.3.1.4p1).
+    ///
+    /// Up to 16 bits the signed conversion already covers the range, and 32
+    /// bits converts to a signed 64-bit value and truncates. For 64 bits,
+    /// `cvttsd2si` returns `i64::MIN` for anything at or above `2^63`; that
+    /// range is converted again less `2^63`, and the sign bit of the first
+    /// result, spread across a mask, chooses the second with its top bit set.
+    pub fn float_to_uint(&mut self, val: Value, target: Type) -> Value {
+        match target.bit_width() {
+            ..=16 => self.float_to_int(val, target),
+            32 => {
+                let wide = self.float_to_int(val, Type::I64);
+                self.trunc(wide, Type::I32)
+            }
+            _ => {
+                let low = self.float_to_int(val, Type::I64);
+                let two_63 = match self.type_of(val) {
+                    Type::F32 => self.fconst_f32(9_223_372_036_854_775_808.0),
+                    _ => self.fconst(9_223_372_036_854_775_808.0),
+                };
+                let reduced = self.fsub(val, two_63);
+                let high = self.float_to_int(reduced, Type::I64);
+                let sixty_three = self.iconst(63, Type::I64);
+                let mask = self.sar(low, sixty_three);
+                let chosen = self.and(high, mask);
+                self.or(low, chosen)
+            }
+        }
+    }
+
     /// Widen `F32` to `F64`.
     pub fn float_ext(&mut self, val: Value) -> Value {
         let node = ENode {

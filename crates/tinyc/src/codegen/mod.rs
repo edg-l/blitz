@@ -275,13 +275,21 @@ impl<'b> FnCtx<'b> {
         // Integer -> float conversion.
         if from.is_integer() && to.is_float() {
             let target = to.to_ir_type().unwrap();
-            return self.builder.int_to_float(val, target);
+            return if from.is_unsigned() {
+                self.builder.uint_to_float(val, target)
+            } else {
+                self.builder.int_to_float(val, target)
+            };
         }
 
         // Float -> integer conversion.
         if from.is_float() && to.is_integer() {
             let target = to.to_ir_type().unwrap();
-            return self.builder.float_to_int(val, target);
+            return if to.is_unsigned() {
+                self.builder.float_to_uint(val, target)
+            } else {
+                self.builder.float_to_int(val, target)
+            };
         }
 
         // Pointer-to-pointer: identity (both I64).

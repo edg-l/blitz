@@ -342,6 +342,8 @@ float/pointer_write.c	O0	17	97	4	4	0
 float/pointer_write.c	O1	5	27	0	0	0
 float/pointer_write_f32.c	O0	17	94	4	4	0
 float/pointer_write_f32.c	O1	5	24	0	0	0
+float/unsigned_conversions.c	O0	751	4365	184	225	144
+float/unsigned_conversions.c	O1	274	1132	4	6	73
 float/variadic_al_register.c	O0	26	129	7	6	3
 float/variadic_al_register.c	O1	8	39	0	0	0
 functions/call_arg_remat_bug.c	O0	116	562	20	28	16
