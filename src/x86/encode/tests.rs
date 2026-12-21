@@ -1212,6 +1212,10 @@ fn sse2_integer_encodings_match_the_assembler() {
         &bin(SseBinary::Shufps(0x88), Reg::XMM8, Reg::XMM1),
         &[0x44, 0x0F, 0xC6, 0xC1, 0x88],
     );
+    check(
+        &bin(SseBinary::Pmuludq, Reg::XMM0, Reg::XMM15),
+        &[0x66, 0x41, 0x0F, 0xF4, 0xC7],
+    );
 
     let shift = |op, lanes, dst, imm| {
         let mut e = enc();

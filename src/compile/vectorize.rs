@@ -1049,10 +1049,11 @@ impl Translator<'_> {
             Op::Pure(PureOp::And) => Some(VecOp::And),
             Op::Pure(PureOp::Or) => Some(VecOp::Or),
             Op::Pure(PureOp::Xor) => Some(VecOp::Xor),
-            // SSE2 multiplies only 16-bit lanes; any other width needs a
-            // constant factor, which the e-graph turns into shifts and adds.
+            // SSE2 multiplies 16-bit lanes, and the e-graph builds 32-bit
+            // ones from `pmuludq`; other widths need a constant factor, which
+            // it turns into shifts and adds.
             Op::Pure(PureOp::Mul)
-                if lanes == Lanes::I16x8
+                if matches!(lanes, Lanes::I16x8 | Lanes::I32x4)
                     || egraph.get_constant(child(0)).is_some()
                     || egraph.get_constant(child(1)).is_some() =>
             {

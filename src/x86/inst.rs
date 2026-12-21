@@ -29,6 +29,7 @@ pub enum SseBinary {
     /// `shufps dst, src, imm`: lanes 0 and 1 from `dst`, 2 and 3 from `src`,
     /// each picked by two bits of `imm`.
     Shufps(u8),
+    Pmuludq,
 }
 
 impl SseBinary {
@@ -74,6 +75,7 @@ impl SseBinary {
             SseBinary::Punpckh(Lanes::I32x4) => 0x6A,
             SseBinary::Punpckh(Lanes::I64x2) => 0x6D,
             SseBinary::Shufps(_) => 0xC6,
+            SseBinary::Pmuludq => 0xF4,
         }
     }
 }

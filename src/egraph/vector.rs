@@ -22,6 +22,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("vec_splat_const", splat_const),
     ("vec_mul_const", mul_const),
     ("vec_byte_shift", byte_shift),
+    ("vec_mul_dwords", mul_dwords),
 ];
 
 fn vec_node(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
@@ -150,6 +151,31 @@ fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     smallvec![sum]
 }
 
+/// `a * b` in 32-bit lanes, which SSE2 has no instruction for, from the
+/// multiply it has: `pmuludq` gives the 64-bit products of lanes 0 and 2, so
+/// once on the operands and once on them shifted down a dword gives every
+/// product, and the low dwords are gathered (`pshufd 0x08` each, then
+/// `punpckldq`). The low half of a product is the same signed or unsigned.
+/// With a constant operand the shifts-and-adds form stays in the class too,
+/// and extraction weighs the two.
+fn mul_dwords(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(VecOp::Mul(Lanes::I32x4))) = snap.op else {
+        return smallvec![];
+    };
+    let (a, b) = (snap.children[0], snap.children[1]);
+    let even = vec_node(egraph, VecOp::MulEvenU32, &[a, b]);
+    let a_odd = vec_node(egraph, VecOp::Shr(Lanes::I64x2, 32), &[a]);
+    let b_odd = vec_node(egraph, VecOp::Shr(Lanes::I64x2, 32), &[b]);
+    let odd = vec_node(egraph, VecOp::MulEvenU32, &[a_odd, b_odd]);
+    let even = vec_node(egraph, VecOp::Shuffle32(0x08), &[even]);
+    let odd = vec_node(egraph, VecOp::Shuffle32(0x08), &[odd]);
+    smallvec![vec_node(
+        egraph,
+        VecOp::InterleaveLow(Lanes::I32x4),
+        &[even, odd]
+    )]
+}
+
 /// A byte shift, which SSE2 lacks, as the word shift that moves the same bits
 /// and a mask clearing what crossed from the neighbouring byte.
 fn byte_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
@@ -199,6 +225,7 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::Odds(Lanes::I64x2) => two(SseOp::Punpckh(Lanes::I64x2)),
         VecOp::InterleaveLow(l) => two(SseOp::Punpckl(l)),
         VecOp::InterleaveHigh(l) => two(SseOp::Punpckh(l)),
+        VecOp::MulEvenU32 => two(SseOp::Pmuludq),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
         _ => None,
     };

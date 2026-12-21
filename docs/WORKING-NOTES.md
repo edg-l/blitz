@@ -43,20 +43,17 @@ from Priorities in `docs/ROADMAP.md`. Iterate on the kernels a change touches:
 `KERNELS="a b" bash tests/compare_perf.sh <ref> <new> 3` times only those, in
 seconds; the full 24 is for the commit.
 
-1. **Vectorizer redesign** -- `P1`, approved; phase 4 left, in
-  `vectorize.plan.md` (untracked). Legality is already one rule,
-  `compile::dependence::window_conflict`. `compile::vectorize` grew as a list of shapes
-  (unit-stride stores, add-sums, descending counters, a stride-2 special
-  case), and each new kernel would add another; replace that with general
-  machinery, retiring each shape-specific check as its phase lands, every
-  phase measured on the whole 24 and gated. The gap it is for: `x1.216`
-  against gcc, `x1.061` with gcc's vectorizer off.
-  1. **The 32-bit lane multiply** SSE2 lacks, `pmuludq` on even and odd lanes
-     plus `pshufd`, as e-graph rules: `transpose`'s
-     `b[i] * ((i & 3) + 1)` (`x1.47`).
-  Outer-loop vectorization (`matmul_rt`, `x2.26`, gcc vectorizes across `j`)
-  is decided after phase 4, with numbers. Baseline x86-64 throughout;
-  v2/v3/v4 and `native` follow as target levels.
+1. **Vectorizer: what is left** -- `P1`. Legality is one rule
+  (`compile::dependence::window_conflict`), records are access groups, any
+  add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
+  Still refused, by measured count over the 24 `live` kernels: bodies that
+  branch or have blocks off the chain (most loops), a stride no interleave
+  covers (`transpose`'s column walk, 128 bytes), a value that is not
+  lane-wise (division, a gather), recurrences that are not reductions.
+  Outer-loop vectorization (`matmul_rt`, gcc vectorizes across `j`) is the
+  next decision, with fresh `run_perf.sh` numbers. Not reachable yet: min/max
+  reductions (no scalar op; the body branches before if-conversion runs).
+  Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
 
 2. **Pressure- and latency-aware extraction** -- the novel part of the acyclic
   e-graph. Rules fire once per node as the graph is rebuilt (`egraph::build`);

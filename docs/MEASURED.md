@@ -8,6 +8,23 @@ new measurement that beats it. Open work is in `docs/ROADMAP.md` and
 These stay because what they measured is the reason the next attempt should not
 start where they did.
 
+## A 32-bit lane multiply from `pmuludq`
+
+`egraph::vector::mul_dwords` states `a * b` in 32-bit lanes as `pmuludq` on
+lanes 0 and 2, again on both operands shifted down a dword, and the low dwords
+gathered (`pshufd 0x08` twice, `punpckldq`). It is an equality in the class,
+not a lowering, so with a constant factor extraction weighs it against the
+shifts-and-adds chain: a factor with many set bits (`hash_mix`'s
+`2654435761`) now takes the multiply.
+
+```
+cycles      geomean -0.83%  transpose -13.6%  hash_mix -4.9%  funnel_mix -0.6%
+            (24 kernels, 5 rounds; the other 21 emit the same code)
+```
+
+`transpose`'s `s + b[i] * ((i & 3) + 1)` vectorizes. Its column walk
+`b[j*32+i] += a[i*32+j]` steps 128 bytes and stays scalar.
+
 ## Records: interleaved loads and stores
 
 `vectorize::groups_of` groups a loop's accesses by base and stride: offsets

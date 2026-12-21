@@ -255,7 +255,7 @@ control/mixed_operators.c	O1	58	228	0	0	11
 control/nested_if.c	O0	4	16	1	1	0
 control/nested_if.c	O1	2	6	0	0	0
 control/nested_while_accum.c	O0	87	399	23	29	13
-control/nested_while_accum.c	O1	27	113	0	0	6
+control/nested_while_accum.c	O1	60	264	0	0	11
 control/nested_while.c	O0	62	262	18	21	8
 control/nested_while.c	O1	19	51	0	0	4
 control/short_circuit_and.c	O0	4	16	1	1	0
@@ -319,7 +319,7 @@ csurface/mixed_sign_compare.c	O1	59	225	0	0	24
 csurface/narrow_wrap.c	O0	450	2584	116	134	82
 csurface/narrow_wrap.c	O1	124	485	0	0	35
 csurface/pointer_arithmetic.c	O0	397	2218	88	107	93
-csurface/pointer_arithmetic.c	O1	123	464	0	0	36
+csurface/pointer_arithmetic.c	O1	148	589	1	6	39
 csurface/pointer_arrays.c	O0	597	3278	138	190	108
 csurface/pointer_arrays.c	O1	153	660	2	4	31
 csurface/recursion.c	O0	293	1312	67	81	58
@@ -681,7 +681,7 @@ optimization/ifconv_steering.c	O1	55	273	0	0	15
 optimization/ifconv_triangle.c	O0	68	285	17	17	15
 optimization/ifconv_triangle.c	O1	29	107	0	0	12
 optimization/index_range.c	O0	350	1563	93	106	67
-optimization/index_range.c	O1	96	322	0	0	28
+optimization/index_range.c	O1	120	434	0	0	33
 optimization/known_bits.c	O0	73	323	17	21	8
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
@@ -699,9 +699,11 @@ optimization/vectorize_dependence.c	O1	263	1126	4	12	45
 optimization/vectorize_descending.c	O0	442	2546	111	137	82
 optimization/vectorize_descending.c	O1	227	1057	0	0	38
 optimization/vectorize_lanes.c	O0	534	3055	131	167	106
-optimization/vectorize_lanes.c	O1	227	933	0	0	51
+optimization/vectorize_lanes.c	O1	257	1062	0	0	58
+optimization/vectorize_mul32.c	O0	349	1751	87	106	68
+optimization/vectorize_mul32.c	O1	168	747	0	0	41
 optimization/vectorize_records.c	O0	727	3613	177	222	146
-optimization/vectorize_records.c	O1	298	1169	0	0	56
+optimization/vectorize_records.c	O1	359	1537	0	0	67
 optimization/vectorize_reductions.c	O0	606	3039	155	184	115
 optimization/vectorize_reductions.c	O1	254	1136	0	0	46
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37

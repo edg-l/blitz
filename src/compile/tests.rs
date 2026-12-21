@@ -3758,6 +3758,20 @@ fn e2e_vector_ops_match_scalar_reference() {
         c_type: "uint64_t",
         c_lane: "sum8(a + 8 * i)".into(),
     });
+    cases.push(Case {
+        name: "mul_32".into(),
+        op: VecOp::Mul(Lanes::I32x4),
+        shape: Shape::Binary,
+        c_type: "uint32_t",
+        c_lane: "x * y".into(),
+    });
+    cases.push(Case {
+        name: "mulevenu32".into(),
+        op: VecOp::MulEvenU32,
+        shape: Shape::Binary,
+        c_type: "uint64_t",
+        c_lane: "(uint64_t)((uint32_t*)a)[2 * i] * ((uint32_t*)b)[2 * i]".into(),
+    });
     // Each 32-bit lane holds the sum of its two signed 16-bit lanes.
     cases.push(Case {
         name: "sumwordpairs".into(),
