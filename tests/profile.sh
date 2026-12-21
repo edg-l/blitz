@@ -7,7 +7,7 @@
 # flamegraph beside the raw samples. Everything lands in
 # `$CACHE_DIR/blitz-perf/<name>/` (default `~/.cache`), whose path it prints.
 #
-# Four things this does that a bare `perf record` does not, each of which cost a
+# Four things this does that a bare `perf record` does not, three of which cost a
 # session to learn:
 #
 #   Frame pointers. A release-profile build omits them, and `--call-graph fp` then

@@ -70,6 +70,10 @@ fn is_pure_value_move(inst: &MachInst, frame_pointer: bool) -> bool {
         | MachInst::MovssRR {
             dst: Operand::Reg(d),
             src: Operand::Reg(_),
+        }
+        | MachInst::MovapsRR {
+            dst: Operand::Reg(d),
+            src: Operand::Reg(_),
         } => *d != Reg::RSP && !(frame_pointer && *d == Reg::RBP),
         _ => false,
     }

@@ -1361,13 +1361,14 @@ fn build_transitive_alias_map(raw: &BTreeMap<u32, u32>) -> BTreeMap<VReg, VReg> 
 ///    legacy path), the copy is skipped and the comment says "the successor will
 ///    load from the spill slot at block entry".
 ///
-/// 2. `phi_copies` emits reg-to-reg `MovsdRR` for XMM-to-XMM copies (line 57-59
-///    in `phi_elim.rs`). It does NOT read from or write to stack slots directly.
+/// 2. `phi_copies` emits a reg-to-reg `movaps` for an XMM-to-XMM copy
+///    (`phi_elim::copy_step_insts`). It does NOT read from or write to stack
+///    slots directly.
 ///
-/// **Conclusion**: the phi-copy emission is reg-to-reg `movsd` and is SUFFICIENT
+/// **Conclusion**: the phi-copy emission is reg-to-reg `movaps` and is SUFFICIENT
 /// for the global allocator case. When an XMM VReg has a physical register
 /// assignment (because no call clobbers the path), `build_phi_copies` will emit
-/// a reg-to-reg movsd. When an XMM VReg is pressure-spilled by the global
+/// a reg-to-reg movaps. When an XMM VReg is pressure-spilled by the global
 /// allocator (e.g., because it crosses a call), it will have no register
 /// assignment and the phi copy will be skipped — the successor reloads from the
 /// slot. **We do NOT need a forced-slot pre-spill step.** Pressure-based
@@ -3405,7 +3406,7 @@ mod tests {
     //
     // This is the case `run_phase5`'s `# XMM cross-block-phi audit` covers, and
     // what it concludes: phi-copy emission is
-    // reg-to-reg movsd and the global allocator assigns XMM registers across
+    // reg-to-reg movaps and the global allocator assigns XMM registers across
     // block boundaries correctly without forced-slot pre-spilling.
     #[test]
     fn xmm_cross_block_phi_allocates() {

@@ -419,6 +419,19 @@ pub enum MachInst {
         addr: Addr,
         src: Operand,
     },
+    /// `movaps` between registers -- the whole XMM register, whatever its
+    /// lanes hold. The copy every XMM register move is emitted as: it writes all
+    /// 128 bits, so it carries no dependence on the destination's old value as
+    /// `movsd` and `movss` between registers do, and the renamer eliminates it.
+    MovapsRR {
+        dst: Operand,
+        src: Operand,
+    },
+    /// `pxor` -- the bitwise exclusive or of two XMM registers into `dst`.
+    PxorRR {
+        dst: Operand,
+        src: Operand,
+    },
     /// `movdqu` -- a whole XMM register to or from memory or another register.
     MovdquRR {
         dst: Operand,
@@ -639,6 +652,8 @@ impl MachInst {
             MachInst::MovsdRR { dst, .. } => collect(&[dst]),
             MachInst::MovdquRR { dst, .. } => collect(&[dst]),
             MachInst::PunpcklqdqRR { dst, .. } => collect(&[dst]),
+            MachInst::MovapsRR { dst, .. } => collect(&[dst]),
+            MachInst::PxorRR { dst, .. } => collect(&[dst]),
             MachInst::MovssRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtsdRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtssRR { dst, .. } => collect(&[dst]),
@@ -753,6 +768,8 @@ impl MachInst {
             MachInst::MovsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovdquRR { dst: _, src, .. } => collect(&[src]),
             MachInst::PunpcklqdqRR { dst, src, .. } => collect(&[dst, src]),
+            MachInst::MovapsRR { dst: _, src } => collect(&[src]),
+            MachInst::PxorRR { dst, src } => collect(&[dst, src]),
             MachInst::MovssRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtssRR { dst: _, src, .. } => collect(&[src]),

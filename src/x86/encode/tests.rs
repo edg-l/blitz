@@ -1136,3 +1136,29 @@ fn s8_and_al_dl() {
     e.encode_and_rr(OpSize::S8, Reg::RAX, Reg::RDX);
     check(&e.buf, &[0x20, 0xD0]);
 }
+
+// Whole-register XMM moves and the swap's exclusive or ──────────────────
+
+#[test]
+fn movaps_rr_low_and_extended_registers() {
+    // movaps xmm1, xmm2  →  0F 28 /r, ModRM(CA) = mod11 reg1 rm2, no prefix.
+    let mut e = enc();
+    e.encode_movaps_rr(Reg::XMM1, Reg::XMM2);
+    check(&e.buf, &[0x0F, 0x28, 0xCA]);
+    // movaps xmm8, xmm1  →  REX.R(44) for the extended destination.
+    let mut e = enc();
+    e.encode_movaps_rr(Reg::XMM8, Reg::XMM1);
+    check(&e.buf, &[0x44, 0x0F, 0x28, 0xC1]);
+}
+
+#[test]
+fn pxor_rr_low_and_extended_registers() {
+    // pxor xmm0, xmm1  →  66 0F EF /r.
+    let mut e = enc();
+    e.encode_pxor_rr(Reg::XMM0, Reg::XMM1);
+    check(&e.buf, &[0x66, 0x0F, 0xEF, 0xC1]);
+    // pxor xmm9, xmm10  →  the prefix precedes REX.RB(45).
+    let mut e = enc();
+    e.encode_pxor_rr(Reg::XMM9, Reg::XMM10);
+    check(&e.buf, &[0x66, 0x45, 0x0F, 0xEF, 0xCA]);
+}

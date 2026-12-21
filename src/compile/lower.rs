@@ -1673,12 +1673,8 @@ pub(super) fn lower_block_pure_ops(
                 }
             }
             if !copies.is_empty() {
-                for (src, dst) in crate::x86::abi::sequentialize_copies(&copies, Reg::R11) {
-                    result.push(MachInst::MovRR {
-                        size,
-                        dst: Operand::Reg(dst),
-                        src: Operand::Reg(src),
-                    });
+                for step in crate::x86::abi::sequentialize_copies(&copies, Reg::R11) {
+                    result.extend(crate::emit::phi_elim::copy_step_insts(step, size));
                 }
             }
         }

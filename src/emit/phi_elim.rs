@@ -1,33 +1,37 @@
-use crate::x86::abi::sequentialize_copies;
+use crate::x86::abi::{CopyStep, sequentialize_copies};
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
-/// The instruction for one `src -> dst` step of a sequentialized parallel copy.
+/// The instructions for one step of a sequentialized parallel copy.
 ///
-/// A step between an XMM register and a GPR is a cycle-breaking park in the
-/// scratch register, not a value conversion: `movq` moves the low 64 bits, which
-/// is the whole of an F64 and covers an F32 in the low lane. `movsd` cannot name
-/// a GPR at all, so emitting it here produced an instruction that assembles to
-/// nonsense.
-pub(crate) fn copy_inst(src: Reg, dst: Reg, size: OpSize) -> MachInst {
-    match (src.is_xmm(), dst.is_xmm()) {
-        (true, true) => MachInst::MovsdRR {
-            dst: Operand::Reg(dst),
-            src: Operand::Reg(src),
-        },
-        (true, false) => MachInst::MovqFromXmm {
-            dst: Operand::Reg(dst),
-            src: Operand::Reg(src),
-        },
-        (false, true) => MachInst::MovqToXmm {
-            dst: Operand::Reg(dst),
-            src: Operand::Reg(src),
-        },
-        (false, false) => MachInst::MovRR {
+/// A GPR move is `size` wide. An XMM move is `movaps`, the whole register
+/// whatever its lanes hold: a `V128` needs all of it, and for a scalar the
+/// full write is also the better copy, since `movsd` between registers merges
+/// into the destination and so waits on its old value. An XMM swap is three
+/// `pxor`s, which exchange two registers with no third to hold either.
+pub(crate) fn copy_step_insts(step: CopyStep, size: OpSize) -> Vec<MachInst> {
+    let reg = Operand::Reg;
+    match step {
+        CopyStep::Move(src, dst) if src.is_xmm() => vec![MachInst::MovapsRR {
+            dst: reg(dst),
+            src: reg(src),
+        }],
+        CopyStep::Move(src, dst) => vec![MachInst::MovRR {
             size,
-            dst: Operand::Reg(dst),
-            src: Operand::Reg(src),
-        },
+            dst: reg(dst),
+            src: reg(src),
+        }],
+        CopyStep::Swap(a, b) => {
+            debug_assert!(
+                a.is_xmm() && b.is_xmm(),
+                "only XMM cycles break by swapping"
+            );
+            let xor = |dst: Reg, src: Reg| MachInst::PxorRR {
+                dst: reg(dst),
+                src: reg(src),
+            };
+            vec![xor(a, b), xor(b, a), xor(a, b)]
+        }
     }
 }
 
@@ -81,16 +85,20 @@ pub fn phi_copies(copies: &[(Reg, Reg, OpSize)], temp: Reg) -> Vec<MachInst> {
     let seq = sequentialize_copies(&pairs, temp);
 
     seq.into_iter()
-        .map(|(src, dst)| {
-            // Look up the original OpSize. For temp-register moves (cycle breaking),
-            // fall back to the size associated with the non-temp register.
-            let size = size_map
-                .get(&(src, dst))
-                .copied()
-                .or_else(|| reg_size.get(&src).copied())
-                .or_else(|| reg_size.get(&dst).copied())
-                .unwrap_or(OpSize::S64);
-            copy_inst(src, dst, size)
+        .flat_map(|step| {
+            // The original copy's size. A move into or out of `temp` is a
+            // cycle-breaking park and takes the size of the register it parks;
+            // a swap is XMM and has none.
+            let size = match step {
+                CopyStep::Move(src, dst) => size_map
+                    .get(&(src, dst))
+                    .copied()
+                    .or_else(|| reg_size.get(&src).copied())
+                    .or_else(|| reg_size.get(&dst).copied())
+                    .unwrap_or(OpSize::S64),
+                CopyStep::Swap(..) => OpSize::S64,
+            };
+            copy_step_insts(step, size)
         })
         .collect()
 }

@@ -816,7 +816,9 @@ fn emit_entry_param_copies(copies: &[(Reg, Reg)]) -> Vec<MachInst> {
     copies.dedup();
     sequentialize_copies(&copies, SCRATCH_GPR)
         .into_iter()
-        .map(|(src, dst)| crate::emit::phi_elim::copy_inst(src, dst, crate::x86::inst::OpSize::S64))
+        .flat_map(|step| {
+            crate::emit::phi_elim::copy_step_insts(step, crate::x86::inst::OpSize::S64)
+        })
         .collect()
 }
 

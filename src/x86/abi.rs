@@ -404,29 +404,39 @@ pub fn emit_frame_teardown(encoder: &mut Encoder, layout: &FrameLayout) {
 
 // ── 8.6 Parallel copy sequentialization ──────────────────────────────────────
 
+/// One step of a sequentialized parallel copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyStep {
+    /// `src -> dst`: `(src, dst)`.
+    Move(Reg, Reg),
+    /// Exchange two XMM registers' whole contents. How an XMM cycle is
+    /// broken: no XMM register is reserved, and parking a value in the GPR
+    /// scratch keeps only 64 of a vector's 128 bits.
+    Swap(Reg, Reg),
+}
+
 /// Given a set of simultaneous register copies `(src, dst)`, produce a
 /// sequential ordering with the same effect.
 ///
 /// Emits a copy as soon as its destination is not still needed as somebody
-/// else's source. When nothing is emittable, every pending destination is also a
-/// pending source, so one value is saved to `temp` and every pending copy that
-/// reads it is redirected there. That frees its register to be written, so each
-/// round either emits a copy or retires a source and the loop terminates.
+/// else's source. When nothing is emittable, every pending destination is also
+/// a pending source, and the two register classes break that differently:
+///
+/// - **GPR**: one value is saved to `temp` and every pending copy that reads it
+///   is redirected there, freeing its register. `temp` must be a register no
+///   copy mentions -- `SCRATCH_GPR`, which is not allocatable for exactly this
+///   reason.
+/// - **XMM**: one pending copy's two registers are swapped, which completes
+///   that copy and leaves the destination's old value where the source was, so
+///   the copies reading either register are redirected to the other.
+///
+/// Either way each round emits a copy or retires one, so the loop terminates.
+/// The classes are sequentialized apart: no copy crosses them.
 ///
 /// Destinations must be distinct -- two values cannot land in one register --
 /// but a source may fan out to several destinations, and a copy may be a
 /// self-copy for a value already in place.
-///
-/// `temp` must be a register no copy mentions -- `SCRATCH_GPR`, which is not
-/// allocatable for exactly this reason. The two register classes are
-/// sequentialized apart so an XMM cycle's parking move is emitted as a `movq`
-/// into that same GPR rather than as a `movsd` (see `phi_elim::copy_inst`).
-///
-/// This used to walk cycles through a `src -> dst` map, which cannot represent a
-/// fan-out: a source with two destinations kept only one of them, so the other
-/// copy was dropped from the emitted sequence. A one-element cycle -- exactly
-/// what a self-copy looks like -- indexed `cycle[1]` and panicked.
-pub fn sequentialize_copies(copies: &[(Reg, Reg)], temp: Reg) -> Vec<Reg2Reg> {
+pub fn sequentialize_copies(copies: &[(Reg, Reg)], temp: Reg) -> Vec<CopyStep> {
     use std::collections::BTreeSet;
 
     debug_assert!(
@@ -438,23 +448,34 @@ pub fn sequentialize_copies(copies: &[(Reg, Reg)], temp: Reg) -> Vec<Reg2Reg> {
             == copies.len(),
         "parallel copy has a repeated destination, so one value would be lost: {copies:?}"
     );
+    debug_assert!(
+        copies.iter().all(|&(s, d)| s.is_xmm() == d.is_xmm()),
+        "a parallel copy between register classes is a conversion, not a copy: {copies:?}"
+    );
 
-    let (xmm, gpr): (Vec<Reg2Reg>, Vec<Reg2Reg>) = copies
-        .iter()
-        .copied()
-        .partition(|&(s, d)| s.is_xmm() || d.is_xmm());
-    if !xmm.is_empty() && !gpr.is_empty() {
-        let mut result = sequentialize_one_class(&gpr, temp);
-        result.extend(sequentialize_one_class(&xmm, temp));
-        return result;
-    }
-    sequentialize_one_class(copies, temp)
+    let (xmm, gpr): (Vec<Reg2Reg>, Vec<Reg2Reg>) =
+        copies.iter().copied().partition(|&(s, _)| s.is_xmm());
+    let mut result = sequentialize_gprs(&gpr, temp);
+    result.extend(sequentialize_xmms(&xmm));
+    result
 }
 
-/// `sequentialize_copies` for a set that is entirely GPR or entirely XMM.
-fn sequentialize_one_class(copies: &[Reg2Reg], temp: Reg) -> Vec<Reg2Reg> {
+/// The copies that are safe to emit now, in order, removed from `pending`: a
+/// copy whose destination no pending copy still reads.
+fn emit_unblocked(pending: &mut Vec<Reg2Reg>, result: &mut Vec<CopyStep>) {
     use std::collections::BTreeSet;
+    loop {
+        let srcs: BTreeSet<Reg> = pending.iter().map(|&(s, _)| s).collect();
+        let Some(pos) = pending.iter().position(|&(_, d)| !srcs.contains(&d)) else {
+            return;
+        };
+        let (s, d) = pending.remove(pos);
+        result.push(CopyStep::Move(s, d));
+    }
+}
 
+/// `sequentialize_copies` for GPRs: cycles park a value in `temp`.
+fn sequentialize_gprs(copies: &[Reg2Reg], temp: Reg) -> Vec<CopyStep> {
     debug_assert!(
         !copies.iter().any(|&(s, d)| s == temp || d == temp),
         "parallel copy mentions the scratch register {temp:?}, whose value cycle \
@@ -463,13 +484,11 @@ fn sequentialize_one_class(copies: &[Reg2Reg], temp: Reg) -> Vec<Reg2Reg> {
 
     // A self-copy moves a value to where it already is.
     let mut pending: Vec<Reg2Reg> = copies.iter().copied().filter(|&(s, d)| s != d).collect();
-    let mut result: Vec<Reg2Reg> = Vec::new();
-
-    while !pending.is_empty() {
-        let srcs: BTreeSet<Reg> = pending.iter().map(|&(s, _)| s).collect();
-        if let Some(pos) = pending.iter().position(|&(_, d)| !srcs.contains(&d)) {
-            result.push(pending.remove(pos));
-            continue;
+    let mut result = Vec::new();
+    loop {
+        emit_unblocked(&mut pending, &mut result);
+        if pending.is_empty() {
+            return result;
         }
         // Nothing is safe to write yet. Park one source in `temp` and point its
         // readers at the copy.
@@ -484,15 +503,39 @@ fn sequentialize_one_class(copies: &[Reg2Reg], temp: Reg) -> Vec<Reg2Reg> {
             .map(|&(s, _)| s)
             .find(|&s| s != temp)
             .expect("blocked parallel copy with no source other than the scratch register");
-        result.push((blocked, temp));
+        result.push(CopyStep::Move(blocked, temp));
         for (src, _) in pending.iter_mut() {
             if *src == blocked {
                 *src = temp;
             }
         }
     }
+}
 
-    result
+/// `sequentialize_copies` for XMM registers: cycles are broken by swaps.
+fn sequentialize_xmms(copies: &[Reg2Reg]) -> Vec<CopyStep> {
+    let mut pending: Vec<Reg2Reg> = copies.iter().copied().filter(|&(s, d)| s != d).collect();
+    let mut result = Vec::new();
+    loop {
+        emit_unblocked(&mut pending, &mut result);
+        let Some((s, d)) = pending.first().copied() else {
+            return result;
+        };
+        // Every pending destination is a pending source. Swapping `s` and `d`
+        // puts `s`'s value in `d`, which is that copy done, and `d`'s old value
+        // in `s`: the copies that read `d` now read `s`, and any other reader of
+        // `s` reads `d`.
+        result.push(CopyStep::Swap(s, d));
+        pending.remove(0);
+        for (src, _) in pending.iter_mut() {
+            if *src == d {
+                *src = s;
+            } else if *src == s {
+                *src = d;
+            }
+        }
+        pending.retain(|&(src, dst)| src != dst);
+    }
 }
 
 /// Whether a parameter marker's value is already in a register before its
@@ -657,9 +700,8 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
     // S64 is intentional per the SystemV AMD64 ABI: the caller is responsible for
     // zero/sign-extending sub-word values to fill the full 64-bit register before
     // the call. Using S64 here avoids partial register writes.
-    let seq = sequentialize_copies(&reg_copies, temp);
-    for (src, dst) in seq {
-        insts.push(crate::emit::phi_elim::copy_inst(src, dst, OpSize::S64));
+    for step in sequentialize_copies(&reg_copies, temp) {
+        insts.extend(crate::emit::phi_elim::copy_step_insts(step, OpSize::S64));
     }
 
     insts
@@ -859,12 +901,21 @@ mod tests {
     ///
     /// Registers start holding a symbol naming themselves, so after a correct
     /// sequence every destination holds the symbol of its original source.
-    fn simulate(seq: &[(Reg, Reg)], regs: &[Reg], temp: Reg) -> BTreeMap<Reg, Reg> {
+    fn simulate(seq: &[CopyStep], regs: &[Reg], temp: Reg) -> BTreeMap<Reg, Reg> {
         let mut state: BTreeMap<Reg, Reg> = regs.iter().map(|&r| (r, r)).collect();
         state.insert(temp, temp);
-        for &(src, dst) in seq {
-            let v = *state.get(&src).unwrap_or(&src);
-            state.insert(dst, v);
+        for &step in seq {
+            match step {
+                CopyStep::Move(src, dst) => {
+                    let v = *state.get(&src).unwrap_or(&src);
+                    state.insert(dst, v);
+                }
+                CopyStep::Swap(a, b) => {
+                    let (va, vb) = (state[&a], state[&b]);
+                    state.insert(a, vb);
+                    state.insert(b, va);
+                }
+            }
         }
         state
     }
@@ -914,8 +965,8 @@ mod tests {
     }
 
     /// The two register classes are sequentialized apart, so a cycle in each is
-    /// resolved on its own. Both park in `SCRATCH_GPR`; for XMM that parking
-    /// move is a `movq`, which is why an XMM step may name a GPR.
+    /// resolved on its own: a GPR cycle through `SCRATCH_GPR`, an XMM cycle by
+    /// swapping, which keeps every bit of a 128-bit value.
     #[test]
     fn parallel_copy_resolves_each_class_separately() {
         use Reg::*;
@@ -928,25 +979,40 @@ mod tests {
             (RAX, RDX),
             (RDX, RAX),
         ]);
-        // Every step of an all-XMM cycle stays within XMM except the parking
-        // move into the scratch and back out of it.
-        for step in sequentialize_copies(&[(XMM0, XMM1), (XMM1, XMM0)], SCRATCH_GPR) {
+        // Rotations, fan-out into a cycle and self-copies, as for GPRs.
+        check_parallel_copy(&[(XMM0, XMM1), (XMM0, XMM2), (XMM1, XMM0)]);
+        check_parallel_copy(&[(XMM0, XMM1), (XMM1, XMM2), (XMM2, XMM3), (XMM3, XMM0)]);
+        check_parallel_copy(&[(XMM3, XMM3), (XMM4, XMM5), (XMM5, XMM4), (XMM4, XMM6)]);
+        // No step of an XMM copy touches a GPR, the scratch included: half a
+        // vector is all a GPR could hold.
+        let cycle = [(XMM0, XMM1), (XMM1, XMM2), (XMM2, XMM0)];
+        for step in sequentialize_copies(&cycle, SCRATCH_GPR) {
+            let (a, b) = match step {
+                CopyStep::Move(a, b) | CopyStep::Swap(a, b) => (a, b),
+            };
             assert!(
-                (step.0.is_xmm() && step.1.is_xmm())
-                    || step.0 == SCRATCH_GPR
-                    || step.1 == SCRATCH_GPR,
-                "step {step:?} of an all-XMM cycle touches a GPR that is not the scratch",
+                a.is_xmm() && b.is_xmm(),
+                "step {step:?} of an XMM cycle names a GPR"
             );
         }
     }
 
     // ── sequentialize_copies ─────────────────────────────────────────────────
 
-    fn apply_copies(copies: &[(Reg, Reg)], state: &mut std::collections::BTreeMap<Reg, u64>) {
-        // Apply copies sequentially (order matters here – this simulates execution).
-        for &(src, dst) in copies {
-            let v = state[&src];
-            state.insert(dst, v);
+    fn apply_copies(steps: &[CopyStep], state: &mut std::collections::BTreeMap<Reg, u64>) {
+        // Apply the steps in order, as the machine would.
+        for &step in steps {
+            match step {
+                CopyStep::Move(src, dst) => {
+                    let v = state[&src];
+                    state.insert(dst, v);
+                }
+                CopyStep::Swap(a, b) => {
+                    let (va, vb) = (state[&a], state[&b]);
+                    state.insert(a, vb);
+                    state.insert(b, va);
+                }
+            }
         }
     }
 

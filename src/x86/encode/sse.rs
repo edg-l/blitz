@@ -69,6 +69,22 @@ impl Encoder {
         self.encode_sse_mr(0xF3, 0x7F, addr, src);
     }
 
+    /// `movaps xmm, xmm`: `0F 28 /r`, the one register move here with no
+    /// mandatory prefix.
+    pub fn encode_movaps_rr(&mut self, dst: Reg, src: Reg) {
+        let d = dst.hw_enc();
+        let s = src.hw_enc();
+        self.maybe_emit_rex(false, d, 0, s);
+        self.emit_byte(0x0F);
+        self.emit_byte(0x28);
+        self.emit_modrm(0b11, d, s);
+    }
+
+    /// `pxor xmm, xmm`: `66 0F EF /r`.
+    pub fn encode_pxor_rr(&mut self, dst: Reg, src: Reg) {
+        self.encode_sse_rr(0x66, 0xEF, dst, src);
+    }
+
     /// `punpcklqdq` -- `dst`'s low quadword, then `src`'s.
     pub fn encode_punpcklqdq_rr(&mut self, dst: Reg, src: Reg) {
         self.encode_sse_rr(0x66, 0x6C, dst, src);

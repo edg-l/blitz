@@ -341,6 +341,10 @@ pub fn classify_copies(
             | MachInst::MovssRR {
                 dst: Operand::Reg(d),
                 src: Operand::Reg(s),
+            }
+            | MachInst::MovapsRR {
+                dst: Operand::Reg(d),
+                src: Operand::Reg(s),
             } => Some((*d, *s)),
             _ => None,
         }

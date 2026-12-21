@@ -9,7 +9,6 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
-use crate::ir::types::Type;
 use crate::regalloc::Assignment;
 use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::coalesce::chase_alias;
@@ -759,32 +758,10 @@ fn build_phi_copies(
             }
         };
 
-        // Derive OpSize from the block parameter's type.
-        // Float types use S64 here; phi_copies detects XMM registers and
-        // emits MovsdRR/MovssRR instead of MovRR.
-        //
-        // A `V128` parameter is refused rather than sized: the copy would be a
-        // register-to-register one, `OpSize` has no 128-bit width to ask for,
-        // and a cycle among the copies breaks through the GPR scratch, which
-        // holds half of one. Carrying a vector across a block boundary needs a
-        // width on the copy list, `MovdquRR` for the plain case and either a
-        // reserved XMM scratch or a frame slot for the cycle -- all sixteen XMM
-        // registers are allocatable, so there is no scratch to park it in today.
-        // Nothing produces a `V128` yet, so this refuses a shape no input can
-        // have rather than standing in for a missing case.
+        // A GPR copy is the parameter's width. An XMM one is the whole register
+        // whatever the type, `V128` included (`phi_elim::copy_step_insts`), so
+        // its size is never read.
         let param_ty = &target_block.param_types[param_idx];
-        if *param_ty == Type::V128 {
-            return Err(CompileError {
-                phase: "phi-elim".into(),
-                message: format!(
-                    "{}: block {target} parameter {param_idx} is a V128, and a phi copy \
-                     cannot move one: the parallel copy has no 128-bit register move and \
-                     no XMM scratch to break a cycle through",
-                    func.name,
-                ),
-                location: None,
-            });
-        }
         let size = if param_ty.reg_class() == crate::x86::RegClass::XMM {
             OpSize::S64
         } else {

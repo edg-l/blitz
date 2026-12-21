@@ -17,7 +17,7 @@ loop_nest.c	O1	98	368	0	0	16
 matmul.c	O0	489	2795	115	159	101
 matmul.c	O1	118	451	1	1	27
 nbody_step.c	O0	655	4158	165	217	102
-nbody_step.c	O1	175	868	4	4	33
+nbody_step.c	O1	175	852	4	4	33
 queens.c	O0	394	2237	102	142	59
 queens.c	O1	129	517	7	25	24
 sieve.c	O0	254	1425	63	84	42
