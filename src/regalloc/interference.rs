@@ -356,7 +356,12 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
             dying(&inst.operands)
         }
         Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => {
-            dying(&inst.operands[..inst.operands.len().min(1)])
+            // `x / x` names one VReg as both, and as the divisor it may not be
+            // in RAX.
+            match inst.operands[..] {
+                [dividend, divisor] if dividend != divisor => dying(&[dividend]),
+                _ => BTreeSet::new(),
+            }
         }
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => inst
             .operands
