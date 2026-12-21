@@ -50,6 +50,8 @@ arithmetic/sub_i32.c	O0	4	16	1	1	0
 arithmetic/sub_i32.c	O1	2	6	0	0	0
 arithmetic/udiv_basic.c	O0	4	16	1	1	0
 arithmetic/udiv_basic.c	O1	2	6	0	0	0
+arithmetic/udiv_const_fold_width.c	O0	60	274	15	12	12
+arithmetic/udiv_const_fold_width.c	O1	32	146	0	0	11
 arithmetic/urem_basic.c	O0	4	16	1	1	0
 arithmetic/urem_basic.c	O1	2	6	0	0	0
 arrays/array_in_struct.c	O0	59	271	16	18	5
@@ -762,6 +764,8 @@ types/cast_signext.c	O0	4	16	1	1	0
 types/cast_signext.c	O1	2	3	0	0	0
 types/char_to_int.c	O0	4	16	1	1	0
 types/char_to_int.c	O1	2	6	0	0	0
+types/int_literal_types.c	O0	292	1524	62	69	72
+types/int_literal_types.c	O1	144	602	1	7	47
 types/int_to_long.c	O0	4	16	1	1	0
 types/int_to_long.c	O1	2	6	0	0	0
 types/long_to_int_trunc.c	O0	4	16	1	1	0

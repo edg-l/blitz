@@ -2,6 +2,7 @@ use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
+use crate::egraph::known_bits::type_mask;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{ClassId, Op, PureOp};
@@ -287,32 +288,25 @@ fn constant_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return smallvec![];
     };
 
+    // A constant is held sign-extended from its width, so an I32 `0xfffffff9`
+    // arrives as `-7`. An unsigned operation is over the value's own width and
+    // must not see the sign bits above it: as a `u64`, `0xfffffff9u / 2` is
+    // `0x7ffffffffffffffc`, whose low half is `0xfffffffc` where C has
+    // `0x7ffffffc`. The signed operations are right on the extended value.
+    let unsigned = |v: i64| v as u64 & type_mask(&lty);
     let result: Option<i64> = match &snap.op {
         Op::Pure(PureOp::Add) => Some(lv.wrapping_add(rv)),
         Op::Pure(PureOp::Sub) => Some(lv.wrapping_sub(rv)),
         Op::Pure(PureOp::Mul) => Some(lv.wrapping_mul(rv)),
-        Op::Pure(PureOp::UDiv) if rv != 0 => Some(((lv as u64).wrapping_div(rv as u64)) as i64),
+        Op::Pure(PureOp::UDiv) if rv != 0 => Some((unsigned(lv) / unsigned(rv)) as i64),
         Op::Pure(PureOp::SDiv) if rv != 0 => Some(lv.wrapping_div(rv)),
-        Op::Pure(PureOp::URem) if rv != 0 => Some(((lv as u64).wrapping_rem(rv as u64)) as i64),
+        Op::Pure(PureOp::URem) if rv != 0 => Some((unsigned(lv) % unsigned(rv)) as i64),
         Op::Pure(PureOp::SRem) if rv != 0 => Some(lv.wrapping_rem(rv)),
         Op::Pure(PureOp::And) => Some(lv & rv),
         Op::Pure(PureOp::Or) => Some(lv | rv),
         Op::Pure(PureOp::Xor) => Some(lv ^ rv),
         Op::Pure(PureOp::Shl) if (0..64).contains(&rv) => Some(lv.wrapping_shl(rv as u32)),
-        Op::Pure(PureOp::Shr) if (0..64).contains(&rv) => {
-            // A logical shift is over the value's own width. The constant
-            // is held sign-extended to 64 bits, so an I32 `0xffffffff`
-            // arrives as `-1`, and shifting that pattern brings down the
-            // sign bits that are not part of the value: `0xffffffffu >> 28`
-            // came out `0xffffffff` where it should be `15`.
-            let bits = lty.bit_width();
-            let width_masked = if bits >= 64 {
-                lv as u64
-            } else {
-                (lv as u64) & ((1u64 << bits) - 1)
-            };
-            Some(width_masked.wrapping_shr(rv as u32) as i64)
-        }
+        Op::Pure(PureOp::Shr) if (0..64).contains(&rv) => Some((unsigned(lv) >> rv) as i64),
         Op::Pure(PureOp::Sar) if (0..64).contains(&rv) => Some(lv.wrapping_shr(rv as u32)),
         _ => None,
     };
@@ -922,6 +916,47 @@ mod tests {
         g.rebuild();
         let ten = iconst(&mut g, 10, Type::I64);
         assert_eq!(g.find(result), g.find(ten));
+    }
+
+    /// Unsigned division, remainder and logical shift of narrow constants are
+    /// over the type's width, not over the sign-extended spelling.
+    #[test]
+    fn constant_fold_unsigned_ops_at_width() {
+        let cases = [
+            (
+                PureOp::UDiv,
+                Type::I32,
+                0xFFFF_FFF9u32 as i32 as i64,
+                2,
+                0x7FFF_FFFC,
+            ),
+            (
+                PureOp::URem,
+                Type::I32,
+                0xFFFF_FFF9u32 as i32 as i64,
+                10,
+                4_294_967_289 % 10,
+            ),
+            (PureOp::Shr, Type::I32, -1, 28, 15),
+            (PureOp::UDiv, Type::I16, 0xFFF0u16 as i16 as i64, 16, 0x0FFF),
+            (PureOp::URem, Type::I8, 0xFFu8 as i8 as i64, 7, 255 % 7),
+        ];
+        for (op, ty, lhs, rhs, want) in cases {
+            let mut g = EGraph::with_rules();
+            let l = iconst(&mut g, lhs, ty.clone());
+            let r = iconst(&mut g, rhs, ty.clone());
+            let result = g.add(ENode {
+                op: Op::Pure(op.clone()),
+                children: smallvec![l, r],
+            });
+            g.rebuild();
+            let expected = iconst(&mut g, want, ty.clone());
+            assert_eq!(
+                g.find(result),
+                g.find(expected),
+                "{op:?} {ty:?} {lhs} {rhs}"
+            );
+        }
     }
 
     // 4.7a: commutativity spike — Add chain of depth 10 stays reasonable
