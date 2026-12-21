@@ -6,13 +6,13 @@ sections in place; history is git and `docs/MEASURED.md`. Where code lives:
 
 ## Current state
 
-- Cycles: `x1.277` against `gcc -O2`, `x1.636` against `clang -O2`, geomean
+- Cycles: `x1.216` against `gcc -O2`, `x1.554` against `clang -O2`, geomean
   over the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst: `matmul_rt` `x2.45`, `struct_fields` `x2.46`, `state_machine` `x1.75`,
-  `nested_carried` `x1.66`, `branchy_filter` `x1.56`; `transpose` is `x1.44`,
-  `byte_copy` `x1.08` and `x0.63` against clang. `PERF_NOVEC=1` (the
-  references' vectorizers off) gives the scalar gap: `x1.088` and `x1.327`.
-  Read both before attributing a change to either.
+  Worst: `matmul_rt` `x2.26`, `state_machine` `x1.77`, `nested_carried`
+  `x1.66`, `struct_fields` `x1.53`, `transpose` `x1.47`, `call_hot` `x1.40`;
+  `byte_copy` is `x0.76` against clang. `PERF_NOVEC=1` (the references'
+  vectorizers off) gives the scalar gap: `x1.061` and `x1.301`. Read both
+  before attributing a change to either.
 - Every gate green: 1070 Rust tests, 716 lit, 417 differential (no skips, gcc
   and clang oracles), 26 corpus programs, fuzz `abi` 152, `mixed`/`args`/
   `pressure` 400 each, both `BLITZ_VERIFY` modes, codesize baselines current.
