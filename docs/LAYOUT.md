@@ -91,7 +91,9 @@ Source (C via tinyc)
     header parameters are never negative (`record_nonnegative_indices`, from
     the exit test -- known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
-  - `vectorize.rs` -- Counted loops a vector at a time: a loop whose body is a
+  - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver,
+    shape and splice; `reduce.rs` reductions; `group.rs` records and their
+    lane permutations; `translate.rs` a scalar value said over lanes): a loop whose body is a
     straight-line chain storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shl, truncation and

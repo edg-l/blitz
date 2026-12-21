@@ -1,0 +1,241 @@
+//! Records: accesses of one base and stride whose offsets fit in the stride,
+//! read and written as whole vectors and split into one vector per field.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::egraph::EGraph;
+use crate::ir::effectful::EffectfulOp;
+use crate::ir::op::ClassId;
+use crate::ir::vector::{Lanes, VecOp};
+
+use crate::compile::dependence::Access;
+use crate::compile::indvar::InductionVar;
+
+use super::translate::Translator;
+
+/// Accesses of one base at one stride whose offsets fit inside one stride: a
+/// record of `fields` lane-sized elements, of which the members are some. A
+/// unit-stride access is a group of one field.
+///
+/// One vector iteration covers a record per lane in `fields` whole vectors
+/// from the lowest member's address. [`deinterleave`] turns those into one
+/// vector per field and [`interleave`] turns fields back into memory order.
+pub(super) struct Group {
+    pub(super) is_store: bool,
+    pub(super) fields: usize,
+    /// The lowest member's address, where the group's vectors start.
+    pub(super) start: ClassId,
+    pub(super) members: Vec<Member>,
+}
+
+pub(super) struct Member {
+    /// Where it is among the body's effects.
+    pub(super) position: usize,
+    pub(super) field: usize,
+    pub(super) addr: ClassId,
+    /// A load's result, or the value a store writes.
+    pub(super) value: ClassId,
+}
+
+impl Group {
+    /// Whether every field has exactly one member, so the group's vectors are
+    /// read or written whole.
+    pub(super) fn is_whole(&self) -> bool {
+        let fields: BTreeSet<usize> = self.members.iter().map(|m| m.field).collect();
+        self.members.len() == self.fields && fields.len() == self.fields
+    }
+
+    /// Where its vector accesses go among the body's effects: a load group's
+    /// at its first member, ahead of every use, a store group's at its last,
+    /// once every field's value exists.
+    pub(super) fn position(&self) -> usize {
+        let positions = self.members.iter().map(|m| m.position);
+        if self.is_store {
+            positions.max()
+        } else {
+            positions.min()
+        }
+        .expect("a group has a member")
+    }
+
+    /// Whether its vectors read past its last member's element in the last
+    /// record: the fields above the highest member, read in the record after.
+    pub(super) fn over_reads(&self) -> bool {
+        let top = self.members.iter().map(|m| m.field).max();
+        !self.is_store && top.is_some_and(|f| f + 1 < self.fields)
+    }
+}
+
+/// The body's lane-typed loads and stores as [`Group`]s, or why they cannot be
+/// read and written a vector at a time.
+pub(super) fn groups_of(
+    effects: &[EffectfulOp],
+    accesses: &[Access],
+    iv: &InductionVar,
+    lanes: Lanes,
+) -> Result<Vec<Group>, String> {
+    let elem = i64::from(lanes.lane_bits() / 8);
+    // The interleaves the lane permutations reach: halving by even and odd
+    // lanes, as many times as a vector has lanes to halve.
+    let max_fields = match lanes {
+        Lanes::I32x4 => 4,
+        Lanes::I64x2 => 2,
+        Lanes::I8x16 | Lanes::I16x8 => 1,
+    };
+    let mut groups = Vec::new();
+    type Key = (bool, BTreeMap<ClassId, i64>, i64);
+    let mut streams: BTreeMap<Key, Vec<(i64, Member)>> = BTreeMap::new();
+    for (position, op) in effects.iter().enumerate() {
+        let (is_store, value, ty) = match op {
+            EffectfulOp::Load { result, ty, .. } => (false, result.class(), ty),
+            EffectfulOp::Store { val, ty, .. } => (true, val.class(), ty),
+            _ => unreachable!("`body_of` admits only loads and stores"),
+        };
+        if Lanes::of(ty) != Some(lanes) {
+            continue;
+        }
+        let kind = if is_store { "store" } else { "load" };
+        let access = &accesses[position];
+        let form = access
+            .form
+            .as_ref()
+            .ok_or_else(|| format!("a {kind} address not linear in the counter"))?;
+        let step = access
+            .per_iteration(iv)
+            .ok_or_else(|| format!("a {kind} address not linear in the counter"))?;
+        if step == 0 || step % elem != 0 {
+            return Err(format!(
+                "a {kind} stepping {step} bytes, not a whole number of elements"
+            ));
+        }
+        let fields = (step.unsigned_abs() / elem.unsigned_abs()) as usize;
+        let member = Member {
+            position,
+            field: 0,
+            addr: access.addr,
+            value,
+        };
+        if fields == 1 {
+            groups.push(Group {
+                is_store,
+                fields,
+                start: access.addr,
+                members: vec![member],
+            });
+            continue;
+        }
+        if step < 0 || fields > max_fields || !fields.is_power_of_two() {
+            return Err(format!(
+                "a {kind} stepping {step} bytes, which no interleave of {lanes:?} lanes covers"
+            ));
+        }
+        let mut invariant = form.terms.clone();
+        invariant.remove(&iv.class);
+        streams
+            .entry((is_store, invariant, step))
+            .or_default()
+            .push((form.constant, member));
+    }
+    for ((is_store, _, step), mut members) in streams {
+        let low = members
+            .iter()
+            .map(|&(k, _)| k)
+            .min()
+            .expect("a stream has a member");
+        let start = members
+            .iter()
+            .find(|&&(k, _)| k == low)
+            .map(|(_, m)| m.addr)
+            .expect("the lowest member");
+        for (k, member) in &mut members {
+            let offset = *k - low;
+            if offset >= step || offset % elem != 0 {
+                return Err("accesses of one stream that are not fields of one record".into());
+            }
+            member.field = (offset / elem) as usize;
+        }
+        groups.push(Group {
+            is_store,
+            fields: (step / elem) as usize,
+            start,
+            members: members.into_iter().map(|(_, m)| m).collect(),
+        });
+    }
+    Ok(groups)
+}
+
+/// Why a group's vector accesses cannot take its one position, or `None`.
+///
+/// A load group reads every field at its first member, so no store may run
+/// between its members: the vector order would then read a field before a
+/// store the scalar order read it after. A whole store group writes every
+/// field at its last member, so nothing may run between its members.
+pub(super) fn group_moves(group: &Group, effects: &[EffectfulOp]) -> Option<&'static str> {
+    if group.fields == 1 || (group.is_store && !group.is_whole()) {
+        return None;
+    }
+    let positions: BTreeSet<usize> = group.members.iter().map(|m| m.position).collect();
+    let (first, last) = (*positions.first()?, *positions.last()?);
+    let between = (first + 1..last).filter(|p| !positions.contains(p));
+    if group.is_store {
+        between
+            .into_iter()
+            .next()
+            .map(|_| "an access between two stores of one interleaved record")
+    } else {
+        between
+            .into_iter()
+            .find(|&p| matches!(effects[p], EffectfulOp::Store { .. }))
+            .map(|_| "a store between two loads of one interleaved record")
+    }
+}
+
+/// `fields` vectors holding a record per lane, in memory order, as one vector
+/// per field: split into even and odd lanes pairwise, which halves the
+/// interleave, until each vector holds one field. Field `2m` is the `m`th of
+/// the evens' fields, `2m + 1` of the odds'.
+pub(super) fn deinterleave(
+    egraph: &mut EGraph,
+    lanes: Lanes,
+    vectors: Vec<ClassId>,
+) -> Vec<ClassId> {
+    if vectors.len() == 1 {
+        return vectors;
+    }
+    let pick = |egraph: &mut EGraph, op: VecOp| -> Vec<ClassId> {
+        vectors
+            .chunks(2)
+            .map(|pair| Translator::vec(egraph, op.clone(), pair))
+            .collect()
+    };
+    let evens = pick(egraph, VecOp::Evens(lanes));
+    let odds = pick(egraph, VecOp::Odds(lanes));
+    let evens = deinterleave(egraph, lanes, evens);
+    let odds = deinterleave(egraph, lanes, odds);
+    evens
+        .into_iter()
+        .zip(odds)
+        .flat_map(|(e, o)| [e, o])
+        .collect()
+}
+
+/// The inverse of [`deinterleave`]: one vector per field, as the vectors that
+/// hold a record per lane in memory order.
+pub(super) fn interleave(egraph: &mut EGraph, lanes: Lanes, fields: Vec<ClassId>) -> Vec<ClassId> {
+    if fields.len() == 1 {
+        return fields;
+    }
+    let (evens, odds): (Vec<_>, Vec<_>) = fields.chunks(2).map(|p| (p[0], p[1])).unzip();
+    let evens = interleave(egraph, lanes, evens);
+    let odds = interleave(egraph, lanes, odds);
+    evens
+        .into_iter()
+        .zip(odds)
+        .flat_map(|(e, o)| {
+            [
+                Translator::vec(egraph, VecOp::InterleaveLow(lanes), &[e, o]),
+                Translator::vec(egraph, VecOp::InterleaveHigh(lanes), &[e, o]),
+            ]
+        })
+        .collect()
+}
