@@ -39,11 +39,30 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
-  *First*: read clang's code for both; vectorized loops with branches in the body are the
-  suspect for the first.
+1. **Loops whose body branches, vectorized.** This is clang's `x3.2` on `branchy_filter`: it
+  compares four values at once and picks each lane's result with the mask. Held to one
+  vector and no unrolling, clang runs 40M instructions where blitz runs 102M.
+  `ifconv` does not help, because it refuses an arm that computes (`pos + v`), and for the
+  scalar loop that is right. So flatten the branches in the vector loop alone; the scalar
+  loop stays as it is and runs the tail.
+  *First*: for a body that is nested diamonds and triangles with no effect in an arm, give
+  each join parameter the value `Select(cond, a, b)` and hand `reductions_of` those
+  back-edge values instead of `header_arg`'s.
+  *Then*: (a) `reduce::step_of` reads `Select(c, p + a, p + b)` as `p + Select(c, a, b)`;
+  (b) `VecOp` gets a signed greater-than and an equality (`pcmpgt`, `pcmpeq`), with
+  encodings, `interp` and `irfuzz` cases; (c) the translator says a `Select` as
+  `b ^ ((a ^ b) & mask)`, where the compared values are as wide as a lane. SSE2 has no
+  64-bit compare, and an unsigned one flips the top bit first.
+  Needs a generator shape with conditional totals.
 
-2. **A price that sees the critical path.** The one form the search found that is
+2. **A short outer loop unrolled completely.** This is clang's `x3.1` on `array_stride`:
+  `for (stride = 1; stride < 5; ..)` becomes four loops, each with a stride known at compile
+  time that the vectorizer can take. Unrolling it by hand takes blitz from 101M to 66M
+  instructions. Time it on a quiet machine: the runs so far were disturbed.
+  *First*: copy the body once per iteration where the trip count is a small constant and the
+  loop holds another loop. `specialize` already copies a loop's body per state.
+
+3. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
   `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
   node cannot tell that chain from any other.
@@ -51,11 +70,11 @@ where one target and one e-graph can do what gcc and clang do not.
   only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
   *Stop if* it does not take each form only where it wins.
 
-3. **Programs that are not ours.** Every number above is from 24 kernels written for this
+4. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-4. **Vectorizer: what is left.** Legality is one rule
+5. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
