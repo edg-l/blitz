@@ -43,9 +43,7 @@ use crate::ir::vector::{Lanes, VecOp};
 
 use crate::compile::alias::AliasInfo;
 use crate::compile::dependence::{Access, disjoint, window_conflict};
-use crate::compile::indvar::{
-    InductionVar, Linear, header_arg, header_edges, induction_vars, linear_form, single_node,
-};
+use crate::compile::indvar::{InductionVar, header_arg, header_edges, induction_vars, single_node};
 use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
 use super::flatten::Joins;
@@ -54,7 +52,7 @@ use super::splice::{
     block_params, constant, enter_instead, lanes_add, loaded_fields, place_uniform_loads,
 };
 use super::translate::Translator;
-use super::{chain, counter_of, effects_of, header_test};
+use super::{accesses_of, chain, counter_of, effects_of, header_test};
 
 /// An outer counted loop and the one loop inside it, each a chain of blocks.
 pub(super) struct Nest {
@@ -222,28 +220,9 @@ pub(super) fn vectorize_outer(
     }
 
     // Addresses over the outer counter and uniform values.
-    let accesses: Vec<Access> = effects
-        .iter()
-        .map(|op| {
-            let (addr, ty, is_store) = match op {
-                EffectfulOp::Load { addr, ty, .. } => (addr.class(), ty, false),
-                EffectfulOp::Store { addr, ty, .. } => (addr.class(), ty, true),
-                _ => unreachable!("only loads and stores are left"),
-            };
-            Access {
-                addr,
-                form: linear_form(egraph, addr, &mut |leaf| {
-                    if leaf == counter.class || lanewise.uniform(leaf) {
-                        Some(Linear::leaf(leaf))
-                    } else {
-                        counter.extended(egraph, leaf)
-                    }
-                }),
-                bytes: i64::from(ty.bit_width() / 8),
-                is_store,
-            }
-        })
-        .collect();
+    let accesses = accesses_of(egraph, &effects, &counter, &mut |leaf| {
+        leaf == counter.class || lanewise.uniform(leaf)
+    });
     let uniform_loads: BTreeSet<usize> = effects
         .iter()
         .enumerate()
@@ -260,9 +239,8 @@ pub(super) fn vectorize_outer(
         param_idx: counter.param_idx,
         step: counter.step,
     };
-    let groups = groups_of(&effects, &accesses, &iv, lanes, &|p| {
-        uniform_loads.contains(&p)
-    })?;
+    let scalar = |p| uniform_loads.contains(&p);
+    let groups = groups_of(&effects, &accesses, &iv, lanes, &scalar, false)?;
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }

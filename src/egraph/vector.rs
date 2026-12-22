@@ -316,6 +316,7 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
         VecOp::Gt(l) if l != Lanes::I64x2 => two(SseOp::Pcmpgt(l)),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
+        VecOp::Insert0(l @ (Lanes::I32x4 | Lanes::I64x2)) => one(SseOp::FromGpr(l)),
         _ => None,
     };
     if let Some((op, arity)) = direct {

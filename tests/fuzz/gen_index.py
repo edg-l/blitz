@@ -40,7 +40,7 @@ class Gen:
     def loop(self):
         """(C header, the counter's values)."""
         r = self.r
-        step = r.choice([1, 1, 1, 1, 2, 3])
+        step = r.choice([1, 1, 1, 1, 2, 3, 4, 5, 8])
         lo = r.choice([0, 0, 1, 3])
         hi = lo + step * r.choice([3, 4, 7, 8, 9, 12, 15, 16, 24])
         hi = min(hi, N)
@@ -326,7 +326,7 @@ class Gen:
             at[name] = (a, 6 + r.choice([-5, -4, -3, -2, -1, 0, 0, 1, 2, 3, 4, 5]))
         n = r.choice([0, 1, 3, 5, 8, 11, 16, 17, 19])
         down = r.random() < 0.25
-        step = 1 if down else r.choice([1, 1, 1, 1, 2])
+        step = 1 if down else r.choice([1, 1, 1, 1, 2, 3, 4])
         # In 0..=30 once the offset is added: at most 11 + 18 + 1.
         values = range(n - 1, -1, -1) if down else range(0, n, step)
 

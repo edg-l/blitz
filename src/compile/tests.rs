@@ -3845,6 +3845,10 @@ fn e2e_vector_ops_match_scalar_reference() {
             "x * (uint64_t)313",
         );
         push("splat", VecOp::Splat(lanes), Shape::Splat, t, "s");
+        if n >= 32 {
+            let lane = "i == 0 ? s : 0";
+            push("insert", VecOp::Insert0(lanes), Shape::Splat, t, lane);
+        }
         push("extract", VecOp::Extract0(lanes), Shape::Extract, t, "x");
         push(
             "iota",

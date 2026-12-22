@@ -40,15 +40,7 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **Strides 3 and 4 in vectors.** clang gathers them with four loads and is ahead on
-  `array_stride`; the gather is worth 20% there in its code (`docs/MEASURED.md`, "Vector
-  bodies copied behind one test"). A second accumulator is worth another 6% to 11%.
-  Copies of a body are made for loops of constant length only: one with a length known
-  at run time needs a loop for the vectors left over.
-  *First*: a load group of one member at stride 3 or 4 as four scalar loads and two
-  unpacks, for a sum, and see what `vectorize::group` needs to accept it.
-
-2. **A price that sees the critical path.** The one form the search found that is
+1. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
   `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
   node cannot tell that chain from any other.
@@ -56,21 +48,25 @@ where one target and one e-graph can do what gcc and clang do not.
   only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
   *Stop if* it does not take each form only where it wins.
 
-3. **Programs that are not ours.** Every number above is from 24 kernels written for this
+2. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-4. **Vectorizer: what is left.** Legality is one rule
+3. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   An `if` whose arms only compute becomes a mask (`vectorize/flatten.rs`). Still refused:
   a load or store under an `if`, a way out of the loop, a compare of 64-bit values (SSE2 has
-  none), a stride no interleave
+  none), a store at a stride no interleave
   covers (`transpose`'s column walk, 128 bytes, which `gcc -O2` and `clang -O2`
   leave scalar too), an access running against the counter (`a[n - i]`, which
   needs its lanes reversed with `pshufd`), a value that is not
-  lane-wise (division, a gather), recurrences that are not reductions.
+  lane-wise (division, a load through an index array), recurrences that are not reductions,
+  and two pointers that may overlap and move at different strides.
+  A second accumulator is worth 6% to 11% on a plain sum in clang's code. Bodies are copied
+  for loops of constant length only: one with a length known at run time needs a loop for
+  the vectors left over.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load proved apart from every
   store; a pointer-parameter nest is refused on aliasing alone, where gcc

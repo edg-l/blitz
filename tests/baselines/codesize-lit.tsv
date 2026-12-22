@@ -717,7 +717,7 @@ optimization/memory_update.c	O1	87	327	0	0	25	11
 optimization/return_tail_duplicated.c	O0	118	503	28	34	28	25
 optimization/return_tail_duplicated.c	O1	37	133	0	0	12	4
 optimization/sccp_constant_through_loop_nest.c	O0	297	1685	77	98	56	60
-optimization/sccp_constant_through_loop_nest.c	O1	117	539	0	0	18	1
+optimization/sccp_constant_through_loop_nest.c	O1	177	869	0	0	23	4
 optimization/specialize_break_call.c	O0	199	1016	61	66	26	21
 optimization/specialize_break_call.c	O1	72	282	0	0	18	11
 optimization/specialize_irreducible.c	O0	272	1548	83	93	41	39
@@ -729,9 +729,9 @@ optimization/string_dedup.c	O1	10	53	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	28	125	7	5	8	4
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4	0
 optimization/unroll_inner.c	O0	979	5108	247	305	190	196
-optimization/unroll_inner.c	O1	646	2749	3	3	112	17
+optimization/unroll_inner.c	O1	640	2733	3	3	112	17
 optimization/unroll_strides.c	O0	404	1964	111	131	68	68
-optimization/unroll_strides.c	O1	233	985	0	0	39	2
+optimization/unroll_strides.c	O1	309	1323	0	0	46	2
 optimization/value_range.c	O0	576	2475	138	162	133	120
 optimization/value_range.c	O1	185	671	0	0	60	13
 optimization/vectorize_against_counter.c	O0	529	3040	127	166	100	98
@@ -744,6 +744,8 @@ optimization/vectorize_dependence.c	O0	432	1832	99	131	93	92
 optimization/vectorize_dependence.c	O1	321	1403	7	30	37	1
 optimization/vectorize_descending.c	O0	441	2541	111	137	82	86
 optimization/vectorize_descending.c	O1	252	1070	0	0	30	4
+optimization/vectorize_gather.c	O0	1066	5593	265	326	210	208
+optimization/vectorize_gather.c	O1	482	2086	5	20	71	11
 optimization/vectorize_lanes.c	O0	533	3050	131	167	106	110
 optimization/vectorize_lanes.c	O1	266	1190	0	0	54	4
 optimization/vectorize_mul32.c	O0	348	1746	87	106	68	70
@@ -805,7 +807,7 @@ regalloc/compare_repeated_after_call.c	O1	31	144	0	0	13	1
 regalloc/cross_block_spill_addr_reload.c	O0	294	1715	71	88	42	42
 regalloc/cross_block_spill_addr_reload.c	O1	67	347	0	0	4	0
 regalloc/dead_lea_after_folding.c	O0	145	743	37	45	26	28
-regalloc/dead_lea_after_folding.c	O1	59	271	0	0	7	0
+regalloc/dead_lea_after_folding.c	O1	85	399	0	0	9	1
 regalloc/div_and_mod_same_operands.c	O0	136	577	28	31	38	19
 regalloc/div_and_mod_same_operands.c	O1	40	150	0	0	16	2
 regalloc/div_both_projections.c	O0	155	656	34	36	48	28

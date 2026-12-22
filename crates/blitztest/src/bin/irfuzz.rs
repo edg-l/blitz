@@ -526,7 +526,11 @@ impl Gen {
         let (op, arity) = match r % 19 {
             0 => {
                 let a = self.value(p, &ty);
-                let v = self.b.vec(VecOp::Splat(lanes), &[a]);
+                let op = match lanes {
+                    Lanes::I32x4 | Lanes::I64x2 if t & 1 == 1 => VecOp::Insert0(lanes),
+                    _ => VecOp::Splat(lanes),
+                };
+                let v = self.b.vec(op, &[a]);
                 return self.keep(&Type::V128, v);
             }
             1 => {

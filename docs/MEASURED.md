@@ -39,6 +39,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [A short outer loop unrolled for its stride](#a-short-outer-loop-unrolled-for-its-stride)
 - [A short inner loop unrolled away](#a-short-inner-loop-unrolled-away)
 - [Vector bodies copied behind one test](#vector-bodies-copied-behind-one-test)
+- [Strides no shuffle covers, gathered](#strides-no-shuffle-covers-gathered)
 - [Weighting class placement by loop depth](#weighting-class-placement-by-loop-depth)
 
 **Vectorizer**
@@ -2381,6 +2382,35 @@ which has more constants than registers. Instructions grow 19% over the programs
 **`zext(x + K) = zext(x) + K` as an equality of values lost**: 5 of 5 changed programs got
 longer, since a loop wants `x + K` for itself as its next counter. Said only inside an
 address (`addr_mode::extended_sum`), it changes 4 programs.
+
+## Strides no shuffle covers, gathered
+
+**`array_stride` -24.5%, `accum_pair` -16.1%; the other 22 kernels compile to the same code.**
+A load at a stride no interleave covers is made a lane at a time, `movss` into a vector
+register each, and joined by two `punpckldq` and a `punpcklqdq`. A counter may step by up to
+8, where it was 1 or 2. `accum_pair` has no gather: its records of four needed only a
+counter stepping by 4.
+
+Cycles of a loop over 1200 elements against the scalar loop it replaces:
+
+```
+one int per 3, 4, 5, 6, 8 elements       0.48  0.52  0.46  0.46  0.45
+two of 3, three of 3, four of 5          0.54  0.53  0.52
+one long per 3, per 4                    0.51  0.50
+one of 3 with a multiply, add and mask   0.39
+3 million ints, every 3rd, every 8th     0.72  0.96
+```
+
+None of the shapes timed was slower, so there is no price for it. A sum of every third int
+goes from 1.36 cycles per element to 0.66.
+
+**Taking the inner loop first cost `matmul_rt` 48%.** Down a matrix column the inner loop
+gathers, and the loop around it, which reads whole rows, is refused once the inner one is a
+vector loop. A loop that has to gather therefore waits until every other loop had its turn.
+A matrix product that stores nothing cannot be done by its outer loop, and gathers: -20%.
+
+The first version loaded each lane into a general register. `emit::mem_fold` now makes the
+load and the `movd` one `movss`, unlike a load folded into arithmetic, which gained nothing.
 
 ## Loop specialization by state
 

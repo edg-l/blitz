@@ -135,7 +135,7 @@ Source (C via tinyc)
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shifts, truncation,
     extension and a choice by a compare), with accesses grouped into records (fields of one stride,
-    de-interleaved by even/odd lane picks), becomes a
+    de-interleaved by even/odd lane picks) or gathered a lane at a time, becomes a
     `V128` loop **spliced in front of** the original, which is then the scalar
     tail -- why the tail is free, why a short trip count needs no case, and why
     there is no over-read. It builds `VecOp` nodes and leaves the instructions
@@ -191,7 +191,7 @@ Source (C via tinyc)
 - `src/emit/` -- Machine-level passes and ELF emission
   - `peephole.rs` -- Per-block peephole over the lowered instructions
   - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding, and zero extensions of what is already zero-extended
-  - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction (`BLITZ_PASSES=-mem-fold`)
+  - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction, as does a load moved on into a vector register (`BLITZ_PASSES=-mem-fold`)
   - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
   - `waste.rs` -- Finds instructions a better choice earlier would have left out; changes nothing. `BLITZ_DEBUG=waste` prints them, `run_codesize.sh` holds their count

@@ -84,6 +84,11 @@
 //! those fields in the record after, so for one the vector loop leaves the
 //! last iteration to the scalar loop, whose accesses bound what it read.
 //!
+//! # Strides no shuffle covers
+//!
+//! Every third element, or one field of a record of five, is read a lane at a time and
+//! the lanes joined, which is still about twice as fast as the scalar loop.
+//!
 //! # Pointers that may overlap
 //!
 //! Two pointers a caller passed may name one array, and then a vector's worth of
@@ -136,6 +141,15 @@ use group::{Group, group_moves, groups_of};
 use reduce::{Reduction, ReductionKind, reductions_of};
 use splice::splice;
 
+/// What came of a loop that has the shape.
+enum Outcome {
+    /// The vector loops made, and what was done, for the trace.
+    Done(Vec<BlockId>, String),
+    /// Left as it is: it needs loads made a lane at a time, and the loop around it may
+    /// do without them.
+    NeedsGather,
+}
+
 /// Vectorize every loop that has the shape. Returns how many were.
 pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     let trace = crate::trace::enabled_for("vectorize", &func.name);
@@ -147,29 +161,54 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     // re-detected when a block was added inside another loop -- a rewrite adds two,
     // and `header_edges` can insert a preheader before the loop is refused -- and
     // only then, since nothing else here changes a block.
+    //
+    // A loop that has to gather its lanes waits until every other one has had its turn.
+    // Down a matrix column the loop around it reads whole vectors, and a loop is only
+    // vectorized over its inner one while that is still scalar.
     let mut done = BTreeSet::new();
+    let mut waiting = BTreeSet::new();
+    let mut may_gather = false;
     let mut loops = detect_loops(func);
-    while let Some(loop_info) = loops
-        .iter()
-        .rev()
-        .find(|l| !done.contains(&func.blocks[l.header_idx].id))
-        .cloned()
-    {
-        done.insert(func.blocks[loop_info.header_idx].id);
+    loop {
+        let next = loops.iter().rev().find(|l| {
+            let id = func.blocks[l.header_idx].id;
+            !done.contains(&id) && waiting.contains(&id) == may_gather
+        });
+        let Some(loop_info) = next.cloned() else {
+            if may_gather || waiting.is_empty() {
+                break;
+            }
+            may_gather = true;
+            loops = detect_loops(func);
+            continue;
+        };
+        let header_id = func.blocks[loop_info.header_idx].id;
         let blocks_before = func.blocks.len();
         let holds_a_loop = loops.iter().any(|l| {
             l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
         });
         let done_how = if holds_a_loop {
             outer::vectorize_outer(func, egraph, &loop_info, &loops, &alias)
+                .map(|(headers, how)| Outcome::Done(headers, how))
         } else {
-            vectorize_loop(func, egraph, &loop_info, &alias)
+            vectorize_loop(func, egraph, &loop_info, &alias, may_gather)
         };
+        if matches!(done_how, Ok(Outcome::NeedsGather)) {
+            waiting.insert(header_id);
+        } else {
+            done.insert(header_id);
+        }
         match done_how {
-            Ok((vec_headers, done_how)) => {
+            Ok(Outcome::NeedsGather) => {}
+            Ok(Outcome::Done(vec_headers, done_how)) => {
                 // The vector loops it made are loops too, and already done.
                 done.extend(vec_headers);
                 if holds_a_loop {
+                    // The scalar nest is what is left over, and mostly runs nothing.
+                    let inside = loops
+                        .iter()
+                        .filter(|l| loop_info.body.contains(&l.header_idx));
+                    done.extend(inside.map(|l| func.blocks[l.header_idx].id));
                     crate::trace::fired("vec-outer");
                 }
                 count += 1;
@@ -181,7 +220,7 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
                 if trace {
                     eprintln!(
                         "[vectorize] fn={}: b{} not vectorized: {why}",
-                        func.name, func.blocks[loop_info.header_idx].id
+                        func.name, header_id
                     );
                 }
             }
@@ -198,8 +237,11 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     count
 }
 
+/// The most a counter may step by.
+const MAX_STEP: i64 = 8;
+
 /// The loop's counter: the one header parameter that moves, by one either
-/// way or by two upwards, tested against a value the loop does not change.
+/// way or by a few upwards, tested against a value the loop does not change.
 ///
 /// The others are carried, not counted -- a bound, a base, an invariant. The
 /// vector loop takes the same parameter list so it can hand every one of them
@@ -215,7 +257,7 @@ struct Counter {
     order: Order,
     /// Whether the loop also runs for the limit itself: `<=` and `>=`.
     inclusive: bool,
-    /// `1`, `2` or `-1`.
+    /// `-1`, or `1` to [`MAX_STEP`].
     step: i64,
 }
 
@@ -506,12 +548,43 @@ fn effects_of(func: &Function, blocks: &[usize]) -> Vec<EffectfulOp> {
         .collect()
 }
 
+/// Returns the loads and stores of a body, each address a linear form over the counter
+/// and the values `known` accepts.
+fn accesses_of(
+    egraph: &EGraph,
+    effects: &[EffectfulOp],
+    counter: &Counter,
+    known: &mut dyn FnMut(ClassId) -> bool,
+) -> Vec<Access> {
+    let access = |op: &EffectfulOp| {
+        let (addr, ty, is_store) = match op {
+            EffectfulOp::Load { addr, ty, .. } => (addr.class(), ty, false),
+            EffectfulOp::Store { addr, ty, .. } => (addr.class(), ty, true),
+            _ => unreachable!("`body_of` admits only loads and stores"),
+        };
+        Access {
+            addr,
+            form: linear_form(egraph, addr, &mut |leaf| {
+                if known(leaf) {
+                    Some(Linear::leaf(leaf))
+                } else {
+                    counter.extended(egraph, leaf)
+                }
+            }),
+            bytes: i64::from(ty.bit_width() / 8),
+            is_store,
+        }
+    };
+    effects.iter().map(access).collect()
+}
+
 fn vectorize_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     alias: &AliasInfo,
-) -> Result<(Vec<BlockId>, String), String> {
+    may_gather: bool,
+) -> Result<Outcome, String> {
     // The entry block has no predecessor outside the loop, so there is nowhere
     // to enter a vector loop from.
     if loop_info.header_idx == 0 {
@@ -564,36 +637,20 @@ fn vectorize_loop(
         step: counter.step,
     };
     let mut inv_cache = HashMap::new();
-    let accesses: Vec<Access> = effects
-        .iter()
-        .map(|op| {
-            let (addr, ty, is_store) = match op {
-                EffectfulOp::Load { addr, ty, .. } => (addr.class(), ty, false),
-                EffectfulOp::Store { addr, ty, .. } => (addr.class(), ty, true),
-                _ => unreachable!("`body_of` admits only loads and stores"),
-            };
-            Access {
-                addr,
-                form: linear_form(egraph, addr, &mut |leaf| {
-                    let known = leaf == counter.class
-                        || is_invariant(egraph, leaf, &param_steps, &loop_defined, &mut inv_cache);
-                    if known {
-                        Some(Linear::leaf(leaf))
-                    } else {
-                        counter.extended(egraph, leaf)
-                    }
-                }),
-                bytes: i64::from(ty.bit_width() / 8),
-                is_store,
-            }
-        })
-        .collect();
+    let accesses = accesses_of(egraph, &effects, &counter, &mut |leaf| {
+        leaf == counter.class
+            || is_invariant(egraph, leaf, &param_steps, &loop_defined, &mut inv_cache)
+    });
 
     let uniform = |at: usize| {
         matches!(&effects[at], EffectfulOp::Load { ty, .. } if ty.is_integer())
             && accesses[at].per_iteration(&iv) == Some(0)
     };
-    let groups = groups_of(&effects, &accesses, &iv, lanes, &uniform)?;
+    let groups = groups_of(&effects, &accesses, &iv, lanes, &uniform, true)?;
+    let gathers = groups.iter().filter(|g| g.gathered).count();
+    if gathers > 0 && !may_gather {
+        return Ok(Outcome::NeedsGather);
+    }
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
@@ -610,7 +667,10 @@ fn vectorize_loop(
         .filter(|g| g.is_store)
         .map(|g| g.members.len())
         .sum::<usize>();
-    let interleaved = groups.iter().filter(|g| g.fields > 1).count();
+    let interleaved = groups
+        .iter()
+        .filter(|g| g.fields > 1 && !g.gathered)
+        .count();
     let step = counter.step;
     let elements = match counter.range() {
         Some((lo, hi)) => format!("elements {lo}..{hi}"),
@@ -653,18 +713,19 @@ fn vectorize_loop(
     }
     count_shape(&plan, spliced);
     let copies = plan.counter.vectors(per_vector, over_reads).map_or(1, |n| {
-        repeat::copies(n, effects.len() + plan.reductions.len())
+        let lane_loads = gathers * lanes.count() as usize;
+        repeat::copies(n, effects.len() + lane_loads + plan.reductions.len())
     });
     let copied = copies > 1 && repeat::repeat(func, egraph, vec_header, copies).is_some();
     let copies = if copied { copies } else { 1 };
     if copied {
         crate::trace::fired("vec-repeat");
     }
-    Ok((
+    Ok(Outcome::Done(
         vec![vec_header],
         format!(
             "b{header_id}: {copies}x {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
-             {interleaved} interleaved record(s), {elements} stepping {step}{}",
+             {interleaved} interleaved record(s), {gathers} gathered load(s), {elements} stepping {step}{}",
             plan.reductions.len(),
             if spliced {
                 ", with an induction vector"
@@ -681,7 +742,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
     let records = |stores: bool| {
         plan.groups
             .iter()
-            .any(|g| g.is_store == stores && g.fields > 1)
+            .any(|g| g.is_store == stores && g.fields > 1 && !g.gathered)
     };
     let reduces = |f: &dyn Fn(&Reduction) -> bool| plan.reductions.iter().any(f);
     let adds = |r: &Reduction| r.combine == reduce::Combine::Add;
@@ -692,6 +753,8 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
         ("vec-runtime-start", matches!(counter.init, End::Value(_))),
         ("vec-count-down", counter.step < 0),
         ("vec-stride-2", counter.step == 2),
+        ("vec-stride-wide", counter.step > 2),
+        ("vec-gather", plan.groups.iter().any(|g| g.gathered)),
         ("vec-unsigned-test", counter.order == Order::Unsigned),
         ("vec-until-equal", counter.order == Order::NotEqual),
         ("vec-counter-in-lanes", counter_in_lanes),
@@ -736,7 +799,9 @@ fn counter_of(
     if ivs.iter().filter(|iv| iv.step != 0).count() != 1 {
         return None;
     }
-    let iv = ivs.iter().find(|iv| iv.step.abs() == 1 || iv.step == 2)?;
+    let iv = ivs
+        .iter()
+        .find(|iv| iv.step == -1 || (1..=MAX_STEP).contains(&iv.step))?;
     let param_idx = iv.param_idx;
     let ty = header.param_types[param_idx].clone();
     // The counter against a limit, with the body on the taken side.

@@ -18,6 +18,10 @@
 //! saves one instruction and measured no cycles; `docs/MEASURED.md` has the
 //! numbers.
 //!
+//! **A load into a vector register does fold.** `mov r, [m]; movd x, r` is
+//! `movss x, [m]`, which clears the lanes above as `movd` does. It saves the trip
+//! through a general register, one per lane where a vector is gathered.
+//!
 //! Only 32- and 64-bit accesses fold. A narrow one is a widening load, 32-bit
 //! arithmetic and a truncating store, whose flags are those of the wide result.
 
@@ -50,6 +54,7 @@ pub fn fold_memory_updates(
         };
         for at in block.range.clone() {
             block.fold_into_store(at);
+            block.fold_into_vector_load(at);
         }
     }
 }
@@ -114,6 +119,34 @@ impl Block<'_> {
             written.extend(defs);
         }
         None
+    }
+
+    /// `mov r, [m]; movd x, r` becomes `movss x, [m]`, and `movq` becomes `movsd`.
+    fn fold_into_vector_load(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let (dst, value, size) = match &self.insts[at] {
+            MachInst::MovdToXmm {
+                dst,
+                src: Operand::Reg(value),
+            } => (dst.clone(), *value, OpSize::S32),
+            MachInst::MovqToXmm {
+                dst,
+                src: Operand::Reg(value),
+            } => (dst.clone(), *value, OpSize::S64),
+            _ => return None,
+        };
+        if !self.dead_after(at, value) {
+            return None;
+        }
+        let (load_at, addr) = self.load_reaching(at, value, size)?;
+        self.insts[at] = match size {
+            OpSize::S32 => MachInst::MovssRM { dst, addr },
+            _ => MachInst::MovsdRM { dst, addr },
+        };
+        self.removed.insert(load_at);
+        Some(())
     }
 
     /// `mov r, [m]; op r, s; mov [m], r` becomes `op [m], s`.
@@ -455,5 +488,55 @@ mod tests {
     fn a_store_through_the_loaded_value_is_kept() {
         let insts = vec![load(RDI, RDI), add(RSI, RDI), store(RDI, RSI)];
         assert_eq!(fold(insts.clone()), insts);
+    }
+
+    fn movd(src: Reg) -> MachInst {
+        MachInst::MovdToXmm {
+            dst: Operand::Reg(Reg::XMM0),
+            src: Operand::Reg(src),
+        }
+    }
+
+    #[test]
+    fn a_load_only_a_vector_register_wants_goes_straight_there() {
+        let folded = fold(vec![load(Reg::RCX, Reg::RDI), movd(Reg::RCX)]);
+        let expected = MachInst::MovssRM {
+            dst: Operand::Reg(Reg::XMM0),
+            addr: at(Reg::RDI),
+        };
+        assert_eq!(folded, vec![expected]);
+
+        let mut wide = load(Reg::RCX, Reg::RDI);
+        if let MachInst::MovRM { size, .. } = &mut wide {
+            *size = OpSize::S64;
+        }
+        let movq = MachInst::MovqToXmm {
+            dst: Operand::Reg(Reg::XMM0),
+            src: Operand::Reg(Reg::RCX),
+        };
+        let expected = MachInst::MovsdRM {
+            dst: Operand::Reg(Reg::XMM0),
+            addr: at(Reg::RDI),
+        };
+        assert_eq!(fold(vec![wide.clone(), movq]), vec![expected]);
+        // `movd` of a value loaded 64 bits wide reads half of it.
+        let mixed = vec![wide, movd(Reg::RCX)];
+        assert_eq!(fold(mixed.clone()), mixed);
+    }
+
+    #[test]
+    fn a_load_stays_where_its_register_is_read_again_or_memory_changes() {
+        let read_again = vec![
+            load(Reg::RCX, Reg::RDI),
+            movd(Reg::RCX),
+            store(Reg::RSI, Reg::RCX),
+        ];
+        assert_eq!(fold(read_again.clone()), read_again);
+        let written_between = vec![
+            load(Reg::RCX, Reg::RDI),
+            store(Reg::RSI, Reg::RDX),
+            movd(Reg::RCX),
+        ];
+        assert_eq!(fold(written_between.clone()), written_between);
     }
 }

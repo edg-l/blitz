@@ -1456,6 +1456,10 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
     match op {
         VecOp::Const(bits) => Some(Value::Vec(*bits)),
         VecOp::Splat(l) => Some(Value::Vec(l.splat_bits(int(args, 0)? as i64))),
+        VecOp::Insert0(l) => {
+            let lane = u128::MAX >> (128 - l.lane_bits());
+            Some(Value::Vec(int(args, 0)? as u128 & lane))
+        }
         VecOp::Add(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_add)),
         VecOp::Sub(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_sub)),
         VecOp::Mul(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_mul)),

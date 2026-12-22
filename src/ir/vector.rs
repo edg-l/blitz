@@ -97,6 +97,9 @@ pub enum VecOp {
     /// Every lane the scalar operand, truncated to the lane width. The operand
     /// is an integer of the lane's width or wider.
     Splat(Lanes),
+    /// The scalar operand in lane 0 and zeros above it. Lanes of 32 and 64 bits
+    /// only, which `movd` and `movq` move.
+    Insert0(Lanes),
     Add(Lanes),
     Sub(Lanes),
     /// The low half of each lane's product.
@@ -165,7 +168,7 @@ impl VecOp {
                 expect(0);
                 Type::V128
             }
-            VecOp::Splat(lanes) => {
+            VecOp::Splat(lanes) | VecOp::Insert0(lanes) => {
                 expect(1);
                 assert!(
                     child_types[0].is_integer() && child_types[0].bit_width() >= lanes.lane_bits(),
@@ -399,6 +402,7 @@ impl std::fmt::Display for VecOp {
         match self {
             VecOp::Const(bits) => write!(f, "vconst(0x{bits:032x})"),
             VecOp::Splat(l) => write!(f, "vsplat.{l:?}"),
+            VecOp::Insert0(l) => write!(f, "vinsert0.{l:?}"),
             VecOp::Add(l) => write!(f, "vadd.{l:?}"),
             VecOp::Sub(l) => write!(f, "vsub.{l:?}"),
             VecOp::Mul(l) => write!(f, "vmul.{l:?}"),

@@ -14,7 +14,7 @@ use crate::ir::vector::{Lanes, VecOp};
 use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
 use super::flatten::Joins;
-use super::group::{Group, deinterleave};
+use super::group::{Group, deinterleave, join_lanes};
 
 /// An effect of a vector body, keyed by the position of the scalar effect it
 /// stands for and its place among that one's vector effects; sorting by the
@@ -80,31 +80,47 @@ impl Translator<'_> {
     }
 
     /// A load group's field vectors: its whole vectors read in memory order
-    /// at the group's position, then de-interleaved.
+    /// at the group's position, then de-interleaved. A gathered group is one
+    /// vector, joined from a scalar load per lane.
     pub(super) fn fields_of(&mut self, egraph: &mut EGraph, group: usize) -> Option<Vec<ClassId>> {
         if let Some(done) = self.group_fields.get(&group) {
             return Some(done.clone());
         }
         let g = &self.groups[group];
         let (count, position, start) = (g.fields, g.position(), g.start);
+        let (gathered, lanes) = (g.gathered, self.lanes);
         let start = self.scalar(egraph, start)?;
-        let vectors: Vec<ClassId> = (0..count)
+        let record = count as i64 * i64::from(lanes.lane_bits() / 8);
+        let (loads, apart, ty) = if gathered {
+            (lanes.count() as usize, record, lanes.lane_type())
+        } else {
+            (count, 16, Type::V128)
+        };
+        let loaded: Vec<ClassId> = (0..loads)
             .map(|j| {
-                let addr = offset(egraph, start, 16 * j as i64);
+                let addr = offset(egraph, start, apart * j as i64);
                 let uid = egraph.fresh_effect_uid();
-                let result = egraph.add_op(PseudoOp::LoadResult(uid, Type::V128), &[]);
+                let result = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
                 self.effects.push((
                     (position, j),
                     EffectfulOp::Load {
                         addr: EffOperand::Class(addr),
-                        ty: Type::V128,
+                        ty: ty.clone(),
                         result: EffOperand::Class(result),
                     },
                 ));
                 result
             })
             .collect();
-        let fields = deinterleave(egraph, self.lanes, vectors);
+        let fields = if gathered {
+            let single: Vec<ClassId> = loaded
+                .iter()
+                .map(|&lane| Self::vec(egraph, VecOp::Insert0(lanes), &[lane]))
+                .collect();
+            vec![join_lanes(egraph, lanes, &single)]
+        } else {
+            deinterleave(egraph, lanes, loaded)
+        };
         self.group_fields.insert(group, fields.clone());
         Some(fields)
     }

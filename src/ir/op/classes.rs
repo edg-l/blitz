@@ -170,7 +170,7 @@ impl PureOp {
             | PureOp::Fmul
             | PureOp::Fdiv
             | PureOp::Fsqrt => Some(XMM),
-            PureOp::Vec(VecOp::Splat(_)) => Some(GPR),
+            PureOp::Vec(VecOp::Splat(_) | VecOp::Insert0(_)) => Some(GPR),
             PureOp::Vec(_) => Some(XMM),
             PureOp::Add
             | PureOp::Sub

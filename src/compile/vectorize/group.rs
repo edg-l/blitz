@@ -24,6 +24,9 @@ use super::translate::{Placed, Translator, lane_of, offset};
 pub(super) struct Group {
     pub(super) is_store: bool,
     pub(super) fields: usize,
+    /// Whether its one load is made a lane at a time, for a stride no interleave
+    /// covers.
+    pub(super) gathered: bool,
     /// The lowest member's address, where the group's vectors start.
     pub(super) start: ClassId,
     pub(super) members: Vec<Member>,
@@ -63,19 +66,21 @@ impl Group {
     /// record: the fields above the highest member, read in the record after.
     pub(super) fn over_reads(&self) -> bool {
         let top = self.members.iter().map(|m| m.field).max();
-        !self.is_store && top.is_some_and(|f| f + 1 < self.fields)
+        !self.is_store && !self.gathered && top.is_some_and(|f| f + 1 < self.fields)
     }
 }
 
 /// The body's lane-typed loads and stores as [`Group`]s, or why they cannot be
 /// read and written a vector at a time. Positions `scalar` accepts are left
-/// out: loads every lane makes from one address, which stay scalar.
+/// out: loads every lane makes from one address, which stay scalar. `may_gather` lets a
+/// load at any other stride be read a lane at a time.
 pub(super) fn groups_of(
     effects: &[EffectfulOp],
     accesses: &[Access],
     iv: &InductionVar,
     lanes: Lanes,
     scalar: &dyn Fn(usize) -> bool,
+    may_gather: bool,
 ) -> Result<Vec<Group>, String> {
     let elem = i64::from(lanes.lane_bits() / 8);
     // The interleaves the lane permutations reach: halving by even and odd
@@ -130,12 +135,29 @@ pub(super) fn groups_of(
             groups.push(Group {
                 is_store,
                 fields,
+                gathered: false,
                 start: access.addr,
                 members: vec![member],
             });
             continue;
         }
-        if step < 0 || fields > max_fields || !fields.is_power_of_two() {
+        let interleaves = fields <= max_fields && fields.is_power_of_two();
+        if may_gather
+            && !is_store
+            && step > 0
+            && !interleaves
+            && matches!(lanes, Lanes::I32x4 | Lanes::I64x2)
+        {
+            groups.push(Group {
+                is_store,
+                fields,
+                gathered: true,
+                start: access.addr,
+                members: vec![member],
+            });
+            continue;
+        }
+        if step < 0 || !interleaves {
             return Err(format!(
                 "a {kind} stepping {step} bytes, which no interleave of {lanes:?} lanes covers"
             ));
@@ -168,6 +190,7 @@ pub(super) fn groups_of(
         groups.push(Group {
             is_store,
             fields: (step / elem) as usize,
+            gathered: false,
             start,
             members: members.into_iter().map(|(_, m)| m).collect(),
         });
@@ -182,7 +205,7 @@ pub(super) fn groups_of(
 /// store the scalar order read it after. A whole store group writes every
 /// field at its last member, so nothing may run between its members.
 pub(super) fn group_moves(group: &Group, effects: &[EffectfulOp]) -> Option<&'static str> {
-    if group.fields == 1 || (group.is_store && !group.is_whole()) {
+    if group.fields == 1 || group.gathered || (group.is_store && !group.is_whole()) {
         return None;
     }
     let positions: BTreeSet<usize> = group.members.iter().map(|m| m.position).collect();
@@ -228,6 +251,22 @@ pub(super) fn deinterleave(
         .zip(odds)
         .flat_map(|(e, o)| [e, o])
         .collect()
+}
+
+/// One vector from its lanes, each alone in lane 0 of a vector of its own.
+pub(super) fn join_lanes(egraph: &mut EGraph, lanes: Lanes, single: &[ClassId]) -> ClassId {
+    let low = |egraph: &mut EGraph, l, pair: &[ClassId]| {
+        Translator::vec(egraph, VecOp::InterleaveLow(l), pair)
+    };
+    match (lanes, single) {
+        (Lanes::I32x4, [a, b, c, d]) => {
+            let ab = low(egraph, lanes, &[*a, *b]);
+            let cd = low(egraph, lanes, &[*c, *d]);
+            low(egraph, Lanes::I64x2, &[ab, cd])
+        }
+        (Lanes::I64x2, pair @ [_, _]) => low(egraph, lanes, pair),
+        _ => unreachable!("groups_of gathers only 32- and 64-bit lanes"),
+    }
 }
 
 /// The inverse of [`deinterleave`]: one vector per field, as the vectors that

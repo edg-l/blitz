@@ -5,6 +5,7 @@
 // `phi(k, itself)`. The optimistic meet proves the whole cycle is 24, so each
 // bound is an immediate and no register holds 24 for a multiply to read.
 //
+// PASSES: -vectorize
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // OUTPUT: 128
 
