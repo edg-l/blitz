@@ -123,7 +123,7 @@ use translate::Translator;
 
 /// Vectorize every loop that has the shape. Returns how many were.
 pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
-    let trace = crate::trace::is_enabled("vectorize") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("vectorize", &func.name);
     let alias = AliasInfo::new();
     let mut count = 0usize;
 

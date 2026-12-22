@@ -1,25 +1,22 @@
 use std::collections::BTreeMap;
 
 use crate::compile::program_point::ProgramPoint;
-use crate::compile::split::BlockParamSlotMap;
-use crate::egraph::EGraph;
-use crate::egraph::extract::{ClassVRegMap, VReg};
+use crate::egraph::extract::VReg;
 use crate::emit::phi_elim::phi_copies;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
-use crate::regalloc::Assignment;
-use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::coalesce::chase_alias;
-use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
-use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{FP_RETURN_REG, FrameLayout, GPR_RETURN_REG};
+use crate::regalloc::slots::CELL_BYTES;
+use crate::regalloc::{Allocation, Assignment, SlotAllocator};
+use crate::x86::abi::{FP_RETURN_REG, FrameLayout, GPR_RETURN_REG, SCRATCH_GPR};
 use crate::x86::addr::Addr;
 use crate::x86::encode::inst_size;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
+use super::state::LowerCtx;
 use super::{BlockItem, CompileError};
 
 /// Emit a conditional jump, expanding OrdEq/UnordNe into multi-instruction sequences.
@@ -309,80 +306,47 @@ impl ParamSlot {
     }
 }
 
-/// The register holding a `Ret`'s value.
-///
-/// `Op::TerminatorArgs` numbers a `Ret`'s value as argument 0, so the schedule
-/// names the VReg directly: it is post-split, post-coalesce, and the one the
-/// allocator assigned a register to. Resolving the value's *class* instead is the
-/// same reconstruction that produced seven wrong-code bugs at this seam, and here
-/// it fails silently -- no register means no move, so the function returns
-/// whatever the ABI register already held.
-///
-/// The VReg the CFG committed answers where the schedule has no operand, which
-/// is the single-block path: `append_terminator_args` never runs there, so
-/// `term_args` is empty. It is linearization's choice and the splitter does not
-/// run on that path, so it needs only the coalesce aliases the schedule's own
-/// answer needs. Measured over the whole lit corpus and 30 generated programs at
-/// both levels: 463 fallbacks, all naming the register the class map named.
-fn ret_value_reg(
-    committed: Option<VReg>,
-    term_args: &BTreeMap<u32, VReg>,
-    coalesce_aliases: &BTreeMap<VReg, VReg>,
-    regalloc: &RegAllocResult,
-) -> Option<Reg> {
-    term_args
-        .get(&0)
-        .copied()
-        .or(committed)
-        .map(|v| chase_alias(v, coalesce_aliases))
-        .and_then(|v| {
-            regalloc
-                .assignment
-                .get(&v)
-                .copied()
-                .and_then(crate::regalloc::Assignment::reg)
-        })
+/// The register holding a `Ret`'s value, which is argument 0 of the schedule's
+/// `Op::TerminatorArgs`: the VReg as splitting and coalescing left it.
+fn ret_value_reg(args: &BTreeMap<u32, VReg>, regs: &Allocation) -> Option<Reg> {
+    let vreg = chase_alias(*args.get(&0)?, &regs.coalesce_aliases);
+    regs.reg(vreg)
 }
 
-/// Lower a block terminator, including phi copies for block-parameter passing.
-///
-/// Returns a list of `BlockItem`s (instructions and label bindings).
-/// Uses `next_label` to allocate extra labels for trampoline code.
-/// `MachInst::Ret` is returned as a marker replaced by `emit_epilogue` at encode time.
-///
-/// `next_block_id` is the block ID of the block that immediately follows this one
-/// in emission (RPO) order. When a jump target equals `next_block_id`, the jump
-/// can be omitted (fallthrough optimization).
-///
-/// `slot_spilled_params` is populated by the splitter's block-param slot routing.
-/// When a jump to `target` has a slot-spilled param at index `k`, `lower_terminator`
-/// emits a `SpillStore`/`XmmSpillStore` before the phi copies instead of a register copy.
+/// Where a terminator stands, and what the final schedule says it passes.
+pub(super) struct TerminatorSite<'a> {
+    pub block_idx: usize,
+    /// The block emitted right after this one, which a jump can fall into.
+    pub next_block: Option<BlockId>,
+    /// The VReg each terminator argument is in, by argument index. An argument
+    /// routed through a stack slot has none.
+    pub args: &'a BTreeMap<u32, VReg>,
+    /// [`super::cfg::block_loop_depths`], by block index.
+    pub loop_depths: &'a [u32],
+}
+
+/// Lowers a terminator, with the copies its edges make into block parameters.
 ///
 /// `out_of_line` collects code that belongs to this terminator but must not sit
-/// in the block: the caller places it after the function's last block, which
-/// ends in a `ret` or a `jmp`, so it is reached only through its label.
-/// `loop_depths` is [`super::cfg::block_loop_depths`], indexed by block
-/// position, which says which side of a branch that is.
-#[allow(clippy::too_many_arguments)]
+/// in the block. The caller places it after the function's last block, so it is
+/// reached only through its label.
 pub(super) fn lower_terminator(
+    ctx: &LowerCtx,
     op: &EffectfulOp,
-    block_idx: usize,
-    next_block_id: Option<BlockId>,
-    egraph: &EGraph,
-    class_to_vreg: &ClassVRegMap,
-    block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
-    term_args: &BTreeMap<u32, VReg>,
-    coalesce_aliases: &BTreeMap<VReg, VReg>,
-    regalloc: &RegAllocResult,
-    func: &Function,
+    site: &TerminatorSite,
     next_label: &mut LabelId,
-    slot_spilled_params: &BlockParamSlotMap,
-    frame_layout: &FrameLayout,
-    slots: &SlotAllocator,
-    block_schedules: &[Vec<ScheduledInst>],
-    loop_depths: &[u32],
     out_of_line: &mut Vec<BlockItem>,
 ) -> Result<Vec<BlockItem>, CompileError> {
+    let (func, egraph) = (ctx.st.func, ctx.st.egraph);
+    let edge_moves = |target: BlockId, args: &TermArgs, arg_base: usize| {
+        let copies = build_phi_copies(ctx, site, target, args, arg_base)?;
+        Ok(emit_phi_copies(
+            &copies,
+            SCRATCH_GPR,
+            ctx.frame,
+            &ctx.st.slots,
+        ))
+    };
     match op {
         EffectfulOp::Ret { val } => {
             let mut items = Vec::new();
@@ -420,18 +384,18 @@ pub(super) fn lower_terminator(
                 // move at all, so the function returned whatever the ABI register
                 // happened to hold -- a wrong answer with nothing downstream able
                 // to see it. There is no correct code to emit here, so say so.
-                let ret_reg = ret_value_reg(ret_cid.vreg(), term_args, coalesce_aliases, regalloc)
-                    .ok_or_else(|| CompileError {
-                        phase: "lowering".into(),
-                        message: format!(
+                let ret_reg = ret_value_reg(site.args, ctx.regs).ok_or_else(|| {
+                    ctx.error(
+                        "lowering",
+                        format!(
                             "Ret: no register for value class {:?}; the terminator names {:?} \
                          and the CFG states {:?}",
                             egraph.unionfind.find_immutable(ret_cid.class()),
-                            term_args.get(&0),
+                            site.args.get(&0),
                             ret_cid.vreg(),
                         ),
-                        location: None,
-                    })?;
+                    )
+                })?;
                 let is_float_ret = func.return_types.first().is_some_and(|t| t.is_float());
                 let abi_reg = if is_float_ret {
                     FP_RETURN_REG
@@ -464,28 +428,13 @@ pub(super) fn lower_terminator(
         }
 
         EffectfulOp::Jump { target, args } => {
-            let copies = build_phi_copies(
-                *target,
-                args,
-                block_idx,
-                egraph,
-                class_to_vreg,
-                block_param_map,
-                term_args,
-                0,
-                coalesce_aliases,
-                regalloc,
-                func,
-                slot_spilled_params,
-                block_schedules,
-            )?;
-            let mut items: Vec<BlockItem> = emit_phi_copies(&copies, Reg::R11, frame_layout, slots)
+            let mut items: Vec<BlockItem> = edge_moves(*target, args, 0)?
                 .into_iter()
                 .map(BlockItem::Inst)
                 .collect();
             // Fallthrough optimization: omit the jump if the target is the
             // immediately following block in emission (RPO) order.
-            if next_block_id != Some(*target) {
+            if site.next_block != Some(*target) {
                 items.push(BlockItem::Inst(MachInst::Jmp {
                     target: *target as LabelId,
                 }));
@@ -503,42 +452,11 @@ pub(super) fn lower_terminator(
         } => {
             let cc = *cc;
 
-            let true_copies = build_phi_copies(
-                *bb_true,
-                true_args,
-                block_idx,
-                egraph,
-                class_to_vreg,
-                block_param_map,
-                term_args,
-                0,
-                coalesce_aliases,
-                regalloc,
-                func,
-                slot_spilled_params,
-                block_schedules,
-            )?;
-            let false_copies = build_phi_copies(
-                *bb_false,
-                false_args,
-                block_idx,
-                egraph,
-                class_to_vreg,
-                block_param_map,
-                term_args,
-                true_args.len(),
-                coalesce_aliases,
-                regalloc,
-                func,
-                slot_spilled_params,
-                block_schedules,
-            )?;
+            let true_phi = edge_moves(*bb_true, true_args, 0)?;
+            let false_phi = edge_moves(*bb_false, false_args, true_args.len())?;
 
-            let true_phi = emit_phi_copies(&true_copies, Reg::R11, frame_layout, slots);
-            let false_phi = emit_phi_copies(&false_copies, Reg::R11, frame_layout, slots);
-
-            let false_is_fallthrough = next_block_id == Some(*bb_false);
-            let true_is_fallthrough = next_block_id == Some(*bb_true);
+            let false_is_fallthrough = site.next_block == Some(*bb_false);
+            let true_is_fallthrough = site.next_block == Some(*bb_true);
 
             let mut items = Vec::new();
             // Which side the `jcc` names is forced by the copies: the side it
@@ -563,7 +481,7 @@ pub(super) fn lower_terminator(
                 func.blocks
                     .iter()
                     .position(|b| b.id == id)
-                    .map_or(0, |i| loop_depths[i])
+                    .map_or(0, |i| site.loop_depths[i])
             };
             let deeper = |a: BlockId, b: BlockId| depth_of(a) > depth_of(b);
             if true_phi.is_empty() && false_phi.is_empty() && true_is_fallthrough {
@@ -653,38 +571,28 @@ pub(super) fn lower_terminator(
 ///   for `(target, param_idx)`, emit `PhiCopy::Slot` (store arg reg to slot).
 /// - Otherwise skip (legacy: "flow through cross-block spill slots" path).
 ///
-/// `term_args` maps a terminator argument index to the VReg the schedule
-/// carries for it, and `arg_base` is where this edge's arguments start in that
-/// numbering -- 0 for a Jump or a Branch's true edge, the true edge's argument
-/// count for a Branch's false edge. An argument with no entry was routed through
-/// a stack slot and needs no copy.
-///
-/// `block_schedules` is indexed by block position and holds the final schedules,
-/// so the target block's own `BlockParam` instruction can name the destination.
-#[allow(clippy::too_many_arguments)]
+/// `arg_base` is where this edge's arguments start among the terminator's: 0, or
+/// the true edge's argument count for a branch's false edge.
 fn build_phi_copies(
+    ctx: &LowerCtx,
+    site: &TerminatorSite,
     target: BlockId,
     args: &TermArgs,
-    src_block_idx: usize,
-    egraph: &EGraph,
-    class_to_vreg: &ClassVRegMap,
-    block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
-    term_args: &BTreeMap<u32, VReg>,
     arg_base: usize,
-    coalesce_aliases: &BTreeMap<VReg, VReg>,
-    regalloc: &RegAllocResult,
-    func: &Function,
-    slot_spilled_params: &BlockParamSlotMap,
-    block_schedules: &[Vec<ScheduledInst>],
 ) -> Result<Vec<PhiCopy>, CompileError> {
+    let st = ctx.st;
+    let (func, egraph) = (st.func, st.egraph);
+    let coalesce_aliases = &ctx.regs.coalesce_aliases;
+    let src_block_idx = site.block_idx;
     // The VReg beside each argument's class is what linearization chose; the
     // authority at this point is `term_args`, which the splitter rewrote and
     // coalescing renamed. The class is read for one question a VReg cannot
     // answer: whether an argument *is* the parameter it feeds.
-    let args = args.as_committed().ok_or_else(|| CompileError {
-        phase: "phi-elim".into(),
-        message: format!("block {src_block_idx}: terminator arguments were never committed"),
-        location: None,
+    let args = args.as_committed().ok_or_else(|| {
+        ctx.error(
+            "phi-elim",
+            format!("block {src_block_idx}: terminator arguments were never committed"),
+        )
     })?;
     if args.is_empty() {
         return Ok(vec![]);
@@ -694,24 +602,16 @@ fn build_phi_copies(
         .iter()
         .enumerate()
         .find(|(_, b)| b.id == target)
-        .ok_or_else(|| CompileError {
-            phase: "phi-elim".into(),
-            message: format!("jump target block {target} not found"),
-            location: None,
-        })?;
+        .ok_or_else(|| ctx.error("phi-elim", format!("jump target block {target} not found")))?;
     let n_params = target_block.param_types.len();
     if n_params == 0 {
         return Ok(vec![]);
     }
 
     let tgt_entry = ProgramPoint::block_entry(target_block_idx);
-    // The target block's final schedule. Empty when the caller has none for it,
-    // which leaves the lookups below exactly as they were.
-    let target_schedule: &[ScheduledInst] = block_schedules
-        .get(target_block_idx)
-        .map_or(&[], |s| s.as_slice());
+    let target_schedule = &ctx.regs.per_block_insts[target_block_idx];
 
-    let trace = crate::trace::is_enabled("phi") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("phi", &func.name);
 
     let mut copies = Vec::new();
     // Two parameters of one block can be the same e-class, and then they are one
@@ -722,15 +622,15 @@ fn build_phi_copies(
     // register.
     let mut params_copied: BTreeMap<ClassId, usize> = BTreeMap::new();
     for (param_idx, arg) in args.iter().enumerate() {
-        let param_cid = block_param_map
+        let param_cid = st
+            .block_param_map
             .get(&(target, param_idx as u32))
             .copied()
-            .ok_or_else(|| CompileError {
-                phase: "phi-elim".into(),
-                message: format!(
-                    "block param ({target}, {param_idx}) not found in block_param_map"
-                ),
-                location: None,
+            .ok_or_else(|| {
+                ctx.error(
+                    "phi-elim",
+                    format!("block param ({target}, {param_idx}) not found in block_param_map"),
+                )
             })?;
         let canon_param = egraph.unionfind.find_immutable(param_cid);
         if let Some(&first_idx) = params_copied.get(&canon_param) {
@@ -758,17 +658,16 @@ fn build_phi_copies(
         // register. Where it does not, nothing on this edge writes the
         // parameter at all: the copy is not emitted here and no store stands in
         // for it, so the block reads whatever its register last held.
-        let Some(&arg_vreg) = term_args.get(&((arg_base + param_idx) as u32)) else {
-            if !slot_spilled_params.contains_key(&(target, param_idx as u32)) {
-                return Err(CompileError {
-                    phase: "phi-elim".into(),
-                    message: format!(
+        let Some(&arg_vreg) = site.args.get(&((arg_base + param_idx) as u32)) else {
+            if !st.slot_params.contains_key(&(target, param_idx as u32)) {
+                return Err(ctx.error(
+                    "phi-elim",
+                    format!(
                         "block {src_block_idx} -> {target} p{param_idx}: argument has no \
                          operand, so nothing writes the parameter on this edge, and the \
                          parameter is not slot-routed either (param class {param_cid:?})"
                     ),
-                    location: None,
-                });
+                ));
             }
             continue;
         };
@@ -783,7 +682,7 @@ fn build_phi_copies(
             Some((v, _)) => format!(" k={v}"),
             None => String::new(),
         };
-        let src = match regalloc.assignment.get(&arg_vreg).copied() {
+        let src = match ctx.regs.assignment.get(&arg_vreg).copied() {
             Some(a) => a,
             None => {
                 // The argument side has no equivalent of the destination's
@@ -797,15 +696,14 @@ fn build_phi_copies(
                 // cross-block spill slots reach here. Nothing does: with this as
                 // a hard error, lit, the differential harness, the saved corpus
                 // and 600 generated programs are all green.
-                return Err(CompileError {
-                    phase: "phi-elim".into(),
-                    message: format!(
+                return Err(ctx.error(
+                    "phi-elim",
+                    format!(
                         "b{src_block_idx} -> {target} p{param_idx}: argument \
                          {arg_vreg:?} (class {canon_arg:?}{arg_const}) has neither a \
                          register nor a slot, so the phi copy has no source"
                     ),
-                    location: None,
-                });
+                ));
             }
         };
 
@@ -835,15 +733,15 @@ fn build_phi_copies(
             target_block_idx,
             target_schedule,
             egraph,
-            class_to_vreg,
-            block_param_map,
+            &st.class_to_vreg,
+            st.block_param_map,
         )
         // Apply coalesce aliases so a dest VReg coalescing merged away resolves
         // to its canonical. Without this, the assignment lookup fails and the copy
         // is silently dropped, dropping the back-edge and miscompiling loops.
         // The source side chases the same chain above.
         .map(|v| chase_alias(v, coalesce_aliases));
-        let param_assignment = param_vreg.and_then(|v| regalloc.assignment.get(&v).copied());
+        let param_assignment = param_vreg.and_then(|v| ctx.regs.assignment.get(&v).copied());
 
         // Two things put a parameter in a slot and they answer differently the
         // question of whether this edge has to write it.
@@ -862,7 +760,7 @@ fn build_phi_copies(
         // both ends says nothing about where the value is. A copy is needed
         // unless the argument is already in that very slot, which is a copy from
         // a slot to itself.
-        let param_slot = match slot_spilled_params.get(&(target, param_idx as u32)) {
+        let param_slot = match st.slot_params.get(&(target, param_idx as u32)) {
             Some(i) => Some(ParamSlot::Routed {
                 slot: i.slot,
                 value_alias: i.value_alias,
@@ -900,20 +798,21 @@ fn build_phi_copies(
             continue;
         }
 
-        let param_vreg = param_vreg.ok_or_else(|| CompileError {
-            phase: "phi-elim".into(),
-            message: format!(
-                "param class {param_cid:?} of ({target}, {param_idx}) not in \
+        let param_vreg = param_vreg.ok_or_else(|| {
+            ctx.error(
+                "phi-elim",
+                format!(
+                    "param class {param_cid:?} of ({target}, {param_idx}) not in \
                      class_to_vreg at {tgt_entry:?}, jumping from block \
                      {src_block_idx}; segments for the class: [{}]",
-                class_to_vreg
-                    .iter_segments()
-                    .filter(|&(c, _, _, _)| c == param_cid)
-                    .map(|(_, v, s, e)| format!("{v:?} {s:?}..={e:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            location: None,
+                    st.class_to_vreg
+                        .iter_segments()
+                        .filter(|&(c, _, _, _)| c == param_cid)
+                        .map(|(_, v, s, e)| format!("{v:?} {s:?}..={e:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
         })?;
         match param_assignment.and_then(crate::regalloc::Assignment::reg) {
             Some(dst_reg) => {
@@ -931,15 +830,14 @@ fn build_phi_copies(
                 // read lands. No allocator produces this pair -- one that keeps
                 // values in slots keeps parameters there too.
                 let Assignment::Reg(src_reg) = src else {
-                    return Err(CompileError {
-                        phase: "phi-elim".into(),
-                        message: format!(
+                    return Err(ctx.error(
+                        "phi-elim",
+                        format!(
                             "b{src_block_idx} -> {target} p{param_idx}: argument \
                              {arg_vreg:?} is in a slot but the parameter is in \
                              {dst_reg:?}, and a permutation cannot read memory"
                         ),
-                        location: None,
-                    });
+                    ));
                 };
                 copies.push(PhiCopy::Reg(src_reg, dst_reg, size));
                 params_copied.insert(canon_param, param_idx);
@@ -975,16 +873,15 @@ fn build_phi_copies(
                 // parameter took the branch above. Writing nothing to it leaves
                 // the block reading whatever the register last held, and on a
                 // back edge that is a loop that does not terminate.
-                return Err(CompileError {
-                    phase: "phi-elim".into(),
-                    message: format!(
+                return Err(ctx.error(
+                    "phi-elim",
+                    format!(
                         "b{src_block_idx} -> {target} p{param_idx}: parameter \
                          {param_vreg:?} (class {param_cid:?}) has neither a register \
                          nor a slot, and its class is not the argument's \
                          ({canon_arg:?}), so the phi copy has no destination"
                     ),
-                    location: None,
-                });
+                ));
             }
         }
     }
@@ -1298,48 +1195,19 @@ mod tests {
         assert_eq!(counts, vec![1, 1]);
     }
 
-    fn regalloc_of(pairs: &[(u32, Reg)]) -> RegAllocResult {
-        RegAllocResult {
-            assignment: pairs
-                .iter()
-                .map(|&(v, r)| (VReg(v), crate::regalloc::Assignment::Reg(r)))
-                .collect(),
-            spill_slots: 0,
+    /// The schedule's answer is the one coalescing renamed, so the lookup follows
+    /// the alias to the VReg that has the register.
+    #[test]
+    fn ret_value_follows_the_coalesced_name() {
+        let regs = Allocation {
+            per_block_insts: vec![],
+            assignment: BTreeMap::from([(VReg(3), Assignment::Reg(Reg::RDX))]),
             callee_saved_used: vec![],
-            insts: vec![],
             unprecolored_params: vec![],
-        }
-    }
-
-    /// A `Ret`'s value is argument 0 of `Op::TerminatorArgs`, and the schedule's
-    /// answer is the post-split, post-coalesce one -- so it answers ahead of the
-    /// VReg the CFG committed.
-    #[test]
-    fn ret_value_prefers_the_schedules_argument() {
-        let regalloc = regalloc_of(&[(1, Reg::RAX), (2, Reg::RCX)]);
-        let term_args = BTreeMap::from([(0, VReg(2))]);
-        assert_eq!(
-            ret_value_reg(Some(VReg(1)), &term_args, &BTreeMap::new(), &regalloc),
-            Some(Reg::RCX),
-        );
-    }
-
-    /// The single-block path has no terminator arguments at all --
-    /// `append_terminator_args` never runs there -- so the CFG's committed VReg
-    /// is what names the register, chased through the coalesce aliases as the
-    /// schedule's own answer is.
-    #[test]
-    fn ret_value_falls_back_to_the_committed_vreg_through_its_alias() {
-        let regalloc = regalloc_of(&[(3, Reg::RDX)]);
-        let aliases = BTreeMap::from([(VReg(1), VReg(3))]);
-        assert_eq!(
-            ret_value_reg(Some(VReg(1)), &BTreeMap::new(), &aliases, &regalloc),
-            Some(Reg::RDX),
-        );
-        assert_eq!(
-            ret_value_reg(None, &BTreeMap::new(), &aliases, &regalloc),
-            None,
-            "no value and no argument is a void return",
-        );
+            coalesce_aliases: BTreeMap::from([(VReg(1), VReg(3))]),
+        };
+        let args = BTreeMap::from([(0, VReg(1))]);
+        assert_eq!(ret_value_reg(&args, &regs), Some(Reg::RDX));
+        assert_eq!(ret_value_reg(&BTreeMap::new(), &regs), None);
     }
 }

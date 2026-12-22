@@ -1,209 +1,86 @@
-use crate::egraph::extract::{ClassVRegMap, VReg, vreg_insts_for_block};
+//! The IR as text: the values and their order just before register allocation.
+
 use crate::ir::function::Function;
-use crate::ir::op::{Op, PseudoOp, PureOp};
-use crate::ir::print::{PrintableBlock, PrintableGroup, print_function_ir};
-use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule};
+use crate::ir::print::{PrintableBlock, PrintableGroup, ValueNames, print_function_ir};
+use crate::trace;
 
-use super::barrier::{assign_barrier_groups, build_barrier_context};
-use super::cfg::{collect_block_roots, compute_rpo};
-use super::{CompileError, CompileOptions, IrPasses, run_ir_passes};
+use super::ir_passes::{linearize_function, run_ir_passes};
+use super::module::run_module_passes;
+use super::order::{order_by_barriers, schedule_blocks};
+use super::state::FnState;
+use super::{CompileError, CompileOptions};
 
+/// Runs `func` through the same phases as [`super::compile`], up to the order of
+/// its instructions, and prints it.
 pub fn compile_to_ir_string(
     mut func: Function,
     opts: &CompileOptions,
 ) -> Result<String, CompileError> {
-    crate::trace::init_tracing();
-
+    trace::init_tracing();
     let mut egraph = func
         .egraph
         .take()
         .expect("Function must contain an EGraph; use FunctionBuilder::finalize()");
 
-    let IrPasses {
-        extra_roots,
-        block_param_map,
-        extraction,
-    } = run_ir_passes(&mut func, &mut egraph, opts, &mut None)?;
+    let passes = run_ir_passes(&mut func, &mut egraph, opts, &mut None)?;
+    let linear = linearize_function(&mut func, &mut egraph, passes, opts)?;
+    let schedules = schedule_blocks(&func, &linear.lin.block_vreg_insts, opts);
+    let mut st = FnState::new(&func, &egraph, opts, &linear, schedules);
+    let groups = order_by_barriers(&mut st, &linear.lin.block_snapshots);
 
-    let func = &func;
-
-    // Phase 3: Build per-block VRegInst lists.
-    let mut class_to_vreg = ClassVRegMap::new();
-    let mut next_vreg: u32 = 0;
-    let rpo_order = compute_rpo(func);
-
-    let mut block_vreg_insts: Vec<Vec<crate::egraph::extract::VRegInst>> =
-        vec![Vec::new(); func.blocks.len()];
-    for &block_idx in &rpo_order {
-        let block = &func.blocks[block_idx];
-        let roots = collect_block_roots(block, &egraph);
-        let block_id = block.id;
-        let mut all_roots = roots;
-        for pidx in 0..block.param_types.len() as u32 {
-            if let Some(&cid) = block_param_map.get(&(block_id, pidx)) {
-                all_roots.push(cid);
+    let blocks: Vec<PrintableBlock> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(block_idx, block)| {
+            // Group `k` runs before effectful op `k`, and the last one before the
+            // terminator.
+            let (terminator, effectful) =
+                block.ops.split_last().expect("block must have terminator");
+            let mut printed: Vec<PrintableGroup> = effectful
+                .iter()
+                .cloned()
+                .map(Some)
+                .chain([None])
+                .map(|barrier| PrintableGroup {
+                    pure_ops: Vec::new(),
+                    barrier,
+                })
+                .collect();
+            for inst in &st.schedules[block_idx] {
+                let group = groups[block_idx].get(&inst.dst).copied();
+                let group = group.unwrap_or(0);
+                printed[group].pure_ops.push(inst.clone());
             }
-        }
-        // Include LICM-hoisted roots for this block.
-        if let Some(hoisted) = extra_roots.get(&block_idx) {
-            all_roots.extend(hoisted.iter().copied());
-        }
-        all_roots.sort_by_key(|c| c.0);
-        all_roots.dedup();
-        let (mut insts, _newly_emitted) =
-            vreg_insts_for_block(&extraction, &all_roots, &mut class_to_vreg, &mut next_vreg);
-
-        for pidx in 0..block.param_types.len() as u32 {
-            if let Some(&cid) = block_param_map.get(&(block_id, pidx)) {
-                let canon = egraph.unionfind.find_immutable(cid);
-                if let Some(vreg) = class_to_vreg.lookup_any(canon) {
-                    if let Some(inst) = insts.iter_mut().find(|i| i.dst == vreg) {
-                        inst.op = Op::Pure(PureOp::BlockParam(
-                            block_id,
-                            pidx,
-                            block.param_types[pidx as usize].clone(),
-                        ));
-                        inst.operands.clear();
-                    } else {
-                        // VReg emitted by a prior block -- allocate a fresh one.
-                        let fresh_vreg = VReg(next_vreg);
-                        next_vreg += 1;
-                        for inst in insts.iter_mut() {
-                            for operand in inst.operands.iter_mut() {
-                                if *operand == Some(vreg) {
-                                    *operand = Some(fresh_vreg);
-                                }
-                            }
-                        }
-                        insts.push(crate::egraph::extract::VRegInst {
-                            dst: fresh_vreg,
-                            op: Op::Pure(PureOp::BlockParam(
-                                block_id,
-                                pidx,
-                                block.param_types[pidx as usize].clone(),
-                            )),
-                            operands: vec![],
-                        });
-                    }
-                }
+            PrintableBlock {
+                id: block.id,
+                param_types: block.param_types.clone(),
+                groups: printed,
+                terminator: terminator.clone(),
             }
-        }
-
-        block_vreg_insts[block_idx] = insts;
-    }
-
-    // Phase 4: Schedule per block.
-    let mut block_schedules: Vec<Vec<ScheduledInst>> = vec![Vec::new(); func.blocks.len()];
-    for (block_idx, insts) in block_vreg_insts.iter().enumerate() {
-        let dag = ScheduleDag::build(insts);
-        let sched = schedule(&dag);
-        block_schedules[block_idx] = sched;
-    }
-
-    // Phase 4b: Reorder each block's schedule to respect effectful op barriers.
-    for (block_idx, block) in func.blocks.iter().enumerate() {
-        if block.non_term_count() == 0 {
-            continue;
-        }
-
-        let (vreg_to_result_of_barrier, vreg_to_arg_of_barrier) =
-            build_barrier_context(block, &egraph, &class_to_vreg, &block_schedules[block_idx]);
-
-        let sched = &block_schedules[block_idx];
-        let vreg_group =
-            assign_barrier_groups(sched, &vreg_to_result_of_barrier, &vreg_to_arg_of_barrier);
-
-        let mut indexed: Vec<(usize, &ScheduledInst)> = sched.iter().enumerate().collect();
-        indexed.sort_by_key(|(orig_idx, inst)| {
-            let g = *vreg_group.get(&inst.dst).unwrap_or(&0);
-            let param_order: u8 = match inst.op {
-                Op::Pure(PureOp::Param(_, _)) => 0,
-                Op::Pseudo(PseudoOp::LoadResult(_, _)) | Op::Pseudo(PseudoOp::CallResult(_, _)) => {
-                    1
-                }
-                _ => 2,
-            };
-            (g, param_order, *orig_idx)
-        });
-        let reordered: Vec<ScheduledInst> =
-            indexed.into_iter().map(|(_, inst)| inst.clone()).collect();
-        block_schedules[block_idx] = reordered;
-    }
-
-    // Build PrintableBlocks for the printer.
-    let mut printable_blocks: Vec<PrintableBlock> = Vec::new();
-    for (block_idx, block) in func.blocks.iter().enumerate() {
-        let non_term_count = block.non_term_count();
-        let non_term_ops = &block.ops[..non_term_count];
-        let num_barriers = non_term_ops.len();
-
-        let (vreg_to_result_of_barrier, vreg_to_arg_of_barrier) =
-            build_barrier_context(block, &egraph, &class_to_vreg, &block_schedules[block_idx]);
-        let vreg_group = assign_barrier_groups(
-            &block_schedules[block_idx],
-            &vreg_to_result_of_barrier,
-            &vreg_to_arg_of_barrier,
-        );
-
-        // Partition scheduled insts into groups.
-        let mut groups_insts: Vec<Vec<ScheduledInst>> = vec![Vec::new(); num_barriers + 1];
-        for inst in &block_schedules[block_idx] {
-            let g = *vreg_group.get(&inst.dst).unwrap_or(&0);
-            groups_insts[g].push(inst.clone());
-        }
-
-        // Build PrintableGroups: barrier k has pure ops from groups_insts[k] + barrier op k.
-        let mut groups: Vec<PrintableGroup> = Vec::new();
-        for k in 0..num_barriers {
-            groups.push(PrintableGroup {
-                pure_ops: groups_insts[k].clone(),
-                barrier: Some(non_term_ops[k].clone()),
-            });
-        }
-        // Trailing group (after last barrier).
-        groups.push(PrintableGroup {
-            pure_ops: groups_insts[num_barriers].clone(),
-            barrier: None,
-        });
-
-        let terminator = block
-            .ops
-            .last()
-            .expect("block must have terminator")
-            .clone();
-
-        printable_blocks.push(PrintableBlock {
-            id: block.id,
-            param_types: block.param_types.clone(),
-            groups,
-            terminator,
-        });
-    }
-
+        })
+        .collect();
     Ok(print_function_ir(
-        func,
-        &printable_blocks,
-        &class_to_vreg,
-        &egraph.unionfind,
+        &func,
+        &blocks,
+        &ValueNames {
+            class_to_vreg: &st.class_to_vreg,
+            extraction: st.extraction,
+            unionfind: &egraph.unionfind,
+        },
     ))
 }
 
-/// Compile multiple functions to IR strings.
+/// Prints the IR of every function of a module, after the passes that see all of
+/// them at once.
 pub fn compile_module_to_ir(
     mut functions: Vec<Function>,
     opts: &CompileOptions,
 ) -> Result<String, CompileError> {
-    crate::inline::inline_module(&mut functions, opts);
-
-    // DCE1: remove unreachable blocks created by inlining. Unconditional, to
-    // match the pipeline module.rs runs.
-    for func in &mut functions {
-        super::dce::run_dce1(func);
-    }
-
-    let mut results = Vec::new();
-    for func in functions {
-        results.push(compile_to_ir_string(func, opts)?);
-    }
-    Ok(results.join("\n"))
+    run_module_passes(&mut functions, opts);
+    let printed: Result<Vec<String>, CompileError> = functions
+        .into_iter()
+        .map(|func| compile_to_ir_string(func, opts))
+        .collect();
+    Ok(printed?.join("\n"))
 }

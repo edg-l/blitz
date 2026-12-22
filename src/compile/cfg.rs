@@ -14,11 +14,18 @@ use super::linearize::{AddrFold, FoldBase};
 
 // ── RPO helpers ───────────────────────────────────────────────────────────────
 
-/// Map each block's `BlockId` to its index in `func.blocks`.
+/// The index in `func.blocks` of the block with id `id`.
+pub(crate) fn block_index(func: &Function, id: BlockId) -> usize {
+    func.blocks
+        .iter()
+        .position(|b| b.id == id)
+        .unwrap_or_else(|| panic!("'{}' has no block {id}", func.name))
+}
+
+/// Maps each block's `BlockId` to its index in `func.blocks`.
 ///
 /// A terminator names its successors by `BlockId`; the schedules, the liveness
-/// sets and every helper here are keyed on the index. This is the one place
-/// that translation is written.
+/// sets and every helper here are keyed on the index.
 pub(crate) fn block_id_to_idx(func: &Function) -> BTreeMap<BlockId, usize> {
     func.blocks
         .iter()
@@ -1104,8 +1111,6 @@ pub(super) fn compute_loop_depths(
     result
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 /// The block-parameter VRegs the allocator must treat as written at block entry.
 ///
 /// Three sources, and the order matters. `collect_block_param_vregs_per_block`
@@ -1126,7 +1131,6 @@ pub(super) fn collect_alloc_block_params(
     block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
     class_to_vreg: &ClassVRegMap,
     slot_spilled_params: &super::split::BlockParamSlotMap,
-    block_id_to_idx: &BTreeMap<BlockId, usize>,
 ) -> Vec<crate::regalloc::interference::VRegSet> {
     let mut out = crate::regalloc::global_liveness::collect_block_param_vregs_per_block(
         func,
@@ -1146,7 +1150,7 @@ pub(super) fn collect_alloc_block_params(
     }
 
     for (&(bid, pidx), info) in slot_spilled_params {
-        let block_idx = block_id_to_idx[&bid];
+        let block_idx = block_index(func, bid);
         out[block_idx].remove(info.vreg.0 as usize);
         if let Some(own) = func.blocks[block_idx].param_vreg(pidx) {
             out[block_idx].remove(own.0 as usize);

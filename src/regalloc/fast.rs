@@ -65,7 +65,7 @@ use crate::x86::reg::{Reg, RegClass};
 use super::coloring::{allocatable_gpr_order, allocatable_xmm_order};
 use super::interference::VRegSet;
 use super::slots::{SlotAllocator, SlotOwner};
-use super::{Assignment, GlobalRegAllocResult, build_vreg_classes_from_all_blocks, slot_bytes};
+use super::{AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, slot_bytes};
 
 /// Where every value of the function lives, and what the scratch VRegs minted
 /// to move it resolve to.
@@ -110,30 +110,25 @@ impl Frame<'_> {
     }
 }
 
-/// Allocate by giving every value a frame slot.
-#[allow(clippy::too_many_arguments)]
+/// Allocates by giving every value a frame slot.
 pub fn allocate_fast(
-    block_schedules: &[Vec<ScheduledInst>],
-    param_vregs: &[(VReg, Reg)],
-    call_arg_precolors: Vec<(VReg, Reg)>,
-    cfg_succs: &[Vec<usize>],
-    block_param_vregs_per_block: &[VRegSet],
-    func_name: &str,
-    uses_frame_pointer: bool,
-    arg_locs: &[ArgLoc],
-    stack_args: &BTreeSet<VReg>,
+    request: &AllocRequest,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
-) -> Result<GlobalRegAllocResult, String> {
+) -> Result<Allocation, String> {
+    let AllocRequest {
+        func_name,
+        schedules: block_schedules,
+        cfg_succs,
+        arg_locs,
+        block_params,
+        ..
+    } = *request;
     let classes = build_vreg_classes_from_all_blocks(block_schedules);
 
     let mut precolored: BTreeMap<VReg, Reg> = BTreeMap::new();
-    for &(v, r) in param_vregs {
-        precolored.insert(v, r);
-    }
-    for (v, r) in call_arg_precolors {
-        precolored.insert(v, r);
-    }
+    precolored.extend(request.param_vregs.iter().copied());
+    precolored.extend(request.call_arg_precolors.iter().copied());
 
     let next_vreg = block_schedules
         .iter()
@@ -173,7 +168,7 @@ pub fn allocate_fast(
             claim_slot(&mut frame, slots, inst.dst);
         }
     }
-    for params in block_param_vregs_per_block {
+    for params in block_params {
         for v in params.iter() {
             let v = VReg(v as u32);
             if !is_flags(&classes, v) {
@@ -185,10 +180,10 @@ pub fn allocate_fast(
     let ctx = Ctx {
         pairs: &pairs,
         classes: &classes,
-        gpr_pool: allocatable_gpr_order(uses_frame_pointer),
+        gpr_pool: allocatable_gpr_order(request.uses_frame_pointer),
         xmm_pool: allocatable_xmm_order(),
         arg_locs,
-        stack_args,
+        stack_args: &request.call_args.on_stack,
         func_name,
     };
 
@@ -206,7 +201,7 @@ pub fn allocate_fast(
         // `pass_through_terminator_args`.
         let mut successor_params = VRegSet::new();
         for &s in cfg_succs.get(block_idx).into_iter().flatten() {
-            if let Some(params) = block_param_vregs_per_block.get(s) {
+            if let Some(params) = block_params.get(s) {
                 successor_params.union_with(params);
             }
         }
@@ -258,7 +253,7 @@ pub fn allocate_fast(
     // A block parameter is written by the phi copies on its edges, which
     // `build_phi_copies` turns into a store when the assignment says the
     // parameter lives in a slot. Saying so is what gives it storage at all.
-    for params in block_param_vregs_per_block {
+    for params in block_params {
         for v in params.iter() {
             let v = VReg(v as u32);
             if let Some(&slot) = frame.slot.get(&v) {
@@ -277,7 +272,7 @@ pub fn allocate_fast(
     used.sort_by_key(|r| *r as u8);
     used.dedup();
 
-    if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+    if crate::trace::enabled_for("regalloc", func_name) {
         eprintln!(
             "[regalloc] fast {func_name}: {} values in slots, {} vregs assigned",
             frame.slot.len(),
@@ -285,7 +280,7 @@ pub fn allocate_fast(
         );
     }
 
-    Ok(GlobalRegAllocResult {
+    Ok(Allocation {
         per_block_insts: out,
         assignment: frame.assignment,
         callee_saved_used: used,

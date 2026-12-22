@@ -1,11 +1,7 @@
-use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::VReg;
-use crate::egraph::unionfind::UnionFind;
 use crate::ir::Type;
 use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase};
-use crate::ir::function::Function;
-use crate::ir::op::{Op, PseudoOp, PureOp};
-use crate::regalloc::allocator::RegAllocResult;
+use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::x86::RegClass;
 use crate::x86::abi::{
@@ -17,8 +13,9 @@ use crate::x86::reg::Reg;
 
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::state::LowerCtx;
 use super::tail_call::TailCall;
-use super::{CompileError, IrLocation, barrier};
+use super::{CompileError, barrier};
 
 /// Build an `Addr` for Load/Store, folding the address computation into the
 /// addressing mode when `addr_vreg` is the destination of an `Addr` instruction
@@ -36,8 +33,8 @@ use super::{CompileError, IrLocation, barrier};
 fn build_mem_addr(
     addr_vreg: Option<VReg>,
     addr_reg: Reg,
-    barrier_pos: Option<usize>,
-    regalloc: &RegAllocResult,
+    barrier_pos: usize,
+    ctx: &LowerCtx,
     conflict_reg: Option<Reg>,
     schedule: &[ScheduledInst],
 ) -> Addr {
@@ -63,13 +60,7 @@ fn build_mem_addr(
     if let Some((addr_pos, inst)) = addr_inst
         && let Op::Pure(PureOp::Addr { scale, disp }) = &inst.op
     {
-        let reg_of = |v: VReg| {
-            regalloc
-                .assignment
-                .get(&v)
-                .copied()
-                .and_then(crate::regalloc::Assignment::reg)
-        };
+        let reg_of = |v: VReg| ctx.regs.reg(v);
         let base_reg = inst.operands.first().copied().and_then(reg_of);
         let index_reg = inst
             .operands
@@ -83,14 +74,11 @@ fn build_mem_addr(
         // result there or by clobbering them as a call does. The allocator is
         // free to reuse them as soon as the components die, which they do
         // immediately: the Addr was their only consumer.
-        let clobbered = barrier_pos.is_none_or(|end| {
-            addr_pos >= end
-                || schedule[addr_pos + 1..end].iter().any(|between| {
-                    let lost =
-                        |r: Reg| reg_of(between.dst) == Some(r) || op_clobbers(&between.op, r);
-                    base_reg.is_some_and(lost) || index_reg.is_some_and(lost)
-                })
-        });
+        let clobbered = addr_pos >= barrier_pos
+            || schedule[addr_pos + 1..barrier_pos].iter().any(|between| {
+                let lost = |r: Reg| reg_of(between.dst) == Some(r) || op_clobbers(&between.op, r);
+                base_reg.is_some_and(lost) || index_reg.is_some_and(lost)
+            });
 
         if let Some(base) = base_reg
             && !clobbered
@@ -124,127 +112,47 @@ fn build_mem_addr(
     }
 }
 
-/// Lower a non-terminator effectful op (Load, Store, Call) to MachInsts.
-#[allow(clippy::too_many_arguments)]
+/// Lowers a load, store or call.
+///
+/// `barrier_pos` is the position in the block's schedule of the barrier that
+/// stands for `op`.
 pub(super) fn lower_effectful_op(
+    ctx: &LowerCtx,
     op: &EffectfulOp,
     block_idx: usize,
-    barrier_idx: usize,
-    regalloc: &RegAllocResult,
-    func: &Function,
-    uf: &UnionFind,
-    schedule: &[ScheduledInst],
-    frame_layout: &crate::x86::FrameLayout,
+    barrier_pos: usize,
     tail_call: Option<TailCall>,
 ) -> Result<Vec<MachInst>, CompileError> {
-    // Schedule position of this barrier, used both to resolve operands at the
-    // right point and to bound the clobber scan in `build_mem_addr`.
-    let barrier_pos = schedule
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| {
-            matches!(
-                i.op,
-                Op::Pseudo(PseudoOp::CallResult(_, _))
-                    | Op::Pseudo(PseudoOp::LoadResult(_, _))
-                    | Op::Pseudo(PseudoOp::VoidCallBarrier)
-                    | Op::Pseudo(PseudoOp::StoreBarrier)
-            )
-        })
-        .map(|(idx, _)| idx)
-        .nth(barrier_idx);
-    // Resolve at this barrier's own program point, not the block exit. Once the
-    // splitter has divided a live range, a class maps to different VRegs at
-    // different points, and a block-exit lookup hands back the register the
-    // value occupied before it was spilled -- so a load reads the stale
-    // register instead of the reload.
-    let point = match barrier_pos {
-        Some(pos) if pos > 0 => ProgramPoint::inst_point(block_idx, pos),
-        Some(_) => ProgramPoint::block_entry(block_idx),
-        None => ProgramPoint::block_exit(block_idx),
-    };
+    let func = ctx.st.func;
+    let uf = &ctx.st.egraph.unionfind;
+    let schedule = &ctx.regs.per_block_insts[block_idx];
+    let barrier = &schedule[barrier_pos];
 
-    // The register holding a role operand, read straight off the barrier.
-    //
-    // An effectful op's operands are ClassIds in the CFG, and the whole class of
-    // bugs here came from Phase 7 trying to work back from a ClassId to the VReg
-    // that holds it: the splitter's rewrites, spill slots and rematerialized
-    // copies all move that answer, and a snapshot of the class map taken during
-    // linearization does not know about any of them.
-    //
-    // The barrier already records the answer. Its leading operands are the role
-    // operands in a fixed order (see `barrier::role_operand_count`), it is taken
-    // from the post-coalesce, post-allocation schedule, and every pass that
-    // rewrites operands does so by index -- so operand `i` is the VReg this op
-    // actually reads, and `assignment` gives the register the allocator put it
-    // in. No reconstruction, nothing to go stale.
-    let barrier = barrier_pos.and_then(|p| schedule.get(p));
-    // A role operand carries a register only if the allocator gave it one; where
-    // it did not, the caller falls back to the class map, so both forms have to
-    // agree on when the barrier has an answer.
+    // Where a role operand is, read off the barrier. The barrier's leading
+    // operands are the role operands in a fixed order
+    // (`barrier::role_operand_count`), and every pass that rewrites operands does
+    // so by index, so operand `i` is the VReg this op reads. Resolving the
+    // operand's class instead would miss what splitting and coalescing changed.
     let role_vreg = |i: usize| -> Option<VReg> {
-        barrier
-            .filter(|_| i < barrier::role_operand_count(op))
-            .and_then(|b| b.operands.get(i))
-            .copied()
-            .filter(|v| regalloc.assignment.contains_key(v))
+        (i < barrier::role_operand_count(op))
+            .then(|| barrier.operands.get(i).copied())
+            .flatten()
     };
-    let role_reg = |i: usize| -> Option<Reg> {
-        role_vreg(i).and_then(|v| {
-            regalloc
-                .assignment
-                .get(&v)
-                .copied()
-                .and_then(crate::regalloc::Assignment::reg)
-        })
-    };
-    // The frame slot holding a role operand, for the operands that are allowed to
-    // live in one. Same source as `role_reg` and the same reasoning: the barrier
-    // records where the value is, and `Assignment` says whether that is a
-    // register or a slot.
-    let role_slot = |i: usize| -> Option<u32> {
-        role_vreg(i).and_then(|v| {
-            regalloc
-                .assignment
-                .get(&v)
-                .copied()
-                .and_then(crate::regalloc::Assignment::slot)
-        })
-    };
+    let role_reg = |i: usize| role_vreg(i).and_then(|v| ctx.regs.reg(v));
+    let role_slot = |i: usize| role_vreg(i).and_then(|v| ctx.regs.slot(v));
 
-    // Under BLITZ_VERIFY, hold this seam to its own invariant: the register an
-    // effectful op reads must be one the barrier consuming that op declares as
-    // an operand. Every resolution path here -- the class map at a program
-    // point, the spill-slot trace, the remat match -- is a *reconstruction* of
-    // what the barrier already records, and the failure mode is silent: a
-    // plausible register holding some other value, which no def-before-use check
-    // can see. Seven wrong-code bugs came out of this seam; this catches the ones
-    // that resolve outside the operand list, such as an address resolving to the
-    // register it occupied before a spill.
-    //
-    // What it cannot catch: a resolution landing on the *wrong* barrier operand.
-    // `populate_effectful_operands` adds the folded `Addr`'s children next to the
-    // address and sorts by VReg index, so the barrier records a set of VRegs and
-    // not which one fills which role -- an address resolving to its own index
-    // constant passes this check. See `tests/fuzz/findings/
-    // seed4_load_addr_is_index.c`; role-tagged operands are the fix.
+    // Under `BLITZ_VERIFY`, the register an address resolves to must be one the
+    // barrier declares. No def-before-use check can see a plausible register
+    // holding some other value. A resolution landing on the wrong one of the
+    // barrier's own operands still passes.
     let check_barrier_operand = |what: &str, reg: Reg| {
         if !crate::verify::is_enabled() {
             return;
         }
-        let Some(barrier) = barrier_pos.and_then(|p| schedule.get(p)) else {
-            return;
-        };
         let declared: Vec<Reg> = barrier
             .operands
             .iter()
-            .filter_map(|v| {
-                regalloc
-                    .assignment
-                    .get(v)
-                    .copied()
-                    .and_then(crate::regalloc::Assignment::reg)
-            })
+            .filter_map(|&v| ctx.regs.reg(v))
             .collect();
         // An empty operand list means the barrier records nothing to check
         // against (a load whose address is a block param, say).
@@ -252,7 +160,7 @@ pub(super) fn lower_effectful_op(
             return;
         }
         panic!(
-            "BLITZ_VERIFY: in function '{}', {what} resolved to {reg:?} at {point:?}, \
+            "BLITZ_VERIFY: in function '{}', {what} resolved to {reg:?} at block {block_idx}, instruction {barrier_pos}, \
              which the barrier {:?} does not declare. Barrier operands {:?} are in {declared:?}. \
              The resolved register is not one this effectful op was scheduled to read.",
             func.name, barrier.op, barrier.operands,
@@ -266,60 +174,54 @@ pub(super) fn lower_effectful_op(
     // `build_mem_addr` proves its components survived; `conflict` is a register
     // the access reads besides the address, which a folded base or index must
     // not be.
-    let memory_operand =
-        |what: &str, addr_op: &EffOperand, conflict: Option<Reg>| -> Result<Addr, CompileError> {
-            let missing = |role: &str| CompileError {
-                phase: "lowering".into(),
-                message: format!(
-                    "{what}: no register for the address {role} of class {:?} at {point:?} \
-                 (barrier {:?})",
+    let memory_operand = |what: &str,
+                          addr_op: &EffOperand,
+                          conflict: Option<Reg>|
+     -> Result<Addr, CompileError> {
+        let missing = |role: &str| {
+            ctx.error("lowering", format!(
+                    "{what}: no register for the address {role} of class {:?} at block {block_idx}, instruction {barrier_pos} \
+                 (barrier operands {:?})",
                     uf.find_immutable(addr_op.class()),
-                    barrier.map(|b| &b.operands),
-                ),
-                location: Some(IrLocation {
-                    function: func.name.clone(),
-                    block: None,
-                    inst: None,
-                }),
-            };
-            let EffOperand::Folded(f) = addr_op else {
-                let addr_reg = role_reg(0).ok_or_else(|| missing("register"))?;
-                check_barrier_operand(&format!("{what} address"), addr_reg);
-                return Ok(build_mem_addr(
-                    role_vreg(0),
-                    addr_reg,
-                    barrier_pos,
-                    regalloc,
-                    conflict,
-                    schedule,
-                ));
-            };
-            let mut next_role = 0;
-            let mut base = match f.base {
-                FoldedBase::Reg(_) => {
-                    let r = role_reg(0).ok_or_else(|| missing("base"))?;
-                    check_barrier_operand(&format!("{what} address base"), r);
-                    next_role = 1;
-                    Addr {
-                        base: Some(r),
-                        index: None,
-                        scale: 1,
-                        disp: 0,
-                    }
-                }
-                FoldedBase::StackSlot(slot) => {
-                    super::lower::user_slot_addr(func, regalloc, frame_layout, slot)
-                }
-            };
-            if f.index.is_some() {
-                let r = role_reg(next_role).ok_or_else(|| missing("index"))?;
-                check_barrier_operand(&format!("{what} address index"), r);
-                base.index = Some(r);
-                base.scale = f.scale;
-            }
-            base.disp += f.disp;
-            Ok(base)
+                    barrier.operands,
+                ))
         };
+        let EffOperand::Folded(f) = addr_op else {
+            let addr_reg = role_reg(0).ok_or_else(|| missing("register"))?;
+            check_barrier_operand(&format!("{what} address"), addr_reg);
+            return Ok(build_mem_addr(
+                role_vreg(0),
+                addr_reg,
+                barrier_pos,
+                ctx,
+                conflict,
+                schedule,
+            ));
+        };
+        let mut next_role = 0;
+        let mut base = match f.base {
+            FoldedBase::Reg(_) => {
+                let r = role_reg(0).ok_or_else(|| missing("base"))?;
+                check_barrier_operand(&format!("{what} address base"), r);
+                next_role = 1;
+                Addr {
+                    base: Some(r),
+                    index: None,
+                    scale: 1,
+                    disp: 0,
+                }
+            }
+            FoldedBase::StackSlot(slot) => super::lower::user_slot_addr(ctx, slot),
+        };
+        if f.index.is_some() {
+            let r = role_reg(next_role).ok_or_else(|| missing("index"))?;
+            check_barrier_operand(&format!("{what} address index"), r);
+            base.index = Some(r);
+            base.scale = f.scale;
+        }
+        base.disp += f.disp;
+        Ok(base)
+    };
 
     match op {
         EffectfulOp::Load {
@@ -331,23 +233,10 @@ pub(super) fn lower_effectful_op(
             // the schedule's VReg is the one the splitter rewrote, coalescing
             // renamed and the consumers read, while the class can name a different
             // VReg whose register nobody is reading.
-            let result_reg = barrier
-                .and_then(|inst| {
-                    regalloc
-                        .assignment
-                        .get(&inst.dst)
-                        .copied()
-                        .and_then(crate::regalloc::Assignment::reg)
-                })
-                .ok_or_else(|| CompileError {
-                    phase: "lowering".into(),
-                    message: "Load: no register for result".into(),
-                    location: Some(IrLocation {
-                        function: func.name.clone(),
-                        block: None,
-                        inst: None,
-                    }),
-                })?;
+            let result_reg = ctx
+                .regs
+                .reg(barrier.dst)
+                .ok_or_else(|| ctx.error("lowering", "Load: no register for result"))?;
             let addr = memory_operand("Load", addr_op, None)?;
             let inst = if in_xmm {
                 match ty {
@@ -397,19 +286,11 @@ pub(super) fn lower_effectful_op(
             // operand from it — that VReg points at the reload/remat copy.
             let canon_val = uf.find_immutable(val.class());
             let val_reg =
-                role_reg(barrier::address_role_count(addr_op)).ok_or_else(|| CompileError {
-                    phase: "lowering".into(),
-                    message: format!(
-                        "Store: no register for val class {canon_val:?} at {point:?} \
-                         (barrier {:?})",
-                        barrier.map(|b| &b.operands)
-                    ),
-                    location: Some(IrLocation {
-                        function: func.name.clone(),
-                        block: None,
-                        inst: None,
-                    }),
-                })?;
+                role_reg(barrier::address_role_count(addr_op)).ok_or_else(|| ctx.error("lowering", format!(
+                        "Store: no register for val class {canon_val:?} at block {block_idx}, instruction {barrier_pos} \
+                         (barrier operands {:?})",
+                        barrier.operands
+                    )))?;
             let addr = memory_operand("Store", addr_op, Some(val_reg))?;
             let inst = if in_xmm {
                 match ty {
@@ -462,27 +343,22 @@ pub(super) fn lower_effectful_op(
                     && let Some(slot) = role_slot(i)
                 {
                     arg_srcs.push(ArgSrc::Mem(crate::compile::lower::spill_addr(
-                        frame_layout,
+                        ctx.frame,
                         slot as i32,
                     )));
                     continue;
                 }
-                let r = role_reg(i).ok_or_else(|| CompileError {
-                    phase: "lowering".into(),
-                    message: format!(
-                        "Call: no register for argument {i} (class {cid:?}): barrier \
+                let r = role_reg(i).ok_or_else(|| {
+                    ctx.error(
+                        "lowering",
+                        format!(
+                            "Call: no register for argument {i} (class {cid:?}): barrier \
                          operand {:?} is assigned {:?}; barrier operands {:?}",
-                        barrier.and_then(|b| b.operands.get(i)),
-                        barrier
-                            .and_then(|b| b.operands.get(i))
-                            .and_then(|v| regalloc.assignment.get(v)),
-                        barrier.map(|b| &b.operands),
-                    ),
-                    location: Some(IrLocation {
-                        function: func.name.clone(),
-                        block: None,
-                        inst: None,
-                    }),
+                            role_vreg(i),
+                            role_vreg(i).and_then(|v| ctx.regs.assignment.get(&v)),
+                            barrier.operands,
+                        ),
+                    )
                 })?;
                 arg_srcs.push(ArgSrc::Reg(r));
             }
@@ -582,15 +458,7 @@ pub(super) fn lower_effectful_op(
             // wrote. Measured: with two calls in one block, `d0 = f1(...)` spilled
             // XMM1 -- a leftover argument -- immediately after a call whose result
             // was in XMM0, because no copy was emitted at all.
-            let result_reg = barrier_pos
-                .and_then(|pos| schedule.get(pos))
-                .and_then(|inst| {
-                    regalloc
-                        .assignment
-                        .get(&inst.dst)
-                        .copied()
-                        .and_then(crate::regalloc::Assignment::reg)
-                });
+            let result_reg = ctx.regs.reg(barrier.dst);
             if let Some(&_result_cid) = results.first()
                 && let Some(result_reg) = result_reg
             {

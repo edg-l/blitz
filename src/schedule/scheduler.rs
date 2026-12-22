@@ -232,7 +232,7 @@ fn compute_priorities(dag: &ScheduleDag) -> Vec<Priority> {
 // ── List scheduler (9.3) ──────────────────────────────────────────────────────
 
 /// A single scheduled instruction.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ScheduledInst {
     pub op: Op,
     pub dst: VReg,

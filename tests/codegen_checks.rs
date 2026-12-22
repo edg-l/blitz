@@ -94,12 +94,12 @@ fn ir_chained_sr() {
         "
         // CHECK-LABEL: function sr_chain
         // CHECK: v0 = param(0, I64)
-        // CHECK-NEXT: v1 = x86_shl_imm(2)(v0)
-        // CHECK-NEXT: v2 = proj0(v1)
-        // CHECK-NEXT: v3 = param(1, I64)
-        // CHECK-NEXT: v4 = x86_shr_imm(4)(v3)
+        // CHECK-NEXT: v2 = x86_shl_imm(2)(v0)
+        // CHECK-NEXT: v3 = proj0(v2)
+        // CHECK-NEXT: v1 = param(1, I64)
+        // CHECK-NEXT: v4 = x86_shr_imm(4)(v1)
         // CHECK-NEXT: v5 = proj0(v4)
-        // CHECK-NEXT: v6 = addr(scale=1, disp=0)(v2, v5)
+        // CHECK-NEXT: v6 = addr(scale=1, disp=0)(v3, v5)
         // CHECK: ret v6
         ",
     );
@@ -177,19 +177,19 @@ fn ir_counted_loop() {
         // CHECK-LABEL: function loop_sum
         // The preheader's two parameters both receive 0, so it names the
         // constant itself and the edge into it carries nothing.
+        // CHECK: param(0, I64)
         // CHECK: jump block3()
         // CHECK-LABEL: block1(p0: I64, p1: I64):
-        // CHECK: addr(scale=1, disp=1)
+        // CHECK: v4 = addr(scale=1, disp=0)
+        // CHECK: v5 = addr(scale=1, disp=1)
         // CHECK: x86_sub
         // CHECK: proj1
-        // CHECK: addr(scale=1, disp=0)
         // CHECK: branch Slt {{v[0-9]+}} block1(v4, v5) block2()
         // The exit's one predecessor passes the sum, so its parameter is the
         // sum and the exit returns it directly.
         // CHECK-LABEL: block2:
         // CHECK: ret v4
         // CHECK-LABEL: block3:
-        // CHECK: param(0, I64)
         // CHECK: v1 = iconst(0, I64)
         // CHECK: jump block1(v1, v1)
         ",
@@ -287,13 +287,13 @@ fn ir_nested_select_to_cmov() {
         // CHECK-LABEL: function max3
         // CHECK: v0 = param(0, I64)
         // CHECK-NEXT: v1 = param(1, I64)
-        // CHECK-NEXT: v2 = x86_sub(v0, v1)
-        // CHECK-NEXT: v3 = proj1(v2)
-        // CHECK-NEXT: v4 = x86_cmov(Sgt)(v3, v0, v1)
-        // CHECK-NEXT: v5 = param(2, I64)
-        // CHECK-NEXT: v6 = x86_sub(v4, v5)
+        // CHECK-NEXT: v3 = x86_sub(v0, v1)
+        // CHECK-NEXT: v4 = proj1(v3)
+        // CHECK-NEXT: v5 = x86_cmov(Sgt)(v4, v0, v1)
+        // CHECK-NEXT: v2 = param(2, I64)
+        // CHECK-NEXT: v6 = x86_sub(v5, v2)
         // CHECK-NEXT: v7 = proj1(v6)
-        // CHECK-NEXT: v8 = x86_cmov(Sgt)(v7, v4, v5)
+        // CHECK-NEXT: v8 = x86_cmov(Sgt)(v7, v5, v2)
         // CHECK: ret v8
         ",
     );
@@ -1171,10 +1171,10 @@ fn ir_chain_rem1_kills_index() {
         b.finalize().unwrap(),
         "
         // CHECK-LABEL: function rem1_idx
-        // CHECK: v0 = param(0, I64)
+        // CHECK: v1 = param(0, I64)
         // CHECK-NOT: x86_div
         // CHECK-NOT: x86_imul
-        // CHECK: ret v0
+        // CHECK: ret v1
         ",
     );
 }

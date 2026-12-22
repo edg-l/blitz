@@ -204,6 +204,11 @@ pub fn fn_matches(func_name: &str) -> bool {
     }
 }
 
+/// Whether `category` is traced and `BLITZ_DEBUG_FN` selects `func_name`.
+pub fn enabled_for(category: &str, func_name: &str) -> bool {
+    is_enabled(category) && fn_matches(func_name)
+}
+
 /// The nodes `BLITZ_FORCE` names, as `class=node` entries separated by `;`, each
 /// node written as `BLITZ_DEBUG=egraph` prints it: `c12=x86_lea2(c3, c4);c40=...`.
 pub fn forced_nodes() -> Vec<(ClassId, String)> {

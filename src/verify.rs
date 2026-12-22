@@ -109,6 +109,10 @@ pub fn is_enabled() -> bool {
     level() != VerifyLevel::Off
 }
 
+/// The stage that follows the rewrite rules and extraction. `compile::interp`
+/// tries more inputs there than elsewhere.
+pub const REWRITE_STAGE: &str = "rewrite+extraction";
+
 /// Verify `func` and panic if any invariant is broken. No-op unless
 /// `BLITZ_VERIFY` is set.
 ///

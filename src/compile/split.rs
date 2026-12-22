@@ -17,9 +17,9 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::coloring::allocatable_caller_saved_gprs;
 use crate::regalloc::global_liveness::GlobalLiveness;
-use crate::regalloc::interference::{VRegSet as BlockLiveSet, instruction_clobbers};
+use crate::regalloc::interference::{VRegSet, instruction_clobbers};
 use crate::regalloc::spill::LOOP_DEPTH_PENALTY_BASE;
-use crate::regalloc::vregset::VRegSet;
+use crate::regalloc::vregset::VRegBitSet;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::ArgLoc;
@@ -143,10 +143,10 @@ const SLOT_STORE_LOAD_COST: f64 = 5.0;
 fn compute_local_liveness(
     block_idx: usize,
     schedule: &[ScheduledInst],
-    live_out_seed: &BlockLiveSet,
+    live_out_seed: &VRegSet,
     vreg_count: usize,
     arg_locs: &[ArgLoc],
-) -> Vec<VRegSet> {
+) -> Vec<VRegBitSet> {
     let n = schedule.len();
     // result[i] = live set before instruction i.
     // result[n] = live set at exit of block (= live_out_seed for this block).
@@ -154,11 +154,11 @@ fn compute_local_liveness(
     // them here -- and sizing them to the function's VReg count made each one a
     // couple of kilobytes on a function with 16161 values, allocated and cleared
     // once per program point per block per split round, to be thrown away.
-    let mut result: Vec<VRegSet> = vec![VRegSet::default(); n + 1];
+    let mut result: Vec<VRegBitSet> = vec![VRegBitSet::default(); n + 1];
     let _ = vreg_count;
 
     // Seed the backward scan from live_out: values live at the exit of the block.
-    let mut live = VRegSet::default();
+    let mut live = VRegBitSet::default();
     live.extend(live_out_seed.iter().map(|v| VReg(v as u32)));
     result[n] = live.clone();
 
@@ -198,7 +198,7 @@ fn compute_local_liveness(
         .rposition(|inst| inst.op.is_param_marker())
         .map_or(0, |i| i + 1);
     if shadow_end > 0 {
-        let params: VRegSet = schedule[..shadow_end]
+        let params: VRegBitSet = schedule[..shadow_end]
             .iter()
             .filter(|inst| crate::x86::abi::marker_is_entry_resident(&inst.op, arg_locs))
             .map(|inst| inst.dst)
@@ -234,9 +234,9 @@ fn compute_local_liveness(
 /// undercounts, and the next round, which measures the schedule the plan
 /// produced, sees it.
 fn compute_pressure_for_class(
-    live_sets: &[VRegSet],
+    live_sets: &[VRegBitSet],
     schedule: &[ScheduledInst],
-    class_mask: &VRegSet,
+    class_mask: &VRegBitSet,
     evicted: &BTreeSet<VReg>,
 ) -> Vec<u32> {
     live_sets
@@ -283,8 +283,8 @@ fn compute_pressure_for_class(
 /// materialized only where a caller has something to decide.
 fn compute_pressures_only(
     schedule: &[ScheduledInst],
-    live_out_seed: &BlockLiveSet,
-    masks: &[&VRegSet],
+    live_out_seed: &VRegSet,
+    masks: &[&VRegBitSet],
     arg_locs: &[ArgLoc],
 ) -> Vec<Vec<u32>> {
     let n = schedule.len();
@@ -297,22 +297,22 @@ fn compute_pressures_only(
         .iter()
         .rposition(|inst| inst.op.is_param_marker())
         .map_or(0, |i| i + 1);
-    let params: VRegSet = schedule[..shadow_end]
+    let params: VRegBitSet = schedule[..shadow_end]
         .iter()
         .filter(|inst| crate::x86::abi::marker_is_entry_resident(&inst.op, arg_locs))
         .map(|inst| inst.dst)
         .collect();
     // Per class, the parameters of that class: a point in the shadow holds all
     // of them plus whatever is live and is not one of them.
-    let params_in_class: Vec<VRegSet> = masks
+    let params_in_class: Vec<VRegBitSet> = masks
         .iter()
         .map(|mask| params.iter().filter(|v| mask.contains(*v)).collect())
         .collect();
 
-    let mut live = VRegSet::default();
+    let mut live = VRegBitSet::default();
     live.extend(live_out_seed.iter().map(|v| VReg(v as u32)));
 
-    let record = |i: usize, live: &VRegSet, out: &mut Vec<Vec<u32>>| {
+    let record = |i: usize, live: &VRegBitSet, out: &mut Vec<Vec<u32>>| {
         for (c, mask) in masks.iter().enumerate() {
             let mut count = live.count_in(mask);
             if i < shadow_end {
@@ -344,13 +344,13 @@ fn compute_pressures_only(
     out
 }
 
-/// The function's VRegs of one register class, as a mask for `VRegSet::count_in`.
+/// The function's VRegs of one register class, as a mask for `VRegBitSet::count_in`.
 fn class_mask(
     vreg_classes: &BTreeMap<VReg, RegClass>,
     class: RegClass,
     vreg_count: usize,
-) -> VRegSet {
-    let mut mask = VRegSet::with_capacity(vreg_count);
+) -> VRegBitSet {
+    let mut mask = VRegBitSet::with_capacity(vreg_count);
     mask.extend(
         vreg_classes
             .iter()
@@ -376,7 +376,7 @@ fn score_victim(_vreg: VReg, live_range_length: usize, loop_depth: u32) -> u64 {
 ///
 /// `live_sets[i]` is live-before of instruction i. Length is defined as the
 /// number of instructions at which the VReg appears live.
-fn compute_live_range_lengths(live_sets: &[VRegSet]) -> BTreeMap<VReg, usize> {
+fn compute_live_range_lengths(live_sets: &[VRegBitSet]) -> BTreeMap<VReg, usize> {
     let mut lengths: BTreeMap<VReg, usize> = BTreeMap::new();
     for live in live_sets {
         for v in live.iter() {
@@ -472,9 +472,9 @@ fn collect_call_arg_vregs_set(schedule: &[ScheduledInst]) -> BTreeSet<VReg> {
 /// this has to see them all, or it measures a different graph than the one
 /// being coloured. The count is of values live *before* the instruction.
 fn find_call_crossing_overshoot(
-    live_sets: &[VRegSet],
+    live_sets: &[VRegBitSet],
     schedule: &[ScheduledInst],
-    class_mask: &VRegSet,
+    class_mask: &VRegBitSet,
     call_arg_vregs: &BTreeSet<VReg>,
     budget_at: impl Fn(&Op) -> Option<u32>,
 ) -> Option<(usize, u32)> {
@@ -490,7 +490,7 @@ fn find_call_crossing_overshoot(
         // being kept anywhere else, and counting them would demand a spill that
         // cannot help. This mirrors `exclude_call_args` in the allocator's
         // `add_clobber_interferences`.
-        let live_after: Option<&VRegSet> = live_sets.get(inst_idx + 1);
+        let live_after: Option<&VRegBitSet> = live_sets.get(inst_idx + 1);
         let live_before = &live_sets[inst_idx];
         let live_count: u32 = live_before
             .iter()
@@ -543,7 +543,7 @@ struct RoundCtx<'a> {
 /// What one block's liveness scan produced, rebuilt for each block.
 struct BlockCtx<'a> {
     idx: usize,
-    live_sets: &'a [VRegSet],
+    live_sets: &'a [VRegBitSet],
     def_inst_map: &'a BTreeMap<VReg, usize>,
     call_arg_vregs: &'a BTreeSet<VReg>,
     range_lengths: &'a BTreeMap<VReg, usize>,
@@ -703,7 +703,7 @@ fn apply_splits_for_overshoot(
     // value live here and why it was rejected -- the answer is always in this
     // list.
     if candidates.is_empty() {
-        if crate::trace::is_enabled("split") && crate::trace::fn_matches(fn_name) {
+        if crate::trace::enabled_for("split", fn_name) {
             let rejected: Vec<String> = live_at
                 .iter()
                 .filter(|v| vreg_classes.get(v).copied() == Some(overshoot_class))
@@ -736,7 +736,7 @@ fn apply_splits_for_overshoot(
     // Pick enough victims to eliminate the entire overshoot at this point.
     let n_victims = (overshoot_excess as usize).min(candidates.len());
     let victims = &candidates[..n_victims];
-    if crate::trace::is_enabled("split") && crate::trace::fn_matches(fn_name) {
+    if crate::trace::enabled_for("split", fn_name) {
         tracing::debug!(
             target: "blitz::split",
             "[{fn_name}] block {block_idx} at [{overshoot_inst_idx}]: excess={overshoot_excess}, \
@@ -861,7 +861,7 @@ pub(super) fn plan_splits(
     already_slot_spilled: &BlockParamSlotMap,
     arg_locs: &[ArgLoc],
 ) -> SplitPlan {
-    let trace = crate::trace::is_enabled("split") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("split", &func.name);
     let n_blocks = block_schedules.len();
     let mut per_block_insertions: Vec<Vec<(usize, ScheduledInst)>> = vec![Vec::new(); n_blocks];
     let mut new_segments: Vec<(ClassId, VReg, ProgramPoint, ProgramPoint)> = Vec::new();
@@ -1185,7 +1185,7 @@ fn format_pressure(
     schedule: &[ScheduledInst],
     gpr_pressure: &[u32],
     xmm_pressure: &[u32],
-    live_sets: &[VRegSet],
+    live_sets: &[VRegBitSet],
     vreg_classes: &BTreeMap<VReg, RegClass>,
 ) -> String {
     use std::fmt::Write;
@@ -1797,7 +1797,7 @@ fn detect_blockparam_slot_routing(
             class_mask(vreg_classes, RegClass::XMM, vreg_count),
         ),
     ];
-    let masks: Vec<&VRegSet> = class_masks.iter().map(|(_, _, mask)| mask).collect();
+    let masks: Vec<&VRegBitSet> = class_masks.iter().map(|(_, _, mask)| mask).collect();
     for (block_idx, schedule) in block_schedules.iter().enumerate() {
         let Some(live_out) = global_liveness.live_out.get(block_idx) else {
             continue;
@@ -1881,7 +1881,7 @@ fn detect_blockparam_slot_routing(
         }
     }
 
-    if crate::trace::is_enabled("split") && crate::trace::fn_matches(&func.name) {
+    if crate::trace::enabled_for("split", &func.name) {
         for (vreg, (rule, block_idx)) in &why {
             tracing::debug!(
                 target: "blitz::split",
@@ -2511,7 +2511,6 @@ mod tests {
     use crate::ir::op::Op;
     use crate::ir::types::Type;
     use crate::regalloc::global_liveness::GlobalLiveness;
-    use crate::regalloc::interference::VRegSet as BlockLiveSet;
     use crate::schedule::scheduler::ScheduledInst;
     use std::cmp::Reverse;
     use std::collections::{BTreeMap, BTreeSet};
@@ -2553,8 +2552,8 @@ mod tests {
 
     fn make_global_liveness(n_blocks: usize) -> GlobalLiveness {
         GlobalLiveness {
-            live_in: vec![BlockLiveSet::new(); n_blocks],
-            live_out: vec![BlockLiveSet::new(); n_blocks],
+            live_in: vec![VRegSet::new(); n_blocks],
+            live_out: vec![VRegSet::new(); n_blocks],
         }
     }
 

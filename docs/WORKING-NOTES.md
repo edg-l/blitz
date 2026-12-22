@@ -34,6 +34,21 @@ wrong.
   <src> [flags]` is the way in; it symbolizes with `--no-inline`, because the
   inlined frames perf otherwise reports credit the wrong pass.
 
+## Cleanup, before the roadmap
+
+Emitted code stays identical (`tests/run_identity.sh` against
+`~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
+otherwise. In order:
+
+1. The splitter takes structs, not 18 to 24 parameters; `split.rs` and `global_allocator.rs` as directories by topic.
+2. `lower_op`, `result_type`, `lower_effectful_op` and `encode_inst` by family.
+3. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
+   the forwarding and dead-store walks, known-bits and algebraic rules.
+4. Defensive code: silent fallbacks become errors that name the function and the value.
+5. Comments that tell history, and test scripts that repeat each other.
+6. Lints in the gates that keep functions and parameter lists from growing back.
+7. Profile compile time.
+
 ## Roadmap
 
 In order. Two threads run through it: close the gaps where the cause is known, and find

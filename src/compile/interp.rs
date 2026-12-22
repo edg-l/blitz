@@ -137,7 +137,7 @@ pub(crate) fn check_stage(stage: &str, func: &Function, egraph: &EGraph) {
             return;
         };
         // 65536 inputs are for the rules, which this stage has run.
-        if every_byte(func) && stage != "saturation+extraction" {
+        if every_byte(func) && stage != crate::verify::REWRITE_STAGE {
             return;
         }
         if let Err(e) =
@@ -205,7 +205,7 @@ fn record(shape: &Shape) -> Result<Vec<(u64, Outcome)>, String> {
             Err(Stop::Wrong(e)) => return Err(format!("{e}\n  {}", describe(shape, seed))),
         }
     }
-    if crate::trace::is_enabled("interp") && crate::trace::fn_matches(&shape.func.name) {
+    if crate::trace::enabled_for("interp", &shape.func.name) {
         eprintln!(
             "[interp] {}: judged on {} input(s), discarded {discarded:?}",
             shape.func.name,

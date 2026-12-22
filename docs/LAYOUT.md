@@ -94,6 +94,15 @@ Source (C via tinyc)
   - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
 - `src/schedule/` -- DAG scheduler
 - `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
+  - `mod.rs` -- `compile`, the phases in order, one call each. `module.rs` runs it over a module, after the passes that see every function (`run_module_passes`)
+  - `options.rs` -- `CompileOptions` and `PASSES`, the table of `BLITZ_PASSES` names; `error.rs` -- `CompileError` and `DiagnosticSink`
+  - `ir_passes.rs` -- The order of the IR passes, the rewrite, extraction, and `linearize_function`
+  - `state.rs` -- `FnState`, the function between linearization and allocation; `LowerCtx`, the allocated function lowering reads
+  - `order.rs` -- Each block's instruction order: the schedule, barrier groups, flags, and the operands of effectful ops
+  - `allocate.rs` -- The split-and-recolour loop around the allocator, and the checks on what it returns
+  - `blocks.rs` -- Lowers each block: entry parameter moves, runs of pure ops, effectful ops, the terminator
+  - `body.rs` -- `Body`, the machine code of all blocks: jump cleanup, dead instructions, loop padding, encoding, and the `stats`, `waste`, `slots` and `asm` reports
+  - `ir_print.rs` -- `--emit-ir`, the same phases up to the instruction order
   - `linearize.rs` -- Per-block `VRegInst` lists: where one e-class becomes several VRegs. Runs twice when `phi_removal` finds something
   - `phi_removal.rs` -- Trivial block parameters, removed on the CFG and paid for by re-linearizing. Verifies its own result and backs off
   - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
@@ -149,7 +158,7 @@ Source (C via tinyc)
     block parameters moves
   - `lower.rs` -- Op -> x86 MachInst
 - `src/regalloc/` -- Register allocator
-  - `global_allocator.rs` -- Function-scope Chaitin-Briggs allocation, with a spill loop. The -O1 allocator; `allocator.rs` holds just its result type
+  - `global_allocator.rs` -- Function-scope Chaitin-Briggs allocation, with a spill loop. The -O1 allocator. What both allocators take and return (`AllocRequest`, `Allocation`) is in `mod.rs`
   - `fast.rs` -- The -O0 allocator: every value in a frame slot, registers borrowed one instruction at a time. No liveness, no interference graph, no coalescing, no splitting. Two independent implementations are what make an allocation bug a disagreement `run_diff.sh` can see rather than an answer both levels give
   - `spill.rs` -- Spill/reload insertion, rematerialization, `collect_call_arg_vregs`
   - `slots.rs` -- `SlotAllocator`: one frame-slot numbering per function, each slot recording the pass that owns it

@@ -1,4 +1,5 @@
-use crate::egraph::extract::ClassVRegMap;
+use crate::egraph::extract::{ClassVRegMap, ExtractionResult};
+use crate::egraph::unionfind::UnionFind;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -192,57 +193,65 @@ pub struct PrintableBlock {
     pub terminator: EffectfulOp,
 }
 
-/// Resolve a ClassId to a VReg number string, or `?{cid}` if not found.
-fn resolve_cid(
-    cid: ClassId,
-    class_to_vreg: &ClassVRegMap,
-    egraph_uf: &crate::egraph::unionfind::UnionFind,
-) -> String {
-    let canon = egraph_uf.find_immutable(cid);
-    match class_to_vreg.lookup_any(canon) {
-        Some(vreg) => format!("v{}", vreg.0),
-        None => format!("?{}", cid.0),
+/// How to write the value an effectful op names by its class.
+pub struct ValueNames<'a> {
+    pub class_to_vreg: &'a ClassVRegMap,
+    pub extraction: &'a ExtractionResult,
+    pub unionfind: &'a UnionFind,
+}
+
+impl ValueNames<'_> {
+    /// The value's VReg, or its expression where it has none, as an address folded
+    /// into the instruction that uses it does.
+    fn name(&self, class: ClassId) -> String {
+        let canon = self.unionfind.find_immutable(class);
+        if let Some(vreg) = self.class_to_vreg.lookup_any(canon) {
+            return format!("v{}", vreg.0);
+        }
+        let Some(node) = self.extraction.choices.get(&canon) else {
+            return format!("?{}", class.0);
+        };
+        let children: Vec<ClassId> = node
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| child != ClassId::NONE)
+            .collect();
+        if children.is_empty() {
+            return fmt_op(&node.op);
+        }
+        format!("{}({})", fmt_op(&node.op), self.list(children))
+    }
+
+    fn list(&self, classes: impl IntoIterator<Item = ClassId>) -> String {
+        let names: Vec<String> = classes.into_iter().map(|c| self.name(c)).collect();
+        names.join(", ")
     }
 }
 
-/// Format an effectful op for printing.
-fn fmt_effectful(
-    op: &EffectfulOp,
-    class_to_vreg: &ClassVRegMap,
-    egraph_uf: &crate::egraph::unionfind::UnionFind,
-) -> String {
+/// Formats an effectful op for printing.
+fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
     match op {
-        EffectfulOp::Load { addr, ty, result } => {
-            let addr_s = resolve_cid(addr.class(), class_to_vreg, egraph_uf);
-            let result_s = resolve_cid(result.class(), class_to_vreg, egraph_uf);
-            format!("load {ty:?} {addr_s} -> {result_s}")
-        }
-        EffectfulOp::Store { addr, val, ty } => {
-            let addr_s = resolve_cid(addr.class(), class_to_vreg, egraph_uf);
-            let val_s = resolve_cid(val.class(), class_to_vreg, egraph_uf);
-            format!("store {ty:?} {addr_s}, {val_s}")
-        }
+        EffectfulOp::Load { addr, ty, result } => format!(
+            "load {ty:?} {} -> {}",
+            names.name(addr.class()),
+            names.name(result.class())
+        ),
+        EffectfulOp::Store { addr, val, ty } => format!(
+            "store {ty:?} {}, {}",
+            names.name(addr.class()),
+            names.name(val.class())
+        ),
         EffectfulOp::Call {
             func,
             args,
             results,
             ..
-        } => {
-            let arg_strs: Vec<String> = args
-                .iter()
-                .map(|a| resolve_cid(a.class(), class_to_vreg, egraph_uf))
-                .collect();
-            let result_strs: Vec<String> = results
-                .iter()
-                .map(|r| resolve_cid(r.class(), class_to_vreg, egraph_uf))
-                .collect();
-            format!(
-                "call {}({}) -> [{}]",
-                func,
-                arg_strs.join(", "),
-                result_strs.join(", ")
-            )
-        }
+        } => format!(
+            "call {func}({}) -> [{}]",
+            names.list(args.iter().map(|a| a.class())),
+            names.list(results.iter().map(|r| r.class()))
+        ),
         EffectfulOp::Branch {
             cond,
             cc,
@@ -250,44 +259,22 @@ fn fmt_effectful(
             bb_false,
             true_args,
             false_args,
-        } => {
-            let cond_s = resolve_cid(cond.class(), class_to_vreg, egraph_uf);
-            let true_arg_strs: Vec<String> = true_args
-                .class_ids()
-                .map(|a| resolve_cid(a, class_to_vreg, egraph_uf))
-                .collect();
-            let false_arg_strs: Vec<String> = false_args
-                .class_ids()
-                .map(|a| resolve_cid(a, class_to_vreg, egraph_uf))
-                .collect();
-            format!(
-                "branch {cc:?} {cond_s} block{bb_true}({}) block{bb_false}({})",
-                true_arg_strs.join(", "),
-                false_arg_strs.join(", ")
-            )
-        }
+        } => format!(
+            "branch {cc:?} {} block{bb_true}({}) block{bb_false}({})",
+            names.name(cond.class()),
+            names.list(true_args.class_ids()),
+            names.list(false_args.class_ids())
+        ),
         EffectfulOp::Jump { target, args } => {
-            let arg_strs: Vec<String> = args
-                .class_ids()
-                .map(|a| resolve_cid(a, class_to_vreg, egraph_uf))
-                .collect();
-            format!("jump block{target}({})", arg_strs.join(", "))
+            format!("jump block{target}({})", names.list(args.class_ids()))
         }
-        EffectfulOp::Ret { val: Some(cid) } => {
-            let val_s = resolve_cid(cid.class(), class_to_vreg, egraph_uf);
-            format!("ret {val_s}")
-        }
+        EffectfulOp::Ret { val: Some(val) } => format!("ret {}", names.name(val.class())),
         EffectfulOp::Ret { val: None } => "ret".into(),
     }
 }
 
 /// Print the complete IR for a function given pre-computed printable blocks.
-pub fn print_function_ir(
-    func: &Function,
-    blocks: &[PrintableBlock],
-    class_to_vreg: &ClassVRegMap,
-    egraph_uf: &crate::egraph::unionfind::UnionFind,
-) -> String {
+pub fn print_function_ir(func: &Function, blocks: &[PrintableBlock], names: &ValueNames) -> String {
     let param_types_str: Vec<String> = func.param_types.iter().map(|t| format!("{t:?}")).collect();
     let mut out = format!("function {}({}):\n", func.name, param_types_str.join(", "));
 
@@ -340,7 +327,7 @@ pub fn print_function_ir(
             if let Some(ref barrier) = group.barrier {
                 out.push_str(&format!(
                     "    ; effectful op {k}\n    {}\n",
-                    fmt_effectful(barrier, class_to_vreg, egraph_uf)
+                    fmt_effectful(barrier, names)
                 ));
             }
         }
@@ -348,7 +335,7 @@ pub fn print_function_ir(
         // Terminator
         out.push_str(&format!(
             "    ; terminator\n    {}\n",
-            fmt_effectful(&block.terminator, class_to_vreg, egraph_uf)
+            fmt_effectful(&block.terminator, names)
         ));
     }
 

@@ -90,7 +90,7 @@ pub fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mut Extra
         return;
     }
 
-    let trace = crate::trace::is_enabled("lsr") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("lsr", &func.name);
     let headers: BTreeSet<usize> = loops.iter().map(|l| l.header_idx).collect();
     let mut reduced = 0usize;
 

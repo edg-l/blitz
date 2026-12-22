@@ -1,8 +1,8 @@
-use crate::emit::object::{FunctionInfo, ObjectFile};
+use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
-use crate::verify;
+use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, compile};
+use super::{CompileError, CompileOptions, compile, dce};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -14,6 +14,48 @@ fn verify_all(stage: &str, functions: &[Function]) {
         if let Some(egraph) = func.egraph.as_ref() {
             verify::verify_stage(stage, func, egraph);
         }
+    }
+}
+
+/// Runs the passes that see every function of the module at once: inlining, and
+/// what it makes removable.
+pub(super) fn run_module_passes(functions: &mut Vec<Function>, opts: &CompileOptions) {
+    verify_all("ir-construction", functions);
+
+    inline::inline_module(functions, opts);
+    verify_all("inlining", functions);
+
+    // DCE1: remove unreachable blocks created by inlining. Unconditional, for
+    // the same reason DCE2's CFG half is: an unreachable block is not an
+    // optimization opportunity, it is work the rest of the pipeline would do
+    // for code that cannot run.
+    for func in functions.iter_mut() {
+        dce::run_dce1(func);
+    }
+    verify_all("dce1", functions);
+
+    // A call to a pure function whose results nobody reads computes nothing that
+    // can be observed. Module-level because purity is: a function is pure when it
+    // stores nothing and calls nothing impure, and `printf` is impure because
+    // nothing here can see what it does.
+    //
+    // Gated with the dead-load half of DCE and for the same reason: removing a
+    // call takes away something a debugger could have stepped into, which is the
+    // line `-O0` holds. The CFG half of DCE runs at every level; this does not.
+    if opts.enable_dce {
+        let pure = dce::pure_functions(functions);
+        let mut removed = 0;
+        for func in functions.iter_mut() {
+            let Some(egraph) = func.egraph.take() else {
+                continue;
+            };
+            removed += dce::eliminate_dead_pure_calls(func, &egraph, &pure);
+            func.egraph = Some(egraph);
+        }
+        if removed > 0 && trace::is_enabled("dce") {
+            eprintln!("[dce] eliminated {removed} dead call(s) to pure function(s)");
+        }
+        verify_all("dead-pure-calls", functions);
     }
 }
 
@@ -31,47 +73,11 @@ pub fn compile_module(
 pub fn compile_module_with_globals(
     mut functions: Vec<Function>,
     opts: &CompileOptions,
-    globals: Vec<crate::emit::object::GlobalInfo>,
-    rodata: Vec<crate::emit::object::GlobalInfo>,
+    globals: Vec<GlobalInfo>,
+    rodata: Vec<GlobalInfo>,
     extern_globals: Vec<String>,
 ) -> Result<ObjectFile, CompileError> {
-    verify_all("ir-construction", &functions);
-
-    crate::inline::inline_module(&mut functions, opts);
-    verify_all("inlining", &functions);
-
-    // DCE1: remove unreachable blocks created by inlining. Unconditional, for
-    // the same reason DCE2's CFG half is: an unreachable block is not an
-    // optimization opportunity, it is work the rest of the pipeline would do
-    // for code that cannot run.
-    for func in &mut functions {
-        super::dce::run_dce1(func);
-    }
-    verify_all("dce1", &functions);
-
-    // A call to a pure function whose results nobody reads computes nothing that
-    // can be observed. Module-level because purity is: a function is pure when it
-    // stores nothing and calls nothing impure, and `printf` is impure because
-    // nothing here can see what it does.
-    //
-    // Gated with the dead-load half of DCE and for the same reason: removing a
-    // call takes away something a debugger could have stepped into, which is the
-    // line `-O0` holds. The CFG half of DCE runs at every level; this does not.
-    if opts.enable_dce {
-        let pure = super::dce::pure_functions(&functions);
-        let mut removed = 0;
-        for func in &mut functions {
-            let Some(egraph) = func.egraph.take() else {
-                continue;
-            };
-            removed += super::dce::eliminate_dead_pure_calls(func, &egraph, &pure);
-            func.egraph = Some(egraph);
-        }
-        if removed > 0 && crate::trace::is_enabled("dce") {
-            eprintln!("[dce] eliminated {removed} dead call(s) to pure function(s)");
-        }
-        verify_all("dead-pure-calls", &functions);
-    }
+    run_module_passes(&mut functions, opts);
 
     // Collect global and rodata names so we can filter them from externals.
     let global_names: std::collections::HashSet<String> = globals

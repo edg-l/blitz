@@ -43,7 +43,7 @@ pub(super) fn eliminate_unreachable_blocks(func: &mut Function) -> usize {
 
     let before = func.blocks.len();
 
-    if crate::trace::is_enabled("dce") && crate::trace::fn_matches(&func.name) {
+    if crate::trace::enabled_for("dce", &func.name) {
         let removed: Vec<BlockId> = func
             .blocks
             .iter()
@@ -465,8 +465,7 @@ fn run_dce2_inner(
     };
 
     if (folded > 0 || unreachable > 0 || dead_loads > 0)
-        && crate::trace::is_enabled("dce")
-        && crate::trace::fn_matches(&func.name)
+        && crate::trace::enabled_for("dce", &func.name)
     {
         eprintln!(
             "[dce] dce2 {}: folded {} branch(es), removed {} unreachable block(s), eliminated {} dead load(s)",

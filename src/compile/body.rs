@@ -1,0 +1,419 @@
+//! The function's instruction stream: the passes that work on machine code, and
+//! its encoding.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use crate::emit::align::LoopSpan;
+use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
+use crate::emit::loop_header_pads;
+use crate::emit::mem_fold::fold_memory_updates;
+use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
+use crate::emit::relax::relax_branches;
+use crate::emit::waste::find_waste;
+use crate::ir::function::Function;
+use crate::regalloc::SlotAllocator;
+use crate::test_utils::objdump_disasm;
+use crate::x86::abi::{FrameLayout, emit_epilogue, emit_frame_teardown, emit_prologue};
+use crate::x86::encode::Encoder;
+use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
+use crate::{trace, verify};
+
+use super::blocks::LoweredBlocks;
+use super::cfg::{collect_externals, natural_loops};
+use super::rotate::rotate_loops;
+use super::state::LowerCtx;
+use super::terminator::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
+use super::{BlockItem, CompileOptions};
+
+/// A function's machine code, block by block in layout order.
+pub(super) struct Body<'a> {
+    func: &'a Function,
+    frame: &'a FrameLayout,
+    slots: &'a SlotAllocator,
+    opts: &'a CompileOptions,
+    /// Block indices in the order they are emitted.
+    layout_order: &'a [usize],
+    /// What each block emits, parallel to `layout_order`. A block's own label
+    /// binds before its first item.
+    items: Vec<Vec<BlockItem>>,
+    /// The body block each rotated loop's header now falls into, by label.
+    rotated_headers: BTreeMap<LabelId, LabelId>,
+}
+
+/// The body as one instruction list.
+struct Flat {
+    insts: Vec<MachInst>,
+    /// The index of the instruction each label binds in front of.
+    labels: BTreeMap<LabelId, usize>,
+    /// The block position and item index each instruction came from.
+    origin: Vec<(usize, usize)>,
+}
+
+impl<'a> Body<'a> {
+    /// Settles which jumps the blocks end in.
+    pub fn new(ctx: &LowerCtx<'a>, layout_order: &'a [usize], lowered: LoweredBlocks) -> Self {
+        let mut body = Body {
+            func: ctx.st.func,
+            frame: ctx.frame,
+            slots: &ctx.st.slots,
+            opts: ctx.st.opts,
+            layout_order,
+            items: lowered.items,
+            rotated_headers: BTreeMap::new(),
+        };
+        let func = body.func;
+        thread_branches(&mut body.items, func, layout_order);
+        // Threading can leave a jump to the block that follows.
+        remove_fallthrough_jumps(&mut body.items, func, layout_order);
+        if body.opts.enable_loop_rotation {
+            // Needs a header that is a bare test ending in one conditional,
+            // which the removal above leaves. The jump to the exit it appends is
+            // a fallthrough whenever the exit is laid out next.
+            body.rotated_headers = rotate_loops(&mut body.items, func, layout_order);
+            if !body.rotated_headers.is_empty() {
+                trace::fired("rotate");
+                remove_fallthrough_jumps(&mut body.items, func, layout_order);
+            }
+        }
+        if body.opts.enable_tail_dup {
+            // After rotation, which reads the jumps the blocks end in.
+            let epilogue_size = encoded_size(|encoder| emit_epilogue(encoder, body.frame));
+            duplicate_return_tails(&mut body.items, func, layout_order, epilogue_size);
+        }
+        // Behind the last block, which ends in a `ret` or a `jmp`. Last, because
+        // the passes above read a block's shape and must not see these.
+        if let Some(last) = body.items.last_mut() {
+            last.extend(lowered.out_of_line);
+        }
+        body
+    }
+
+    fn block_label(&self, layout_pos: usize) -> LabelId {
+        self.func.blocks[self.layout_order[layout_pos]].id
+    }
+
+    fn flatten(&self) -> Flat {
+        let mut flat = Flat {
+            insts: Vec::new(),
+            labels: BTreeMap::new(),
+            origin: Vec::new(),
+        };
+        for (layout_pos, items) in self.items.iter().enumerate() {
+            flat.labels
+                .insert(self.block_label(layout_pos), flat.insts.len());
+            for (item_idx, item) in items.iter().enumerate() {
+                match item {
+                    BlockItem::Inst(inst) => {
+                        flat.origin.push((layout_pos, item_idx));
+                        flat.insts.push(inst.clone());
+                    }
+                    BlockItem::BindLabel(label) => {
+                        flat.labels.insert(*label, flat.insts.len());
+                    }
+                }
+            }
+        }
+        flat
+    }
+
+    /// Drops instructions whose result nothing reads, and folds a load, one
+    /// operation and a store back into one instruction.
+    ///
+    /// Address folding is what leaves the dead ones. Each load decides on its own
+    /// to put `[base + idx*4]` in its addressing mode, and once all of them have,
+    /// nothing reads the `lea`. Memory updates fold second, since a dead `lea`
+    /// would count as a use of a loaded register.
+    pub fn drop_dead_insts(&mut self) {
+        let mut flat = self.flatten();
+        let frame_pointer = self.frame.uses_frame_pointer;
+        let mut dead: BTreeSet<usize> = BTreeSet::new();
+        if self.opts.enable_dead_insts {
+            dead = dead_value_moves(&flat.insts, &flat.labels, frame_pointer);
+            if !dead.is_empty() {
+                trace::fired("dead-inst");
+            }
+            let extensions = redundant_extensions(&flat.insts, &flat.labels);
+            if !extensions.is_empty() {
+                trace::fired("repeated-extension");
+            }
+            dead.extend(extensions);
+        }
+        if self.opts.enable_mem_fold {
+            let before = dead.len();
+            fold_memory_updates(&mut flat.insts, &flat.labels, frame_pointer, &mut dead);
+            if dead.len() > before {
+                trace::fired("mem-fold");
+            }
+        }
+        if dead.is_empty() {
+            return;
+        }
+        // Labels are items of their own, so removing instructions moves none.
+        let mut dead_items: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for (idx, inst) in flat.insts.into_iter().enumerate() {
+            let (layout_pos, item_idx) = flat.origin[idx];
+            if dead.contains(&idx) {
+                dead_items.insert((layout_pos, item_idx));
+            } else {
+                self.items[layout_pos][item_idx] = BlockItem::Inst(inst);
+            }
+        }
+        for (layout_pos, items) in self.items.iter_mut().enumerate() {
+            let mut item_idx = 0;
+            items.retain(|_| {
+                item_idx += 1;
+                !dead_items.contains(&(layout_pos, item_idx - 1))
+            });
+        }
+    }
+
+    /// Pads loop headers onto a `LOOP_ALIGN` boundary, and where no 64-byte line
+    /// of the loop holds more branches than the op cache serves.
+    ///
+    /// Where a hot loop falls relative to a fetch boundary is otherwise whatever
+    /// the instructions before it add up to, and that is worth up to 20%.
+    ///
+    /// Before branch relaxation, which only ever widens a jump, so that it counts
+    /// these bytes. Widening can move a header off its boundary, which
+    /// `loop_header_pads` iterates against.
+    pub fn align_loops(&mut self) {
+        let flat = self.flatten();
+        let pads = loop_header_pads(
+            &flat.insts,
+            &flat.labels,
+            &self.loop_spans(&flat),
+            encoded_size(|encoder| emit_prologue(encoder, self.frame)),
+            &|inst| self.inst_size(inst),
+        );
+        self.insert_pads(&pads);
+    }
+
+    /// Each natural loop as the stream holds it: the label its back edges jump to
+    /// and the instruction ranges of the blocks that run every iteration.
+    ///
+    /// A rotated loop is entered at its body. Its header runs once as a guard, so
+    /// it is neither the label to pad nor part of the iteration.
+    fn loop_spans(&self, flat: &Flat) -> Vec<LoopSpan> {
+        let start_of = |layout_pos: usize| flat.labels[&self.block_label(layout_pos)];
+        let mut spans: Vec<Range<usize>> = vec![0..0; self.func.blocks.len()];
+        for (layout_pos, &block_idx) in self.layout_order.iter().enumerate() {
+            let end = if layout_pos + 1 < self.layout_order.len() {
+                start_of(layout_pos + 1)
+            } else {
+                flat.insts.len()
+            };
+            spans[block_idx] = start_of(layout_pos)..end;
+        }
+        natural_loops(self.func)
+            .into_iter()
+            .map(|(header_idx, body)| {
+                let header: LabelId = self.func.blocks[header_idx].id;
+                let rotated = self.rotated_headers.get(&header).copied();
+                LoopSpan {
+                    header: rotated.unwrap_or(header),
+                    body: body
+                        .into_iter()
+                        .filter(|&idx| rotated.is_none() || idx != header_idx)
+                        .map(|idx| spans[idx].clone())
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Puts each pad immediately before the point its label binds, since padding
+    /// after it would run on every iteration.
+    ///
+    /// A block's label binds before its first item, so its pad ends the block in
+    /// front. The first block has none in front and needs no pad: the function
+    /// starts aligned, and no loop here is headed by the entry block.
+    fn insert_pads(&mut self, pads: &BTreeMap<LabelId, u8>) {
+        let mut sites: Vec<(usize, usize, u8)> = Vec::new();
+        for (layout_pos, items) in self.items.iter().enumerate() {
+            if layout_pos > 0
+                && let Some(&pad) = pads.get(&self.block_label(layout_pos))
+            {
+                sites.push((layout_pos - 1, self.items[layout_pos - 1].len(), pad));
+            }
+            for (item_idx, item) in items.iter().enumerate() {
+                if let BlockItem::BindLabel(label) = item
+                    && let Some(&pad) = pads.get(label)
+                {
+                    sites.push((layout_pos, item_idx, pad));
+                }
+            }
+        }
+        // Descending, so an insertion never shifts one still to be made.
+        sites.sort_by_key(|&(layout_pos, at, _)| Reverse((layout_pos, at)));
+        for (layout_pos, at, size) in sites {
+            self.items[layout_pos].insert(at, BlockItem::Inst(MachInst::Nop { size }));
+        }
+    }
+
+    /// The bytes `inst` takes with a long jump form.
+    ///
+    /// Measured by the function that encodes it, so no instruction can come out
+    /// longer than relaxation was told and leave a short jump out of range.
+    fn inst_size(&self, inst: &MachInst) -> usize {
+        encoded_size(|encoder| encode_in_frame(encoder, inst, false, self.frame))
+    }
+
+    /// Encodes the function into an object of its own.
+    pub fn encode(self) -> ObjectFile {
+        let flat = self.flatten();
+        let (insts, is_short) =
+            relax_branches(&flat.insts, &flat.labels, &|inst| self.inst_size(inst));
+        let name = &self.func.name;
+        verify::verify_machinsts_stage(
+            "encode",
+            name,
+            &insts,
+            &flat.labels,
+            self.frame,
+            self.slots.count(),
+        );
+
+        let mut encoder = Encoder::new();
+        emit_prologue(&mut encoder, self.frame);
+        let mut idx = 0;
+        for (layout_pos, items) in self.items.iter().enumerate() {
+            encoder.bind_label(self.block_label(layout_pos));
+            for item in items {
+                match item {
+                    BlockItem::Inst(inst) => {
+                        debug_assert_eq!(*inst, insts[idx]);
+                        encode_in_frame(&mut encoder, inst, is_short[idx], self.frame);
+                        idx += 1;
+                    }
+                    BlockItem::BindLabel(label) => encoder.bind_label(*label),
+                }
+            }
+        }
+        encoder.resolve_fixups();
+
+        self.report(&insts, &flat.labels, &encoder.buf);
+        ObjectFile {
+            relocations: encoder.relocations,
+            functions: vec![FunctionInfo {
+                name: name.clone(),
+                offset: 0,
+                size: encoder.buf.len(),
+            }],
+            code: encoder.buf,
+            externals: collect_externals(self.func),
+            globals: vec![],
+            rodata: vector_constants(&insts),
+        }
+    }
+
+    /// Prints what `BLITZ_DEBUG` asks for about the finished function.
+    fn report(&self, insts: &[MachInst], labels: &BTreeMap<LabelId, usize>, code: &[u8]) {
+        let name = &self.func.name;
+        let frame = self.frame;
+        if trace::enabled_for("slots", name) {
+            tracing::debug!(
+                target: "blitz::slots",
+                "[{name}] spill slot traffic:\n{}",
+                trace::format_slot_traffic(insts, frame.spill_base, frame.spill_offset, self.slots),
+            );
+        }
+        // `tests/run_codesize.sh` parses this line. `insts` counts the body: the
+        // prologue and epilogue come from the frame layout and are only in
+        // `bytes`.
+        if trace::enabled_for("stats", name) {
+            let (spills, reloads) =
+                trace::count_slot_traffic(insts, frame.spill_base, frame.spill_offset, self.slots);
+            let copies = trace::classify_copies(insts, labels);
+            tracing::debug!(
+                target: "blitz::stats",
+                "name={name} insts={} bytes={} spills={spills} reloads={reloads} \
+                 copies={} two_addr={} cp_edge={} cp_arg={} \
+                 cp_entry={} cp_other={} waste={} frame={} slots={}",
+                insts.len(),
+                code.len(),
+                copies.total,
+                copies.two_address,
+                copies.edge,
+                copies.call_arg,
+                copies.entry,
+                copies.other,
+                find_waste(insts, labels, frame.uses_frame_pointer).len(),
+                frame.frame_size,
+                self.slots.count(),
+            );
+        }
+        if trace::enabled_for("waste", name) {
+            for found in find_waste(insts, labels, frame.uses_frame_pointer) {
+                let because = found.because_of.map_or(String::new(), |i| {
+                    format!("  after {i}: {}", trace::disasm_one(&insts[i]))
+                });
+                eprintln!(
+                    "[waste] fn={name} {:<9} {}: {}{because}",
+                    found.kind.name(),
+                    found.at,
+                    trace::disasm_one(&insts[found.at]),
+                );
+            }
+        }
+        trace::report_fired(name);
+        if trace::enabled_for("asm", name) {
+            let size = code.len();
+            match objdump_disasm(code) {
+                Some(disasm) => tracing::debug!(
+                    target: "blitz::asm",
+                    "[{name}] disassembly ({size} bytes):\n{disasm}",
+                ),
+                None => tracing::debug!(
+                    target: "blitz::asm",
+                    "[{name}] disassembly unavailable (objdump not found), {size} bytes",
+                ),
+            }
+        }
+    }
+}
+
+/// The bytes `emit` writes.
+fn encoded_size(emit: impl FnOnce(&mut Encoder)) -> usize {
+    let mut scratch = Encoder::new();
+    emit(&mut scratch);
+    scratch.buf.len()
+}
+
+/// Encodes one instruction of a function's body with whatever its frame adds:
+/// both ways of leaving the function restore RSP and the saved registers first.
+///
+/// A tail call to another function does so because the callee's prologue builds
+/// its own frame, and RSP has to be back on the return address the original
+/// `call` pushed for the callee to return past this function.
+fn encode_in_frame(encoder: &mut Encoder, inst: &MachInst, short: bool, layout: &FrameLayout) {
+    match inst {
+        MachInst::Ret => emit_epilogue(encoder, layout),
+        MachInst::TailCallDirect { .. } => {
+            emit_frame_teardown(encoder, layout);
+            encoder.encode_inst(inst);
+        }
+        _ => encoder.encode_inst_with_form(inst, short),
+    }
+}
+
+/// The `.rodata` entry for every vector constant the instructions load, once
+/// each, under the name `vconst_symbol` gives the load's relocation.
+fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
+    let bits: BTreeSet<u128> = insts
+        .iter()
+        .filter_map(|inst| match inst {
+            MachInst::MovdquConst { bits, .. } => Some(*bits),
+            _ => None,
+        })
+        .collect();
+    bits.into_iter()
+        .map(|bits| GlobalInfo {
+            name: vconst_symbol(bits),
+            size: 16,
+            align: 16,
+            init: Some(bits.to_le_bytes().to_vec()),
+        })
+        .collect()
+}

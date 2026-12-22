@@ -477,6 +477,32 @@ pub enum Op {
 }
 
 impl PseudoOp {
+    /// The store of a register of class `class` into frame slot `slot`.
+    ///
+    /// # Panics
+    ///
+    /// On `RegClass::Flags`, which no store can reach.
+    pub fn spill_store(slot: i64, class: RegClass) -> Self {
+        match class {
+            RegClass::GPR => PseudoOp::SpillStore(slot),
+            RegClass::XMM => PseudoOp::XmmSpillStore(slot),
+            RegClass::Flags => unreachable!("flags cannot be spilled to slot {slot}"),
+        }
+    }
+
+    /// The load of frame slot `slot` into a register of class `class`.
+    ///
+    /// # Panics
+    ///
+    /// On `RegClass::Flags`, which no load can fill.
+    pub fn spill_load(slot: i64, class: RegClass) -> Self {
+        match class {
+            RegClass::GPR => PseudoOp::SpillLoad(slot),
+            RegClass::XMM => PseudoOp::XmmSpillLoad(slot),
+            RegClass::Flags => unreachable!("flags cannot be reloaded from slot {slot}"),
+        }
+    }
+
     /// Whether this pseudo takes no register, because it names no value.
     ///
     /// Only a pseudo can answer anything but `false`, which is why the predicate
@@ -1228,6 +1254,32 @@ impl Op {
         matches!(
             self,
             Op::Pure(PureOp::BlockParam(..)) | Op::Pure(PureOp::Param(..))
+        )
+    }
+
+    /// The frame slot this stores to or loads from, for spill traffic.
+    pub fn spill_slot(&self) -> Option<i64> {
+        match *self {
+            Op::Pseudo(
+                PseudoOp::SpillStore(slot)
+                | PseudoOp::SpillLoad(slot)
+                | PseudoOp::XmmSpillStore(slot)
+                | PseudoOp::XmmSpillLoad(slot),
+            ) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// Whether this stands in the schedule for an effectful op of the CFG.
+    pub fn is_barrier(&self) -> bool {
+        matches!(
+            self,
+            Op::Pseudo(
+                PseudoOp::LoadResult(_, _)
+                    | PseudoOp::CallResult(_, _)
+                    | PseudoOp::StoreBarrier
+                    | PseudoOp::VoidCallBarrier
+            )
         )
     }
 

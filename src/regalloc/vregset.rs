@@ -26,13 +26,13 @@ const BITS: usize = 64;
 /// function with 16161 values that turned the pressure query from 253 word reads
 /// per program point into one or two.
 #[derive(Clone, Debug, Default, Eq)]
-pub struct VRegSet {
+pub struct VRegBitSet {
     words: Vec<u64>,
     /// Bit `w` is set exactly when `words[w] != 0`.
     summary: Vec<u64>,
 }
 
-impl PartialEq for VRegSet {
+impl PartialEq for VRegBitSet {
     fn eq(&self, other: &Self) -> bool {
         // `summary` is derived, and two equal sets can carry different trailing
         // capacity, so the members are the comparison.
@@ -43,7 +43,7 @@ impl PartialEq for VRegSet {
     }
 }
 
-impl VRegSet {
+impl VRegBitSet {
     /// An empty set sized for VRegs `0..vregs` without reallocating.
     pub fn with_capacity(vregs: usize) -> Self {
         let words = vregs.div_ceil(BITS);
@@ -113,7 +113,7 @@ impl VRegSet {
     }
 
     /// Add every member of `other`.
-    pub fn union_with(&mut self, other: &VRegSet) {
+    pub fn union_with(&mut self, other: &VRegBitSet) {
         if other.words.len() > self.words.len() {
             self.words.resize(other.words.len(), 0);
         }
@@ -125,7 +125,7 @@ impl VRegSet {
 
     /// How many members are also in `mask`. This is the pressure query: `mask`
     /// holds the VRegs of one register class.
-    pub fn count_in(&self, mask: &VRegSet) -> u32 {
+    pub fn count_in(&self, mask: &VRegBitSet) -> u32 {
         self.live_words()
             .map(|w| match mask.words.get(w) {
                 Some(m) => (self.words[w] & m).count_ones(),
@@ -142,7 +142,7 @@ impl VRegSet {
     }
 }
 
-impl Extend<VReg> for VRegSet {
+impl Extend<VReg> for VRegBitSet {
     fn extend<I: IntoIterator<Item = VReg>>(&mut self, iter: I) {
         for v in iter {
             self.insert(v);
@@ -150,7 +150,7 @@ impl Extend<VReg> for VRegSet {
     }
 }
 
-impl FromIterator<VReg> for VRegSet {
+impl FromIterator<VReg> for VRegBitSet {
     fn from_iter<I: IntoIterator<Item = VReg>>(iter: I) -> Self {
         let mut set = Self::default();
         set.extend(iter);
@@ -178,7 +178,7 @@ impl Iterator for BitsOf {
 mod tests {
     use super::*;
 
-    fn set(vregs: &[u32]) -> VRegSet {
+    fn set(vregs: &[u32]) -> VRegBitSet {
         vregs.iter().map(|&i| VReg(i)).collect()
     }
 
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_vreg_past_the_capacity_grows_the_set() {
-        let mut s = VRegSet::with_capacity(8);
+        let mut s = VRegBitSet::with_capacity(8);
         s.insert(VReg(1000));
         assert!(s.contains(VReg(1000)));
         assert_eq!(s.len(), 1);
@@ -223,7 +223,7 @@ mod tests {
         let live = set(&[1, 2, 64, 65, 130]);
         let gpr = set(&[1, 64, 130, 500]);
         assert_eq!(live.count_in(&gpr), 3);
-        assert_eq!(live.count_in(&VRegSet::default()), 0);
+        assert_eq!(live.count_in(&VRegBitSet::default()), 0);
     }
 
     /// A mask shorter than the live set must not read past its own words.

@@ -93,6 +93,18 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
     CallArgVRegs { on_stack, in_reg }
 }
 
+/// The ABI register of every call argument and result, block by block.
+///
+/// A block with two calls contributes nothing: one VReg can be an argument of
+/// both, and pinning it for one call would pin it for the other.
+pub(super) fn call_precolors(func: &Function) -> Vec<(VReg, Reg)> {
+    let mut precolors = Vec::new();
+    for block in &func.blocks {
+        add_call_precolors_for_block(block, &mut precolors, &mut BTreeSet::new());
+    }
+    precolors
+}
+
 /// Pre-color call argument and result VRegs for a single block.
 ///
 /// Same logic as `add_call_precolors` but scoped to one block, preventing

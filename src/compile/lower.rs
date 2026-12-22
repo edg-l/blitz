@@ -1,42 +1,36 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
-use crate::ir::function::Function;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, SseOp};
-use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
-use crate::regalloc::spill::{
-    is_spill_load, is_spill_store, is_xmm_spill_load, is_xmm_spill_store, spill_slot_of,
-};
+use crate::regalloc::spill::{is_spill_store, is_xmm_spill_store};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, FrameLayout};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand, SseBinary, SseShift};
 use crate::x86::reg::{Reg, RegClass};
 
-use super::{CompileError, IrLocation};
+use super::CompileError;
+use super::state::LowerCtx;
 
 /// The frame address of user stack slot `slot_idx`, what `PseudoOp::StackAddr`
 /// names: user slots sit after the allocator's spill slots, each rounded up to
 /// 8-byte units.
-pub(super) fn user_slot_addr(
-    func: &Function,
-    regalloc: &RegAllocResult,
-    frame_layout: &crate::x86::FrameLayout,
-    slot_idx: u32,
-) -> Addr {
-    let slot_unit_offset: u32 = func
+pub(super) fn user_slot_addr(ctx: &LowerCtx, slot_idx: u32) -> Addr {
+    let slot_unit_offset: u32 = ctx
+        .st
+        .func
         .stack_slots
         .iter()
         .take(slot_idx as usize)
         .map(|s| s.size.div_ceil(8))
         .sum();
     spill_addr(
-        frame_layout,
-        regalloc.spill_slots as i32 + slot_unit_offset as i32,
+        ctx.frame,
+        ctx.st.slots.count() as i32 + slot_unit_offset as i32,
     )
 }
 
@@ -1509,54 +1503,48 @@ pub(crate) fn division_dst_vregs(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
         .collect()
 }
 
-/// Both must be computed over the WHOLE block. Lowering runs on each run of pure
-/// ops between two barriers, so a projection and the op it projects routinely
-/// land in different runs -- a division's remainder is often consumed before the
-/// next call and its quotient after. Derived from the run alone, both questions
-/// get a silently wrong answer:
+/// What lowering a run of pure ops has to know about the rest of its block.
 ///
-/// - a `Proj0` whose division is in an earlier run reads the pair VReg's register
-///   instead of RAX, and the quotient is never moved out of RAX at all;
-/// - an ALU op whose `Proj0` is in a later run looks register-dead and gets
-///   downgraded to a flags-only form, so its result is never materialized.
-///
-/// The second set is every VReg some instruction reads as a value: anything but
-/// a `Proj1`, which takes only the flags. A `Proj0` is the usual reader, but not
-/// the only one -- a split pair is stored right after its definition and its
-/// `Proj0` reads the reload, and then the store is what needs the register.
-pub(super) fn division_and_value_read_sets(
-    insts: &[ScheduledInst],
-) -> (BTreeSet<VReg>, BTreeSet<VReg>) {
-    let div_dst_vregs = division_dst_vregs(insts);
-    let value_read = insts
-        .iter()
-        .filter(|i| !matches!(i.op, Op::Pure(PureOp::Proj1)))
-        .flat_map(|i| i.operands.iter().copied())
-        .collect();
-    (div_dst_vregs, value_read)
+/// Lowering runs on each run of pure ops between two barriers, and a projection
+/// and the op it projects routinely land in different runs: a division's
+/// remainder is often consumed before the next call and its quotient after. Read
+/// off the run alone, a `Proj0` whose division is in an earlier run would copy
+/// the pair's register instead of RAX, and an ALU op whose `Proj0` is in a later
+/// run would look dead and lose its result.
+pub(super) struct BlockFacts {
+    /// The pairs that are a division's results, which RAX and RDX hold.
+    div_results: BTreeSet<VReg>,
+    /// Every VReg some instruction reads as a value: anything but a `Proj1`,
+    /// which takes only the flags. Besides `Proj0`, a split pair's spill store
+    /// reads the value.
+    value_read: BTreeSet<VReg>,
 }
 
-#[allow(clippy::too_many_arguments)]
+impl BlockFacts {
+    pub fn of(schedule: &[ScheduledInst]) -> Self {
+        BlockFacts {
+            div_results: division_dst_vregs(schedule),
+            value_read: schedule
+                .iter()
+                .filter(|inst| !matches!(inst.op, Op::Pure(PureOp::Proj1)))
+                .flat_map(|inst| inst.operands.iter().copied())
+                .collect(),
+        }
+    }
+}
+
+/// Lowers a run of pure ops, spill traffic among them, onto the end of `result`.
+///
+/// The markers whose value something else produces emit nothing: parameters,
+/// barriers and the terminator's operands.
 pub(super) fn lower_block_pure_ops(
+    ctx: &LowerCtx,
     insts: &[ScheduledInst],
-    regalloc: &RegAllocResult,
-    func: &Function,
-    param_vreg_set: &BTreeSet<VReg>,
-    frame_layout: &FrameLayout,
-    slots: &SlotAllocator,
-    vreg_types: &BTreeMap<VReg, Type>,
-    arg_locs: &[ArgLoc],
-    div_dst_vregs: &BTreeSet<VReg>,
-    value_read: &BTreeSet<VReg>,
-) -> Result<Vec<MachInst>, CompileError> {
-    let mut result: Vec<MachInst> = Vec::new();
-    let get_reg = |vreg: VReg| -> Option<Reg> {
-        regalloc
-            .assignment
-            .get(&vreg)
-            .copied()
-            .and_then(crate::regalloc::Assignment::reg)
-    };
+    facts: &BlockFacts,
+    result: &mut Vec<MachInst>,
+) -> Result<(), CompileError> {
+    let vreg_types = &ctx.st.vreg_types;
+    let get_reg = |vreg: VReg| ctx.regs.reg(vreg);
 
     // Projections handled together with their division rather than on their own
     // turn. Taking the quotient and the remainder out of RAX and RDX is one
@@ -1600,13 +1588,13 @@ pub(super) fn lower_block_pure_ops(
 
         // Handle stack-passed function parameters (7th+ args in SysV ABI).
         if let Op::Pure(PureOp::Param(param_idx, ty)) = &inst.op {
-            if !param_vreg_set.contains(&inst.dst)
+            if !ctx.param_vregs.contains(&inst.dst)
                 && let Some(dst_reg) = get_reg(inst.dst)
             {
-                match arg_locs.get(*param_idx as usize) {
+                match ctx.st.arg_locs.get(*param_idx as usize) {
                     Some(ArgLoc::Stack { offset }) => {
                         let offset = *offset;
-                        let addr = if frame_layout.uses_frame_pointer {
+                        let addr = if ctx.frame.uses_frame_pointer {
                             Addr {
                                 base: Some(Reg::RBP),
                                 index: None,
@@ -1614,8 +1602,8 @@ pub(super) fn lower_block_pure_ops(
                                 disp: 16 + offset,
                             }
                         } else {
-                            let n_callee = frame_layout.callee_saved.len() as i32;
-                            let disp = n_callee * 8 + frame_layout.frame_size as i32 + 8 + offset;
+                            let n_callee = ctx.frame.callee_saved.len() as i32;
+                            let disp = n_callee * 8 + ctx.frame.frame_size as i32 + 8 + offset;
                             Addr {
                                 base: Some(Reg::RSP),
                                 index: None,
@@ -1689,26 +1677,33 @@ pub(super) fn lower_block_pure_ops(
                 result.push(MachInst::Lea {
                     size: OpSize::S64,
                     dst: Operand::Reg(dst),
-                    addr: user_slot_addr(func, regalloc, frame_layout, slot_idx),
+                    addr: user_slot_addr(ctx, slot_idx),
                 });
             }
             continue;
         }
 
-        // Handle the spill sentinels, GPR and XMM alike. Both ends of every slot
-        // are sized by `slot_store`/`slot_load` from what the slot holds.
-        if is_spill_store(inst) || is_xmm_spill_store(inst) {
-            let slot = spill_slot_of(inst);
-            if let Some(src_reg) = inst.operands.first().and_then(|&v| get_reg(v)) {
-                result.push(slot_store(frame_layout, slots, slot, src_reg));
-            }
-            continue;
-        }
-        if is_spill_load(inst) || is_xmm_spill_load(inst) {
-            let slot = spill_slot_of(inst);
-            if let Some(dst_reg) = get_reg(inst.dst) {
-                result.push(slot_load(frame_layout, slots, slot, dst_reg));
-            }
+        // Both ends of a slot are sized by `slot_store` and `slot_load` from what
+        // the slot holds.
+        if let Some(slot) = inst.op.spill_slot() {
+            let is_store = is_spill_store(inst) || is_xmm_spill_store(inst);
+            let moved = if is_store {
+                inst.operands.first().copied()
+            } else {
+                Some(inst.dst)
+            };
+            let reg = moved.and_then(get_reg).ok_or_else(|| {
+                ctx.error(
+                    "lowering",
+                    format!("{inst:?} moves a value that has no register"),
+                )
+            })?;
+            let slot = slot as u32;
+            result.push(if is_store {
+                slot_store(ctx.frame, &ctx.st.slots, slot, reg)
+            } else {
+                slot_load(ctx.frame, &ctx.st.slots, slot, reg)
+            });
             continue;
         }
 
@@ -1723,14 +1718,10 @@ pub(super) fn lower_block_pure_ops(
         // what it holds. Guessing 64 bits compares a zero-extended negative
         // number as a large positive one, so it is refused instead.
         if matches!(inst.op, Op::Mach(_)) && !vreg_types.contains_key(&inst.dst) {
-            return Err(CompileError {
-                phase: "lowering".into(),
-                message: format!(
-                    "{:?} defines v{}, whose type nothing recorded, so its width is unknown",
-                    inst.op, inst.dst.0
-                ),
-                location: None,
-            });
+            return Err(ctx.error(
+                "lowering",
+                format!("{inst:?} defines a value with no recorded type, so its width is unknown"),
+            ));
         }
         let result_size = vreg_types
             .get(&inst.dst)
@@ -1782,7 +1773,7 @@ pub(super) fn lower_block_pure_ops(
         // `Op::Mach(MachOp::X86Sub)::result_type` requires both operands to share a type, so
         // either one answers, and asking them is not a second derivation of the
         // same fact but the only place it is stated about the comparison itself.
-        if matches!(inst.op, Op::Mach(MachOp::X86Sub)) && !value_read.contains(&inst.dst) {
+        if matches!(inst.op, Op::Mach(MachOp::X86Sub)) && !facts.value_read.contains(&inst.dst) {
             let src_a = op_regs.first().copied().flatten();
             let src_b = op_regs.get(1).copied().flatten();
             if let (Some(a), Some(b)) = (src_a, src_b) {
@@ -1808,21 +1799,13 @@ pub(super) fn lower_block_pure_ops(
             &inst.operands,
             &op_regs,
             result_size,
-            div_dst_vregs,
+            &facts.div_results,
         )
-        .map_err(|msg| CompileError {
-            phase: "lowering".into(),
-            // The instruction's own VRegs name what has no register; the class
-            // map and the allocator's trace answer the rest from them.
-            message: format!(
-                "{msg}: {:?} = {:?}({:?}) has registers {:?}",
-                inst.dst, inst.op, inst.operands, op_regs
-            ),
-            location: Some(IrLocation {
-                function: func.name.clone(),
-                block: None,
-                inst: None,
-            }),
+        .map_err(|msg| {
+            ctx.error(
+                "lowering",
+                format!("{msg}: {inst:?} has registers {op_regs:?}"),
+            )
         })?;
         result.extend(machinsts);
 
@@ -1855,7 +1838,7 @@ pub(super) fn lower_block_pure_ops(
             }
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]

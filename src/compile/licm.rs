@@ -473,7 +473,7 @@ pub fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
         return BTreeMap::new();
     }
 
-    let trace = crate::trace::is_enabled("licm") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("licm", &func.name);
 
     if trace {
         eprintln!("[licm] fn={}: {} loop(s) detected", func.name, loops.len());

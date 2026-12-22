@@ -61,7 +61,6 @@ use crate::x86::abi::ArgLoc;
 use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use crate::x86::reg::{Reg, RegClass};
 
-use super::GlobalRegAllocResult;
 use super::build_vreg_classes_from_all_blocks;
 use super::coalesce::coalesce;
 use super::coloring::{allocatable_gpr_order, allocatable_xmm_order};
@@ -72,6 +71,7 @@ use super::interference::{
 use super::liveness::LivenessInfo;
 use super::rewrite::CoalesceAliases;
 use super::slots::SlotAllocator;
+use super::{AllocRequest, Allocation};
 
 /// Result of Phase 2: function-wide interference graph + per-block liveness.
 ///
@@ -846,31 +846,33 @@ fn chase_u32(mut idx: u32, aliases: &BTreeMap<u32, u32>) -> u32 {
 /// 7. Rebuild precolorings on the post-coalesce VReg set; apply
 ///    `merge_precolorings_global` to detect and drop conflicting param
 ///    precolorings (Tasks 3.5/3.7).
-#[allow(clippy::too_many_arguments)] // A phase's inputs are the previous phase's outputs.
 fn run_phase3(
     phase2: Phase2State,
     block_schedules: Vec<Vec<ScheduledInst>>,
-    param_vregs: &[(VReg, Reg)],
-    call_arg_precolors: Vec<(VReg, Reg)>,
-    copy_pairs: &[(VReg, VReg)],
-    cfg_succs: &[Vec<usize>],
+    request: &AllocRequest,
     block_param_vregs_per_block: &[VRegSet],
-    uses_frame_pointer: bool,
     mut next_vreg: u32,
-    coalesce_now: bool,
-    coalesce_deny: &BTreeSet<(usize, usize)>,
+    coalesce_deny: Option<&BTreeSet<(usize, usize)>>,
     slot_resident: &VRegSet,
-    arg_locs: &[ArgLoc],
 ) -> Phase3State {
+    let AllocRequest {
+        cfg_succs,
+        arg_locs,
+        uses_frame_pointer,
+        ..
+    } = *request;
     // Build function-wide precoloring (params + shifts + divs +
     // caller-supplied call-arg precolors).
-    let (precolors, param_vreg_indices) =
-        build_function_wide_precoloring(param_vregs, &block_schedules, call_arg_precolors);
+    let (precolors, param_vreg_indices) = build_function_wide_precoloring(
+        request.param_vregs,
+        &block_schedules,
+        request.call_arg_precolors.to_vec(),
+    );
     let mut param_vreg_to_reg: BTreeMap<VReg, Reg> = precolors.iter().copied().collect();
 
     // Coalesce on the PRE-phantom graph from Phase 2, once for the function.
     //
-    // `coalesce_now` is what makes "once" true. The spill loop runs this phase
+    // The caller passes `coalesce_deny` in the first round only. The spill loop runs this phase
     // every round, and `copy_pairs` is derived from the schedules the loop
     // started with -- so a second round would coalesce an already-coalesced
     // list against pairs naming VRegs the first round merged away. That is not
@@ -878,8 +880,9 @@ fn run_phase3(
     // seed 81 a round whose spilling changed nothing still took the overshoot
     // from 1 to 9, purely from being coalesced twice, and the loop then read its
     // own re-coalescing as proof that spilling cannot help.
-    let coalesced = if coalesce_now {
-        let pairs: Vec<(usize, usize)> = copy_pairs
+    let coalesced = if let Some(coalesce_deny) = coalesce_deny {
+        let pairs: Vec<(usize, usize)> = request
+            .copy_pairs
             .iter()
             .map(|(src, dst)| (src.0 as usize, dst.0 as usize))
             .filter(|&(src, dst)| src < phase2.graph.num_vregs && dst < phase2.graph.num_vregs)
@@ -1400,12 +1403,12 @@ pub(crate) fn run_phase5(
     accumulated_aliases: &BTreeMap<u32, u32>,
     slot_resident: &BTreeMap<VReg, u32>,
     slots: &mut SlotAllocator,
-) -> Result<GlobalRegAllocResult, String> {
+) -> Result<Allocation, String> {
     use crate::x86::abi::CALLEE_SAVED;
 
     // Check if Phase 4 already converged (no spilling needed).
     if phase4.gpr_overshoot == 0 && phase4.xmm_overshoot == 0 {
-        if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+        if crate::trace::enabled_for("regalloc", func_name) {
             tracing::debug!("phase5[{func_name}]: converged immediately (no spill needed)");
         }
         let callee_saved_set: BTreeSet<Reg> = CALLEE_SAVED.iter().copied().collect();
@@ -1436,7 +1439,7 @@ pub(crate) fn run_phase5(
                     .map(|(&v, &slot)| (v, super::Assignment::Slot(slot))),
             )
             .collect();
-        return Ok(GlobalRegAllocResult {
+        return Ok(Allocation {
             per_block_insts: phase4.per_block_insts,
             assignment,
             callee_saved_used,
@@ -1728,23 +1731,14 @@ fn blame_coalescing(
 /// Bounded, because each attempt is a full allocation of the function and the
 /// denylist only grows. A function that still does not fit falls through to the
 /// same error the conservative allocator raised, with the same text.
-#[allow(clippy::too_many_arguments)]
+///
+/// A failure leaves `slots` as it was handed over.
 pub fn allocate_global(
-    block_schedules: &[Vec<ScheduledInst>],
-    param_vregs: &[(VReg, Reg)],
-    call_arg_precolors: Vec<(VReg, Reg)>,
-    copy_pairs: &[(VReg, VReg)],
-    loop_depths: &BTreeMap<VReg, u32>,
-    cfg_succs: &[Vec<usize>],
-    block_param_vregs_per_block: &[VRegSet],
-    func_name: &str,
-    uses_frame_pointer: bool,
-    arg_locs: &[ArgLoc],
-    call_args: &super::CallArgVRegs,
+    request: &AllocRequest,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
-) -> Result<GlobalRegAllocResult, String> {
+) -> Result<Allocation, String> {
     /// How many times a failed colouring may blame coalescing before the
     /// function is simply reported as not fitting. Each attempt denies at least
     /// one merge, and the corpus has never needed a third.
@@ -1753,12 +1747,17 @@ pub fn allocate_global(
     // The phi copies first, then the two-address pairs: a merge only ever
     // makes the next one harder, and an edge copy is the one lowering cannot
     // fold into an instruction.
-    let copy_pairs: Vec<(VReg, VReg)> = copy_pairs
+    let copy_pairs: Vec<(VReg, VReg)> = request
+        .copy_pairs
         .iter()
         .copied()
-        .chain(two_address_pairs(block_schedules))
+        .chain(two_address_pairs(request.schedules))
         .collect();
-    let copy_pairs = copy_pairs.as_slice();
+    let request = AllocRequest {
+        copy_pairs: &copy_pairs,
+        ..*request
+    };
+    let func_name = request.func_name;
 
     let mut deny: BTreeSet<(usize, usize)> = BTreeSet::new();
     let slot_mark = slots.count();
@@ -1769,23 +1768,7 @@ pub fn allocate_global(
         // one committed slots for spills whose instructions are being discarded
         // with it, and leaving those reserved grows the frame for nothing.
         slots.rollback_to(slot_mark);
-        let result = allocate_with_denylist(
-            block_schedules,
-            param_vregs,
-            call_arg_precolors.clone(),
-            copy_pairs,
-            loop_depths,
-            cfg_succs,
-            block_param_vregs_per_block,
-            func_name,
-            uses_frame_pointer,
-            arg_locs,
-            call_args,
-            slots,
-            vreg_types,
-            spill_rounds,
-            &deny,
-        );
+        let result = allocate_with_denylist(&request, slots, vreg_types, spill_rounds, &deny);
         let failure = match result {
             Ok(ok) => return Ok(ok),
             Err(f) => f,
@@ -1812,11 +1795,13 @@ pub fn allocate_global(
             })
             .find(|pairs| !pairs.is_empty())
             .unwrap_or_default();
-        last = Some(failure.message);
         if fresh.is_empty() {
-            break;
+            // Another attempt would deny the same merges and fail the same way.
+            slots.rollback_to(slot_mark);
+            return Err(failure.message);
         }
-        if crate::trace::is_enabled("coalesce") && crate::trace::fn_matches(func_name) {
+        last = Some(failure.message);
+        if crate::trace::enabled_for("coalesce", func_name) {
             tracing::debug!(
                 target: "blitz::coalesce",
                 "[{func_name}] attempt {attempt} did not colour; denying {} merge(s) and \
@@ -1832,75 +1817,35 @@ pub fn allocate_global(
     // The last attempt is the one the caller is told about, and it is the most
     // constrained -- so the message describes the allocation that came closest.
     let message = last.expect("the loop runs at least once");
-    allocate_with_denylist(
-        block_schedules,
-        param_vregs,
-        call_arg_precolors,
-        copy_pairs,
-        loop_depths,
-        cfg_succs,
-        block_param_vregs_per_block,
-        func_name,
-        uses_frame_pointer,
-        arg_locs,
-        call_args,
-        slots,
-        vreg_types,
-        spill_rounds,
-        &deny,
-    )
-    .map_err(|_| message)
+    allocate_with_denylist(&request, slots, vreg_types, spill_rounds, &deny).map_err(|_| {
+        slots.rollback_to(slot_mark);
+        message
+    })
 }
 
-/// Allocate physical registers for a whole function using a function-scope
-/// graph-coloring allocator.
+/// Makes one attempt at allocating the function with a function-scope colouring,
+/// spilling for at most `spill_rounds` rounds.
 ///
-/// # Arguments
-///
-/// * `block_schedules` - Scheduled instruction lists per block (one `Vec<ScheduledInst>`
-///   per block, in block index order). Each block's schedule has already had
-///   effectful-op operands populated by `populate_effectful_operands` before
-///   this function is called.
-/// * `param_vregs` - ABI precolorings for function parameters (VReg, physical Reg pairs).
-/// * `call_arg_precolors` - ABI precolorings for call arguments and return values,
-///   computed by the caller from `EffectfulOp::Call` args in ABI argument order
-///   BEFORE `populate_effectful_operands` sorts the barrier operands by VReg index.
-///   The canonical source is `add_call_precolors_for_block` in `compile/precolor.rs`,
-///   called per block and aggregated into a single `Vec<(VReg, Reg)>`. First 6 int
-///   args receive RDI/RSI/RDX/RCX/R8/R9; first 8 float args receive XMM0..XMM7;
-///   the return value VReg (Proj0 of CallResult) receives RAX or XMM0 depending
-///   on return type.
-/// * `copy_pairs` - Phi copy pairs for coalescing (source VReg, dest VReg).
-/// * `loop_depths` - Loop depth per VReg, used by the spill scorer to prefer
-///   spilling values defined/used outside loops.
-/// * `cfg_succs` - CFG successors per block (block index -> list of successor block indices).
-/// * `block_param_vregs_per_block` - Per-block sets of VRegs that are block parameters
-///   (phi destinations); these are excluded from cross-block reload insertion.
-/// * `func_name` - Function name used for debug tracing.
-/// * `uses_frame_pointer` - When `false`, RBP is allocatable as a general-purpose register.
-///
-/// `coalesce_deny` is the merges a previous attempt of `allocate_global`'s
-/// blamed for not fitting; this function makes one attempt with exactly those
-/// withheld.
-#[allow(clippy::too_many_arguments)] // The allocator's entry point; bundling these hides what each phase reads.
+/// `coalesce_deny` is the merges [`allocate_global`]'s earlier attempts blamed for
+/// not fitting. They are withheld.
 fn allocate_with_denylist(
-    block_schedules: &[Vec<ScheduledInst>],
-    param_vregs: &[(VReg, Reg)],
-    call_arg_precolors: Vec<(VReg, Reg)>,
-    copy_pairs: &[(VReg, VReg)],
-    loop_depths: &BTreeMap<VReg, u32>,
-    cfg_succs: &[Vec<usize>],
-    block_param_vregs_per_block: &[VRegSet],
-    func_name: &str,
-    uses_frame_pointer: bool,
-    arg_locs: &[ArgLoc],
-    call_args: &super::CallArgVRegs,
+    request: &AllocRequest,
     slots: &mut SlotAllocator,
     vreg_types: &mut BTreeMap<VReg, Type>,
     spill_rounds: usize,
     coalesce_deny: &BTreeSet<(usize, usize)>,
-) -> Result<GlobalRegAllocResult, AllocFailure> {
-    let mut schedules: Vec<Vec<ScheduledInst>> = block_schedules.to_vec();
+) -> Result<Allocation, AllocFailure> {
+    let AllocRequest {
+        func_name,
+        cfg_succs,
+        arg_locs,
+        call_args,
+        copy_pairs,
+        loop_depths,
+        uses_frame_pointer,
+        ..
+    } = *request;
+    let mut schedules: Vec<Vec<ScheduledInst>> = request.schedules.to_vec();
     let mut spill_next_vreg: u32 = schedules
         .iter()
         .flatten()
@@ -1946,7 +1891,7 @@ fn allocate_with_denylist(
     // parameters of one block, and the colouring would be free to give them the
     // same register -- which the phi copies then detect as a parallel copy with
     // a repeated destination, one value short.
-    let mut block_params_now: Vec<VRegSet> = block_param_vregs_per_block.to_vec();
+    let mut block_params_now: Vec<VRegSet> = request.block_params.to_vec();
     // Call arguments taken out of the register file entirely, and the slot each
     // stands for. A call reads every argument at one program point, so a call
     // with more arguments than there are registers cannot be coloured however
@@ -2005,7 +1950,7 @@ fn allocate_with_denylist(
         // it. Two values the graph lets share a register are values this dump shows
         // no block holding at once -- so it is where a missing interference edge is
         // read off, against the emitted schedules rather than argued about.
-        if crate::trace::is_enabled("liveness") && crate::trace::fn_matches(func_name) {
+        if crate::trace::enabled_for("liveness", func_name) {
             for (bi, sched) in block_schedules.iter().enumerate() {
                 let fmt = |s: &VRegSet| {
                     let v: Vec<usize> = s.iter().collect();
@@ -2060,17 +2005,11 @@ fn allocate_with_denylist(
         let phase3 = run_phase3(
             phase2,
             block_schedules.to_vec(),
-            param_vregs,
-            call_arg_precolors.clone(),
-            copy_pairs,
-            cfg_succs,
+            request,
             &block_params_now,
-            uses_frame_pointer,
             next_vreg,
-            !coalesced,
-            coalesce_deny,
+            (!coalesced).then_some(coalesce_deny),
             &slot_resident_set,
-            arg_locs,
         );
         coalesced = true;
 
@@ -2154,7 +2093,7 @@ fn allocate_with_denylist(
                 vreg_types,
             );
             if !routed.is_empty() {
-                if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+                if crate::trace::enabled_for("regalloc", func_name) {
                     tracing::debug!(
                         target: "blitz::regalloc",
                         "[{func_name}] routed {} stack call argument(s) through slots after \
@@ -2249,7 +2188,7 @@ fn allocate_with_denylist(
             // says the loop failed; this says what it failed on, which is the
             // difference between "the program is genuinely too wide here" and
             // "the loop kept choosing something that does not help".
-            if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+            if crate::trace::enabled_for("regalloc", func_name) {
                 let over: Vec<String> = phase4
                     .over_budget
                     .iter()
@@ -2293,25 +2232,24 @@ fn allocate_with_denylist(
         // not off the result, where a rematerialized VReg's defining
         // instruction has already been dropped and every candidate reads as
         // undefined.
-        let chosen: Vec<String> =
-            if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
-                candidates
-                    .iter()
-                    .take(16)
-                    .map(|&v| {
-                        let def = phase4
-                            .per_block_insts
-                            .iter()
-                            .flatten()
-                            .find(|i| i.dst.0 as usize == v)
-                            .map(|i| format!("{:?}", i.op))
-                            .unwrap_or_else(|| "no def".to_string());
-                        format!("v{v}={def}")
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        let chosen: Vec<String> = if crate::trace::enabled_for("regalloc", func_name) {
+            candidates
+                .iter()
+                .take(16)
+                .map(|&v| {
+                    let def = phase4
+                        .per_block_insts
+                        .iter()
+                        .flatten()
+                        .find(|i| i.dst.0 as usize == v)
+                        .map(|i| format!("{:?}", i.op))
+                        .unwrap_or_else(|| "no def".to_string());
+                    format!("v{v}={def}")
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // Spill on the schedules the coloring was computed from, which are
         // Phase 3's post-coalesce lists rather than the ones this round
@@ -2338,7 +2276,7 @@ fn allocate_with_denylist(
         spill_next_vreg = next;
         schedules = next_schedules;
 
-        if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+        if crate::trace::enabled_for("regalloc", func_name) {
             // What was spilled, not just how many: a round that raises the
             // overshoot is the loop's own choice going wrong, and the choice is
             // the VReg and the op that defines it.
@@ -2477,7 +2415,7 @@ fn choose_spill_candidates(
     // A point with nothing to take is the shape that ends the loop, so name a
     // few: it is the difference between a program too wide to compile and a
     // choice this pass could have made and did not.
-    if crate::trace::is_enabled("regalloc") && crate::trace::fn_matches(func_name) {
+    if crate::trace::enabled_for("regalloc", func_name) {
         let barren: Vec<String> = relief
             .iter()
             .filter(|(_, here)| here.is_empty())
@@ -2645,7 +2583,31 @@ mod tests {
     use crate::ir::op::Op;
     use crate::ir::types::Type;
     use crate::regalloc::Assignment;
+    use crate::regalloc::CallArgVRegs;
     use crate::regalloc::global_liveness::compute_global_liveness;
+    use std::sync::LazyLock;
+
+    /// A request with no parameters, calls, copies or loops.
+    fn request_for<'a>(
+        schedules: &'a [Vec<ScheduledInst>],
+        cfg_succs: &'a [Vec<usize>],
+    ) -> AllocRequest<'a> {
+        static NO_CALL_ARGS: LazyLock<CallArgVRegs> = LazyLock::new(CallArgVRegs::default);
+        static NO_LOOPS: BTreeMap<VReg, u32> = BTreeMap::new();
+        AllocRequest {
+            func_name: "test_fn",
+            schedules,
+            cfg_succs,
+            param_vregs: &[],
+            arg_locs: &[],
+            call_arg_precolors: &[],
+            call_args: &NO_CALL_ARGS,
+            block_params: &[],
+            copy_pairs: &[],
+            loop_depths: &NO_LOOPS,
+            uses_frame_pointer: false,
+        }
+    }
 
     // ── Test helpers ──────────────────────────────────────────────────────────
 
@@ -2986,17 +2948,17 @@ mod tests {
         let phase3 = run_phase3(
             phase2,
             block_schedules.clone(),
-            &param_vregs,
-            call_arg_precolors,
-            &copy_pairs,
-            &successors,
-            &Vec::<VRegSet>::new(),
-            false, // uses_frame_pointer
-            10,    // next_vreg start
-            true,  // coalesce_now
-            &BTreeSet::new(),
-            &VRegSet::new(),
+            &AllocRequest {
+                param_vregs: &param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs: &copy_pairs,
+                uses_frame_pointer: false,
+                ..request_for(&[], &successors)
+            },
             &[],
+            10,
+            Some(&BTreeSet::new()),
+            &VRegSet::new(),
         );
 
         // v0 was precolored to RDI. With a call phantom for RDI interfering
@@ -3061,17 +3023,17 @@ mod tests {
         let phase3 = run_phase3(
             phase2,
             block_schedules.clone(),
-            &param_vregs,
-            call_arg_precolors,
-            &copy_pairs,
-            &successors,
-            &Vec::<VRegSet>::new(),
-            false,
-            next_vreg,
-            true, // coalesce_now,
-            &BTreeSet::new(),
-            &VRegSet::new(),
+            &AllocRequest {
+                param_vregs: &param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs: &copy_pairs,
+                uses_frame_pointer: false,
+                ..request_for(&[], &successors)
+            },
             &[],
+            next_vreg,
+            Some(&BTreeSet::new()),
+            &VRegSet::new(),
         );
 
         // Phase 3 graph must have more VRegs than Phase 2 due to phantom
@@ -3118,17 +3080,17 @@ mod tests {
         let phase3 = run_phase3(
             phase2,
             block_schedules.clone(),
-            &param_vregs,
-            call_arg_precolors,
-            &copy_pairs,
-            &successors,
-            &Vec::<VRegSet>::new(),
-            false,
-            next_vreg,
-            true, // coalesce_now,
-            &BTreeSet::new(),
-            &VRegSet::new(),
+            &AllocRequest {
+                param_vregs: &param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs: &copy_pairs,
+                uses_frame_pointer: false,
+                ..request_for(&[], &successors)
+            },
             &[],
+            next_vreg,
+            Some(&BTreeSet::new()),
+            &VRegSet::new(),
         );
 
         let gpr_order = allocatable_gpr_order(false);
@@ -3174,17 +3136,17 @@ mod tests {
         let phase3 = run_phase3(
             phase2,
             block_schedules.clone(),
-            &param_vregs,
-            call_arg_precolors,
-            &copy_pairs,
-            &successors,
-            &Vec::<VRegSet>::new(),
-            false,
-            next_vreg,
-            true, // coalesce_now,
-            &BTreeSet::new(),
-            &VRegSet::new(),
+            &AllocRequest {
+                param_vregs: &param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs: &copy_pairs,
+                uses_frame_pointer: false,
+                ..request_for(&[], &successors)
+            },
             &[],
+            next_vreg,
+            Some(&BTreeSet::new()),
+            &VRegSet::new(),
         );
 
         let gpr_order = allocatable_gpr_order(false);
@@ -3214,17 +3176,17 @@ mod tests {
         run_phase3(
             phase2,
             block_schedules,
-            param_vregs,
-            call_arg_precolors,
-            copy_pairs,
-            successors,
-            &Vec::<VRegSet>::new(),
-            uses_frame_pointer,
-            next_vreg,
-            true,
-            &BTreeSet::new(),
-            &VRegSet::new(),
+            &AllocRequest {
+                param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs,
+                uses_frame_pointer,
+                ..request_for(&[], successors)
+            },
             &[],
+            next_vreg,
+            Some(&BTreeSet::new()),
+            &VRegSet::new(),
         )
     }
 
@@ -3401,21 +3363,19 @@ mod tests {
         loop_depths: &BTreeMap<VReg, u32>,
         uses_frame_pointer: bool,
         slots: &mut SlotAllocator,
-    ) -> GlobalRegAllocResult {
+    ) -> Allocation {
         let n = block_schedules.len();
         let block_param_vregs: Vec<VRegSet> = vec![VRegSet::new(); n];
         allocate_global(
-            block_schedules,
-            param_vregs,
-            call_arg_precolors,
-            copy_pairs,
-            loop_depths,
-            cfg_succs,
-            &block_param_vregs,
-            "test_fn",
-            uses_frame_pointer,
-            &[],
-            &crate::regalloc::CallArgVRegs::default(),
+            &AllocRequest {
+                param_vregs,
+                call_arg_precolors: &call_arg_precolors,
+                block_params: &block_param_vregs,
+                copy_pairs,
+                loop_depths,
+                uses_frame_pointer,
+                ..request_for(block_schedules, cfg_succs)
+            },
             slots,
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
@@ -3434,7 +3394,7 @@ mod tests {
     // Block 1: v3 = use(v2)
     /// Where `v` lives, following coalescing to the VReg it was merged into:
     /// only the representatives of merged groups are in `assignment`.
-    fn assignment_of(result: &GlobalRegAllocResult, v: VReg) -> Option<Assignment> {
+    fn assignment_of(result: &Allocation, v: VReg) -> Option<Assignment> {
         let mut v = v;
         while let Some(&into) = result.coalesce_aliases.get(&v) {
             v = into;
@@ -3606,17 +3566,13 @@ mod tests {
         let block_param_vregs: Vec<VRegSet> = vec![VRegSet::new(); n];
 
         let result = allocate_global(
-            &block_schedules,
-            &[],
-            call_arg_precolors,
-            &[],
-            &BTreeMap::new(),
-            &successors,
-            &block_param_vregs,
-            "test_many_args",
-            false,
-            &[],
-            &crate::regalloc::CallArgVRegs::default(),
+            &AllocRequest {
+                func_name: "test_many_args",
+                call_arg_precolors: &call_arg_precolors,
+                copy_pairs: &[],
+                block_params: &block_param_vregs,
+                ..request_for(&block_schedules, &successors)
+            },
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,
@@ -3759,17 +3715,13 @@ mod tests {
         ];
 
         let result = allocate_global(
-            &block_schedules,
-            &[],
-            vec![],
-            &copy_pairs,
-            &BTreeMap::new(),
-            &cfg_succs,
-            &block_param_vregs,
-            "three_phi_params",
-            false,
-            &[],
-            &crate::regalloc::CallArgVRegs::default(),
+            &AllocRequest {
+                func_name: "three_phi_params",
+                call_arg_precolors: &[],
+                copy_pairs: &copy_pairs,
+                block_params: &block_param_vregs,
+                ..request_for(&block_schedules, &cfg_succs)
+            },
             &mut SlotAllocator::new(),
             &mut BTreeMap::new(),
             MAX_GLOBAL_SPILL_ROUNDS,

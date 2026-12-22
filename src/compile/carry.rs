@@ -46,7 +46,7 @@ use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 /// Carry every value a loop stores and reads back one iteration later.
 /// Returns whether anything changed.
 pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
-    let trace = crate::trace::is_enabled("carry") && crate::trace::fn_matches(&func.name);
+    let trace = crate::trace::enabled_for("carry", &func.name);
     let mut changed = false;
     // Innermost first, as `detect_loops` orders headers outermost first.
     for loop_info in detect_loops(func).iter().rev() {

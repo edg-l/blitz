@@ -1,4 +1,3 @@
-pub mod allocator;
 pub mod coalesce;
 pub mod coloring;
 pub mod fast;
@@ -24,10 +23,10 @@ pub struct CallArgVRegs {
     pub in_reg: std::collections::BTreeSet<crate::egraph::extract::VReg>,
 }
 
-pub use allocator::RegAllocResult;
 pub use global_allocator::{MAX_GLOBAL_SPILL_ROUNDS, allocate_global};
+pub use interference::VRegSet;
 pub use slots::{SlotAllocator, SlotOwner};
-pub use vregset::VRegSet;
+pub use vregset::VRegBitSet;
 
 use std::collections::BTreeMap;
 
@@ -35,6 +34,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::PseudoOp;
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
+use crate::x86::abi::ArgLoc;
 use crate::x86::reg::{Reg, RegClass};
 
 /// Where one VReg lives once allocation has finished.
@@ -77,11 +77,38 @@ impl Assignment {
     }
 }
 
-/// Result of function-scope (global) register allocation.
+/// What an allocator reads about the function it allocates.
 ///
-/// Returned by `allocate_global` once it is implemented. Each field mirrors the
-/// per-block `RegAllocResult` but covers the whole function.
-pub struct GlobalRegAllocResult {
+/// The schedules carry the operands of every effectful op and terminator
+/// (`compile::order::attach_effectful_operands`), so liveness is read off them
+/// alone.
+#[derive(Clone, Copy)]
+pub struct AllocRequest<'a> {
+    pub func_name: &'a str,
+    /// Each block's instructions in emission order, by block index.
+    pub schedules: &'a [Vec<ScheduledInst>],
+    pub cfg_succs: &'a [Vec<usize>],
+    /// The parameters pinned to the register the ABI passes them in.
+    pub param_vregs: &'a [(VReg, Reg)],
+    /// Where the ABI puts each parameter.
+    pub arg_locs: &'a [ArgLoc],
+    /// The register each call argument and result is pinned to, from
+    /// `compile::precolor`.
+    pub call_arg_precolors: &'a [(VReg, Reg)],
+    pub call_args: &'a CallArgVRegs,
+    /// The block parameters of each block. The edges' phi copies write them, so
+    /// no instruction defines them.
+    pub block_params: &'a [VRegSet],
+    /// The copies coalescing may remove, as `(source, destination)`.
+    pub copy_pairs: &'a [(VReg, VReg)],
+    /// How deep in loops each VReg is defined. Absent means outside every loop.
+    pub loop_depths: &'a BTreeMap<VReg, u32>,
+    /// Whether RBP is taken by the frame pointer.
+    pub uses_frame_pointer: bool,
+}
+
+/// The result of register allocation for one function.
+pub struct Allocation {
     /// Final instruction lists, one `Vec<ScheduledInst>` per block (same block
     /// order as the input `block_schedules`).
     pub per_block_insts: Vec<Vec<ScheduledInst>>,
@@ -106,6 +133,24 @@ pub struct GlobalRegAllocResult {
     /// This field cannot go until `class_to_vreg` itself names canonical VRegs
     /// after coalescing.
     pub coalesce_aliases: BTreeMap<VReg, VReg>,
+}
+
+impl Allocation {
+    /// The register `vreg` lives in, if it lives in one.
+    pub fn reg(&self, vreg: VReg) -> Option<Reg> {
+        self.assignment
+            .get(&vreg)
+            .copied()
+            .and_then(Assignment::reg)
+    }
+
+    /// The frame slot `vreg` lives in, if it lives in one.
+    pub fn slot(&self, vreg: VReg) -> Option<u32> {
+        self.assignment
+            .get(&vreg)
+            .copied()
+            .and_then(Assignment::slot)
+    }
 }
 
 /// Check whether a VReg is in the XMM register class.

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::egraph::extract::VReg;
 use crate::ir::builder::FunctionBuilder;
-use crate::ir::op::{MachOp, PseudoOp, PureOp};
+use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
+use crate::schedule::scheduler::ScheduledInst;
 use crate::test_utils::has_tool;
 
 fn build_identity() -> Function {
@@ -3140,8 +3142,6 @@ int main(void) {
 //
 // Bug 2: within a barrier group, LoadResult/CallResult VRegs could appear
 //   AFTER pure ops. Fix: sort barrier results to front of their group.
-
-use crate::schedule::scheduler::ScheduledInst;
 
 fn make_inst(dst: u32, op: Op, operands: &[u32]) -> ScheduledInst {
     ScheduledInst {
