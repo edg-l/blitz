@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-23)
 
 Faster code: 21% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
 level with it. Compiling is faster too, most of all for functions with many loops.
@@ -27,6 +27,9 @@ level with it. Compiling is faster too, most of all for functions with many loop
 
 ### Added
 
+- `CompileOptions` has four new fields: `enable_tail_loop`, `enable_closed_form`, `enable_unroll`
+  and `enable_const_mul`. Code that lists every field has to name them. `VecOp` and `SseOp`
+  have new variants, which an exhaustive `match` has to cover. `FunctionBuilder` is unchanged.
 - Examples: `branches` and `closed_form`.
 
 ## 0.2.2 (2026-12-22)
