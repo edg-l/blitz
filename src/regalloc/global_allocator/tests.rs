@@ -313,6 +313,62 @@ fn a_failed_allocation_gives_its_slots_back() {
     assert_eq!(slots.count(), 0);
 }
 
+/// What each round of the spill loop chooses, where every round finds only
+/// `uncoloured` without a register.
+fn choices(f: &Fixture, uncoloured: &[u32]) -> Vec<Vec<usize>> {
+    let request = f.request();
+    let (mut slots, mut types) = (SlotAllocator::new(), BTreeMap::new());
+    let aliases = CoalesceAliases::default();
+    let mut attempt = Attempt::new(&request, &mut slots, &mut types, aliases);
+    let mut rounds = Vec::new();
+    for _ in 0..MAX_GLOBAL_SPILL_ROUNDS {
+        let interference = Interference::build(
+            &request,
+            &attempt.schedules,
+            &attempt.block_params,
+            &VRegSet::new(),
+        );
+        let colouring = Colouring {
+            registers: BTreeMap::new(),
+            gpr_overshoot: 1,
+            xmm_overshoot: 0,
+            over_budget: uncoloured.iter().copied().map(VReg).collect(),
+            conflict: vec![],
+        };
+        let chosen = attempt.choose_spills(&interference, &colouring);
+        if chosen.is_empty() {
+            break;
+        }
+        attempt.spill(&chosen);
+        rounds.push(chosen.into_iter().collect());
+    }
+    rounds
+}
+
+/// The add's first reload is live across its second, and still not worth a round.
+#[test]
+fn a_spill_takes_the_neighbours_then_the_value_and_never_a_reload() {
+    let param = inst(0, Op::Pure(PureOp::BlockParam(0, 0, Type::I64)), &[]);
+    let mut f = Fixture::one_block(vec![
+        param,
+        iconst(1),
+        iconst(2),
+        read(3, 0),
+        add(4, &[1, 2]),
+        read(5, 0),
+    ]);
+    f.block_params = vec![[0].into_iter().collect()];
+    assert_eq!(choices(&f, &[0]), [[1], [2], [0]]);
+}
+
+/// Nothing in the block says where the store would go.
+#[test]
+fn a_parameter_without_a_marker_is_not_spilled() {
+    let mut f = Fixture::one_block(vec![read(1, 0)]);
+    f.block_params = vec![[0].into_iter().collect()];
+    assert!(choices(&f, &[0]).is_empty());
+}
+
 #[test]
 fn an_xmm_value_crosses_blocks_in_a_register() {
     let f = Fixture::new(

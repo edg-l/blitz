@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Some large functions did not compile at `-O1`: the register allocator ran out of spill
+  rounds with registers to spare.
+
 ### Changed
 
 - `compile` refuses a function whose `ret` does not match its signature: a value where no

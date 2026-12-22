@@ -164,8 +164,9 @@ struct Attempt<'a> {
     next_vreg: u32,
     /// The call arguments that live in a slot, which the call pushes from memory.
     slot_resident: BTreeMap<VReg, u32>,
-    /// What earlier rounds spilled. Such a value is live only up to its store, and
-    /// spilling it again would move nothing.
+    /// What earlier rounds spilled, and the reloads that made. The first is live
+    /// only up to its store and the second only at its use. Spilling either again
+    /// would move nothing.
     spilled: BTreeSet<VReg>,
 }
 
@@ -253,6 +254,7 @@ impl<'a> Attempt<'a> {
     }
 
     fn spill(&mut self, chosen: &BTreeSet<usize>) {
+        let first_reload = self.next_vreg;
         let classes = build_vreg_classes_from_all_blocks(&self.schedules);
         insert_spills_global(
             &mut self.schedules,
@@ -263,6 +265,8 @@ impl<'a> Attempt<'a> {
             self.vreg_types,
         );
         self.spilled.extend(chosen.iter().map(|&v| VReg(v as u32)));
+        self.spilled
+            .extend((first_reload..self.next_vreg).map(VReg));
     }
 
     /// Moves the call arguments the ABI passes on the stack into slots, where the

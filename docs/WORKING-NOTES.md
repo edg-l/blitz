@@ -26,8 +26,8 @@ wrong.
 - Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
   0.27s at `-O1` and 0.18s at `-O0`. The profile is flat: SCCP, the rewrite,
-  linearization and allocation at about 10% each, no function above about 3% itself. The quadratic sites so far were
-  all one shape, a whole-function structure rebuilt per loop or per candidate
+  linearization and allocation at about 10% each, no function above about 3% itself.
+  The quadratic sites so far were all one shape, a whole-function structure rebuilt per loop or per candidate
   (a scan of the e-class arena, every block's predecessor list, every
   parameter re-evaluated each round), so look for that first. The remaining
   Theta(B*C) site is the splitter's pressure scan. `bash tests/profile.sh
@@ -36,7 +36,7 @@ wrong.
 
 ## Roadmap
 
-In order. Two threads run through it: close the gaps where the cause is known, and find
+A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
 1. **A self tail call as a loop in the IR.** `step` in `tail_recursion` masks its total in
@@ -113,9 +113,6 @@ where one target and one e-graph can do what gcc and clang do not.
 - `BLITZ_VERIFY` does not check that loads and stores keep their order.
 - `compare_perf.sh` cannot tell a slower loop from the same loop at a worse address. When
   the hot loop's bytes are identical, time it at several offsets and say so.
-- `tests/fuzz/corpus/open/mixed-seed10230.c` does not compile at `-O1`: the spill loop
-  spills its own reloads until the round limit, one register over at an `add` that
-  reads two of the thirteen live values.
 - `tests/mutants.py` lists about 320 conditions no test program ever turns. Most are shape
   checks (`children.len()`). Worth a program each: `lsr::safe_bound`'s refusals, a record field
   that straddles an element (`vectorize/group.rs`, `groups_of`), and the shapes

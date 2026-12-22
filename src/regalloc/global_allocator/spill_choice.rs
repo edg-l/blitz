@@ -35,6 +35,11 @@ impl Attempt<'_> {
     /// verdict on the program and not on which point this one relieved. Cheapest
     /// first, by Chaitin's ratio: the references, weighted by loop depth, over the
     /// number of uncovered points the value crosses.
+    ///
+    /// Where nothing can be taken from any such point, the values without a colour
+    /// go themselves. A value live in many places can find each register taken by a
+    /// different neighbour with no point short of registers, and moving the
+    /// neighbours one point at a time does not end.
     pub(super) fn choose_spills(
         &self,
         interference: &Interference,
@@ -105,26 +110,55 @@ impl Attempt<'_> {
             chosen.insert(best.0 as usize);
             uncovered.retain(|point| !relief[point].contains(&best));
         }
+        if chosen.is_empty() {
+            let unmarked = self.unmarked_params();
+            chosen = uncoloured
+                .into_iter()
+                .filter(|&v| interference.graph.reg_class[v] == class)
+                .map(|v| VReg(v as u32))
+                .filter(|v| !self.spilled.contains(v) && !unmarked.contains(v))
+                .filter(|v| !self.division_pairs().any(|pair| pair == *v))
+                .map(|v| v.0 as usize)
+                .collect();
+        }
         chosen
     }
 
-    /// The values a store after the definition would not take out of a register.
+    /// The values not worth taking from a point that did not fit, or not possible to.
     ///
-    /// Phi copies on the edges write a block parameter, so a store in the block
-    /// would save what the register held before. Only the splitter can move one. A
-    /// division's pair holds no register (`Op::result_in_fixed_regs`).
+    /// A block parameter needs its register at the block's entry even with a store
+    /// right after, and the splitter places that store better.
     fn not_spillable(&self) -> BTreeSet<VReg> {
         let params = self.block_params.iter().flatten().map(|v| VReg(v as u32));
-        let pairs = self
-            .schedules
-            .iter()
-            .flatten()
-            .filter(|inst| inst.op.result_in_fixed_regs())
-            .map(|inst| inst.dst);
         params
-            .chain(pairs)
+            .chain(self.division_pairs())
             .chain(self.spilled.iter().copied())
             .collect()
+    }
+
+    /// The pairs that hold no register (`Op::result_in_fixed_regs`).
+    fn division_pairs(&self) -> impl Iterator<Item = VReg> + '_ {
+        let insts = self.schedules.iter().flatten();
+        insts
+            .filter(|inst| inst.op.result_in_fixed_regs())
+            .map(|inst| inst.dst)
+    }
+
+    /// The block parameters some block takes without a marker in its schedule. The
+    /// phi copies on the edges write a parameter, and the marker is where its store
+    /// goes. Without one the slot would keep an older value.
+    fn unmarked_params(&self) -> BTreeSet<VReg> {
+        let mut unmarked = BTreeSet::new();
+        for (sched, params) in self.schedules.iter().zip(&self.block_params) {
+            let marked: BTreeSet<VReg> = sched
+                .iter()
+                .filter(|inst| inst.op.is_param_marker())
+                .map(|inst| inst.dst)
+                .collect();
+            let params = params.iter().map(|v| VReg(v as u32));
+            unmarked.extend(params.filter(|v| !marked.contains(v)));
+        }
+        unmarked
     }
 
     /// What spilling each candidate costs to run: its references, doubled for each

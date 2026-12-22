@@ -58,8 +58,10 @@ through a snapshot from before the splitter, is a bug.**
 4. **The splitter** (`split/`, `-O1`), only where a trial colouring fails: spills
    or rematerializes by pressure and routes block parameters to slots.
 5. **Colouring** (`allocate_global`, `-O1`): Chaitin-Briggs with optimistic
-   coalescing and a function-wide spill loop, one slot per spilled VReg. The loop
-   stops when a round does not reduce the overshoot.
+   coalescing and a function-wide spill loop, one slot per spilled VReg. A round
+   takes values live across the points that did not fit, never a reload, and where
+   there are none the value without a colour itself, block parameters included. The
+   loop stops when a round raises the overshoot or has nothing to take.
 6. **`regalloc::fast`** (`-O0`): every value in a slot, registers borrowed one
    instruction at a time. No liveness, colouring or splitting, on purpose: it is
    the second opinion `run_diff.sh` compares against.
