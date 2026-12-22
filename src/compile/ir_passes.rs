@@ -359,8 +359,7 @@ pub(super) fn run_ir_passes(
     // Only the dead-load half is gated, because only that one takes a read
     // away from a value someone might want to look at.
     let extra_roots = {
-        let roots =
-            dce::run_dce2_with_extra_roots(func, egraph, &extraction, extra_roots, opts.enable_dce);
+        let roots = dce::run_dce2(func, egraph, &extraction, extra_roots, opts.enable_dce);
         crate::verify::verify_stage("dce2", func, egraph);
         roots
     };

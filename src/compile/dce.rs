@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::cfg::{block_id_to_idx, successor_ids};
+use super::licm::ExtraRoots;
 use crate::egraph::egraph::EGraph;
 use crate::egraph::extract::ExtractionResult;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
@@ -232,46 +233,37 @@ fn collect_consumed_class_ids(
     consumed
 }
 
-/// Remove Load effectful ops whose result ClassId is not consumed by any
-/// other effectful op in the function.
+/// Removes every load whose result is not in `consumed`, which
+/// [`collect_consumed_class_ids`] built. Returns how many.
 ///
-/// Stores and Calls are never eliminated (they have side effects).
-/// A Load is considered dead when its canonical result ClassId does not
-/// appear in the consumed set built by `collect_consumed_class_ids`.
-///
-/// Returns the number of loads eliminated.
-pub(super) fn eliminate_dead_loads(
+/// Stores and calls stay, having effects.
+fn eliminate_dead_loads(
     func: &mut Function,
     egraph: &EGraph,
-    extraction: &ExtractionResult,
+    consumed: &BTreeSet<ClassId>,
 ) -> usize {
-    let consumed = collect_consumed_class_ids(func, egraph, extraction);
+    let trace = crate::trace::enabled_for("dce", &func.name);
     let mut eliminated = 0;
-
     for block in func.blocks.iter_mut() {
-        // Only scan non-terminator ops (terminators are never loads).
-        // Use `i + 1 < block.ops.len()` so the bound stays correct after removals.
-        let mut i = 0;
-        while i + 1 < block.ops.len() {
-            if let EffectfulOp::Load { result, .. } = &block.ops[i] {
-                let canon_result = egraph.unionfind.find_immutable(result.class());
-                if !consumed.contains(&canon_result) {
-                    if crate::trace::enabled_for("dce", &func.name) {
-                        eprintln!(
-                            "[dce] eliminate dead load in bb{}: result class {}",
-                            block.id, canon_result.0
-                        );
-                    }
-                    block.ops.remove(i);
-                    eliminated += 1;
-                    // term_idx shifts down by 1; don't increment i
-                    continue;
+        let id = block.id;
+        block.ops.retain(|op| {
+            let EffectfulOp::Load { result, .. } = op else {
+                return true;
+            };
+            let result = egraph.unionfind.find_immutable(result.class());
+            let read = consumed.contains(&result);
+            if !read {
+                eliminated += 1;
+                if trace {
+                    eprintln!(
+                        "[dce] eliminate dead load in bb{id}: result class {}",
+                        result.0
+                    );
                 }
             }
-            i += 1;
-        }
+            read
+        });
     }
-
     eliminated
 }
 
@@ -440,29 +432,43 @@ pub(super) fn run_dce1(func: &mut Function) {
     eliminate_unreachable_blocks(func);
 }
 
-/// DCE pass 2: constant branch folding + unreachable blocks + dead loads.
-///
-/// Runs after e-graph extraction, before the immutable func freeze and
-/// index construction in compile().
+/// Folds constant branches, then removes the blocks no path reaches and the loads
+/// nothing reads. Runs after extraction, and returns `extra_roots` for the blocks and
+/// values that are left.
 ///
 /// `eliminate_loads` gates the dead-load half alone. Folding a constant branch
 /// and dropping the blocks it orphans is canonicalization: no path reaches
 /// them, so no debugger can stop in one and no schedule need carry them. Dead
 /// loads are different -- removing a read is what makes a variable
 /// uninspectable -- so that half is the optimization and stays on `-O1`.
-fn run_dce2_inner(
+pub(super) fn run_dce2(
     func: &mut Function,
     egraph: &EGraph,
     extraction: &ExtractionResult,
+    extra_roots: ExtraRoots,
     eliminate_loads: bool,
-) {
+) -> ExtraRoots {
+    // By id, since removing a block moves the indices of those after it.
+    let mut roots_of: BTreeMap<BlockId, Vec<ClassId>> = extra_roots
+        .into_iter()
+        .map(|(idx, roots)| (func.blocks[idx].id, roots))
+        .collect();
+
     let folded = fold_constant_branches(func, egraph, extraction);
     let unreachable = eliminate_unreachable_blocks(func);
-    let dead_loads = if eliminate_loads {
-        eliminate_dead_loads(func, egraph, extraction)
-    } else {
-        0
-    };
+    let mut consumed = collect_consumed_class_ids(func, egraph, extraction);
+    let mut dead_loads = 0;
+    if eliminate_loads {
+        // A dead load can be the only reader of the one its address came from.
+        loop {
+            let eliminated = eliminate_dead_loads(func, egraph, &consumed);
+            if eliminated == 0 {
+                break;
+            }
+            dead_loads += eliminated;
+            consumed = collect_consumed_class_ids(func, egraph, extraction);
+        }
+    }
 
     if (folded > 0 || unreachable > 0 || dead_loads > 0)
         && crate::trace::enabled_for("dce", &func.name)
@@ -472,67 +478,21 @@ fn run_dce2_inner(
             func.name, folded, unreachable, dead_loads
         );
     }
-}
 
-/// Run DCE2 and remap LICM extra_roots through the block removal.
-///
-/// Extra roots are keyed by block index; block removal shifts indices.
-/// This converts to BlockId keys, runs DCE2, then rebuilds index keys.
-pub(super) fn run_dce2_with_extra_roots(
-    func: &mut Function,
-    egraph: &EGraph,
-    extraction: &ExtractionResult,
-    extra_roots: super::licm::ExtraRoots,
-    eliminate_loads: bool,
-) -> super::licm::ExtraRoots {
-    // Filter extra_roots: LICM's find_invariant_classes walks the PRE-saturation
-    // e-graph transitively and hoists any invariant ancestor. After saturation
-    // and extraction, the chosen ops may no longer reference those ancestors
-    // (e.g. `i * 4` may fold into an Addr with scale=4 embedded, leaving
-    // iconst(4, I64) orphan in the e-graph). Emitting an orphan VRegInst for
-    // such a class clobbers a live register at the preheader with no consumer.
-    //
-    // Keep only hoisted classes that are reachable from effectful-op operands
-    // via extraction.choices (i.e., classes the extracted IR actually uses).
-    let consumed = collect_consumed_class_ids(func, egraph, extraction);
-    let filtered_extra_roots: super::licm::ExtraRoots = extra_roots
-        .into_iter()
-        .map(|(idx, classes)| {
-            let kept: Vec<ClassId> = classes
-                .into_iter()
-                .filter(|cid| {
-                    let canon = egraph.unionfind.find_immutable(*cid);
-                    consumed.contains(&canon)
-                })
-                .collect();
-            (idx, kept)
-        })
-        .filter(|(_, classes)| !classes.is_empty())
-        .collect();
-
-    // Convert index-keyed extra_roots to BlockId-keyed.
-    let mut id_keyed: BTreeMap<BlockId, Vec<ClassId>> = BTreeMap::new();
-    for (&idx, roots) in &filtered_extra_roots {
-        debug_assert!(
-            idx < func.blocks.len(),
-            "extra_roots index {idx} out of bounds (blocks.len() = {})",
-            func.blocks.len()
-        );
-        if idx < func.blocks.len() {
-            id_keyed.insert(func.blocks[idx].id, roots.clone());
+    // LICM hoists on the graph before the rewrite, and what reads a value it hoisted
+    // can have been rewritten or removed since. Emitting one nothing reads would
+    // clobber a live register in the preheader. Emitting one computed from a load
+    // removed above would emit that load's result with no load behind it. So this asks
+    // the same set that decided which loads are dead, and asks it last.
+    let mut kept = ExtraRoots::new();
+    for (idx, block) in func.blocks.iter().enumerate() {
+        let mut roots = roots_of.remove(&block.id).unwrap_or_default();
+        roots.retain(|&root| consumed.contains(&egraph.unionfind.find_immutable(root)));
+        if !roots.is_empty() {
+            kept.insert(idx, roots);
         }
     }
-
-    run_dce2_inner(func, egraph, extraction, eliminate_loads);
-
-    // Rebuild index-keyed map using post-DCE2 block order.
-    let mut rebuilt: BTreeMap<usize, Vec<ClassId>> = BTreeMap::new();
-    for (i, block) in func.blocks.iter().enumerate() {
-        if let Some(roots) = id_keyed.remove(&block.id) {
-            rebuilt.insert(i, roots);
-        }
-    }
-    rebuilt
+    kept
 }
 
 #[cfg(test)]

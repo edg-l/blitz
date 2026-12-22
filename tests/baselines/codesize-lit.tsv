@@ -61,7 +61,7 @@ arrays/array_in_struct.c	O1	21	85	0	0	3	2
 arrays/basic.c	O0	100	495	26	32	16	18
 arrays/basic.c	O1	49	162	0	0	8	0
 arrays/extra_array_store_seed58.c	O0	1553	10109	534	618	138	146
-arrays/extra_array_store_seed58.c	O1	55	235	0	0	3	0
+arrays/extra_array_store_seed58.c	O1	53	235	0	0	3	0
 arrays/large_array.c	O0	108	547	28	34	18	20
 arrays/large_array.c	O1	49	174	0	0	8	0
 arrays/multidim.c	O0	130	656	31	40	26	28
@@ -227,7 +227,7 @@ control/for_loop_expr_init.c	O1	25	106	0	0	0	0
 control/for_loop_index_update.c	O0	64	260	14	22	7	8
 control/for_loop_index_update.c	O1	15	51	0	0	0	1
 control/for_loop_infinite.c	O0	26	105	7	8	3	4
-control/for_loop_infinite.c	O1	9	26	0	0	0	1
+control/for_loop_infinite.c	O1	7	26	0	0	0	1
 control/for_loop_nested.c	O0	86	380	22	29	16	18
 control/for_loop_nested.c	O1	22	56	0	0	4	0
 control/for_loop_no_init.c	O0	36	146	10	12	5	6
@@ -251,7 +251,7 @@ control/logical_and_or.c	O1	4	10	0	0	0	0
 control/loop_rotation.c	O0	60	252	17	21	8	10
 control/loop_rotation.c	O1	19	50	0	0	4	0
 control/main_falls_off_end.c	O0	788	4964	247	291	91	96
-control/main_falls_off_end.c	O1	30	125	0	0	2	0
+control/main_falls_off_end.c	O1	26	109	0	0	2	0
 control/mixed_operators.c	O0	161	813	42	53	20	22
 control/mixed_operators.c	O1	58	228	0	0	11	2
 control/nested_if.c	O0	4	16	1	1	0	0
@@ -690,6 +690,8 @@ optimization/known_bits.c	O0	69	303	17	21	8	8
 optimization/known_bits.c	O1	26	91	0	0	3	2
 optimization/known_bits_zext.c	O0	128	633	31	39	15	15
 optimization/known_bits_zext.c	O1	50	231	0	0	8	4
+optimization/licm_hoist_of_dead_load.c	O0	160	903	47	53	22	23
+optimization/licm_hoist_of_dead_load.c	O1	16	69	0	0	1	1
 optimization/long_counter.c	O0	289	1427	74	86	55	53
 optimization/long_counter.c	O1	110	437	0	0	19	4
 optimization/loop_update_order.c	O0	381	1709	99	112	79	73
@@ -771,7 +773,7 @@ regalloc/blockparam_live_from_block_entry.c	O1	23	123	0	0	0	0
 regalloc/call_arg_reemitted_in_block.c	O0	450	2464	110	145	89	88
 regalloc/call_arg_reemitted_in_block.c	O1	129	482	0	0	24	5
 regalloc/call_result_two_calls_one_block.c	O0	1422	9490	471	553	126	124
-regalloc/call_result_two_calls_one_block.c	O1	278	1345	5	14	25	9
+regalloc/call_result_two_calls_one_block.c	O1	276	1345	5	14	25	9
 regalloc/cmov_reuses_operand.c	O0	208	856	47	63	53	42
 regalloc/cmov_reuses_operand.c	O1	72	278	2	4	32	8
 regalloc/cmp_width_reemitted_class.c	O0	93	490	31	34	7	8
@@ -831,7 +833,7 @@ regalloc/param_shadow_seed13.c	O1	203	1002	1	5	28	0
 regalloc/param_shadow_seed16.c	O0	2021	12774	579	718	272	274
 regalloc/param_shadow_seed16.c	O1	313	1453	1	1	44	0
 regalloc/param_shadow_seed3.c	O0	4114	27577	1336	1578	417	405
-regalloc/param_shadow_seed3.c	O1	974	4088	18	52	168	8
+regalloc/param_shadow_seed3.c	O1	970	4088	18	52	166	8
 regalloc/phi_dest_from_target_schedule.c	O0	895	6105	342	368	54	50
 regalloc/phi_dest_from_target_schedule.c	O1	131	537	0	0	15	4
 regalloc/projection_shares_pair_register.c	O0	50	205	13	16	9	10

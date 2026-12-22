@@ -28,6 +28,8 @@ something different after it does.
 | `fixed/index-tail-call-relax-back.c` | index 389 | The same, on a loop's back edge. |
 | `fixed/index-seed11133.c` | index 11133 | `-O1` crashed: a load took its address apart into a base and an index across a call that overwrote the base's register. |
 | `fixed/args-seed10557.c` | args 10557 | `-O0` printed 807 for 850. A comparison emitted again after a call lost its type and compared 64 bits of two 32-bit values. |
+| `fixed/args-seed12405.c` | args 12405 | `-O1` did not compile: LICM had hoisted an index computed from a load that dead-code removal then dropped. |
+| `fixed/pressure-seed11314.c` | pressure 11314 | `-O1` crashed the compiler: stores added for a call argument no call read any more, without the liveness being computed again. |
 | `fixed/mixed-seed10230.c` | mixed 10230 | `-O1` did not compile: a block parameter found every register taken by neighbours that never coexist, and the spill loop spilled its own reloads until the round limit. |
 | `fixed/pressure-seed131.c` | pressure 131 | `-O1` printed 1375 for 1411. A loop preheader carrying 16 parameters that hoisted nothing. |
 | `fixed/pressure-seed165.c` | pressure 165 | `-O1` printed 3232 for 3260, same shape. |

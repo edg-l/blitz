@@ -161,6 +161,8 @@ pub fn insert_spills_global(
 /// the call and is not carried back to the function's entry for want of a
 /// definition.
 ///
+/// Changes nothing where the answer is empty.
+///
 /// `targets` must be VRegs the CFG passes only at stack positions
 /// (`compile::precolor::stack_arg_vregs`): one that also reaches a register
 /// position would have its operand replaced there too, where a register is
@@ -176,14 +178,16 @@ pub fn route_call_args_to_slots(
     let mut slot_of: BTreeMap<VReg, u32> = BTreeMap::new();
     let mut routed: BTreeMap<VReg, u32> = BTreeMap::new();
     // A value defined in no schedule has nothing to store, so routing it would
-    // read a slot no instruction wrote.
-    let defined: BTreeSet<VReg> = block_schedules
-        .iter()
-        .flatten()
-        .map(|inst| inst.dst)
+    // read a slot no instruction wrote. One no call reads has nothing to relieve:
+    // the splitter gives a call a reload in place of the argument the CFG names.
+    let insts = || block_schedules.iter().flatten();
+    let defined: BTreeSet<VReg> = insts().map(|inst| inst.dst).collect();
+    let passed: BTreeSet<VReg> = insts()
+        .filter(|inst| inst.op.is_call())
+        .flat_map(|inst| inst.operands.iter().copied())
         .collect();
     for &v in targets {
-        if defined.contains(&v) {
+        if defined.contains(&v) && passed.contains(&v) {
             let bytes = slot_bytes(v, vreg_types);
             slot_of.insert(v, slots.alloc_bytes(SlotOwner::Allocator, bytes));
         }
@@ -508,6 +512,31 @@ mod tests {
                 2
             );
         }
+    }
+
+    /// The splitter gave the call `v1` in place of the `v0` the CFG names.
+    #[test]
+    fn routing_an_argument_no_call_reads_changes_nothing() {
+        let call = ScheduledInst {
+            op: Op::Pseudo(PseudoOp::VoidCallBarrier),
+            dst: VReg(2),
+            operands: vec![VReg(1)],
+        };
+        let before = vec![vec![iconst_inst(0, 5), iconst_inst(1, 5), call]];
+        let route = |target: u32| {
+            let (mut blocks, mut slots) = (before.clone(), SlotAllocator::new());
+            let routed = route_call_args_to_slots(
+                &mut blocks,
+                &BTreeSet::from([VReg(target)]),
+                &mut slots,
+                &mut 100,
+                &BTreeMap::new(),
+                &mut BTreeMap::new(),
+            );
+            (routed.len(), blocks[0].len(), slots.count())
+        };
+        assert_eq!(route(0), (0, 3, 0));
+        assert_eq!(route(1), (1, 4, 1));
     }
 
     // SpillStore is inserted after def, SpillLoad before each use.

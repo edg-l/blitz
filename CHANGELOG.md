@@ -6,6 +6,9 @@
 
 - Some large functions did not compile at `-O1`: the register allocator ran out of spill
   rounds with registers to spare.
+- `0.2.1` crashed on some functions with many live values and more call arguments than
+  argument registers.
+- A load that only a branch never taken used could stop the function from compiling.
 
 ### Changed
 
