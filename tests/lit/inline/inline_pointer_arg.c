@@ -2,12 +2,14 @@
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 0
 // Inlined function that takes and dereferences a pointer.
-// read_ptr/write_ptr should be inlined: main has loads/stores directly.
+// read_ptr/write_ptr should be inlined: main stores directly, and knows what it reads.
 // CHECK: function main
 // CHECK-NOT: call read_ptr
 // CHECK-NOT: call write_ptr
-// CHECK: load I32
+// CHECK-NOT: load I32
 // CHECK: store I32
+// CHECK-NOT: load I32
+// CHECK: ret
 
 int read_ptr(int *p) { return *p; }
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Faster code: 20% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
+Faster code: 21% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
 level with it. Compiling is faster too, most of all for functions with many loops.
 
 ### Changed
@@ -17,6 +17,8 @@ level with it. Compiling is faster too, most of all for functions with many loop
 - Loops that read every third to eighth element, or some fields of a wide record, are
   vectorized. They take about half the time when the data is in cache.
 - Right shifts are vectorized, and so are loops that read one fixed element every time.
+- An array element read again under a branch or after one is not loaded again. Loops like
+  `if (a[i] > 10) { sum = sum + a[i]; }` are vectorized and run 4 to 10 times faster.
 - A multiply by a constant such as 7 or 17 takes two cycles in place of three in loops that
   wait on it.
 - Integer constants are no longer moved out of loops, which frees registers in them.

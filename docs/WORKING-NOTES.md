@@ -11,12 +11,12 @@ wrong.
 
 ## Where it stands
 
-- **`x0.796` against `gcc -O2`, `x1.016` against `clang -O2`**: cycles, geomean over
+- **`x0.790` against `gcc -O2`, `x1.008` against `clang -O2`**: cycles, geomean over
   the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `sort_search` (`x1.17`), `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
-  Worst against clang: `tail_recursion` (`x1.83`), `nested_carried` (`x1.67`), `call_in_pressure` (`x1.46`),
-  `early_exit` (`x1.32`), `array_stride` (`x1.30`).
-  `byte_copy`'s `x0.66` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+  Worst against gcc: `struct_fields` (`x1.15`), `float_reduce` (`x1.14`), `hash_mix` (`x1.08`).
+  Worst against clang: `tail_recursion` (`x1.80`), `nested_carried` (`x1.67`), `call_in_pressure` (`x1.35`),
+  `early_exit` (`x1.32`), `array_stride` (`x1.29`).
+  `byte_copy`'s `x0.68` against gcc is partly where its loop landed (`docs/MEASURED.md`).
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
@@ -40,12 +40,12 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A load read again under a branch.** `if (a[i] > 10) { sum = sum + a[i]; }` is not
-  vectorized and loads `a[i]` twice: `compile/forward.rs` forwards within one block, and the
-  vectorizer refuses any load under a branch. Reading `a[i]` into a variable first
-  vectorizes.
-  *First*: let a block with one predecessor start from what that predecessor knew at its end.
-  Time the loop, then add the spelling to `gen_cond.py` and `vectorize_branches.c`.
+1. **A store in both arms.** `if (a[i] > 40) { b[i] = 40; } else { b[i] = a[i]; }` stays
+  scalar, and clang is 5.8 times faster on it (gcc 4.5). A store under a branch is refused, though one
+  of the two always runs. With a store in one arm only, clang is 1.6 times faster.
+  *First*: before if-conversion, replace stores of one address and type that end both arms
+  with one store at the join, of a parameter that carries the value. One arm alone needs
+  proof that the address is writable, such as an earlier store to it in the same round.
 
 2. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

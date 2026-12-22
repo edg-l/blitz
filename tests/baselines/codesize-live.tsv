@@ -27,7 +27,7 @@ funnel_mix.c	O1	130	604	1	3	34	3
 hash_mix.c	O0	425	2557	125	152	74	75
 hash_mix.c	O1	148	640	1	3	34	3
 histogram.c	O0	705	4365	211	245	109	114
-histogram.c	O1	206	920	1	2	41	1
+histogram.c	O1	201	917	0	0	40	2
 int_divide.c	O0	357	2071	100	119	64	64
 int_divide.c	O1	120	548	0	0	25	0
 matmul_rt.c	O0	502	2967	137	171	90	96
@@ -39,7 +39,7 @@ nested_carried.c	O1	142	700	1	2	22	0
 pointer_chase.c	O0	287	1607	75	90	57	58
 pointer_chase.c	O1	118	563	0	0	23	0
 sort_search.c	O0	781	4863	234	286	126	129
-sort_search.c	O1	179	742	7	8	22	8
+sort_search.c	O1	176	729	6	8	22	7
 state_machine.c	O0	662	4178	205	238	88	91
 state_machine.c	O1	216	907	0	0	38	6
 struct_fields.c	O0	435	2501	111	146	78	82

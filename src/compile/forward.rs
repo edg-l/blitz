@@ -1,10 +1,12 @@
-//! Intra-block store-to-load and load-to-load forwarding.
+//! Store-to-load and load-to-load forwarding.
 //!
-//! Walks each block's `EffectfulOp` list forward, maintaining a `PendingMem`
-//! table of address→value mappings. Forwarded loads are removed and their
-//! result classes are unioned with the stored value classes.
+//! Walks the blocks in reverse postorder and each block's `EffectfulOp` list forward,
+//! maintaining a `PendingMem` table of address→value mappings. A block starts with what
+//! every predecessor ends with. Forwarded loads are removed and their result classes are
+//! unioned with the stored value classes.
 
 use crate::compile::alias::AliasInfo;
+use crate::compile::cfg::{compute_idom, compute_rpo, predecessor_indices};
 use crate::egraph::egraph::EGraph;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
@@ -13,10 +15,10 @@ use crate::ir::types::Type;
 
 // ── PendingMem ────────────────────────────────────────────────────────────────
 
-/// Per-block store/load tracking table.
+/// What memory is known to hold at one point.
 ///
-/// Entries are `(canonical_addr, value_class, ty)`. Linear scan is acceptable
-/// for per-block scale (typically <20 memory ops).
+/// Entries are `(canonical_addr, value_class, ty)`, scanned linearly.
+#[derive(Clone)]
 struct PendingMem {
     entries: Vec<(ClassId, ClassId, Type)>,
 }
@@ -26,6 +28,27 @@ impl PendingMem {
         Self {
             entries: Vec::new(),
         }
+    }
+
+    /// What memory holds on entry to a block with the predecessors `preds`, given what it
+    /// holds at the end of each block visited so far.
+    ///
+    /// An entry survives when every predecessor has it with the same value. The value's
+    /// definition dominates them all, and so this block too. A loop's header has a
+    /// predecessor that is not visited yet and starts empty, since the body may store.
+    fn at_entry(preds: &[usize], ends: &[Option<PendingMem>]) -> Self {
+        let mut known = preds.iter().map(|&p| ends[p].as_ref());
+        let Some(Some(first)) = known.next() else {
+            return Self::new();
+        };
+        let mut mem = first.clone();
+        for end in known {
+            let Some(end) = end else {
+                return Self::new();
+            };
+            mem.entries.retain(|entry| end.entries.contains(entry));
+        }
+        mem
     }
 
     fn clear(&mut self) {
@@ -67,7 +90,7 @@ impl PendingMem {
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-/// Run intra-block store-to-load and load-to-load forwarding.
+/// Run store-to-load and load-to-load forwarding.
 ///
 /// Returns the number of loads forwarded (and thus removed).
 pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInfo) -> usize {
@@ -81,8 +104,18 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
     // extraction cannot pick a node with no producer.
     let mut dead_placeholders: Vec<Op> = Vec::new();
 
-    for (b, block) in func.blocks.iter().enumerate() {
-        let mut mem = PendingMem::new();
+    let rpo = compute_rpo(func);
+    // Of the blocks after the entry, the unreachable ones have no dominator. What follows a `return` in an arm is one until
+    // DCE runs, and it still jumps to the join.
+    let idom = compute_idom(func, &rpo);
+    let mut preds = predecessor_indices(func);
+    for block_preds in &mut preds {
+        block_preds.retain(|p| *p == 0 || idom[*p].is_some());
+    }
+    let mut ends: Vec<Option<PendingMem>> = vec![None; func.blocks.len()];
+    for b in rpo {
+        let block = &func.blocks[b];
+        let mut mem = PendingMem::at_entry(&preds[b], &ends);
 
         for (i, op) in block.ops.iter().enumerate() {
             match op {
@@ -136,6 +169,7 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                 }
             }
         }
+        ends[b] = Some(mem);
     }
 
     // Apply all unions.
@@ -180,7 +214,8 @@ mod tests {
     use crate::compile::alias::AliasInfo;
     use crate::egraph::egraph::EGraph;
     use crate::egraph::enode::ENode;
-    use crate::ir::effectful::{EffOperand, EffectfulOp};
+    use crate::ir::condcode::CondCode;
+    use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::Op;
     use crate::ir::op::PureOp;
@@ -577,5 +612,88 @@ mod tests {
         let c_val = eg.unionfind.find_immutable(val);
         assert_eq!(eg.unionfind.find_immutable(r1), c_val);
         assert_eq!(eg.unionfind.find_immutable(r2), c_val);
+    }
+
+    /// A load in `blocks[from]` and one in `blocks[to]` of the same slot, with a store of
+    /// another value in `blocks[store]` between them. Returns whether the second is gone.
+    fn second_load_forwarded(
+        edges: &[&[u32]],
+        from: usize,
+        to: usize,
+        store: Option<usize>,
+    ) -> bool {
+        let mut eg = EGraph::new();
+        let slot = stack_addr(&mut eg, 0);
+        let flags = eg.add_op(PureOp::Param(0, Type::Flags), &[]);
+        let other = iconst_i64(&mut eg, 9);
+        let mut func = Function::new("test", vec![], vec![]);
+        for (b, targets) in edges.iter().enumerate() {
+            let mut block = BasicBlock::new(b as u32, vec![]);
+            if b == from || b == to {
+                let result = load_result_class(&mut eg, b as u32, Type::I64);
+                block.ops.push(EffectfulOp::Load {
+                    addr: EffOperand::Class(slot),
+                    ty: Type::I64,
+                    result: EffOperand::Class(result),
+                });
+            }
+            if store == Some(b) {
+                block.ops.push(EffectfulOp::Store {
+                    addr: EffOperand::Class(slot),
+                    val: EffOperand::Class(other),
+                    ty: Type::I64,
+                });
+            }
+            block.ops.push(match **targets {
+                [] => EffectfulOp::Ret { val: None },
+                [target] => EffectfulOp::Jump {
+                    target,
+                    args: TermArgs::default(),
+                },
+                [bb_true, bb_false, ..] => EffectfulOp::Branch {
+                    cond: EffOperand::Class(flags),
+                    cc: CondCode::Eq,
+                    bb_true,
+                    bb_false,
+                    true_args: TermArgs::default(),
+                    false_args: TermArgs::default(),
+                },
+            });
+            func.blocks.push(block);
+        }
+        run_forwarding(&mut func, &mut eg, &AliasInfo::new()) == 1
+    }
+
+    const DIAMOND: &[&[u32]] = &[&[1, 2], &[3], &[3], &[]];
+
+    #[test]
+    fn an_arm_and_the_join_reuse_what_the_branch_loaded() {
+        assert!(second_load_forwarded(DIAMOND, 0, 1, None));
+        assert!(second_load_forwarded(DIAMOND, 0, 3, None));
+    }
+
+    #[test]
+    fn a_store_in_either_arm_stops_the_join() {
+        assert!(!second_load_forwarded(DIAMOND, 0, 3, Some(1)));
+        assert!(!second_load_forwarded(DIAMOND, 0, 3, Some(2)));
+    }
+
+    #[test]
+    fn a_load_in_one_arm_does_not_reach_the_join_or_the_other_arm() {
+        assert!(!second_load_forwarded(DIAMOND, 1, 3, None));
+        assert!(!second_load_forwarded(DIAMOND, 1, 2, None));
+    }
+
+    #[test]
+    fn an_unreachable_predecessor_is_ignored() {
+        let edges: &[&[u32]] = &[&[1], &[3], &[3], &[]];
+        assert!(second_load_forwarded(edges, 0, 3, Some(2)));
+    }
+
+    #[test]
+    fn a_loop_header_forgets_since_its_body_may_store() {
+        let edges: &[&[u32]] = &[&[1], &[2, 3], &[1], &[]];
+        assert!(!second_load_forwarded(edges, 0, 1, Some(2)));
+        assert!(second_load_forwarded(edges, 1, 3, Some(2)));
     }
 }

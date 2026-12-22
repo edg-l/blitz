@@ -2,9 +2,10 @@
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 0
 // Inlined functions with pointer side effects -- ordering must be preserved.
-// At least some load_and_bump calls should be inlined (load+store in main).
+// Every load_and_bump call is inlined, and reads what the one before it stored.
 // CHECK: function main
-// CHECK: load I32
+// CHECK-NOT: call
+// CHECK-NOT: load I32
 // CHECK: store I32
 
 int load_and_bump(int *p) {

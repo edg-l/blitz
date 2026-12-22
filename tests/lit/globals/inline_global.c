@@ -11,10 +11,9 @@
 // CHECK-NOT: call
 // RIP-relative LEA for the global address
 // CHECK: lea    {{[a-z0-9]+}},[rip+{{.*}}]
-// increment(5)'s result is unused, so it is added in memory; increment(3)'s is
-// returned, so it is added in a register
-// CHECK: add    DWORD PTR [{{[a-z0-9]+}}],0x5
-// CHECK: add    {{[a-z0-9]+}},0x3
+// Each call reads what the one before it stored, so every sum is known
+// CHECK-NOT: add
+// CHECK: mov    eax,0x12
 // CHECK: ret
 
 int counter;

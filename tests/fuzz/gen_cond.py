@@ -10,7 +10,8 @@ counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `
 one to three totals under add, subtract, and, or, xor; right
 shifts, and short loops over an element's bits inside the loop; a condition or an arm that
 reads a value an earlier `if` chose; elements stored from a choice; lengths around a
-vector's; and near misses, which are a total used as a condition, one reset in an
+vector's; elements read once into a variable or again at each use, in the arms too; a
+cell read, stored to under a branch or in a short loop, and read again; and near misses, which are a total used as a condition, one reset in an
 arm, a store in an arm, a way out, and a division in an arm.
 
 Free of undefined behavior by construction. Signed values stay under 2^20 wherever
@@ -18,6 +19,8 @@ they are added or multiplied and loops run at most 70 times; the ends of the typ
 meet comparisons, bitwise operations and unsigned arithmetic. The program is run here
 to get its answer.
 """
+import re
+
 import swarm
 
 from gen_main import main
@@ -196,6 +199,46 @@ class Gen:
         lines = [f"for (int k = {first}; k < {values[-1] + 1}; k = k + {step}) {{"]
         return lines + ["    " + x for x in body] + ["}"], run
 
+    def reread(self, t):
+        """A cell read, perhaps stored to, and read again: the second read may only reuse
+        the first where nothing was stored between them on any path."""
+        r = self.r
+        at = r.choice([None, None, r.randrange(0, 70)])
+        cell, name = f"b[{'i' if at is None else at}]", f"t{t}"
+        to = r.choice([None, r.randrange(0, 70)])
+        target = f"b[{'i' if to is None else to}]"
+        read = f"{name} = {name} {self.kind[t]} ({self.sum})({cell} & 1023);"
+        k, cond, shape = r.randrange(0, 100), self.comparison(), r.choice(["arm", "arms", "loop", "none"])
+        rounds = r.choice([1, 2, 5])
+
+        def load(e):
+            v = e["b"][e["i"] if at is None else at] & 1023
+            e[name] = fit(self.sum, COMBINE[self.kind[t]](e[name], v))
+
+        def put(e, v):
+            e["b"][e["i"] if to is None else to] = v
+
+        def run(e):
+            load(e)
+            if shape in ("arm", "arms"):
+                if cond[1](e):
+                    put(e, k)
+                elif shape == "arms":
+                    load(e)
+            elif shape == "loop":
+                for j in range(rounds):
+                    load(e)
+                    put(e, j * 3 + 1)
+            load(e)
+        middle = {
+            "arm": [f"if ({cond[0]}) {{", f"    {target} = {k};", "}"],
+            "arms": [f"if ({cond[0]}) {{", f"    {target} = {k};", "} else {", f"    {read}", "}"],
+            "loop": [f"for (int j = 0; j < {rounds}; j = j + 1) {{", f"    {read}",
+                     f"    {target} = j * 3 + 1;", "}"],
+            "none": [],
+        }[shape]
+        return [read] + middle + [read], run
+
     def near_miss(self):
         r = self.r
         k = r.randrange(0, 60)
@@ -249,6 +292,9 @@ class Gen:
                              self.update(targets[0]) if k < 0.85 else self.bits(targets[0]))
             if r.random() < 0.15:
                 parts.append(self.near_miss())
+            if r.random() < 0.25:
+                # After the choice of `c`, which its condition may read.
+                parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.reread(r.randrange(totals)))
         if stores:
             (cond, yes, no), stored = self.pick()
             value = f"{cond} ? {yes} : {no}"
@@ -296,9 +342,16 @@ class Gen:
         ty = self.ty
         lines = [f"__attribute__((noinline)) void f({ty}* a, {ty}* w0, {ty}* b, int n, int s) {{"]
         lines += [f"    {self.sum} t{t} = {v};" for t, v in enumerate(starts)]
-        lines += [f"    for (int i = 0; i < {limit}; i = i + 1) {{", f"        {ty} v = a[i];",
-                  f"        {ty} w = w0[i];"]
-        lines += ["        " + x for x in body[0]] + ["    }"] + out + ["}", ""]
+        lines.append(f"    for (int i = 0; i < {limit}; i = i + 1) {{")
+        text = body[0]
+        for name, array in ("v", "a"), ("w", "w0"):
+            # How many of the uses read the array again. Where all do, nothing reads it first.
+            again = r.choice([0, 0, 0.5, 1])
+            text = [re.sub(rf"\b{name}\b", lambda m: f"{array}[i]" if r.random() < again else m[0], x)
+                    for x in text]
+            if again < 1:
+                lines.append(f"        {ty} {name} = {array}[i];")
+        lines += ["        " + x for x in text] + ["    }"] + out + ["}", ""]
         lines += ["int main(int argc, char** argv) {", f"    {ty} a[70];", f"    {ty} w[70];", f"    {ty} b[70];",
                   "    for (int i = 0; i < 70; i = i + 1) {"]
         lines += ["    " + x for x in fill("a", k1) + fill("w", k2)] + ["        b[i] = 5;", "    }"]

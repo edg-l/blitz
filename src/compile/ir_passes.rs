@@ -195,6 +195,18 @@ pub(super) struct IrPasses {
     pub extraction: ExtractionResult,
 }
 
+/// Drops the loads whose value a register already holds.
+fn forward_loads(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions, stage: &str) {
+    if !opts.enable_store_forwarding {
+        return;
+    }
+    if forward::run_forwarding(func, egraph, &AliasInfo::new()) > 0 {
+        crate::trace::fired("store-forwarding");
+        canonicalize_class_refs(func, egraph);
+    }
+    crate::verify::verify_stage(stage, func, egraph);
+}
+
 /// Run every IR-level pass: forwarding, DSE, LICM, rewriting and extraction, DCE2.
 ///
 /// Each merging pass is followed by [`canonicalize_class_refs`], and each pass
@@ -207,16 +219,9 @@ pub(super) fn run_ir_passes(
 ) -> Result<IrPasses, CompileError> {
     crate::verify::verify_stage("ir-entry", func, egraph);
 
-    // Store-to-load / load-to-load forwarding: intra-block, pre-LICM so
+    // Store-to-load / load-to-load forwarding: pre-LICM so
     // hoisting and the rewrite both benefit from fewer memory ops.
-    if opts.enable_store_forwarding {
-        let alias = AliasInfo::new();
-        if forward::run_forwarding(func, egraph, &alias) > 0 {
-            crate::trace::fired("store-forwarding");
-        }
-        canonicalize_class_refs(func, egraph);
-        crate::verify::verify_stage("forwarding", func, egraph);
-    }
+    forward_loads(func, egraph, opts, "forwarding");
 
     // Dead store elimination: runs after forwarding (more forwarded loads =
     // fewer pending-store "observed by load" cancellations = more kills).
@@ -261,6 +266,9 @@ pub(super) fn run_ir_passes(
         crate::trace::fired("sccp");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
+        // Again: an index threaded through a join as a parameter of its own was a different
+        // address on each side of it until now.
+        forward_loads(func, egraph, opts, "forwarding-sccp");
     }
 
     // A short loop, once per value of its counter. After SCCP: until it runs, a

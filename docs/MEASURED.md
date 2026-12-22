@@ -97,6 +97,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **Memory, calls and frames**
 
+- [A load repeated under a branch, forwarded](#a-load-repeated-under-a-branch-forwarded)
 - [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
 - [A scalar SSE result merged into its register's old contents](#a-scalar-sse-result-merged-into-its-registers-old-contents)
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
@@ -200,6 +201,31 @@ Innermost loops only, and only multipliers that take more than one instruction:
 a power of two is one shift and 3, 5 and 9 are one `lea`, so an `add` saves
 nothing and costs a register. Each loop pays one or two set-up instructions
 for it, which is the whole of the codesize increase.
+
+## A load repeated under a branch, forwarded
+
+Forwarding started every block with nothing known. `if (a[i] > 10) { sum = sum + a[i]; }`
+kept its second load, and a load under a branch is what the vectorizer refuses. A block now
+starts with what all its reachable predecessors end with (`compile/forward.rs`).
+
+```
+cycles                                  against before    against clang -O2
+if (a[i] > 10) sum += a[i]                   -90%              x1.03
+if (a[i] > 10 && a[i] < 50) sum += a[i]      -85%              x1.00
+sum += the larger of a[i] and b[i]           -84%              x1.00
+an else-if chain over a[i]                   -76%              x1.14
+a[i] read again after the branch joins        -2%              x0.97
+sort_search                                  -14%
+```
+
+`sort_search` and `histogram` are the kernels whose code changes, and `histogram` is within noise.
+Compiling `big.c` takes 0.4% more instructions.
+
+It runs twice. Before SCCP a counter threaded through a join is a parameter of its own, and
+`a[i]` on the two sides of the join is two addresses. With one run, no program of 2,000
+reached the join rule: three bugs planted in it changed no answer. With the second, each
+is caught by 25 programs or more.
+
 
 ## A memory update as one instruction, and why a load alone is not folded
 

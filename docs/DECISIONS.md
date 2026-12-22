@@ -68,7 +68,7 @@ These do not expire.
 
 - **Pass order carries meaning.** The loop passes read the raw graph, so they run
   before the rewrite, and hoisted code is then rewritten like the rest. Forwarding runs
-  before LICM and DSE after forwarding. If-conversion runs before mask sinking, and that
+  before LICM and DSE after forwarding, and again after SCCP. If-conversion runs before mask sinking, and that
   before the vectorizer. `docs/LAYOUT.md` has the whole order with reasons.
 - **Control flow stays in CFG passes; the e-graph sees values.**
 - **Instruction selection is a correctness step.** Extraction fails on a class with no

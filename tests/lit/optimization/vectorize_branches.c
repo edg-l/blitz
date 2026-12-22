@@ -3,7 +3,7 @@
 // which runs the elements past the last whole vector.
 
 // RUN: %tinyc %s --emit-asm 2>&1
-// OUTPUT: 2088 52 596 54033
+// OUTPUT: 2088 52 596 54033 105
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -66,6 +66,21 @@ __attribute__((noinline)) void threshold(unsigned char* to, unsigned char* from,
     }
 }
 
+// The arm and the second test read again what the first test read.
+// CHECK-LABEL: # again
+// CHECK: pcmpgtd
+// CHECK: pcmpgtd
+// CHECK: ret
+__attribute__((noinline)) int again(int* a, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i = i + 1) {
+        if (a[i] > -5 && a[i] < 20) {
+            sum = sum + a[i];
+        }
+    }
+    return sum;
+}
+
 // A store under a branch is one not every lane makes.
 // CHECK-LABEL: # some
 // CHECK-NOT: pcmpgtd
@@ -95,6 +110,6 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 39; i = i + 1) {
         check = (check * 7 + d[i] + b[i]) & 65535;
     }
-    printf("%d %d %d %d\n", above(a, 39), below(a, 39), within(a, 39), check);
+    printf("%d %d %d %d %d\n", above(a, 39), below(a, 39), within(a, 39), check, again(a, 39));
     return 0;
 }
