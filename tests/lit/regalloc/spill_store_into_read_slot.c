@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a spill store wrote an idiv divisor into the slot a sum reads.
 //
 // Was KNOWN FAILING -- cc said 83, blitz -O1 said 179, and -O0 could not allocate

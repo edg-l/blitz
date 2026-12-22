@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // EXIT: 30
 //

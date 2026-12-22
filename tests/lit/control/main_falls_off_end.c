@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: `main` falling off its end returns 0 (C99 5.1.2.2.3).
 //
 // Was KNOWN FAILING twice over. blitz first exited 8 at -O0 and 223 at -O1 --

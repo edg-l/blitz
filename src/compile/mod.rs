@@ -26,6 +26,7 @@ mod branch_cond;
 mod canon;
 mod carry;
 pub(crate) mod cfg;
+mod closed_form;
 mod dce;
 mod dependence;
 pub mod dse;

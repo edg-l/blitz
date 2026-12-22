@@ -98,6 +98,9 @@ pub struct CompileOptions {
     /// Mask a running total where it is read rather than on every iteration;
     /// see `compile::mask_sink`.
     pub enable_mask_sink: bool,
+    /// Compute what a loop that only counts and sums would; see
+    /// `compile::closed_form`.
+    pub enable_closed_form: bool,
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
@@ -181,6 +184,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("ifconv", |o| &mut o.enable_ifconv),
     ("specialize", |o| &mut o.enable_specialize),
     ("mask-sink", |o| &mut o.enable_mask_sink),
+    ("closed-form", |o| &mut o.enable_closed_form),
     ("branch-cond", |o| &mut o.enable_branch_cond),
     ("phi-removal", |o| &mut o.enable_phi_removal),
     ("sccp", |o| &mut o.enable_sccp),
@@ -279,6 +283,7 @@ impl CompileOptions {
             enable_ifconv: false,
             enable_specialize: false,
             enable_mask_sink: false,
+            enable_closed_form: false,
             enable_branch_cond: false,
             enable_phi_removal: true,
             enable_sccp: false,
@@ -317,6 +322,7 @@ impl CompileOptions {
             enable_ifconv: true,
             enable_specialize: true,
             enable_mask_sink: true,
+            enable_closed_form: true,
             enable_branch_cond: true,
             enable_phi_removal: true,
             enable_sccp: true,

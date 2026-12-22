@@ -54,7 +54,7 @@ vary() {
 # seed gives none.
 generate_program() {
     case "$1" in
-        state|index|mask|tail)
+        state|index|mask|tail|sum)
             python3 "$ROOT/tests/fuzz/gen_$1.py" --seed "$2" --out "$3" ;;
         *)
             python3 "$ROOT/tests/fuzz/gen_c.py" --shape "$1" --seed "$2" --out "$3" ;;

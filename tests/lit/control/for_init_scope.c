@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // A declaration in a `for` init is scoped to the loop (C11 6.8.5p5).
 //
 // The parser used to emit the init as a statement of the enclosing block, ahead

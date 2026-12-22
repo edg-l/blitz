@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: the pressure splitter picked a victim defined in the
 // over-pressure block and used only in later ones, and then had nothing to do
 // with it.

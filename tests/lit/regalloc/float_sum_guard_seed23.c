@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a float sum that the program's own guard rejected, printing 167
 // at both levels.
 //

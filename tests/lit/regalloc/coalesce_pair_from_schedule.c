@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: coalescing merged a block parameter onto a VReg defined in a
 // block that the edge carrying the copy never reaches.
 //

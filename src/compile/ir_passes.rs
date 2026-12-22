@@ -18,8 +18,8 @@ use super::cfg::{
 };
 use super::linearize::{Linearized, linearize};
 use super::{
-    CompileError, CompileOptions, DiagnosticSink, branch_cond, carry, dce, dse, forward, ifconv,
-    indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, vectorize,
+    CompileError, CompileOptions, DiagnosticSink, branch_cond, carry, closed_form, dce, dse,
+    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, vectorize,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -269,6 +269,14 @@ pub(super) fn run_ir_passes(
         crate::trace::fired("mask-sink");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("mask-sink", func, egraph);
+    }
+
+    // A loop that only counts and sums, computed instead. After mask sinking, which
+    // leaves a masked total a plain sum, and before the vectorizer, which would take
+    // the loop first.
+    if opts.enable_closed_form && closed_form::run_closed_form(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("closed-form", func, egraph);
     }
 
     // Counted loops a vector at a time. Before LICM, so a splat of an

@@ -11,12 +11,12 @@ wrong.
 
 ## Where it stands
 
-- **`x1.001` against `gcc -O2`, `x1.278` against `clang -O2`**: cycles, geomean over
+- **`x0.989` against `gcc -O2`, `x1.263` against `clang -O2`**: cycles, geomean over
   the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `branchy_filter` and `sort_search` (`x1.17`),
-  `struct_fields` (`x1.16`), `byte_copy` (`x1.15`), `float_reduce` (`x1.14`),
-  `tail_recursion` (`x1.13`). Worst against clang: `tail_recursion` (`x3.55`),
-  `branchy_filter` (`x3.21`), `array_stride` (`x3.18`), `bitscan` (`x2.34`).
+  Worst against gcc: `sort_search` (`x1.22`), `struct_fields` (`x1.16`),
+  `float_reduce` (`x1.14`), `byte_copy` (`x1.13`), `branchy_filter` (`x1.11`).
+  Worst against clang: `branchy_filter` (`x3.20`), `array_stride` (`x3.12`),
+  `tail_recursion` (`x2.76`), `bitscan` (`x2.34`).
 - **Level with gcc on these kernels is not level with gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
@@ -39,24 +39,17 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A summing loop replaced by its formula.** clang computes the sum of `step` in
-  `tail_recursion` directly. Writing the formula by hand takes 33% off that kernel.
-  *First*: a loop whose exit test counts to a known limit and whose total adds a linear
-  function of the counter: replace the total's value after the loop, where the loop does
-  nothing else, and let dead code removal take the loop. The product `n * (n + 1)` can
-  overflow where the sum does not, so prove the width or widen it.
-
-2. **LICM keeps a constant in a register across a call.** In a loop that calls, a hoisted
+1. **LICM keeps a constant in a register across a call.** In a loop that calls, a hoisted
   `mov r, 1` costs a callee-saved register, with its push and pop on every invocation, to
   save an immediate. `BLITZ_PASSES=-licm` takes 20% off the Ackermann function.
   *First*: refuse to hoist a constant an instruction can hold as an immediate or remake in
   one, only where the loop calls, and time the 24 kernels.
 
-3. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
+2. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
   *First*: read clang's code for both; vectorized loops with branches in the body are the
   suspect for the first.
 
-4. **A price that sees the critical path.** The one form the search found that is
+3. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
   `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
   node cannot tell that chain from any other.
@@ -64,11 +57,11 @@ where one target and one e-graph can do what gcc and clang do not.
   only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
   *Stop if* it does not take each form only where it wins.
 
-5. **Programs that are not ours.** Every number above is from 24 kernels written for this
+4. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-6. **Vectorizer: what is left.** Legality is one rule
+5. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
@@ -94,6 +87,10 @@ where one target and one e-graph can do what gcc and clang do not.
 
 ### Small, each measured or seen once
 
+- A formula's trip count reaches its uses as `lea r8d, [rdi]`, a copy that costs a register,
+  where the count is the counter's own start (`tail_recursion`'s `main`).
+- `compile::closed_form` refuses `i <= n` with `n` unknown, which never ends for the largest
+  `n`. C rules that input out for a signed counter and the IR has no way to say so (`nsw`).
 - A zeroing loop gcc turns into `rep stos` (`state_machine`'s `kept[i] = 0`).
 - An `and 0xff` before a byte store, which the store's truncation makes redundant.
 - A byte load widened into a different register: `movzx ecx, byte [m]; ...; movzx eax, cl`.

@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 12
 int main() {

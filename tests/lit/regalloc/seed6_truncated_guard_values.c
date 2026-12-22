@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: the exit status carries the values a guard compares, so a
 // wrong one is visible without a printf.
 //

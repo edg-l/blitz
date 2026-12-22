@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: several values collapsed onto one storage location, so terms
 // of a sum were counted twice, three times, or not at all.
 //

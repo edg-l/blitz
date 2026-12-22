@@ -96,6 +96,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
 - [Tail call optimization](#tail-call-optimization)
 - [A self tail call as a loop in the IR](#a-self-tail-call-as-a-loop-in-the-ir)
+- [A summing loop as a formula](#a-summing-loop-as-a-formula)
 - [Dead call elimination](#dead-call-elimination)
 - [Dead instructions in the final stream](#dead-instructions-in-the-final-stream)
 - [No stack adjustment without a returning call](#no-stack-adjustment-without-a-returning-call)
@@ -1834,6 +1835,29 @@ Of the 1008 identity comparisons four changed, all recursive functions. A genera
 the shape (`gen_tail.py`) had to pass one invocation's array to the next, read after the
 next filled its own: an array that is refilled and never handed on gives the right answer
 even when two invocations share a frame.
+
+## A summing loop as a formula
+
+`compile::closed_form` replaces a loop that only counts and sums. On `tail_recursion`,
+the one `live` kernel with such a loop:
+
+```
+                              cycles
+loop                          9.97M
+closed_form                   6.84M    -31%
+formula written in the C      6.72M
+gcc -O2                      11.26M
+clang -O2                     4.05M
+```
+
+Merging `even_step` and `odd_step` by hand as well reaches 6.24M. The rest of the gap to
+clang is not explained.
+
+Three bugs were planted. The generator caught a halving that loses a bit (58 of 400) at
+once. It missed an extension taken as linear over a counter that wraps until unsigned
+counters passing zero were made common, and then caught it in 5 of 1000. A trip count
+read as signed needs more than 2^31 iterations, which no `-O0` run can afford, so
+`lit/optimization/closed_form_long_count.c` holds that one at `-O1` alone.
 
 ## Loop headers were aligned by accident
 

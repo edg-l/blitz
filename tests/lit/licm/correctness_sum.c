@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // RUN: %tinyc %s -o %t && %t
 // OUTPUT: pass
 // EXIT: 0

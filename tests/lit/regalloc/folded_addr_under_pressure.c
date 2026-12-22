@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a folded address, a cross-block spill and a block parameter
 // in one high-pressure function, printing 303 at both levels.
 //

@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a wide mixed-signature program under enough pressure to spill,
 // printing 326 at both levels.
 //

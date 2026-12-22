@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // RUN: %tinyc %s --emit-ir 2>&1
 // CHECK-LABEL: function main
 // Preheader block should exist (block with params that jumps to the loop header).

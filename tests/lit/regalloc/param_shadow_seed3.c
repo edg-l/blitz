@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a value that lived and died before a block parameter's own
 // `BlockParam` marker took the register that parameter was holding.
 //

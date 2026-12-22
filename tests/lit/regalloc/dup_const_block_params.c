@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: two parameters of one block are the same e-class, so the
 // parallel copy on the edge into it named one register twice.
 //

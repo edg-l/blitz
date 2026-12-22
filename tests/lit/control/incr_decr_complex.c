@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // EXIT: 0
 // Test ++/-- in complex contexts
 

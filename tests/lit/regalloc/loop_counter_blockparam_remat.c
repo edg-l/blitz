@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a `for (i = 0; i < 5; i++)` loop that never terminated.
 //
 // The splitter rematerialized a `BlockParam` pseudo-op. A BlockParam computes

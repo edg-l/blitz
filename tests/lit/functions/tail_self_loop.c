@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // A self tail call is a loop before the inliner and the loop passes run.
 //
 // `sum` is then not recursive, so it is inlined into `main`, and the mask its total

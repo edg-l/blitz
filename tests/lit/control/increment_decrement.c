@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // EXIT: 0
 // Test ++/-- operators (prefix and postfix)
 

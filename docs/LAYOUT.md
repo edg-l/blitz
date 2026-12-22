@@ -31,6 +31,8 @@ Source (C via tinyc)
      which then runs again)
   -> Mask sinking (-O1; a running total masked every iteration is masked where
      it is read; after if-conversion, before the vectorizer)
+  -> Closed forms (-O1; a loop that only counts and sums is replaced by what it
+     computes; after mask sinking, before the vectorizer)
   -> Vectorization (-O1; a counted loop whose stores are lane-wise gets a
      16-byte vector loop spliced in front of it, the scalar loop left as the
      tail; pointers that may overlap are compared on entry; a loop holding one
@@ -147,6 +149,7 @@ Source (C via tinyc)
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
   - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
+  - `closed_form.rs` -- A loop with no effects whose every parameter steps by something linear in its counters is replaced by a formula in the trip count; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-closed-form`)
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
   - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits
   - `flags_remat.rs` -- Re-emits a comparison wherever its flags would be read after something wrote EFLAGS; `BLITZ_VERIFY` checks the result
@@ -195,7 +198,7 @@ Source (C via tinyc)
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
-  calling themselves in tail position), `oracles.sh` (the
+  calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -216,7 +219,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last four) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last five) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

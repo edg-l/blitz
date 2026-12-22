@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a loop latch handing every block param straight back to its
 // header, while the header spills those params to slots.
 //

@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // A regression test for `verify_register_sharing`'s terminator-use derivation,
 // and it is the verifier that is under test here rather than the code emitted:
 // the program prints the right answer at both levels and under cc, so no oracle

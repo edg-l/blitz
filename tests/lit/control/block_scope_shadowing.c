@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // A declaration inside a block shadows an outer one for that block, and only
 // for that block.
 //

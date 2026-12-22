@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a call's result was copied out of the ABI return register
 // only when the result CLASS resolved to a register, so with two calls in one
 // block the copy was skipped and nothing wrote the register the consumers read.

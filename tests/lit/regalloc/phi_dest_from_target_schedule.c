@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // Regression test: a phi copy wrote the register the destination parameter's
 // e-class resolved to, while the target block read the register its own
 // `BlockParam` instruction carried.

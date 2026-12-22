@@ -1,3 +1,4 @@
+// PASSES: -closed-form
 // RUN: %tinyc %s --emit-ir 2>&1 | %blitztest %s
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 55
