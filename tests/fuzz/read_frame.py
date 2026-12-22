@@ -147,7 +147,7 @@ def main():
     ap.add_argument("--slot", action="append", default=[], help="frame displacement off RSP, hex")
     ap.add_argument("--reg", action="append", default=[], help="register name, e.g. esi")
     ap.add_argument(
-        "--blitz", default=os.path.join(os.path.dirname(__file__), "../../target/debug/tinyc")
+        "--blitz", default=os.path.join(os.path.dirname(__file__), "../../target/checked/tinyc")
     )
     args = ap.parse_args()
 

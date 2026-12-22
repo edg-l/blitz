@@ -23,10 +23,12 @@
 //! re-emitted compare reads have their live ranges extended by it and the
 //! allocator sees the graph it is going to colour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::types::Type;
+use crate::regalloc::carry_vreg_type;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::RegClass;
 
@@ -122,6 +124,7 @@ pub(crate) fn flags_origin(
 pub(super) fn remat_flags(
     block_schedules: &mut [Vec<ScheduledInst>],
     classes: &BTreeMap<VReg, RegClass>,
+    vreg_types: &mut BTreeMap<VReg, Type>,
     next_vreg: &mut u32,
 ) -> usize {
     let mut inserted = 0;
@@ -157,7 +160,9 @@ pub(super) fn remat_flags(
                 // pair's half. A writer whose value nothing reads is lowered as
                 // the flags-only form (`cmp` for a dead `sub`).
                 let mut again = out[writer].clone();
+                // Lowering takes the comparison's width from this type.
                 again.dst = fresh();
+                carry_vreg_type(vreg_types, out[writer].dst, again.dst);
                 defs.insert(again.dst, out.len());
                 last_write = Some(out.len());
                 let mut flags = again.dst;
@@ -166,6 +171,7 @@ pub(super) fn remat_flags(
                     let mut name = out[p].clone();
                     name.operands = vec![flags];
                     name.dst = fresh();
+                    carry_vreg_type(vreg_types, out[p].dst, name.dst);
                     flags = name.dst;
                     defs.insert(flags, out.len());
                     out.push(name);
@@ -184,13 +190,30 @@ pub(super) fn remat_flags(
         *sched = out;
     }
 
+    // A projection whose every reader moved to a re-emitted one names flags
+    // nothing reads, and its operand would keep the pair's register taken from
+    // the producer down to here.
+    if inserted > 0 {
+        let read: BTreeSet<VReg> = block_schedules
+            .iter()
+            .flatten()
+            .flat_map(|inst| inst.operands.iter().copied())
+            .collect();
+        for sched in block_schedules.iter_mut() {
+            sched.retain(|inst| {
+                inst.op != Op::Pure(PureOp::Proj1)
+                    || classes.get(&inst.dst) != Some(&RegClass::Flags)
+                    || read.contains(&inst.dst)
+            });
+        }
+    }
+
     inserted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::types::Type;
 
     fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
         ScheduledInst {
@@ -230,8 +253,10 @@ mod tests {
                 )
             })
             .collect();
+        let pair = Type::Pair(Box::new(Type::I32), Box::new(Type::Flags));
+        let mut types = BTreeMap::from([(VReg(2), pair.clone()), (VReg(4), Type::Flags)]);
         let mut next = 6;
-        assert_eq!(remat_flags(&mut sched, &classes, &mut next), 1);
+        assert_eq!(remat_flags(&mut sched, &classes, &mut types, &mut next), 1);
 
         let out = &sched[0];
         let cmov = out.last().expect("the cmov");
@@ -246,6 +271,11 @@ mod tests {
             .position(|i| i.dst == name.operands[0])
             .expect("their writer");
         assert_eq!(out[writer].op, Op::Mach(MachOp::X86Sub));
+        assert_eq!(types.get(&out[writer].dst), Some(&pair));
+        assert!(
+            out.iter().all(|i| i.dst != VReg(4)),
+            "the projection nothing reads any more must go"
+        );
         let add = out.iter().position(|i| i.dst == VReg(3)).expect("the add");
         assert!(
             writer > add,
@@ -269,6 +299,9 @@ mod tests {
             ),
         ]];
         let classes = BTreeMap::from([(VReg(3), RegClass::Flags)]);
-        assert_eq!(remat_flags(&mut sched, &classes, &mut 6), 0);
+        assert_eq!(
+            remat_flags(&mut sched, &classes, &mut BTreeMap::new(), &mut 6),
+            0
+        );
     }
 }

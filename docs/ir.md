@@ -30,6 +30,13 @@ of the pipeline.
 the same type; use `sext`, `zext` or `trunc` to change width and `bitcast` to
 reinterpret bits at the same width.
 
+Integer arithmetic wraps. There is one thing to know when an index is narrower than
+an address: the loop optimizations read `sext(i + 1)` as `sext(i) + 1` when it is
+part of an address, which is false only where `i + 1` wraps. The two addresses are
+then 4 GiB or more apart, so a program that can tell them apart has already left the
+object it indexes. If your language gives such a program a meaning, keep the index
+in `I64`.
+
 Two types exist that you do not construct directly. `Flags` is what `icmp` and
 `fcmp` produce, and it only feeds `select` and `branch`. `Pair` is how
 multi-output machine instructions carry their results internally.

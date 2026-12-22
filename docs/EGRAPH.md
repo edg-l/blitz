@@ -48,6 +48,17 @@ forwarding, SCCP, trivial block-parameter removal and the inliner. After each,
 `compile/canon.rs` re-canonicalizes the class ids the CFG holds, which
 `BLITZ_VERIFY=strict` checks.
 
+**Two comparisons are one class only when every flag agrees.** `a - b` and `0` compare
+equal exactly when `a` and `b` do, but the two set different sign and overflow flags once
+the difference wraps, and a class of flags is read under any condition. So an equality that
+holds for one condition is stated on the `Select` that asks it (`select_of_zero_test`), or
+on the branch (`compile::branch_cond`), never between the `Icmp`s.
+
+`BLITZ_VERIFY=run` runs a function on real inputs and requires every node of a class to give
+the same value, which is the check for a new rule. `irfuzz bytes` does it over every pair of
+bytes; a rule needs the generator to build the shape it matches, and
+`BLITZ_DEBUG=merges` says whether it did.
+
 ## Extraction
 
 `egraph/extract.rs`, bottom-up dynamic programming over the reachable classes.

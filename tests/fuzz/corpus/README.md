@@ -26,6 +26,9 @@ something different after it does.
 | --- | --- | --- |
 | `fixed/index-tail-call-relax.c` | index 116 | `-O1` did not compile, and a build without assertions jumped to the wrong place: relaxation sized a tail call without the frame teardown in front of it, so a short jump over one could be out of range. |
 | `fixed/index-tail-call-relax-back.c` | index 389 | The same, on a loop's back edge. |
+| `fixed/index-seed11133.c` | index 11133 | `-O1` crashed: a load took its address apart into a base and an index across a call that overwrote the base's register. |
+| `fixed/args-seed10557.c` | args 10557 | `-O0` printed 807 for 850. A comparison emitted again after a call lost its type and compared 64 bits of two 32-bit values. |
+| `open/mixed-seed10230.c` | mixed 10230 | `-O1` does not compile: the spill loop keeps spilling its own reloads until the round limit, one register over. |
 | `fixed/pressure-seed131.c` | pressure 131 | `-O1` printed 1375 for 1411. A loop preheader carrying 16 parameters that hoisted nothing. |
 | `fixed/pressure-seed165.c` | pressure 165 | `-O1` printed 3232 for 3260, same shape. |
 | `fixed/pressure-seed158.c` | pressure 158 | `-O1` exited 3 where `-O0` printed -2051. |
@@ -34,8 +37,8 @@ something different after it does.
 | `fixed/args-seed175.c` | args 175 | `-O1` printed 1298 for 544, same cause. |
 | `fixed/pressure-seed128.c` | pressure 128 | `-O1` printed 1878 for 1911, same cause. |
 | `fixed/mixed-seed128.c` | mixed 128 | `-O1` printed 1221 for 1178, same cause. |
-| `open/mixed-seed57.c` | mixed 57 | `-O0` does not compile: register pressure overshoot where every over-budget value is one instruction's own operand. |
+| `fixed/mixed-seed57.c` | mixed 57 | `-O0` did not compile: register pressure overshoot where every over-budget value is one instruction's own operand. |
 | `fixed/pressure-seed39.c` | pressure 39 | `-O1` did not compile until the def stopped interfering with the operand it overwrites. |
 | `fixed/pressure-seed98.c` | pressure 98 | `-O1` did not compile until George's rule let coalescing shorten the live ranges around it. |
 | `fixed/args-seed19.c` | args 19 | `-O1` did not compile once if-conversion put four `cmov`s in a 13-parameter loop: coalescing built the clique, and uncoalescing only undid the unplaced VReg's own merges. |
-| `open/pressure-seed35.c` | pressure 35 | `-O1` does not compile: the capacity wall, reached by a different schedule. |
+| `fixed/pressure-seed35.c` | pressure 35 | `-O1` did not compile: the capacity wall, reached by a different schedule. |

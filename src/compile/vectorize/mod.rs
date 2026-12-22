@@ -795,6 +795,11 @@ fn counter_of(
         // limit covers in whole steps.
         let distance = i128::from(to) - i128::from(from);
         let step = i128::from(iv.step);
+        // The bounds below are worked out in 64 bits, a step and a vector past
+        // either end.
+        if distance.unsigned_abs() > i64::MAX as u128 / 2 {
+            return None;
+        }
         if order == Order::NotEqual && (distance % step != 0 || distance / step <= 0) {
             return None;
         }

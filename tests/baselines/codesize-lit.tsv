@@ -42,6 +42,8 @@ arithmetic/sdiv_negative.c	O0	4	16	1	1	0	0
 arithmetic/sdiv_negative.c	O1	2	6	0	0	0	0
 arithmetic/short_add.c	O0	4	16	1	1	0	0
 arithmetic/short_add.c	O1	2	6	0	0	0	0
+arithmetic/sign_of_wrapped_difference.c	O0	189	788	49	55	32	27
+arithmetic/sign_of_wrapped_difference.c	O1	58	214	0	0	16	3
 arithmetic/srem_basic.c	O0	4	16	1	1	0	0
 arithmetic/srem_basic.c	O1	2	6	0	0	0	0
 arithmetic/srem_negative.c	O0	4	16	1	1	0	0
@@ -160,10 +162,10 @@ bitwise/xor_swap.c	O0	4	16	1	1	0	0
 bitwise/xor_swap.c	O1	2	6	0	0	0	0
 control/block_scope_shadowing.c	O0	117	570	31	36	17	19
 control/block_scope_shadowing.c	O1	35	135	0	0	9	1
-control/branch_on_compare_used_as_value.c	O0	94	454	21	26	11	11
+control/branch_on_compare_used_as_value.c	O0	94	452	21	26	11	11
 control/branch_on_compare_used_as_value.c	O1	52	253	1	2	9	5
-control/branch_on_pair_flags.c	O0	147	598	34	45	30	25
-control/branch_on_pair_flags.c	O1	48	193	0	0	16	3
+control/branch_on_pair_flags.c	O0	153	622	35	48	31	26
+control/branch_on_pair_flags.c	O1	49	189	0	0	16	3
 control/break_basic.c	O0	45	185	12	15	6	7
 control/break_basic.c	O1	12	31	0	0	1	0
 control/break_nested.c	O0	71	301	20	24	9	11
@@ -200,8 +202,8 @@ control/do_while_call_break.c	O0	64	273	18	21	8	9
 control/do_while_call_break.c	O1	19	67	0	0	6	0
 control/do_while.c	O0	103	487	25	34	12	15
 control/do_while.c	O1	31	112	0	0	3	0
-control/do_while_complex.c	O0	95	444	23	31	11	14
-control/do_while_complex.c	O1	34	112	0	0	5	1
+control/do_while_complex.c	O0	101	477	24	34	12	15
+control/do_while_complex.c	O1	34	111	0	0	5	1
 control/do_while_continue.c	O0	52	220	15	18	6	8
 control/do_while_continue.c	O1	11	33	0	0	1	0
 control/do_while_multi_var_break.c	O0	60	248	17	21	8	9
@@ -776,6 +778,8 @@ regalloc/coalesce_pair_from_schedule.c	O0	2187	14244	646	797	302	289
 regalloc/coalesce_pair_from_schedule.c	O1	395	1938	5	19	30	4
 regalloc/coalesce_widens_param_clique.c	O0	1695	12033	678	729	88	81
 regalloc/coalesce_widens_param_clique.c	O1	166	626	0	0	14	3
+regalloc/compare_repeated_after_call.c	O0	67	285	15	19	14	11
+regalloc/compare_repeated_after_call.c	O1	31	144	0	0	13	1
 regalloc/cross_block_spill_addr_reload.c	O0	296	1725	71	88	42	42
 regalloc/cross_block_spill_addr_reload.c	O1	67	347	0	0	4	0
 regalloc/dead_lea_after_folding.c	O0	146	748	37	45	26	28
@@ -914,7 +918,7 @@ types/sizeof.c	O0	4	16	1	1	0	0
 types/sizeof.c	O1	2	6	0	0	0	0
 types/unsigned_char.c	O0	4	16	1	1	0	0
 types/unsigned_char.c	O1	2	6	0	0	0	0
-types/unsigned_literals.c	O0	108	462	21	29	29	22
+types/unsigned_literals.c	O0	108	460	21	29	29	22
 types/unsigned_literals.c	O1	44	174	0	0	17	4
 types/unsigned_ops.c	O0	4	16	1	1	0	0
 types/unsigned_ops.c	O1	2	3	0	0	0	0

@@ -4,7 +4,7 @@
 //!
 //! - `BLITZ_DEBUG`: comma-separated list of categories to enable.
 //!   Categories: `sched`, `liveness`, `regalloc`, `asm`, `licm`, `egraph`, `dce`, `alias`,
-//!   `split`, `phi`, `coalesce`, `slots`, `stats`, `waste`, `fired`, `all`.
+//!   `split`, `phi`, `coalesce`, `slots`, `stats`, `waste`, `fired`, `interp`, `all`.
 //!
 //! - `BLITZ_DEBUG_FN`: optional substring filter on function names.
 //!   When set, only functions whose name contains this string produce output.
@@ -38,7 +38,7 @@ struct BlitzDebugConfig {
 }
 
 /// Every valid `BLITZ_DEBUG` category. `all` enables the lot.
-const CATEGORIES: [&str; 22] = [
+const CATEGORIES: [&str; 23] = [
     "sched",
     "liveness",
     "regalloc",
@@ -61,6 +61,7 @@ const CATEGORIES: [&str; 22] = [
     "indvar",
     "waste",
     "fired",
+    "interp",
 ];
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that

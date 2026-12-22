@@ -1718,6 +1718,20 @@ pub(super) fn lower_block_pure_ops(
         // Look up the result type for this VReg and derive OpSize.
         // For Pair types (e.g., X86Add returns Pair(I64, Flags)), use the first element.
         // For Flags/FP types, default to S64 since they don't use GPR OpSize.
+        //
+        // A machine op with no type is a pass that minted a VReg and did not say
+        // what it holds. Guessing 64 bits compares a zero-extended negative
+        // number as a large positive one, so it is refused instead.
+        if matches!(inst.op, Op::Mach(_)) && !vreg_types.contains_key(&inst.dst) {
+            return Err(CompileError {
+                phase: "lowering".into(),
+                message: format!(
+                    "{:?} defines v{}, whose type nothing recorded, so its width is unknown",
+                    inst.op, inst.dst.0
+                ),
+                location: None,
+            });
+        }
         let result_size = vreg_types
             .get(&inst.dst)
             .map(|ty| match ty {

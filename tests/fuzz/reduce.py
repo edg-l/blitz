@@ -212,7 +212,7 @@ def main():
     )
     ap.add_argument(
         "--blitz",
-        default=os.path.join(os.path.dirname(__file__), "../../target/debug/tinyc"),
+        default=os.path.join(os.path.dirname(__file__), "../../target/checked/tinyc"),
     )
     ap.add_argument(
         "--jobs", type=int, default=int(os.environ.get("JOBS", os.cpu_count()))

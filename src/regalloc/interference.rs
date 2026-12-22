@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
+use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::LivenessInfo;
@@ -305,6 +306,18 @@ pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
             &[Reg::RCX]
         }
         _ => &[],
+    }
+}
+
+/// Whether executing `op` can leave `reg` holding something other than what it
+/// held before, apart from the result `op` writes: a call takes every
+/// caller-saved register, and some instructions have registers of their own.
+pub fn op_clobbers(op: &Op, reg: Reg) -> bool {
+    match op {
+        Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::VoidCallBarrier) => {
+            CALLER_SAVED_GPR.contains(&reg) || CALLER_SAVED_XMM.contains(&reg)
+        }
+        _ => instruction_clobbers(op).contains(&reg),
     }
 }
 
@@ -661,6 +674,16 @@ mod tests {
             graph.adj[0].contains(1),
             "v0 and v1 should interfere (both live before add)"
         );
+    }
+
+    /// A call takes the caller-saved registers and no others, which
+    /// `instruction_clobbers` does not say.
+    #[test]
+    fn a_call_clobbers_what_the_abi_lets_it() {
+        let call = Op::Pseudo(crate::ir::op::PseudoOp::VoidCallBarrier);
+        assert!(op_clobbers(&call, Reg::RCX));
+        assert!(!op_clobbers(&call, Reg::RBX));
+        assert!(!op_clobbers(&Op::Pure(PureOp::Proj0), Reg::RCX));
     }
 
     // Non-overlapping ranges don't interfere.

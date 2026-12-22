@@ -6,6 +6,7 @@ use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase};
 use crate::ir::function::Function;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::allocator::RegAllocResult;
+use crate::regalloc::interference::op_clobbers;
 use crate::x86::RegClass;
 use crate::x86::abi::{
     ArgLoc, ArgSrc, FP_RETURN_REG, GPR_RETURN_REG, assign_args, setup_call_args, stack_arg_bytes,
@@ -78,13 +79,16 @@ fn build_mem_addr(
             .and_then(reg_of);
 
         // Those registers only still hold the address components if nothing
-        // between the Addr and this access overwrote them. The allocator is
+        // between the Addr and this access overwrote them, by writing its
+        // result there or by clobbering them as a call does. The allocator is
         // free to reuse them as soon as the components die, which they do
         // immediately: the Addr was their only consumer.
         let clobbered = barrier_pos.is_none_or(|end| {
             addr_pos >= end
                 || schedule[addr_pos + 1..end].iter().any(|between| {
-                    reg_of(between.dst).is_some_and(|r| Some(r) == base_reg || Some(r) == index_reg)
+                    let lost =
+                        |r: Reg| reg_of(between.dst) == Some(r) || op_clobbers(&between.op, r);
+                    base_reg.is_some_and(lost) || index_reg.is_some_and(lost)
                 })
         });
 

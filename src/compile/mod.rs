@@ -57,6 +57,7 @@ mod effectful;
 use effectful::lower_effectful_op;
 mod dce;
 mod flags_remat;
+pub(crate) mod interp;
 pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
 mod carry;
 mod dependence;
@@ -796,6 +797,13 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("lsr", func, egraph);
     }
 
+    // After every pass that reads a loop's exit test, which knows a counter
+    // compared with its bound and not a difference compared with zero.
+    if opts.enable_branch_cond && branch_cond::run_zero_tests(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("zero-tests", func, egraph);
+    }
+
     // Last before saturation, so it sees the loops every pass above has
     // finished reshaping, and the rules see its facts from their first round.
     if opts.enable_index_range {
@@ -1262,7 +1270,12 @@ pub fn compile(
         // The function's own counter: every pass after this one that mints a
         // VReg -- the splitter's reloads among them -- draws from it, so a VReg
         // minted here and not recorded there is handed out twice.
-        let n = flags_remat::remat_flags(&mut block_schedules, &flags_classes, &mut next_vreg);
+        let n = flags_remat::remat_flags(
+            &mut block_schedules,
+            &flags_classes,
+            &mut vreg_types,
+            &mut next_vreg,
+        );
         if n > 0 {
             crate::trace::fired("flags-remat");
         }

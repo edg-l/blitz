@@ -102,7 +102,7 @@ def main():
     ap.add_argument("--before", help="place the probe above this statement, verbatim")
     ap.add_argument("--cc", default="cc")
     ap.add_argument(
-        "--blitz", default=os.path.join(os.path.dirname(__file__), "../../target/debug/tinyc")
+        "--blitz", default=os.path.join(os.path.dirname(__file__), "../../target/checked/tinyc")
     )
     args = ap.parse_args()
 

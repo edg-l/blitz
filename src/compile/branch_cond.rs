@@ -26,7 +26,7 @@
 //! -- `(a < b) != 0` as a value, tested again -- unwinds to the compare.
 
 use crate::egraph::EGraph;
-use crate::egraph::algebraic::tested_condition;
+use crate::egraph::algebraic::{tested_condition, zero_test};
 use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 
@@ -41,6 +41,23 @@ pub(super) fn run_branch_cond(func: &mut Function, egraph: &EGraph) -> bool {
         while let Some((flags, new_cc)) = tested_condition(egraph, cond.class(), *cc) {
             *cond = EffOperand::Class(flags);
             *cc = new_cc;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Branch on `a == b` where a branch tests `a - b == 0`, and on `a == -k` where
+/// it tests `a + k == 0`, so that the subtraction's own flags can serve it. See
+/// [`zero_test`]. Returns whether any branch changed.
+pub(super) fn run_zero_tests(func: &mut Function, egraph: &mut EGraph) -> bool {
+    let mut changed = false;
+    for block in &mut func.blocks {
+        let Some(EffectfulOp::Branch { cond, cc, .. }) = block.ops.last_mut() else {
+            continue;
+        };
+        if let Some(flags) = zero_test(egraph, cond.class(), *cc) {
+            *cond = EffOperand::Class(flags);
             changed = true;
         }
     }
@@ -99,6 +116,32 @@ mod tests {
                 entry_branch(&func),
                 (flags, CondCode::Sge),
                 "{cc:?} {t} {f}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_test_of_a_difference_becomes_a_comparison_for_equality_only() {
+        for (cc, rewritten) in [(CondCode::Ne, true), (CondCode::Slt, false)] {
+            let mut b = FunctionBuilder::new("z", &[Type::I32, Type::I32], &[Type::I32]);
+            let p = b.params().to_vec();
+            let d = b.sub(p[0], p[1]);
+            let zero = b.iconst(0, Type::I32);
+            let test = b.icmp(cc, d, zero);
+            let (bt, bf) = (b.create_block(), b.create_block());
+            b.branch(test, bt, bf, &[], &[]);
+            for (blk, r) in [(bt, p[0]), (bf, d)] {
+                b.set_block(blk);
+                b.ret(Some(r));
+            }
+            let mut func = b.finalize().expect("branch on a difference");
+            let mut egraph = func.egraph.take().expect("builder attaches an e-graph");
+            assert_eq!(run_zero_tests(&mut func, &mut egraph), rewritten, "{cc:?}");
+            let nodes = &egraph.class(entry_branch(&func).0).nodes;
+            assert_eq!(
+                nodes.iter().any(|n| n.children[..] == [p[0].0, p[1].0]),
+                rewritten,
+                "{cc:?}"
             );
         }
     }

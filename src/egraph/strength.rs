@@ -257,7 +257,9 @@ fn decompose_const_mul(
 
     // k = 2^n - 1, and k = 2^n + 1 beyond the 3/5/9 the `lea` rule already has.
     for (delta, op) in [(1, PureOp::Sub), (-1, PureOp::Add)] {
-        let pow = k + delta;
+        let Some(pow) = k.checked_add(delta) else {
+            continue;
+        };
         if pow > 0 && pow.count_ones() == 1 {
             let n = pow.trailing_zeros() as i64;
             if shift_ok(n) {

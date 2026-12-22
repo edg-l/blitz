@@ -122,7 +122,8 @@ pub enum VecOp {
     /// 32-bit lane: `pmaddwd` against a vector of ones.
     SumWordPairs,
     /// The even-numbered lanes of the first operand, then those of the second:
-    /// `{a0, a2, ..., b0, b2, ...}`.
+    /// `{a0, a2, ..., b0, b2, ...}`. Lanes of 32 and 64 bits only: SSE2 has no
+    /// shuffle that picks narrower ones. The same goes for [`VecOp::Odds`].
     Evens(Lanes),
     /// The odd-numbered lanes of the first operand, then those of the second.
     Odds(Lanes),

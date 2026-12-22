@@ -25,6 +25,7 @@ dependencies = [
 name = "blitztest"
 version = "0.1.0"
 dependencies = [
+ "blitzgen",
  "regex",
 ]
 

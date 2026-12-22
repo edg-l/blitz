@@ -113,6 +113,9 @@ where one target and one e-graph can do what gcc and clang do not.
 - `BLITZ_VERIFY` does not check that loads and stores keep their order.
 - `compare_perf.sh` cannot tell a slower loop from the same loop at a worse address. When
   the hot loop's bytes are identical, time it at several offsets and say so.
+- `tests/fuzz/corpus/open/mixed-seed10230.c` does not compile at `-O1`: the spill loop
+  spills its own reloads until the round limit, one register over at an `add` that
+  reads two of the thirteen live values.
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the
@@ -149,8 +152,7 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 - A `subsume` marker so an isel rule's result replaces the generic node.
 - `bt`, `popcnt`, `bswap`, BMI and carry chains: blocked on tinyc having no
   builtins or idiom that reaches them, and BMI on a CPU feature setting.
-- Correctness: an audit for facts derived in two places; a reference IR
-  interpreter; `gen_c.py` generating structs, which would also let the corpus price
+- Correctness: an audit for facts derived in two places; `gen_c.py` generating structs, which would also let the corpus price
   offset-aware alias analysis.
 - Diagnostics, built when an absence next costs a session: `f0:v14` instead of a
   bare `v14` in dumps, a `BLITZ_DEBUG=spill` category (read the choice off the
@@ -182,6 +184,7 @@ on its own. Read `stalled-cycles-frontend` beside cycles, and shift the code
 | to answer | run |
 | --- | --- |
 | Is everything still right? | `CARGO="cargo gc" bash tests/gates.sh [--full]`, before every commit; `--full` adds the fuzz sweep |
+| Are there bugs nobody has hit yet? | `bash tests/hunt.sh [minutes] [programs\|passes\|ir\|bytes]`, only when Edgar asks for it |
 | Is it faster? | `KERNELS="a b" bash tests/compare_perf.sh <ref-tinyc> [new] [rounds]`; copy the reference out of `target/` first |
 | Did the output change at all? | `bash tests/run_identity.sh <ref> <new>`, which also names the kernels to time |
 | Where do we stand? | `bash tests/run_perf.sh`; `PERF_NOVEC=1` turns the references' vectorizers off and shows the scalar gap |

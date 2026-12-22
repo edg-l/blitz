@@ -51,6 +51,10 @@
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
 # check.
 #
+# The seeds are 1 to `count`, the same every run, so that a gate's answer depends on
+# the compiler alone. `FIRST=<seed>` starts elsewhere, which is how `tests/hunt.sh`
+# covers programs no run has seen.
+#
 # Honors BLITZ_VERIFY, CC, and COMPILE_TIMEOUT (seconds per compile before it is
 # reported as a hang; default 60).
 #
@@ -81,6 +85,7 @@ TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
 CC="${CC:-cc}"
 COUNT="${1:-400}"
 SHAPE="${2:-all}"
+FIRST="${FIRST:-1}"
 # Seconds any single compile may take before it counts as a hang.
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
@@ -160,7 +165,7 @@ programs() {
         mkdir -p "$WORK/abi"
         python3 "$SCRIPT_DIR/gen_abi.py" --out-dir "$WORK/abi"
     else
-        seq 1 "$COUNT"
+        seq "$FIRST" "$((FIRST + COUNT - 1))"
     fi
 }
 

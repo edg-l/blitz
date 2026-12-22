@@ -470,23 +470,40 @@ impl FunctionBuilder {
     /// Compare two integers. The result is a flags value: pass it to
     /// [`Self::select`] or to [`Self::branch`], not to arithmetic.
     pub fn icmp(&mut self, cc: CondCode, a: Value, b: Value) -> Value {
-        self.icmp_canonical(cc, a, b).0
-    }
-
-    /// `icmp`, and the condition the emitted comparison actually tests.
-    ///
-    /// Operands are canonicalized -- a constant moves to the right, which flips
-    /// the condition -- so `1 < u` is emitted as `u > 1`. Anything that reads
-    /// the flags has to test the condition that came *out* of this, not the one
-    /// that went in: a `select` built with the original cc tests `Ult` against
-    /// the flags of `cmp u, 1` and answers `u < 1`.
-    pub fn icmp_canonical(&mut self, cc: CondCode, a: Value, b: Value) -> (Value, CondCode) {
-        let (cc, a, b) = canonical_icmp_operands(&self.egraph, cc, a, b);
-        let node = ENode {
+        self.add_node(ENode {
             op: Op::Pure(PureOp::Icmp(cc)),
             children: smallvec![a.0, b.0],
+        })
+    }
+
+    /// The flags to read and the condition to read them with, for a reader that
+    /// asks whether `cc` holds on `flags`. They are the caller's own unless
+    /// `flags` compares a constant with a value, whose operands trade places
+    /// ([`canonical_icmp_operands`]) and take the condition with them.
+    fn canonical_flags(&mut self, cc: CondCode, flags: Value) -> (Value, CondCode) {
+        let canon = self.egraph.unionfind.find_immutable(flags.0);
+        let operands = self.egraph.class(canon).nodes.iter().find_map(|n| {
+            matches!(n.op, Op::Pure(PureOp::Icmp(_)))
+                .then(|| (Value(n.children[0]), Value(n.children[1])))
+        });
+        let Some((a, b)) = operands else {
+            return (flags, cc);
         };
-        (self.add_node(node), cc)
+        let (swapped, x, y) = canonical_icmp_operands(&self.egraph, cc, a, b);
+        if (x, y) == (a, b) {
+            return (flags, cc);
+        }
+        (self.icmp(swapped, x, y), swapped)
+    }
+
+    /// `icmp` with a constant operand moved to the right, and the condition that
+    /// then says the same: `1 < u` is built as `u > 1`. Read the flags with the
+    /// condition this returns. [`Self::select`] and [`Self::branch`] do the same
+    /// to a plain [`Self::icmp`], so only a caller that keeps the condition
+    /// itself needs this one.
+    pub fn icmp_canonical(&mut self, cc: CondCode, a: Value, b: Value) -> (Value, CondCode) {
+        let (cc, a, b) = canonical_icmp_operands(&self.egraph, cc, a, b);
+        (self.icmp(cc, a, b), cc)
     }
 
     /// Compare two floats, producing a flags value as [`Self::icmp`] does.
@@ -635,7 +652,11 @@ impl FunctionBuilder {
     /// `if flags { t } else { f }`, where `flags` comes from [`Self::icmp`] or
     /// [`Self::fcmp`]. Both arms are evaluated, so this is a branchless choice
     /// rather than control flow; use [`Self::branch`] when an arm must not run.
+    ///
+    /// `cc` is the condition asked of the comparison's operands in the order
+    /// they were given to it.
     pub fn select(&mut self, cc: CondCode, flags: Value, t: Value, f: Value) -> Value {
+        let (flags, cc) = self.canonical_flags(cc, flags);
         let node = ENode {
             op: Op::Pure(PureOp::Select(cc)),
             children: smallvec![flags.0, t.0, f.0],
@@ -860,6 +881,7 @@ impl FunctionBuilder {
                 })
                 .unwrap_or(CondCode::Ne)
         };
+        let (cond, cc) = self.canonical_flags(cc, cond);
         let block = self.current_block_mut();
         assert!(
             !block.terminated,
@@ -1047,8 +1069,8 @@ impl FunctionBuilder {
 /// into a register. Swapping the operands and the condition puts it where the
 /// `X86CmpI` isel rule can match it.
 ///
-/// The swap happens here rather than as an e-graph rewrite because an `Icmp`'s
-/// condition code is read from its e-class -- by [`IRBuilder::branch`] and by
+/// The swap happens where the flags are read rather than as an e-graph rewrite because an `Icmp`'s
+/// condition code is read from its e-class -- by [`FunctionBuilder::branch`] and by
 /// the `Select` isel rule -- independently of which node extraction picks. Two
 /// `Icmp` nodes with different codes in one class would make that read
 /// ambiguous, so the operand order is a normal form the node is built in, not
@@ -1419,17 +1441,23 @@ mod tests {
         assert!(f.is_ok(), "{:?}", f.err());
     }
 
-    /// The condition code a comparison's e-class states must describe the
-    /// operand order the node was built with.
+    /// A select reads a comparison with a constant on the left through the
+    /// swapped comparison and the swapped condition, together.
     #[test]
-    fn icmp_constant_lhs_moves_right_and_flips_the_condition() {
+    fn a_select_on_a_constant_lhs_swaps_the_comparison_and_the_condition() {
         let mut b = FunctionBuilder::new("test", &[Type::I64], &[Type::I64]);
         let x = b.params()[0];
         let five = b.iconst(5, Type::I64);
         let flags = b.icmp(CondCode::Slt, five, x);
+        let v = b.select(CondCode::Slt, flags, x, five);
 
-        let canon = b.egraph.unionfind.find_immutable(flags.0);
-        let node = b.egraph.class(canon).nodes[0].clone();
+        let node = |v: ClassId| {
+            let canon = b.egraph.unionfind.find_immutable(v);
+            b.egraph.class(canon).nodes[0].clone()
+        };
+        let select = node(v.0);
+        assert_eq!(select.op, Op::Pure(PureOp::Select(CondCode::Sgt)));
+        let node = node(select.children[0]);
         assert_eq!(node.op, Op::Pure(PureOp::Icmp(CondCode::Sgt)));
         assert_eq!(node.children[0], x.0);
         assert_eq!(node.children[1], five.0);
@@ -1442,8 +1470,8 @@ mod tests {
         let mut b = FunctionBuilder::new("test", &[Type::I64], &[Type::I64]);
         let x = b.params()[0];
         let five = b.iconst(5, Type::I64);
-        let lhs_const = b.icmp(CondCode::Slt, five, x);
-        let rhs_const = b.icmp(CondCode::Sgt, x, five);
+        let (lhs_const, _) = b.icmp_canonical(CondCode::Slt, five, x);
+        let (rhs_const, _) = b.icmp_canonical(CondCode::Sgt, x, five);
         assert_eq!(
             b.egraph.unionfind.find_immutable(lhs_const.0),
             b.egraph.unionfind.find_immutable(rhs_const.0)
@@ -1457,7 +1485,7 @@ mod tests {
         let mut b = FunctionBuilder::new("test", &[Type::I64], &[Type::I64]);
         let x = b.params()[0];
         let wide = b.iconst(i64::from(i32::MAX) + 1, Type::I64);
-        let flags = b.icmp(CondCode::Slt, wide, x);
+        let (flags, _) = b.icmp_canonical(CondCode::Slt, wide, x);
         let canon = b.egraph.unionfind.find_immutable(flags.0);
         let node = b.egraph.class(canon).nodes[0].clone();
         assert_eq!(node.op, Op::Pure(PureOp::Icmp(CondCode::Slt)));

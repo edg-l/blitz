@@ -65,8 +65,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("complement", complement),
     ("demorgan", demorgan),
     ("negation_distribution", negation_distribution),
-    ("sub_zero_eq_ne", sub_zero_eq_ne),
-    ("add_const_zero_eq_ne", add_const_zero_eq_ne),
+    ("select_of_zero_test", select_of_zero_test),
 ];
 
 /// The type of `class`'s value.
@@ -90,90 +89,73 @@ fn is_constant(egraph: &EGraph, class: ClassId, value: i64) -> bool {
     egraph.get_constant(class).is_some_and(|(v, _)| v == value)
 }
 
-/// `Icmp(Eq/Ne, Sub(a, b), 0)` → `Icmp(Eq/Ne, a, b)` (and the symmetric form).
+/// The comparison that holds exactly when `cc` does of `flags`, where `cc` is
+/// `Eq` or `Ne` and `flags` compare a difference or a sum with zero:
+/// `a - b == 0` is `a == b`, and `a + k == 0` is `a == -k` for a constant `k`.
 ///
-/// Only `Eq`/`Ne` — the rewrite is unsafe for signed ordering comparisons
-/// because `a - b` can overflow, so `Sgt((a - b), 0)` differs from `Sgt(a, b)`
-/// when overflow occurs. Equality is immune: `(a - b) == 0` iff `a == b` in
-/// wrapping arithmetic.
-fn sub_zero_eq_ne(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    icmp_zero(egraph, snap, Op::Pure(PureOp::Sub), |_, a, b| Some((a, b)))
-}
-
-/// `Icmp(Eq/Ne, <inner_op>(x, y), 0)` → `Icmp(Eq/Ne, ..)` over whatever
-/// `rewrite` makes of `(x, y)`, and the symmetric form with the zero on the
-/// left, because `Eq`/`Ne` are symmetric in operand order.
+/// Both hold in wrapping arithmetic, `k` the type's least value included.
 ///
-/// `rewrite` returns the pair the new comparison names, or `None` to leave that
-/// node alone -- the scan then moves on to the next node of the class. The
-/// first node it rewrites is the answer.
-fn icmp_zero(
-    egraph: &mut EGraph,
-    snap: &NodeSnap,
-    inner_op: Op,
-    rewrite: impl Fn(&mut EGraph, ClassId, ClassId) -> Option<(ClassId, ClassId)>,
-) -> Equivalents {
-    let Op::Pure(PureOp::Icmp(cc)) = &snap.op else {
-        return smallvec![];
-    };
-    if !matches!(cc, CondCode::Eq | CondCode::Ne) || snap.children.len() != 2 {
-        return smallvec![];
+/// **This is not an equality of flags.** The two comparisons agree on the zero
+/// flag alone: when `a - b` overflows, its sign and whether `a < b` differ. One
+/// flags class serves every condition tested on the same operands, so merging
+/// the two would answer `a - b < 0` with `a < b`. Whoever reads the flags is
+/// rewritten instead, since the condition it tests is stated there.
+pub(crate) fn zero_test(egraph: &mut EGraph, flags: ClassId, cc: CondCode) -> Option<ClassId> {
+    if !matches!(cc, CondCode::Eq | CondCode::Ne) {
+        return None;
     }
-    let lhs = snap.children[0];
-    let rhs = snap.children[1];
-
-    let inner_side = if is_constant(egraph, rhs, 0) {
-        lhs
-    } else if is_constant(egraph, lhs, 0) {
-        rhs
-    } else {
-        return smallvec![];
-    };
-
-    for node in class_nodes(egraph, inner_side) {
-        if node.op != inner_op || node.children.len() != 2 {
-            continue;
+    let tested = class_nodes(egraph, flags).into_iter().find_map(|node| {
+        if !matches!(node.op, Op::Pure(PureOp::Icmp(_))) {
+            return None;
         }
-        let Some((a, b)) = rewrite(egraph, node.children[0], node.children[1]) else {
-            continue;
+        let (lhs, rhs) = (node.children[0], node.children[1]);
+        if is_constant(egraph, rhs, 0) {
+            Some(lhs)
+        } else {
+            is_constant(egraph, lhs, 0).then_some(rhs)
+        }
+    })?;
+    let (a, b) = class_nodes(egraph, tested).into_iter().find_map(|node| {
+        let (x, y) = match node.children[..] {
+            [x, y] => (x, y),
+            _ => return None,
         };
-        let new_icmp = egraph.add(ENode {
-            op: Op::Pure(PureOp::Icmp(*cc)),
-            children: smallvec![a, b],
-        });
-        return smallvec![new_icmp];
+        match node.op {
+            Op::Pure(PureOp::Sub) => Some((x, y)),
+            Op::Pure(PureOp::Add) => {
+                let (var, k) = match (egraph.get_constant(x), egraph.get_constant(y)) {
+                    (Some(k), None) => (y, k),
+                    (None, Some(k)) => (x, k),
+                    _ => return None,
+                };
+                let negated = mask_to_type(k.0.wrapping_neg(), &k.1);
+                Some((var, make_iconst(egraph, negated, k.1)))
+            }
+            _ => None,
+        }
+    })?;
+    // `0 - b` tested against zero would give `0 == b` back for ever.
+    if is_constant(egraph, a, 0) || is_constant(egraph, b, 0) {
+        return None;
     }
-    smallvec![]
+    Some(egraph.add(ENode {
+        op: Op::Pure(PureOp::Icmp(cc)),
+        children: smallvec![a, b],
+    }))
 }
 
-/// `Icmp(Eq/Ne, Add(a, k), 0)` → `Icmp(Eq/Ne, a, -k)` (and the symmetric form,
-/// including the commuted `Add(k, a)` variant). Only fires when `k` is a
-/// constant whose wrapping negation has the same type as `a`.
-///
-/// Safe because `a + k == 0` iff `a == -k` in wrapping arithmetic — true for
-/// every `k`, including `i64::MIN` (where `-k` wraps back to `i64::MIN` and
-/// the identity still holds). As with the Sub rule, only `Eq`/`Ne` — signed
-/// ordering is unsafe across `Add`'s overflow.
-///
-/// After the rewrite, if the resulting constant fits in `i32`, the `X86CmpI`
-/// isel rule fires and the compare lowers to `cmp r, imm` with no separate
-/// materialized iconst.
-fn add_const_zero_eq_ne(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    icmp_zero(egraph, snap, Op::Pure(PureOp::Add), |egraph, x, y| {
-        let (var, k_class) = match (egraph.get_constant(x), egraph.get_constant(y)) {
-            (Some(_), None) => (y, x),
-            (None, Some(_)) => (x, y),
-            _ => return None, // both const (already folded) or neither
-        };
-        let (k, k_ty) = egraph.get_constant(k_class)?;
-
-        // `-k` with two's-complement wraparound keeps the identity correct.
-        let neg_k = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(k.wrapping_neg(), k_ty)),
-            children: smallvec![],
-        });
-        Some((var, neg_k))
-    })
+/// `Select(Eq/Ne, flags, t, f)` on the comparison [`zero_test`] finds.
+fn select_of_zero_test(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Select(cc)) = snap.op else {
+        return smallvec![];
+    };
+    let Some(flags) = zero_test(egraph, snap.children[0], cc) else {
+        return smallvec![];
+    };
+    smallvec![egraph.add(ENode {
+        op: Op::Pure(PureOp::Select(cc)),
+        children: smallvec![flags, snap.children[1], snap.children[2]],
+    })]
 }
 
 // ── Identity rules ────────────────────────────────────────────────────────────
@@ -1620,218 +1602,99 @@ mod tests {
         assert_eq!(g.find(not_or), g.find(and_not));
     }
 
-    // ── Icmp(Eq/Ne, Sub(a,b), 0) rewrite tests ───────────────────────────────
+    // ── Tests against zero ───────────────────────────────────────────────────
 
-    #[test]
-    fn icmp_eq_sub_zero_rewrites_to_icmp_eq_ab() {
-        use crate::ir::condcode::CondCode;
+    /// `inner(p0, rhs) cc 0`, or with the zero first, selecting `p0` or `p1`;
+    /// and the same select on a direct comparison of `direct`.
+    fn zero_test_and_direct(
+        cc: CondCode,
+        inner: impl Fn(&mut EGraph, ClassId, ClassId) -> (ENode, (ClassId, ClassId)),
+        zero_first: bool,
+        ty: Type,
+    ) -> (EGraph, [ClassId; 2], [ClassId; 2]) {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
+        let [a, b] = [0, 1].map(|i| {
+            g.add(ENode {
+                op: Op::Pure(PureOp::Param(i, ty.clone())),
+                children: smallvec![],
+            })
         });
-        let b = g.add(ENode {
-            op: Op::Pure(PureOp::Param(1, Type::I64)),
-            children: smallvec![],
-        });
-        let zero = iconst(&mut g, 0, Type::I64);
-        let diff = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![a, b],
-        });
-        let eq = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![diff, zero],
-        });
+        let zero = iconst(&mut g, 0, ty);
+        let (node, direct) = inner(&mut g, a, b);
+        let value = g.add(node);
+        let tested = if zero_first {
+            (zero, value)
+        } else {
+            (value, zero)
+        };
+        let mut flags = [ClassId::NONE; 2];
+        let mut selects = [ClassId::NONE; 2];
+        for (i, (x, y)) in [tested, direct].into_iter().enumerate() {
+            flags[i] = g.add(ENode {
+                op: Op::Pure(PureOp::Icmp(cc)),
+                children: smallvec![x, y],
+            });
+            selects[i] = g.add(ENode {
+                op: Op::Pure(PureOp::Select(cc)),
+                children: smallvec![flags[i], a, b],
+            });
+        }
         g.rebuild();
+        (g, flags, selects)
+    }
 
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, b],
-        });
-        assert_eq!(g.find(eq), g.find(direct));
+    fn node(op: PureOp, x: ClassId, y: ClassId) -> ENode {
+        ENode {
+            op: Op::Pure(op),
+            children: smallvec![x, y],
+        }
     }
 
     #[test]
-    fn icmp_ne_zero_sub_symmetric() {
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I32)),
-            children: smallvec![],
-        });
-        let b = g.add(ENode {
-            op: Op::Pure(PureOp::Param(1, Type::I32)),
-            children: smallvec![],
-        });
-        let zero = iconst(&mut g, 0, Type::I32);
-        let diff = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![a, b],
-        });
-        // RHS-first form: Icmp(Ne, 0, Sub(a, b))
-        let ne = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![zero, diff],
-        });
-        g.rebuild();
-
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![a, b],
-        });
-        assert_eq!(g.find(ne), g.find(direct));
+    fn a_zero_test_of_a_difference_or_sum_selects_as_the_direct_comparison() {
+        for cc in [CondCode::Eq, CondCode::Ne] {
+            for zero_first in [false, true] {
+                let (mut g, flags, selects) = zero_test_and_direct(
+                    cc,
+                    |_, a, b| (node(PureOp::Sub, a, b), (a, b)),
+                    zero_first,
+                    Type::I32,
+                );
+                assert_eq!(g.find(selects[0]), g.find(selects[1]), "sub {cc:?}");
+                assert_ne!(
+                    g.find(flags[0]),
+                    g.find(flags[1]),
+                    "the flags differ in sign when the difference overflows"
+                );
+                for k in [7, i32::MIN as i64] {
+                    let (mut g, flags, selects) = zero_test_and_direct(
+                        cc,
+                        |g, a, _| {
+                            let k_class = iconst(g, k, Type::I32);
+                            let neg = iconst(g, (k as i32).wrapping_neg() as i64, Type::I32);
+                            (node(PureOp::Add, k_class, a), (a, neg))
+                        },
+                        zero_first,
+                        Type::I32,
+                    );
+                    assert_eq!(g.find(selects[0]), g.find(selects[1]), "add {k} {cc:?}");
+                    assert_ne!(g.find(flags[0]), g.find(flags[1]));
+                }
+            }
+        }
     }
 
-    // ── Icmp(Eq/Ne, Add(a,k), 0) rewrite tests ───────────────────────────────
-
+    /// `a - b > 0` is not `a > b` when the difference overflows.
     #[test]
-    fn icmp_eq_add_const_zero_rewrites_to_cmp_with_neg_const() {
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let k = iconst(&mut g, 5, Type::I64);
-        let zero = iconst(&mut g, 0, Type::I64);
-        let sum = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, k],
-        });
-        let eq = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![sum, zero],
-        });
-        g.rebuild();
-
-        let neg5 = iconst(&mut g, -5, Type::I64);
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, neg5],
-        });
-        assert_eq!(g.find(eq), g.find(direct));
-    }
-
-    #[test]
-    fn icmp_ne_zero_add_const_symmetric_and_commuted() {
-        // Icmp(Ne, 0, Add(k, a)) — zero on the LHS, constant on the left of Add.
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I32)),
-            children: smallvec![],
-        });
-        let k = iconst(&mut g, 7, Type::I32);
-        let zero = iconst(&mut g, 0, Type::I32);
-        let sum = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![k, a], // commuted: k on left
-        });
-        let ne = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![zero, sum],
-        });
-        g.rebuild();
-
-        let neg7 = iconst(&mut g, -7, Type::I32);
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![a, neg7],
-        });
-        assert_eq!(g.find(ne), g.find(direct));
-    }
-
-    #[test]
-    fn icmp_eq_add_const_int_min_wraparound() {
-        // k = i64::MIN; -k wraps back to i64::MIN. The identity
-        // `a + MIN == 0 iff a == -MIN == MIN` still holds.
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let k = iconst(&mut g, i64::MIN, Type::I64);
-        let zero = iconst(&mut g, 0, Type::I64);
-        let sum = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, k],
-        });
-        let eq = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![sum, zero],
-        });
-        g.rebuild();
-
-        // -i64::MIN == i64::MIN under wrapping — the rewrite targets the same class.
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, k],
-        });
-        assert_eq!(g.find(eq), g.find(direct));
-    }
-
-    #[test]
-    fn icmp_sgt_add_const_zero_not_rewritten() {
-        // Signed ordering: overflow in the Add makes `a + k > 0` diverge from
-        // `a > -k`. Rule must leave it alone.
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let k = iconst(&mut g, 5, Type::I64);
-        let zero = iconst(&mut g, 0, Type::I64);
-        let sum = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, k],
-        });
-        let sgt = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sgt)),
-            children: smallvec![sum, zero],
-        });
-        g.rebuild();
-
-        let neg5 = iconst(&mut g, -5, Type::I64);
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sgt)),
-            children: smallvec![a, neg5],
-        });
-        assert_ne!(g.find(sgt), g.find(direct));
-    }
-
-    #[test]
-    fn icmp_sgt_sub_zero_not_rewritten() {
-        // Signed ordering across Sub's overflow is NOT equivalent: leave alone.
-        use crate::ir::condcode::CondCode;
-        let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let b = g.add(ENode {
-            op: Op::Pure(PureOp::Param(1, Type::I64)),
-            children: smallvec![],
-        });
-        let zero = iconst(&mut g, 0, Type::I64);
-        let diff = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![a, b],
-        });
-        let sgt = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sgt)),
-            children: smallvec![diff, zero],
-        });
-        g.rebuild();
-
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sgt)),
-            children: smallvec![a, b],
-        });
-        // Must NOT be merged.
-        assert_ne!(g.find(sgt), g.find(direct));
+    fn an_ordering_against_zero_is_left_alone() {
+        let (mut g, flags, selects) = zero_test_and_direct(
+            CondCode::Sgt,
+            |_, a, b| (node(PureOp::Sub, a, b), (a, b)),
+            false,
+            Type::I64,
+        );
+        assert_ne!(g.find(selects[0]), g.find(selects[1]));
+        assert_ne!(g.find(flags[0]), g.find(flags[1]));
     }
 
     // ── Negation distribution test ───────────────────────────────────────────

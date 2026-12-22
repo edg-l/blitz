@@ -500,7 +500,7 @@ impl Sink<'_> {
             debug_assert!(exact, "a member read whole was masked on every edge");
             let ty = egraph.class(c).ty.clone();
             let mask = egraph.add(ENode {
-                op: Op::Pure(PureOp::Iconst((1 << kept) - 1, ty)),
+                op: Op::Pure(PureOp::Iconst(((1u64 << kept) - 1) as i64, ty)),
                 children: smallvec![],
             });
             return egraph.add(ENode {

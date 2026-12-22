@@ -78,7 +78,7 @@ def main():
     ap.add_argument("input")
     ap.add_argument("--opt", default="-O0", help="blitz opt level (default -O0)")
     ap.add_argument("--cc", default="cc")
-    ap.add_argument("--blitz", default="./target/debug/tinyc")
+    ap.add_argument("--blitz", default="./target/checked/tinyc")
     ap.add_argument("--delta", type=int, default=1000)
     args = ap.parse_args()
 

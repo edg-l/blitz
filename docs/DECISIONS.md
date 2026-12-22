@@ -54,7 +54,7 @@ These do not expire.
 - **Reusing a `sub`'s flags for a signed comparison with zero is unsound** across
   overflow. Eq/Ne and unsigned only.
 - **Signed-ordering rewrites wait for `nsw`/`nuw`.** Guards:
-  `icmp_sgt_sub_zero_not_rewritten`, `icmp_sgt_add_const_zero_not_rewritten`.
+  `an_ordering_against_zero_is_left_alone` in `egraph::algebraic`.
 - **There is no flag-only ADD.** `Icmp(Eq/Ne, Add(a, k), 0)` becomes a compare with `-k`.
 - **No `ror` or `shrd` form.** They compute what `rol` and `shld` compute at the
   same price, and extraction could not choose.

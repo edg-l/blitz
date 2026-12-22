@@ -10,8 +10,11 @@
 //! - `BLITZ_VERIFY=1` (also `on`, `normal`): structural invariants.
 //! - `BLITZ_VERIFY=strict`: additionally requires every `ClassId` the CFG holds
 //!   to be canonical.
+//! - `BLITZ_VERIFY=run`: the structural invariants, and the IR is run at every
+//!   boundary on inputs at the edges of their types. The one level that sees a
+//!   value that is wrong rather than absent; see `compile::interp`.
 //!
-//! Both must stay green; a failure at either level is a bug.
+//! All must stay green; a failure at any level is a bug.
 //!
 //! # Scope
 //!
@@ -76,6 +79,9 @@ pub enum VerifyLevel {
     Normal,
     /// Also requires canonical `ClassId`s in the CFG.
     Strict,
+    /// Also runs the IR after every pass and compares the answers
+    /// (`compile::interp`).
+    Run,
 }
 
 /// The configured verification level.
@@ -85,9 +91,10 @@ pub fn level() -> VerifyLevel {
             "" | "0" | "off" => VerifyLevel::Off,
             "1" | "on" | "normal" => VerifyLevel::Normal,
             "2" | "strict" => VerifyLevel::Strict,
+            "run" => VerifyLevel::Run,
             other => {
                 eprintln!(
-                    "warning: unknown BLITZ_VERIFY value '{other}', valid: 0, 1, strict; \
+                    "warning: unknown BLITZ_VERIFY value '{other}', valid: 0, 1, strict, run; \
                      treating as 1"
                 );
                 VerifyLevel::Normal
@@ -120,6 +127,9 @@ pub fn verify_stage(stage: &str, func: &Function, egraph: &EGraph) {
             stage,
             errors.join("\n  - ")
         );
+    }
+    if level == VerifyLevel::Run {
+        crate::compile::interp::check_stage(stage, func, egraph);
     }
 }
 

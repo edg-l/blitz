@@ -242,6 +242,12 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   against program shape, and a full sweep fails if one was never used. **A new pass
   calls `trace::fired` where it commits and gets a name in that list.** Reaching a
   transform is not testing it: plant a bug in it and see the sweep fail.
+- `BLITZ_VERIFY=run` -- runs the function's IR on a few inputs after every pass
+  (`compile::interp`) and names the first stage that changed the answer, or the
+  e-class whose forms are not equal. `BLITZ_VERIFY_SEED=<n>` picks other inputs and
+  `bytes` takes every value of up to two 8-bit parameters. `BLITZ_DEBUG=interp` says how
+  many inputs a function was judged on. It stops at the IR: scheduling, allocation and
+  encoding are not run.
 - `BLITZ_VERIFY=1` / `=strict` -- IR structure, canonical ClassIds, and at machine
   level: no surviving vreg, no read of a register unwritten on some path, no reload
   of a slot nothing stored. Cannot see a register holding the *wrong* value.
