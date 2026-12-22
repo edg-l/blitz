@@ -29,6 +29,9 @@ Source (C via tinyc)
      value a loop carries unchanged is invariant to them -- an outer counter
      threaded through an inner header is one -- and again after the rewrite,
      which then runs again)
+  -> Unrolling (-O1; a short outer loop whose counter an inner loop steps or
+     multiplies by, one copy of its body per iteration; after SCCP, which
+     runs again on the copies)
   -> Mask sinking (-O1; a running total masked every iteration is masked where
      it is read; after if-conversion, before the vectorizer)
   -> Closed forms (-O1; a loop that only counts and sums is replaced by what it
@@ -150,6 +153,8 @@ Source (C via tinyc)
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
   - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
+  - `unroll.rs` -- A short outer loop with constant ends becomes one copy of its body per iteration, where an inner loop steps by its counter or multiplies by it, so that each copy has a constant stride; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-unroll`)
+  - `copy_loop.rs` -- What `specialize` and `unroll` share: a new name for everything a copied block defines, and operations rebuilt to read them
   - `closed_form.rs` -- A loop with no effects whose every parameter steps by something linear in its counters is replaced by a formula in the trip count; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-closed-form`)
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
   - `pressure.rs` -- Register-pressure estimate before scheduling, shared by LICM and inlining to decide whether a transform fits

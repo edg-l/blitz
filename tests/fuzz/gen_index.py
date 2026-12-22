@@ -8,7 +8,8 @@ fails or they meet their limit, between ends that are constants or known only wh
 the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
 previous iteration stored (`compile::carry`), and a loop around a loop with a total
-of its own (`compile::vectorize::outer`). A whole loop may sit under a condition
+of its own (`compile::vectorize::outer`), and a few rounds of a loop whose stride is
+the round's number (`compile::unroll`). A whole loop may sit under a condition
 that was stored in a variable first (`compile::branch_cond`). Some loops are in a
 function of their own that is handed two or three pointers, often into one array a few
 elements apart, where running a vector at a time is right for some distances and wrong
@@ -218,6 +219,94 @@ class Gen:
                 t = t + v if op == "+" else t ^ v
             env[d][j] = t & mask
 
+    def strides(self, ty, arrays, env, out):
+        """`for g in 1..5 { for i by g, or over i * g { ... } }`: a stride per round.
+
+        The rounds count up or down by one or two, or double, which is no counter; the
+        number of rounds goes past what is unrolled and to none; the round's number is
+        read after the loop; a value one round leaves is read by the next.
+        """
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        a, d = r.choice(arrays), r.choice(arrays)
+        rounds = r.choice([0, 1, 2, 3, 4, 4, 4, 5, 8, 9])
+        first, by = r.choice([1, 1, 1, 2]), r.choice([1, 1, 1, 2, -1, None])
+        ty_g = r.choice(["int", "int", "long", "unsigned int"])
+        if by is None:
+            rounds = min(rounds, 4)
+            numbers = [first << k for k in range(rounds + 1)]
+        else:
+            if by < 0:
+                first = max(rounds, 1)
+            numbers = [first + by * k for k in range(rounds + 1)]
+        # After the last round a count down stands at zero.
+        numbers, past = numbers[:-1], numbers[-1]
+        test = r.choice(["!=", "<" if by is None or by > 0 else ">"])
+        end = f"{past} + zero0" if r.random() < 0.15 else f"{past}"
+        step = "g = g * 2" if by is None else f"g = g + {by}" if by > 0 else "g = g - 1"
+        condition = f"g {test} {end}" if r.random() < 0.8 else f"{end} { {'<': '>', '>': '<'}.get(test, test)} g"
+        limit = r.choice([N, N - 1, 7])
+        form = r.choice(["step", "step", "scale", "shift", "down"])
+        kind = r.choice(["sum", "sum", "store", "both"])
+        ahead = r.random() < 0.3
+        leave = r.random() < 0.1
+        skip = r.random() < 0.15
+        shape = {
+            "step": ("i = 0; i < {l}; i = i + g", "i"),
+            "scale": ("i = 0; i * g < {l}; i = i + 1", "i * g"),
+            "shift": ("i = 0; i + (g << 1) < {l}; i = i + 1", "i + (g << 1)"),
+            "down": ("i = {l} - 1; i >= 0; i = i - g", "i"),
+        }[form]
+        # A `long` or unsigned number would make the counter's own arithmetic mixed.
+        g = "g" if ty_g == "int" else "h"
+        head = shape[0].format(l=limit).replace("g", g)
+        at = shape[1].replace("g", g)
+        body = []
+        if kind != "store":
+            body.append(f"s = (s + {a}[{at}] * 3) & 65535;")
+        if kind != "sum":
+            body.append(f"{d}[{at}] = ({a}[{at}] + {g} + last) & {mask};")
+        if ahead:
+            body.append("last = (last + i) & 31;")
+        lines = ["int last = 1;", f"{ty_g} g = {first};",
+                 f"while ({condition}) {{"]
+        if g == "h":
+            lines.append("    int h = g;")
+        if skip:
+            lines += [f"    if ({g} != 2) {{"]
+        pad = "        " if skip else "    "
+        lines += [f"{pad}for (int {head}) {{"] + [f"{pad}    {x}" for x in body] + [f"{pad}}}"]
+        if skip:
+            lines.append("    }")
+        if leave:
+            lines += ["    if (s > 40000) {", "        break;", "    }"]
+        lines += [f"    {step};", "}", "s = (s + (g & 63) * 5 + last) & 65535;"]
+        # Names of its own, under a condition or not.
+        out.append("    if (zero0 == 0) {")
+        out.extend("        " + x for x in lines)
+        out.append("    }")
+
+        last, at_g = 1, first
+        for at_g in numbers:
+            if not (skip and at_g == 2):
+                i = limit - 1 if form == "down" else 0
+                while True:
+                    where = {"step": i, "scale": i * at_g, "shift": i + (at_g << 1), "down": i}[form]
+                    if where < 0 if form == "down" else where >= limit:
+                        break
+                    if kind != "store":
+                        env["s"] = (env["s"] + env[a][where] * 3) & 65535
+                    if kind != "sum":
+                        env[d][where] = (env[a][where] + at_g + last) & mask
+                    if ahead:
+                        last = (last + i) & 31
+                    i += at_g if form == "step" else -at_g if form == "down" else 1
+            if leave and env["s"] > 40000:
+                break
+        else:
+            at_g = past
+        env["s"] = (env["s"] + (at_g & 63) * 5 + last) & 65535
+
     def through_pointers(self, ty, arrays, env, out):
         """`h(a + 3, a, n, x)`: a loop over pointers that may overlap."""
         r = self.r
@@ -306,7 +395,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest])
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.strides] * 2)
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return

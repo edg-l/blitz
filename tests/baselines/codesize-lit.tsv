@@ -257,7 +257,7 @@ control/mixed_operators.c	O1	58	228	0	0	11	2
 control/nested_if.c	O0	4	16	1	1	0	0
 control/nested_if.c	O1	2	6	0	0	0	0
 control/nested_while_accum.c	O0	87	399	23	29	13	15
-control/nested_while_accum.c	O1	59	269	0	0	9	1
+control/nested_while_accum.c	O1	90	349	0	0	11	0
 control/nested_while.c	O0	62	262	18	21	8	10
 control/nested_while.c	O1	10	27	0	0	1	0
 control/short_circuit_and.c	O0	4	16	1	1	0	0
@@ -728,6 +728,8 @@ optimization/string_dedup.c	O0	21	92	5	4	6	3
 optimization/string_dedup.c	O1	10	53	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	28	125	7	5	8	4
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4	0
+optimization/unroll_strides.c	O0	404	1964	111	131	68	68
+optimization/unroll_strides.c	O1	221	841	0	0	39	2
 optimization/value_range.c	O0	576	2475	138	162	133	120
 optimization/value_range.c	O1	185	671	0	0	60	13
 optimization/vectorize_against_counter.c	O0	529	3040	127	166	100	98

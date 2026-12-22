@@ -19,7 +19,8 @@ use super::cfg::{
 use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, branch_cond, carry, closed_form, dce, dse,
-    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, vectorize,
+    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, unroll,
+    vectorize,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -260,6 +261,19 @@ pub(super) fn run_ir_passes(
         crate::trace::fired("sccp");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
+    }
+
+    // A short outer loop, once per value of its counter. After SCCP: until it runs, a
+    // counter threaded through the inner loop's header is not one. It runs again on the
+    // copies, where what the counter decides is a constant. Before the vectorizer, which
+    // takes the inner loops this gives a constant stride.
+    if opts.enable_unroll && unroll::run_unroll(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("unroll", func, egraph);
+        if opts.enable_sccp && sccp::run_sccp(func, egraph) {
+            canonicalize_class_refs(func, egraph);
+            crate::verify::verify_stage("sccp-unrolled", func, egraph);
+        }
     }
 
     // A total masked every iteration, masked where it is read. After

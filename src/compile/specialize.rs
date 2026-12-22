@@ -34,7 +34,7 @@
 //! # What it refuses
 //!
 //! - A loop that is not innermost, or whose copies come to more than
-//!   [`MAX_CLONED_OPS`].
+//!   [`MAX_COPIED_OPS`].
 //! - A machine whose copies form an irreducible loop, one entered at two
 //!   places: every loop pass behind this one works on natural loops, so the
 //!   copies would lose more than the branches they save.
@@ -42,26 +42,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use smallvec::smallvec;
-
+use crate::egraph::EGraph;
 use crate::egraph::algebraic::eval_icmp;
-use crate::egraph::{EGraph, ENode};
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
-use crate::ir::types::Type;
+use crate::ir::op::{ClassId, Op, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
 use super::cfg::{
     block_id_to_idx, compute_idom, compute_rpo, dominates, natural_loops, predecessor_indices,
     successor_indices,
 };
+use super::copy_loop::{MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op};
 use super::indvar::{rebuild_at_entry, single_node};
-
-/// The most memory accesses, calls and branches the copies of one loop may
-/// hold. Jumps are free: they lay out as fallthroughs or merge into the branch
-/// before them.
-const MAX_CLONED_OPS: usize = 64;
 
 /// The value of every state parameter in scope at a point.
 type Env = BTreeMap<ClassId, i64>;
@@ -170,7 +163,7 @@ fn plan<'a>(func: &Function, egraph: &EGraph, cfg: &'a Cfg, header: usize) -> Op
         let term = decided(egraph, func.blocks[block].ops.last()?, &env);
         ops += func.blocks[block].ops.len() - 1;
         ops += usize::from(matches!(term, EffectfulOp::Branch { .. }));
-        if ops > MAX_CLONED_OPS {
+        if ops > MAX_COPIED_OPS {
             return None;
         }
         for (target, args) in terminator_edges(&term) {
@@ -340,26 +333,7 @@ fn apply(func: &mut Function, egraph: &mut EGraph, plan: &Plan) -> Option<()> {
             };
             map.insert(class, value);
         }
-        for op in &func.blocks[*block].ops {
-            let (results, is_load) = match op {
-                EffectfulOp::Load { result, .. } => (vec![result.class()], true),
-                EffectfulOp::Call { results, .. } => {
-                    (results.iter().map(|r| r.class()).collect(), false)
-                }
-                _ => continue,
-            };
-            for class in results {
-                let class = egraph.find_immutable(class);
-                let ty = egraph.class(class).ty.clone();
-                let op = if is_load {
-                    PseudoOp::LoadResult(uid, ty)
-                } else {
-                    PseudoOp::CallResult(uid, ty)
-                };
-                uid += 1;
-                map.insert(class, leaf(egraph, Op::Pseudo(op)));
-            }
-        }
+        name_results(egraph, &func.blocks[*block], &mut uid, &mut map);
         own.insert(key, map);
     }
 
@@ -523,30 +497,6 @@ fn exits(
     Some(exits.collect())
 }
 
-/// Every class a block of the loop defines, or `None` when two define the same
-/// one: a copy could not tell whose it reads.
-fn definitions(
-    func: &Function,
-    egraph: &EGraph,
-    body: &BTreeSet<usize>,
-) -> Option<BTreeSet<ClassId>> {
-    let mut defined = BTreeSet::new();
-    let mut define = |c: ClassId| defined.insert(egraph.find_immutable(c));
-    for &b in body {
-        let block = &func.blocks[b];
-        let fresh = egraph.block_params_of(block.id).all(|(_, c)| define(c))
-            && block.ops.iter().all(|op| match op {
-                EffectfulOp::Load { result, .. } => define(result.class()),
-                EffectfulOp::Call { results, .. } => results.iter().all(|r| define(r.class())),
-                _ => true,
-            });
-        if !fresh {
-            return None;
-        }
-    }
-    Some(defined)
-}
-
 /// Add to `found` every class of `defined` that `c` is computed from.
 fn collect_reached(
     egraph: &EGraph,
@@ -584,24 +534,6 @@ fn reaches(egraph: &EGraph, c: ClassId, live: &BTreeMap<ClassId, ClassId>) -> bo
     !found.is_empty()
 }
 
-fn rebuild_op(
-    egraph: &mut EGraph,
-    op: &mut EffectfulOp,
-    rebuild: &mut impl FnMut(&mut EGraph, ClassId) -> Option<ClassId>,
-) -> Option<()> {
-    let mut ok = true;
-    op.for_each_class_id_mut(|c| {
-        if *c == ClassId::NONE || !ok {
-            return;
-        }
-        match rebuild(egraph, *c) {
-            Some(rebuilt) => *c = rebuilt,
-            None => ok = false,
-        }
-    });
-    ok.then_some(())
-}
-
 fn retarget(term: &mut EffectfulOp, targets: &[BlockId]) {
     match (term, targets) {
         (EffectfulOp::Jump { target, .. }, &[to]) => *target = to,
@@ -613,17 +545,6 @@ fn retarget(term: &mut EffectfulOp, targets: &[BlockId]) {
         ) => (*bb_true, *bb_false) = (t, f),
         _ => {}
     }
-}
-
-fn leaf(egraph: &mut EGraph, op: Op) -> ClassId {
-    egraph.add(ENode {
-        op,
-        children: smallvec![],
-    })
-}
-
-fn param(egraph: &mut EGraph, block: BlockId, index: u32, ty: Type) -> ClassId {
-    leaf(egraph, Op::Pure(PureOp::BlockParam(block, index, ty)))
 }
 
 /// Whether every cycle is entered at one block: each edge that goes backward in
@@ -650,6 +571,7 @@ mod tests {
     use super::*;
     use crate::ir::builder::{FunctionBuilder, Value};
     use crate::ir::condcode::CondCode;
+    use crate::ir::types::Type;
 
     /// A loop of two states, each arm naming the other, returning its counter:
     ///
@@ -741,7 +663,7 @@ mod tests {
 
     #[test]
     fn a_body_over_the_size_limit_is_left_alone() {
-        let (mut func, mut egraph) = toggle(false, MAX_CLONED_OPS + 1);
+        let (mut func, mut egraph) = toggle(false, MAX_COPIED_OPS + 1);
         assert!(!run_specialize(&mut func, &mut egraph));
     }
 }

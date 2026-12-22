@@ -39,7 +39,7 @@ struct BlitzDebugConfig {
 }
 
 /// Every valid `BLITZ_DEBUG` category. `all` enables the lot.
-const CATEGORIES: [&str; 24] = [
+const CATEGORIES: [&str; 25] = [
     "sched",
     "liveness",
     "regalloc",
@@ -47,6 +47,7 @@ const CATEGORIES: [&str; 24] = [
     "licm",
     "lsr",
     "mask-sink",
+    "unroll",
     "closed-form",
     "carry",
     "egraph",
@@ -68,13 +69,14 @@ const CATEGORIES: [&str; 24] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 52] = [
+pub const TRANSFORMS: [&str; 53] = [
     "tail-loop",
     "inline",
     "store-forwarding",
     "dse",
     "branch-cond",
     "specialize",
+    "unroll",
     "ifconv",
     "sccp",
     "mask-sink",

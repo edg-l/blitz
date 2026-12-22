@@ -27,6 +27,7 @@ mod canon;
 mod carry;
 pub(crate) mod cfg;
 mod closed_form;
+mod copy_loop;
 mod dce;
 mod dependence;
 pub mod dse;
@@ -61,6 +62,7 @@ mod state;
 mod tail_call;
 mod tail_loop;
 mod terminator;
+mod unroll;
 mod vectorize;
 
 pub use alias::{AddrBase, AliasInfo};

@@ -39,12 +39,16 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A short outer loop unrolled completely.** This is clang's `x3.1` on `array_stride`:
-  `for (stride = 1; stride < 5; ..)` becomes four loops, each with a stride known at compile
-  time that the vectorizer can take. Unrolling it by hand takes blitz from 101M to 66M
-  instructions. Time it on a quiet machine: the runs so far were disturbed.
-  *First*: copy the body once per iteration where the trip count is a small constant and the
-  loop holds another loop. `specialize` already copies a loop's body per state.
+1. **Two vectors per iteration for a sum.** The vector loop adds into one accumulator, and
+  an add waits for the one before it, so a sum is held to one vector per cycle however
+  little else the loop does. clang adds into two and joins them at the end. Its lead on
+  `array_stride` is `x2.1` and is mostly this by the look of the two loops, which nobody
+  has measured apart yet; `branchy_filter` (`x1.14`) and `bitscan` (`x2.18`) are the others
+  to look at.
+  *First*: measure the prize with `clang -mllvm -force-vector-interleave=1` against its own
+  default on those three.
+  *Then*: in `vectorize/splice.rs`, a second accumulator per reduction and a body made
+  twice, the second at the counter plus one vector.
 
 2. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on

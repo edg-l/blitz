@@ -95,6 +95,9 @@ pub struct CompileOptions {
     /// Copy a loop's body per value of a parameter that only holds constants;
     /// see `compile::specialize`.
     pub enable_specialize: bool,
+    /// Unroll a short outer loop whose counter an inner loop steps or scales by;
+    /// see `compile::unroll`.
+    pub enable_unroll: bool,
     /// Mask a running total where it is read rather than on every iteration;
     /// see `compile::mask_sink`.
     pub enable_mask_sink: bool,
@@ -183,6 +186,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("dse", |o| &mut o.enable_dse),
     ("ifconv", |o| &mut o.enable_ifconv),
     ("specialize", |o| &mut o.enable_specialize),
+    ("unroll", |o| &mut o.enable_unroll),
     ("mask-sink", |o| &mut o.enable_mask_sink),
     ("closed-form", |o| &mut o.enable_closed_form),
     ("branch-cond", |o| &mut o.enable_branch_cond),
@@ -282,6 +286,7 @@ impl CompileOptions {
             enable_dse: false,
             enable_ifconv: false,
             enable_specialize: false,
+            enable_unroll: false,
             enable_mask_sink: false,
             enable_closed_form: false,
             enable_branch_cond: false,
@@ -321,6 +326,7 @@ impl CompileOptions {
             enable_dse: true,
             enable_ifconv: true,
             enable_specialize: true,
+            enable_unroll: true,
             enable_mask_sink: true,
             enable_closed_form: true,
             enable_branch_cond: true,

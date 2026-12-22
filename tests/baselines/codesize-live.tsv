@@ -3,7 +3,7 @@
 accum_pair.c	O0	703	4244	204	248	128	130
 accum_pair.c	O1	155	676	8	9	18	5
 array_stride.c	O0	343	2015	96	116	61	64
-array_stride.c	O1	116	490	0	0	22	0
+array_stride.c	O1	173	764	0	0	33	0
 bitscan.c	O0	583	3629	179	213	91	95
 bitscan.c	O1	164	672	0	0	36	0
 branchy_filter.c	O0	473	2936	147	173	72	73

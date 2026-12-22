@@ -36,6 +36,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [SCCP](#sccp)
 - [Inner-loop parameters that only forward the outer loop's](#inner-loop-parameters-that-only-forward-the-outer-loops)
 - [Loop specialization by state](#loop-specialization-by-state)
+- [A short outer loop unrolled for its stride](#a-short-outer-loop-unrolled-for-its-stride)
 - [Weighting class placement by loop depth](#weighting-class-placement-by-loop-depth)
 
 **Vectorizer**
@@ -2300,6 +2301,23 @@ It exposed a wrong answer at fuzz `args` seed 112: `spill::SpillPlacement`
 kept one definition per VReg, so a constant coalesced with the add that updates
 it was rematerialized as the constant (`fuzz/corpus/fixed/args-seed112.c`).
 
+
+## A short outer loop unrolled for its stride
+
+`compile::unroll` makes one copy of an outer loop's body per iteration when at most eight
+run and a loop inside steps by the outer counter (`i = i + stride`) or multiplies by it
+(`a[i * stride]`). Each copy then has a constant stride. `array_stride`'s four rounds become
+strides 1 and 2, which the vectorizer takes, and 3 and 4, which stay scalar.
+
+```
+cycles        array_stride -31.2% (5 rounds); the other 23 kernels are the same code
+              at four code positions: -30%  -22%  -56%  -14%
+instructions  101M -> 64M; clang 27M, and x2.1 fewer cycles
+```
+
+An outer loop that only repeats its inner one is left alone: a copy per round would add
+code and tell the inner loop nothing. The pass runs after SCCP because a counter threaded
+through the inner loop's header is not recognized as one before it.
 
 ## Loop specialization by state
 

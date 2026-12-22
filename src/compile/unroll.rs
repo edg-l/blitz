@@ -1,0 +1,366 @@
+//! A short outer loop is replaced by one copy of its body per iteration.
+//!
+//! ```text
+//! P: jump H(1, t0)                        P:  jump B1
+//! H(s, t): branch s < 5 -> B, X           B1: ..; i + 1; ..; jump B2
+//! B: ..; i + s; ..; jump H(s + 1, t')  => ..
+//!                                         B4: ..; i + 4; ..; jump H(5, t4)
+//!                                         H(s, t): jump X
+//! ```
+//!
+//! The header stays, and what enters it is what the last iteration left. Every use of
+//! its parameters after the loop is then right as it stands.
+//!
+//! # When it is worth it
+//!
+//! A copy costs code, and most outer loops gain nothing from knowing which iteration
+//! they are in. The one that does has a loop inside that steps by the outer counter or
+//! multiplies by it: `i = i + s`, `a[i * s]`. In a copy the stride is a constant, which
+//! the vectorizer and the addressing modes need.
+//!
+//! # What it asks
+//!
+//! - The header only tests the counter, against a constant and from a constant, and is
+//!   the only way out. At most [`MAX_TRIPS`] iterations run.
+//! - One back edge, a jump.
+//! - The copies hold no more than [`MAX_COPIED_OPS`] accesses, calls and branches.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::egraph::EGraph;
+use crate::egraph::algebraic::eval_icmp;
+use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
+use crate::ir::function::{BasicBlock, Function};
+use crate::ir::op::{ClassId, Op, PureOp};
+
+use super::barrier::terminator_edges;
+use super::cfg::{block_id_to_idx, collect_block_roots};
+use super::copy_loop::{MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op};
+use super::dce::eliminate_unreachable_blocks;
+use super::indvar::{
+    entry_values, header_arg, header_edges, induction_vars, rebuild_at_entry, single_node,
+};
+use super::licm::{LoopInfo, detect_loops};
+
+/// The most iterations that become copies.
+const MAX_TRIPS: usize = 8;
+
+/// Unrolls every loop that qualifies. Returns whether any did.
+pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
+    let mut changed = false;
+    // Each round takes away a loop that holds another and copies only what is inside it.
+    'again: loop {
+        let loops = detect_loops(func);
+        for outer in &loops {
+            if let Some(plan) = plan(func, egraph, outer, &loops)
+                && replace(func, egraph, outer, &plan).is_some()
+            {
+                eliminate_unreachable_blocks(func);
+                crate::trace::fired("unroll");
+                changed = true;
+                continue 'again;
+            }
+        }
+        return changed;
+    }
+}
+
+/// How a loop comes apart.
+struct Plan {
+    counter: ClassId,
+    /// The counter's value in each iteration.
+    values: Vec<i64>,
+    /// Where the header's branch goes into the body.
+    inside: (BlockId, TermArgs),
+    /// Where it leaves the loop.
+    outside: (BlockId, TermArgs),
+}
+
+fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) -> Option<Plan> {
+    let inner: Vec<&LoopInfo> = loops
+        .iter()
+        .filter(|l| l.header_idx != outer.header_idx && outer.body.contains(&l.header_idx))
+        .collect();
+    let (&[latch], &[entry]) = (&outer.latches[..], &outer.entries[..]) else {
+        return None;
+    };
+    if inner.is_empty() || !matches!(func.blocks[latch].ops.last()?, EffectfulOp::Jump { .. }) {
+        return None;
+    }
+    let header = &func.blocks[outer.header_idx];
+    let [
+        EffectfulOp::Branch {
+            cond,
+            cc,
+            bb_true,
+            bb_false,
+            true_args,
+            false_args,
+        },
+    ] = &header.ops[..]
+    else {
+        return None;
+    };
+    let index = block_id_to_idx(func);
+    let stays = |b: &BlockId| outer.body.contains(&index[b]);
+    if !stays(bb_true) || stays(bb_false) {
+        return None;
+    }
+    // No other way out, and every copy's size.
+    let mut ops = 0;
+    for &b in outer.body.iter().filter(|&&b| b != outer.header_idx) {
+        let (last, effects) = func.blocks[b].ops.split_last()?;
+        let edges = terminator_edges(last);
+        if edges.is_empty() || !edges.iter().all(|(target, _)| stays(target)) {
+            return None;
+        }
+        ops += effects.len() + usize::from(matches!(last, EffectfulOp::Branch { .. }));
+    }
+
+    let test = single_node(egraph, cond.class())?;
+    if !matches!(test.op, Op::Pure(PureOp::Icmp(_))) {
+        return None;
+    }
+    let [a, b] = [test.children[0], test.children[1]].map(|c| egraph.find_immutable(c));
+    let iv = induction_vars(func, egraph, outer)
+        .into_iter()
+        .find(|iv| iv.step != 0 && (iv.class == a || iv.class == b))?;
+    let (first, ty) = egraph.get_constant(header_arg(func, entry, header.id, iv.param_idx)?)?;
+    let limit = egraph.get_constant(if iv.class == a { b } else { a })?.0;
+    let wrap = 64 - ty.bit_width();
+    let mut values = Vec::new();
+    let mut at = first;
+    while if iv.class == a {
+        eval_icmp(cc, at, limit)?
+    } else {
+        eval_icmp(cc, limit, at)?
+    } {
+        values.push(at);
+        if values.len() > MAX_TRIPS || values.len() * ops > MAX_COPIED_OPS {
+            return None;
+        }
+        at = at.wrapping_add(iv.step) << wrap >> wrap;
+    }
+    if values.is_empty() || !inner.iter().any(|l| scales(func, egraph, l, iv.class)) {
+        return None;
+    }
+    Some(Plan {
+        counter: iv.class,
+        values,
+        inside: (*bb_true, true_args.clone()),
+        outside: (*bb_false, false_args.clone()),
+    })
+}
+
+/// Whether `inner` steps a parameter by a function of `counter`, or multiplies
+/// one of its own values by one.
+fn scales(func: &Function, egraph: &EGraph, inner: &LoopInfo, counter: ClassId) -> bool {
+    let header = &func.blocks[inner.header_idx];
+    let Some(own) = definitions(func, egraph, &inner.body) else {
+        return false;
+    };
+    let mut reads = Reads {
+        egraph,
+        counter,
+        own: &own,
+        memo: HashMap::new(),
+    };
+    let steps = inner.latches.iter().any(|&latch| {
+        (0..header.param_types.len()).any(|i| {
+            let param = egraph.block_param_class(header.id, i as u32);
+            let next = header_arg(func, latch, header.id, i).and_then(|c| single_node(egraph, c));
+            next.is_some_and(|n| {
+                matches!(n.op, Op::Pure(PureOp::Add | PureOp::Sub))
+                    && n.children
+                        .iter()
+                        .any(|&c| Some(egraph.find_immutable(c)) == param)
+                    && n.children.iter().any(|&c| reads.of(c) == Read::COUNTER)
+            })
+        })
+    });
+    steps
+        || inner.body.iter().any(|&b| {
+            collect_block_roots(&func.blocks[b], egraph)
+                .into_iter()
+                .any(|root| reads.of(root).scaled)
+        })
+}
+
+/// What a value is computed from.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Read {
+    counter: bool,
+    /// Something the inner loop defines.
+    own: bool,
+    /// Something else no copy knows.
+    other: bool,
+    /// Whether a product of the two is in it.
+    scaled: bool,
+}
+
+impl Read {
+    /// A value every copy knows, and each its own.
+    const COUNTER: Read = Read {
+        counter: true,
+        own: false,
+        other: false,
+        scaled: false,
+    };
+}
+
+struct Reads<'a> {
+    egraph: &'a EGraph,
+    counter: ClassId,
+    own: &'a BTreeSet<ClassId>,
+    memo: HashMap<ClassId, Read>,
+}
+
+impl Reads<'_> {
+    fn of(&mut self, c: ClassId) -> Read {
+        if c == ClassId::NONE {
+            return Read::default();
+        }
+        let c = self.egraph.find_immutable(c);
+        if c == self.counter {
+            return Read::COUNTER;
+        }
+        if let Some(&known) = self.memo.get(&c) {
+            return known;
+        }
+        let read = self.look(c);
+        self.memo.insert(c, read);
+        read
+    }
+
+    fn look(&mut self, c: ClassId) -> Read {
+        let unknown = Read {
+            other: true,
+            ..Read::default()
+        };
+        if self.own.contains(&c) {
+            return Read {
+                own: true,
+                ..Read::default()
+            };
+        }
+        let egraph = self.egraph;
+        if egraph.get_constant(c).is_some() {
+            return Read::default();
+        }
+        let Some(node) = single_node(egraph, c) else {
+            return unknown;
+        };
+        if node.children.is_empty() || node.op.is_barrier() {
+            return unknown;
+        }
+        let of: Vec<Read> = node.children.iter().map(|&c| self.of(c)).collect();
+        let product = matches!(node.op, Op::Pure(PureOp::Mul | PureOp::Shl))
+            && of.contains(&Read::COUNTER)
+            && of.iter().any(|r| r.own);
+        Read {
+            counter: of.iter().any(|r| r.counter),
+            own: of.iter().any(|r| r.own),
+            other: of.iter().any(|r| r.other),
+            scaled: product || of.iter().any(|r| r.scaled),
+        }
+    }
+}
+
+/// Puts the copies in front of the header and takes its back edge away. `None`, before
+/// any block changed, when a value cannot be rebuilt in a copy.
+fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Plan) -> Option<()> {
+    let defined = definitions(func, egraph, &outer.body)?;
+    let edges = header_edges(func, egraph, outer)?;
+    let mut entry = entry_values(func, egraph, outer, &edges)?;
+    let header_id = func.blocks[outer.header_idx].id;
+    let body: Vec<usize> = outer
+        .body
+        .iter()
+        .copied()
+        .filter(|&b| b != outer.header_idx)
+        .collect();
+    let counter_ty = egraph.class(plan.counter).ty.clone();
+
+    let mut uid = egraph.fresh_effect_uid();
+    let mut copies: Vec<BasicBlock> = Vec::new();
+    // The jump into the first copy, and then the one out of each copy into the next.
+    let mut first = None;
+    let mut waiting: Option<usize> = None;
+    let mut last_args = Vec::new();
+    for &value in &plan.values {
+        let constant = PureOp::Iconst(value, counter_ty.clone());
+        entry.insert(plan.counter, leaf(egraph, Op::Pure(constant)));
+        let mut names = entry.clone();
+        let mut ids = BTreeMap::new();
+        for &b in &body {
+            let id = func.fresh_block_id();
+            ids.insert(func.blocks[b].id, id);
+            let params: Vec<(u32, ClassId)> = egraph.block_params_of(func.blocks[b].id).collect();
+            for (i, class) in params {
+                let ty = func.blocks[b].param_types[i as usize].clone();
+                names.insert(class, param(egraph, id, i, ty));
+            }
+            name_results(egraph, &func.blocks[b], &mut uid, &mut names);
+        }
+        let mut memo = HashMap::new();
+        let mut rebuild =
+            |egraph: &mut EGraph, c| rebuild_at_entry(egraph, c, &names, &defined, &mut memo);
+
+        let mut enter = EffectfulOp::Jump {
+            target: ids[&plan.inside.0],
+            args: plan.inside.1.clone(),
+        };
+        rebuild_op(egraph, &mut enter, &mut rebuild)?;
+        match waiting {
+            Some(at) => *copies[at].ops.last_mut()? = enter,
+            None => first = Some(enter),
+        }
+        for &b in &body {
+            let source = &func.blocks[b];
+            let mut copy = BasicBlock::new(ids[&source.id], source.param_types.clone());
+            for op in &source.ops {
+                let mut op = op.clone();
+                rebuild_op(egraph, &mut op, &mut rebuild)?;
+                copy.ops.push(op);
+            }
+            let end = copy.ops.last_mut()?;
+            if let EffectfulOp::Jump { target, args } = end
+                && *target == header_id
+            {
+                last_args = args.class_ids().collect();
+                waiting = Some(copies.len());
+            } else {
+                retarget(end, &ids);
+            }
+            copies.push(copy);
+        }
+        for (i, &arg) in last_args.iter().enumerate() {
+            if let Some(param) = egraph.block_param_class(header_id, i as u32) {
+                entry.insert(param, egraph.find_immutable(arg));
+            }
+        }
+    }
+
+    *func.blocks[edges.preheader_idx].ops.last_mut()? = first?;
+    let (target, args) = plan.outside.clone();
+    *func.blocks[outer.header_idx].ops.last_mut()? = EffectfulOp::Jump { target, args };
+    func.blocks.extend(copies);
+    if crate::trace::enabled_for("unroll", &func.name) {
+        eprintln!(
+            "[unroll] fn={}: b{header_id} for counters {:?}",
+            func.name, plan.values
+        );
+    }
+    Some(())
+}
+
+/// Points every edge of `term` at the copy of the block it leads to.
+fn retarget(term: &mut EffectfulOp, ids: &BTreeMap<BlockId, BlockId>) {
+    match term {
+        EffectfulOp::Jump { target, .. } => *target = ids[target],
+        EffectfulOp::Branch {
+            bb_true, bb_false, ..
+        } => (*bb_true, *bb_false) = (ids[bb_true], ids[bb_false]),
+        _ => {}
+    }
+}
