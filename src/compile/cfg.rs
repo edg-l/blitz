@@ -11,6 +11,7 @@ use crate::ir::op::{ClassId, Op, PureOp};
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::barrier::terminator_edges_mut;
 use super::linearize::{AddrFold, FoldBase};
 
 // ── RPO helpers ───────────────────────────────────────────────────────────────
@@ -1146,6 +1147,42 @@ pub(super) fn collect_alloc_block_params(
     }
 
     out
+}
+
+/// Removes every parameter of the blocks in `keep` but the listed positions, from
+/// the blocks, from each edge into them and from the e-graph's `BlockParam` nodes.
+/// The positions are in ascending order.
+pub(super) fn keep_block_params(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    keep: &BTreeMap<BlockId, Vec<u32>>,
+) {
+    fn retain<T>(items: &mut Vec<T>, kept: &[u32]) {
+        let mut kept = kept.iter().peekable();
+        let mut position = 0;
+        items.retain(|_| {
+            let keep = kept.next_if_eq(&&position).is_some();
+            position += 1;
+            keep
+        });
+        debug_assert!(kept.next().is_none(), "a position kept out of order");
+    }
+    egraph.rewrite_block_params(keep);
+    for block in &mut func.blocks {
+        if let Some(kept) = keep.get(&block.id) {
+            retain(&mut block.param_types, kept);
+        }
+        for (target, args) in block
+            .ops
+            .last_mut()
+            .into_iter()
+            .flat_map(terminator_edges_mut)
+        {
+            if let Some(kept) = keep.get(&target) {
+                retain(args.expect_classes_mut(), kept);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

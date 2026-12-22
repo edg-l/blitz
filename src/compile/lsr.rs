@@ -68,8 +68,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
-use super::barrier::terminator_edges_mut;
-use super::cfg::predecessor_indices;
+use super::cfg::{keep_block_params, predecessor_indices};
 use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, entry_values, header_edges, induction_vars, is_invariant,
@@ -588,17 +587,7 @@ fn replace_exit_test(
     let kept: Vec<u32> = (0..func.blocks[header_idx].param_types.len() as u32)
         .filter(|&p| p != removed)
         .collect();
-    egraph.rewrite_block_params(&BTreeMap::from([(header_id, kept)]));
-    func.blocks[header_idx].param_types.remove(iv.param_idx);
-    for &pred in std::iter::once(&edges.preheader_idx).chain(&edges.latch_indices) {
-        if let Some(term) = func.blocks[pred].ops.last_mut() {
-            for (target, args) in terminator_edges_mut(term) {
-                if target == header_id {
-                    args.expect_classes_mut().remove(iv.param_idx);
-                }
-            }
-        }
-    }
+    keep_block_params(func, egraph, &BTreeMap::from([(header_id, kept)]));
     Ok(())
 }
 

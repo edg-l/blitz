@@ -227,7 +227,7 @@ the IR or a small program that shows it.
 | **Not yet** | Debug info, unwind tables, position-independent code, thread-local storage, atomics, inline assembly |
 | **Not planned** | Other architectures |
 
-Compile time still trails the big compilers: a generated 6,048-line C file takes 0.30 s,
+Compile time still trails the big compilers: a generated 6,048-line C file takes 0.27 s,
 against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
 internal assertions switched on.
 

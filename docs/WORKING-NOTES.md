@@ -25,22 +25,14 @@ wrong.
   and are worth 2.0% to 2.2%, under the 3% set for building on it.
 - Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
-  0.29s at `-O1` and 0.17s at `-O0`. The profile is flat now: SCCP, if-conversion,
-  the rewrite and linearization at 7-10% each. The quadratic sites so far were
+  0.27s at `-O1` and 0.18s at `-O0`. The profile is flat: SCCP, the rewrite,
+  linearization and allocation at about 10% each, no function above about 3% itself. The quadratic sites so far were
   all one shape, a whole-function structure rebuilt per loop or per candidate
   (a scan of the e-class arena, every block's predecessor list, every
   parameter re-evaluated each round), so look for that first. The remaining
   Theta(B*C) site is the splitter's pressure scan. `bash tests/profile.sh
   <src> [flags]` is the way in; it symbolizes with `--no-inline`, because the
   inlined frames perf otherwise reports credit the wrong pass.
-
-## Cleanup, before the roadmap
-
-Emitted code stays identical (`tests/run_identity.sh` against
-`~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
-otherwise. In order:
-
-1. Profile compile time.
 
 ## Roadmap
 

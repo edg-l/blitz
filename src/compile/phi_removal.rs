@@ -37,7 +37,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
-use super::cfg::dominates;
+use super::cfg::{dominates, keep_block_params};
 use super::licm::ExtraRoots;
 use super::linearize::Linearized;
 
@@ -304,24 +304,7 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
         egraph.merge(param_class, src_class);
     }
     egraph.rebuild();
-    egraph.rewrite_block_params(&removal.keep);
-
-    // Positions to drop, by target block.
-    let drop: BTreeMap<BlockId, BTreeSet<u32>> = removal
-        .keep
-        .iter()
-        .map(|(&bid, survivors)| (bid, survivors.iter().copied().collect::<BTreeSet<u32>>()))
-        .collect();
-
     for block in func.blocks.iter_mut() {
-        if let Some(kept) = drop.get(&block.id) {
-            let mut pidx = 0u32;
-            block.param_types.retain(|_| {
-                let keep_this = kept.contains(&pidx);
-                pidx += 1;
-                keep_this
-            });
-        }
         // Every VReg the CFG holds describes a linearization this removal is
         // about to replace, so none of them outlives the removal: the classes
         // are still what the operands are, and the VRegs are an answer the next
@@ -350,20 +333,11 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
         let Some(term) = block.ops.last_mut() else {
             continue;
         };
-        for (target, args) in terminator_edges_mut(term) {
+        for (_, args) in terminator_edges_mut(term) {
             args.uncommit();
-            let Some(kept) = drop.get(&target) else {
-                continue;
-            };
-            let classes = args.expect_classes_mut();
-            let mut pidx = 0u32;
-            classes.retain(|_| {
-                let keep_this = kept.contains(&pidx);
-                pidx += 1;
-                keep_this
-            });
         }
     }
+    keep_block_params(func, egraph, &removal.keep);
 }
 
 /// Whether each block's instructions carry exactly one barrier result per

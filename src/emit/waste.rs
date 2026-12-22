@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::emit::dead_inst::{extensions_of_clear_bits, live_out_sets};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{LabelId, MachInst, Operand};
-use crate::x86::reg::Reg;
+use crate::x86::reg::{Reg, RegSet};
 
 /// Why an instruction is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,16 +75,16 @@ pub fn find_waste(
     for (b, (block, live_out)) in blocks.iter().cloned().zip(live_out).enumerate() {
         // `dies[k]`: the registers live after the block's `k`th instruction.
         let mut live = live_out;
-        let mut live_after = vec![BTreeSet::new(); block.len()];
+        let mut live_after = vec![RegSet::default(); block.len()];
         for i in block.clone().rev() {
-            live_after[i - block.start] = live.clone();
+            live_after[i - block.start] = live;
             for r in insts[i].defs() {
-                live.remove(&r);
+                live.remove(r);
             }
             live.extend(insts[i].uses());
         }
         for i in block.clone() {
-            let dead_after = |r: Reg| !live_after[i - block.start].contains(&r);
+            let dead_after = |r: Reg| !live_after[i - block.start].contains(r);
             let before = block.start..i;
             let closes_a_loop = || {
                 matches!(insts[i], MachInst::Jmp { .. })

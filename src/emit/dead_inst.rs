@@ -29,8 +29,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::x86::abi::{
+    CALLEE_SAVED, CALLER_SAVED_GPR, CALLER_SAVED_XMM, FP_RETURN_REG, GPR_RETURN_REG,
+};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
-use crate::x86::reg::Reg;
+use crate::x86::reg::{Reg, RegSet};
 
 /// Whether this instruction may be removed when its results are dead.
 ///
@@ -118,14 +121,14 @@ fn dead_value_moves_round(
             }
             let defs = insts[i].defs();
             if is_pure_value_move(&insts[i], frame_pointer)
-                && defs.iter().all(|r| !live.contains(r))
+                && defs.iter().all(|&r| !live.contains(r))
             {
                 found.insert(i);
                 // Its operands are not read after all, so do not mark them live.
                 continue;
             }
             for r in defs {
-                live.remove(&r);
+                live.remove(r);
             }
             live.extend(insts[i].uses());
         }
@@ -340,45 +343,53 @@ pub(crate) fn live_out_sets(
     succs: &[Vec<usize>],
     already: &BTreeSet<usize>,
     frame_pointer: bool,
-) -> Vec<BTreeSet<Reg>> {
+) -> Vec<RegSet> {
     // Backward liveness over physical registers. A register is live at a point if
     // some path from there reads it before writing it, so successors are met with
     // union -- the opposite of the intersection the def-before-use check uses,
     // and for the opposite reason: that one asks what is guaranteed, this asks
     // what is possible.
-    let n = blocks.len();
-    let mut live_in: Vec<BTreeSet<Reg>> = vec![BTreeSet::new(); n];
-    let live_out = |b: usize, live_in: &[BTreeSet<Reg>]| {
-        let mut live: BTreeSet<Reg> = BTreeSet::new();
-        for &s in &succs[b] {
-            live.extend(live_in[s].iter().copied());
-        }
-        if succs[b].is_empty() {
-            live.extend(exit_live_out(insts, &blocks[b], frame_pointer));
-        }
-        live
-    };
+    //
+    // What a block reads before writing, and what it writes, do not change while
+    // the sets settle.
+    let summaries: Vec<(RegSet, RegSet)> = blocks
+        .iter()
+        .map(|block| {
+            let (mut read, mut written) = (RegSet::default(), RegSet::default());
+            for i in block.clone().rev().filter(|i| !already.contains(i)) {
+                for r in insts[i].defs() {
+                    read.remove(r);
+                    written.extend([r]);
+                }
+                read.extend(insts[i].uses());
+            }
+            (read, written)
+        })
+        .collect();
+    let mut live_out: Vec<RegSet> = blocks
+        .iter()
+        .zip(succs)
+        .map(|(block, succs)| {
+            if succs.is_empty() {
+                exit_live_out(insts, block, frame_pointer)
+            } else {
+                RegSet::default()
+            }
+        })
+        .collect();
     let mut changed = true;
     while changed {
         changed = false;
-        for b in (0..n).rev() {
-            let mut live = live_out(b, &live_in);
-            for i in blocks[b].clone().rev() {
-                if already.contains(&i) {
-                    continue;
-                }
-                for r in insts[i].defs() {
-                    live.remove(&r);
-                }
-                live.extend(insts[i].uses());
-            }
-            if live_in[b] != live {
-                live_in[b] = live;
-                changed = true;
-            }
+        for b in (0..blocks.len()).rev() {
+            let live = succs[b].iter().fold(live_out[b], |live, &s| {
+                let (read, written) = summaries[s];
+                live.union(read).union(live_out[s].difference(written))
+            });
+            changed |= live != live_out[b];
+            live_out[b] = live;
         }
     }
-    (0..n).map(|b| live_out(b, &live_in)).collect()
+    live_out
 }
 
 /// What is live where control leaves the function.
@@ -414,24 +425,23 @@ fn exit_live_out(
     insts: &[MachInst],
     block: &std::ops::Range<usize>,
     frame_pointer: bool,
-) -> Vec<Reg> {
+) -> RegSet {
     let last = block.end.checked_sub(1).and_then(|i| insts.get(i));
-    if matches!(last, Some(MachInst::Ret)) {
-        let mut v = vec![
-            crate::x86::abi::GPR_RETURN_REG,
-            crate::x86::abi::FP_RETURN_REG,
-            Reg::RSP,
-        ];
-        // `mov rsp, rbp; pop rbp` reads RBP; a plain `pop rbp` does not.
-        if frame_pointer {
-            v.push(Reg::RBP);
-        }
-        return v;
+    if !matches!(last, Some(MachInst::Ret)) {
+        return CALLER_SAVED_GPR
+            .into_iter()
+            .chain(CALLEE_SAVED)
+            .chain(CALLER_SAVED_XMM)
+            .collect();
     }
-    let mut v: Vec<Reg> = crate::x86::abi::CALLER_SAVED_GPR.to_vec();
-    v.extend(crate::x86::abi::CALLEE_SAVED);
-    v.extend(crate::x86::abi::CALLER_SAVED_XMM);
-    v
+    let mut live: RegSet = [GPR_RETURN_REG, FP_RETURN_REG, Reg::RSP]
+        .into_iter()
+        .collect();
+    // `mov rsp, rbp; pop rbp` reads RBP; a plain `pop rbp` does not.
+    if frame_pointer {
+        live.extend([Reg::RBP]);
+    }
+    live
 }
 
 #[cfg(test)]

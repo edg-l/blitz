@@ -83,9 +83,58 @@ impl Reg {
     }
 }
 
+/// A set of registers, one bit each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RegSet(u32);
+
+impl RegSet {
+    pub(crate) fn contains(self, reg: Reg) -> bool {
+        self.0 & (1 << reg as u8) != 0
+    }
+
+    pub(crate) fn remove(&mut self, reg: Reg) {
+        self.0 &= !(1 << reg as u8);
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+impl Extend<Reg> for RegSet {
+    fn extend<I: IntoIterator<Item = Reg>>(&mut self, regs: I) {
+        for reg in regs {
+            self.0 |= 1 << reg as u8;
+        }
+    }
+}
+
+impl FromIterator<Reg> for RegSet {
+    fn from_iter<I: IntoIterator<Item = Reg>>(regs: I) -> Self {
+        let mut set = Self::default();
+        set.extend(regs);
+        set
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reg_set_holds_the_first_and_the_last_register() {
+        let mut set: RegSet = [Reg::RAX, Reg::XMM15].into_iter().collect();
+        assert!(set.contains(Reg::RAX) && set.contains(Reg::XMM15));
+        assert!(!set.contains(Reg::RCX) && !set.contains(Reg::XMM14));
+        set.remove(Reg::XMM15);
+        assert_eq!(set, [Reg::RAX].into_iter().collect());
+        let both = set.union([Reg::RCX].into_iter().collect());
+        assert_eq!(both.difference(set), [Reg::RCX].into_iter().collect());
+    }
 
     #[test]
     fn gpr_hw_enc() {

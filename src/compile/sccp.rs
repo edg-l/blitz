@@ -62,8 +62,8 @@ use crate::ir::effectful::BlockId;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 
-use super::barrier::{terminator_edges, terminator_edges_mut};
-use super::cfg::block_id_to_idx;
+use super::barrier::terminator_edges;
+use super::cfg::{block_id_to_idx, keep_block_params};
 
 /// What a parameter position the meet resolved stands for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,75 +135,24 @@ pub(super) fn run_sccp(func: &mut Function, egraph: &mut EGraph) -> bool {
 /// uses the replacement renames are all dominated by the value they now name,
 /// and linearization emits it where it always would have.
 fn find_single_value_params(func: &Function, egraph: &EGraph) -> Vec<ProvedParam> {
-    let block_param_map = egraph.block_param_classes();
-    let entry = func.blocks.first().map(|b| b.id);
-
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    enum Value {
-        Const(i64),
-        Class(ClassId),
+    let mut params = parameters(func, egraph);
+    // A class's slot in `params`, by class number.
+    let mut slots: Vec<Option<usize>> = vec![None; egraph.classes.len()];
+    for (slot, param) in params.iter().enumerate() {
+        slots[param.class.0 as usize] = Some(slot);
     }
-
-    // The positions a class names, among the parameters the pass may replace:
-    // every non-entry block's. The entry block's are the function's own; no
-    // edge supplies them.
-    let mut positions: BTreeMap<ClassId, Vec<(BlockId, u32)>> = BTreeMap::new();
-    let mut param_ty: BTreeMap<ClassId, Type> = BTreeMap::new();
-    for block in &func.blocks {
-        if Some(block.id) == entry {
-            continue;
-        }
-        for (pidx, ty) in block.param_types.iter().enumerate() {
-            if let Some(&c) = block_param_map.get(&(block.id, pidx as u32)) {
-                let c = egraph.find_immutable(c);
-                positions
-                    .entry(c)
-                    .or_default()
-                    .push((block.id, pidx as u32));
-                param_ty.insert(c, ty.clone());
-            }
-        }
-    }
-
-    // Every argument each position receives. A block whose predecessors
-    // disagree about its arity is a broken CFG, not something to repair here;
-    // `verify` is where that is reported.
-    let id_to_idx = block_id_to_idx(func);
-    let mut incoming: BTreeMap<(BlockId, u32), Vec<ClassId>> = BTreeMap::new();
-    let mut broken: BTreeSet<BlockId> = BTreeSet::new();
-    for block in &func.blocks {
-        let Some(term) = block.ops.last() else {
-            continue;
-        };
-        for (target, args) in terminator_edges(term) {
-            let classes = args.expect_classes();
-            let arity = id_to_idx
-                .get(&target)
-                .map_or(0, |&i| func.blocks[i].param_types.len());
-            if classes.len() != arity {
-                broken.insert(target);
-            }
-            for (pidx, &arg) in classes.iter().enumerate() {
-                incoming
-                    .entry((target, pidx as u32))
-                    .or_default()
-                    .push(egraph.find_immutable(arg));
-            }
-        }
-    }
-
-    let mut replaced: BTreeMap<ClassId, Value> = BTreeMap::new();
-    let resolve = |replaced: &BTreeMap<ClassId, Value>, c: ClassId| -> Value {
+    let slot_of = |c: ClassId| slots[c.0 as usize];
+    let resolve = |params: &[Param], c: ClassId| -> Proved {
         if let Some((k, _)) = egraph.get_constant(c) {
-            return Value::Const(k);
+            return Proved::Const(k);
         }
-        let mut v = Value::Class(c);
-        while let Value::Class(c) = v
-            && let Some(&next) = replaced.get(&c)
+        let mut value = Proved::Copy(c);
+        while let Proved::Copy(c) = value
+            && let Some(next) = slot_of(c).and_then(|slot| params[slot].replaced)
         {
-            v = next;
+            value = next;
         }
-        v
+        value
     };
 
     // A worklist rather than rounds over every class: a class's pool changes
@@ -212,112 +161,170 @@ fn find_single_value_params(func: &Function, egraph: &EGraph) -> Vec<ProvedParam
     // asking again. Rounds over every position made this pass a quarter of a
     // large compile, at 57 rounds of 13764 positions.
     //
-    // `users[c]` is every class whose pool names `c`; `replaced_into[c]` every
-    // class replaced by `c` directly, so a replacement can find the classes
-    // that resolve through it.
-    let eligible: Vec<ClassId> = positions
-        .iter()
-        .filter(|(_, at)| {
-            !at.iter()
-                .any(|pos| broken.contains(&pos.0) || !incoming.contains_key(pos))
-        })
-        .map(|(&class, _)| class)
-        .collect();
-    let mut users: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
-    for &class in &eligible {
-        for pos in &positions[&class] {
-            for &arg in &incoming[pos] {
-                users.entry(arg).or_default().push(class);
-            }
+    // `users[p]` is every parameter whose pool names `p`; `replaced_into[p]`
+    // every parameter replaced by `p` directly, so a replacement can find the
+    // ones that resolve through it.
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); params.len()];
+    for (slot, param) in params.iter().enumerate() {
+        for named in param.incoming.iter().filter_map(|&arg| slot_of(arg)) {
+            users[named].push(slot);
         }
     }
-    let mut replaced_into: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
-    let mut queued: BTreeSet<ClassId> = eligible.iter().copied().collect();
-    let mut worklist: Vec<ClassId> = eligible.iter().rev().copied().collect();
-    while let Some(class) = worklist.pop() {
-        queued.remove(&class);
-        if replaced.contains_key(&class) {
+    let mut replaced_into: Vec<Vec<usize>> = vec![Vec::new(); params.len()];
+    let mut queued = vec![true; params.len()];
+    let mut worklist: Vec<usize> = (0..params.len()).rev().collect();
+    while let Some(slot) = worklist.pop() {
+        queued[slot] = false;
+        let param = &params[slot];
+        if param.replaced.is_some() {
             continue;
         }
-        let at = &positions[&class];
-        let mut values: BTreeSet<Value> = BTreeSet::new();
-        for pos in at {
-            for &arg in &incoming[pos] {
-                values.insert(resolve(&replaced, arg));
-            }
-        }
-        values.remove(&Value::Class(class));
-        let Some(&only) = values.iter().next() else {
+        let mut values = param
+            .incoming
+            .iter()
+            .map(|&arg| resolve(&params, arg))
+            .filter(|&value| value != Proved::Copy(param.class));
+        let Some(only) = values.next() else {
             continue;
         };
-        if values.len() != 1 {
+        if values.any(|value| value != only) || !may_replace(egraph, param, only) {
             continue;
         }
-        // `EGraph::merge` requires the two classes to agree on type; a
-        // constant is minted at the parameter's own type.
-        // A class holding anything besides parameters is more than a phi:
-        // the inliner unions a call's result with the parameter the return
-        // value is passed to, so the class holds a `CallResult` node too.
-        // Renaming it to another value would put that node in the other
-        // value's class, where extraction may choose it in blocks no call
-        // dominates. A constant is exempt: it costs nothing, so extraction
-        // always chooses it.
-        if matches!(only, Value::Class(_))
-            && !egraph.classes[class.0 as usize]
-                .nodes
-                .iter()
-                .all(|n| matches!(n.op, Op::Pure(PureOp::BlockParam(..))))
+        params[slot].replaced = Some(only);
+        if let Proved::Copy(target) = only
+            && let Some(target) = slot_of(target)
         {
-            continue;
+            replaced_into[target].push(slot);
         }
-        let ty = &param_ty[&class];
-        let agrees = match only {
-            Value::Const(_) => incoming[&at[0]]
-                .iter()
-                .all(|&a| egraph.get_constant(a).is_none_or(|(_, t)| &t == ty)),
-            Value::Class(c) => &egraph.classes[c.0 as usize].ty == ty,
-        };
-        if !agrees {
-            continue;
-        }
-        replaced.insert(class, only);
-        if let Value::Class(target) = only {
-            replaced_into.entry(target).or_default().push(class);
-        }
-        // Everything that resolved to `class` now resolves to `only`, so every
-        // pool naming one of them may have become a single value.
-        let mut through = vec![class];
-        while let Some(c) = through.pop() {
-            for &user in users.get(&c).into_iter().flatten() {
-                if !replaced.contains_key(&user) && queued.insert(user) {
+        // Everything that resolved to this parameter now resolves to `only`, so
+        // every pool naming one of them may have become a single value.
+        let mut through = vec![slot];
+        while let Some(p) = through.pop() {
+            for &user in &users[p] {
+                if params[user].replaced.is_none() && !queued[user] {
+                    queued[user] = true;
                     worklist.push(user);
                 }
             }
-            through.extend(replaced_into.get(&c).into_iter().flatten().copied());
+            through.extend(&replaced_into[p]);
         }
     }
 
     let mut found = Vec::new();
-    for (&class, &value) in &replaced {
+    for param in &params {
         // A class replaced by a class replaced later names the later value.
-        let value = match value {
-            Value::Class(c) => resolve(&replaced, c),
-            konst => konst,
+        let value = match param.replaced {
+            Some(Proved::Copy(c)) => resolve(&params, c),
+            Some(constant) => constant,
+            None => continue,
         };
-        let proved = match value {
-            Value::Const(k) => Proved::Const(k),
-            Value::Class(c) => Proved::Copy(c),
-        };
-        for &(block, pidx) in &positions[&class] {
-            found.push(ProvedParam {
-                block,
-                pidx,
-                value: proved,
-                ty: param_ty[&class].clone(),
-            });
-        }
+        found.extend(param.positions.iter().map(|&(block, pidx)| ProvedParam {
+            block,
+            pidx,
+            value,
+            ty: param.ty.clone(),
+        }));
     }
     found
+}
+
+/// A class that block parameters name, and what reaches them.
+struct Param {
+    class: ClassId,
+    ty: Type,
+    positions: Vec<(BlockId, u32)>,
+    /// Every argument passed to any of the positions.
+    incoming: Vec<ClassId>,
+    replaced: Option<Proved>,
+}
+
+/// Returns the parameters the pass may replace, in class order.
+///
+/// The entry block's are the function's own, which no edge supplies. A block
+/// whose predecessors disagree about its arity is a broken CFG, not something to
+/// repair here; `verify` is where that is reported.
+fn parameters(func: &Function, egraph: &EGraph) -> Vec<Param> {
+    let block_param_map = egraph.block_param_classes();
+    let id_to_idx = block_id_to_idx(func);
+    let mut incoming: Vec<Vec<Vec<ClassId>>> = func
+        .blocks
+        .iter()
+        .map(|b| vec![Vec::new(); b.param_types.len()])
+        .collect();
+    let mut broken = vec![false; func.blocks.len()];
+    for (target, args) in func
+        .blocks
+        .iter()
+        .filter_map(|b| b.ops.last())
+        .flat_map(terminator_edges)
+    {
+        let Some(&target) = id_to_idx.get(&target) else {
+            continue;
+        };
+        let classes = args.expect_classes();
+        broken[target] |= classes.len() != incoming[target].len();
+        for (pool, &arg) in incoming[target].iter_mut().zip(classes) {
+            pool.push(egraph.find_immutable(arg));
+        }
+    }
+
+    // `None` for a class one of whose positions rules it out.
+    let mut params: BTreeMap<ClassId, Option<Param>> = BTreeMap::new();
+    for (idx, block) in func.blocks.iter().enumerate().skip(1) {
+        for (pidx, ty) in block.param_types.iter().enumerate() {
+            let position = (block.id, pidx as u32);
+            let Some(&class) = block_param_map.get(&position) else {
+                continue;
+            };
+            let class = egraph.find_immutable(class);
+            let args = std::mem::take(&mut incoming[idx][pidx]);
+            let param = params.entry(class).or_insert_with(|| {
+                Some(Param {
+                    class,
+                    ty: ty.clone(),
+                    positions: Vec::new(),
+                    incoming: Vec::new(),
+                    replaced: None,
+                })
+            });
+            if broken[idx] || args.is_empty() {
+                *param = None;
+            }
+            if let Some(param) = param {
+                param.positions.push(position);
+                param.incoming.extend(args);
+            }
+        }
+    }
+    params.into_values().flatten().collect()
+}
+
+/// Whether `param`'s class can become `value`.
+///
+/// `EGraph::merge` requires the two classes to agree on type; a constant is
+/// minted at the parameter's own type.
+///
+/// A class holding anything besides parameters is more than a phi: the inliner
+/// unions a call's result with the parameter the return value is passed to, so
+/// the class holds a `CallResult` node too. Renaming it to another value would
+/// put that node in the other value's class, where extraction may choose it in
+/// blocks no call dominates. A constant is exempt: it costs nothing, so
+/// extraction always chooses it.
+fn may_replace(egraph: &EGraph, param: &Param, value: Proved) -> bool {
+    match value {
+        Proved::Const(_) => param.incoming.iter().all(|&arg| {
+            egraph
+                .get_constant(arg)
+                .is_none_or(|(_, ty)| ty == param.ty)
+        }),
+        Proved::Copy(c) => {
+            let nodes = &egraph.classes[param.class.0 as usize].nodes;
+            egraph.classes[c.0 as usize].ty == param.ty
+                && nodes
+                    .iter()
+                    .all(|n| matches!(n.op, Op::Pure(PureOp::BlockParam(..))))
+        }
+    }
 }
 
 /// Union each proved parameter with its value, then drop the position from the
@@ -342,45 +349,18 @@ fn apply(func: &mut Function, egraph: &mut EGraph, found: &[ProvedParam]) {
     });
     egraph.rebuild();
 
-    // Which positions each touched block keeps, in its old numbering.
+    let mut dropped: BTreeMap<BlockId, BTreeSet<u32>> = BTreeMap::new();
+    for p in found {
+        dropped.entry(p.block).or_default().insert(p.pidx);
+    }
     let id_to_idx = block_id_to_idx(func);
-    let mut keep: BTreeMap<BlockId, Vec<u32>> = BTreeMap::new();
-    for p in found {
-        keep.entry(p.block).or_insert_with(|| {
-            let block = &func.blocks[id_to_idx[&p.block]];
-            (0..block.param_types.len() as u32).collect()
-        });
-    }
-    for p in found {
-        keep.get_mut(&p.block)
-            .expect("seeded above")
-            .retain(|&pidx| pidx != p.pidx);
-    }
-    egraph.rewrite_block_params(&keep);
-
-    for block in func.blocks.iter_mut() {
-        if let Some(kept) = keep.get(&block.id) {
-            let mut pidx = 0u32;
-            block.param_types.retain(|_| {
-                let keep_this = kept.contains(&pidx);
-                pidx += 1;
-                keep_this
-            });
-        }
-        let Some(term) = block.ops.last_mut() else {
-            continue;
-        };
-        for (target, args) in terminator_edges_mut(term) {
-            let Some(kept) = keep.get(&target) else {
-                continue;
-            };
-            let classes = args.expect_classes_mut();
-            let mut pidx = 0u32;
-            classes.retain(|_| {
-                let keep_this = kept.contains(&pidx);
-                pidx += 1;
-                keep_this
-            });
-        }
-    }
+    let keep = dropped
+        .into_iter()
+        .map(|(block, dropped)| {
+            let arity = func.blocks[id_to_idx[&block]].param_types.len() as u32;
+            let kept = (0..arity).filter(|pidx| !dropped.contains(pidx));
+            (block, kept.collect())
+        })
+        .collect();
+    keep_block_params(func, egraph, &keep);
 }

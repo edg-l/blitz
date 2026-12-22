@@ -27,7 +27,7 @@ use std::ops::Range;
 use crate::emit::dead_inst::live_out_sets;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
-use crate::x86::reg::Reg;
+use crate::x86::reg::{Reg, RegSet};
 
 /// Replaces each foldable store in `insts` with the memory form and adds the load
 /// and the arithmetic it absorbs to `removed`. Indices already in `removed` are
@@ -41,7 +41,7 @@ pub fn fold_memory_updates(
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
     let live_out = live_out_sets(insts, &blocks, &succs, removed, frame_pointer);
-    for (range, live_out) in blocks.into_iter().zip(&live_out) {
+    for (range, live_out) in blocks.into_iter().zip(live_out) {
         let mut block = Block {
             insts,
             range,
@@ -57,7 +57,7 @@ pub fn fold_memory_updates(
 struct Block<'a> {
     insts: &'a mut [MachInst],
     range: Range<usize>,
-    live_out: &'a BTreeSet<Reg>,
+    live_out: RegSet,
     removed: &'a mut BTreeSet<usize>,
 }
 
@@ -89,7 +89,7 @@ impl Block<'_> {
                 return true;
             }
         }
-        !self.live_out.contains(&reg)
+        !self.live_out.contains(reg)
     }
 
     /// The load `value = [addr]` that reaches `at`, if the access can move down to
