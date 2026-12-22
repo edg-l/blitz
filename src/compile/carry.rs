@@ -299,5 +299,35 @@ fn inside_one_slot(func: &Function, egraph: &EGraph, addr: ClassId, ty: &Type) -
     ) else {
         return false;
     };
-    form.constant >= 0 && form.constant + width as i64 <= i64::from(data.size)
+    (0..=i64::from(data.size) - width as i64).contains(&form.constant)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::builder::FunctionBuilder;
+
+    #[test]
+    fn an_access_is_inside_its_slot_only_with_its_last_byte() {
+        for (offset, inside) in [
+            (0, true),
+            (12, true),
+            (13, false),
+            (-1, false),
+            (i64::MAX, false),
+        ] {
+            let mut b = FunctionBuilder::new("f", &[], &[]);
+            let slot = b.create_stack_slot(16, 8);
+            let (base, offset_value) = (b.stack_addr(slot), b.iconst(offset, Type::I64));
+            let addr = b.add(base, offset_value);
+            b.ret(None);
+            let mut func = b.finalize().expect("finalize");
+            let egraph = func
+                .egraph
+                .take()
+                .expect("a built function has its e-graph");
+            let answer = inside_one_slot(&func, &egraph, addr.0, &Type::I32);
+            assert_eq!(answer, inside, "offset {offset}");
+        }
+    }
 }

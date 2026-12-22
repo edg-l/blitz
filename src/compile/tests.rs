@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::egraph::extract::VReg;
-use crate::ir::builder::FunctionBuilder;
+use crate::ir::builder::{FunctionBuilder, Value};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -2214,6 +2214,67 @@ int main(void) {{
             }
         }
     }
+}
+
+/// Builds `for (i = start; i != stop; i += step) acc = body(i, acc)` over an `I64`
+/// counter and an `I32` total. `stop` is the second argument where it is `None`.
+fn counted_loop(
+    start: i64,
+    stop: Option<i64>,
+    step: i64,
+    body: impl FnOnce(&mut FunctionBuilder, Value, Value, Value) -> Value,
+) -> Function {
+    let mut b = FunctionBuilder::new("f", &[Type::I64, Type::I64], &[Type::I32]);
+    let (base, limit) = (b.params()[0], b.params()[1]);
+    let (header, params) = b.create_block_with_params(&[Type::I64, Type::I32]);
+    let (inside, exit) = (b.create_block(), b.create_block());
+    let (start, zero) = (b.iconst(start, Type::I64), b.iconst(0, Type::I32));
+    let stop = stop.map_or(limit, |k| b.iconst(k, Type::I64));
+    b.jump(header, &[start, zero]);
+
+    b.set_block(header);
+    let again = b.icmp(CondCode::Ne, params[0], stop);
+    b.branch(again, inside, exit, &[], &[]);
+
+    b.set_block(inside);
+    let total = body(&mut b, base, params[0], params[1]);
+    let step = b.iconst(step, Type::I64);
+    let next = b.add(params[0], step);
+    b.jump(header, &[next, total]);
+
+    b.set_block(exit);
+    b.ret(Some(params[1]));
+    b.finalize().expect("finalize")
+}
+
+/// The first vector of a loop counting down from the lowest value holds values past
+/// it, which wrap in their lanes as the counter does.
+#[test]
+fn a_loop_counting_down_from_the_lowest_value_compiles() {
+    let func = counted_loop(i64::MIN, None, -1, |b, _, i, total| {
+        let low = b.trunc(i, Type::I32);
+        b.xor(total, low)
+    });
+    compile(func, &CompileOptions::default(), None).expect("compiles");
+}
+
+/// Two loads that step alike, further apart than an `i64` can say.
+#[test]
+fn loads_at_opposite_ends_of_the_address_space_compile() {
+    let func = counted_loop(0, Some(64), 1, |b, base, i, total| {
+        let eight = b.iconst(8, Type::I64);
+        let scaled = b.mul(i, eight);
+        let at = b.add(base, scaled);
+        [i64::MAX - 7, i64::MIN]
+            .into_iter()
+            .fold(total, |total, k| {
+                let k = b.iconst(k, Type::I64);
+                let addr = b.add(at, k);
+                let value = b.load(addr, Type::I32);
+                b.add(total, value)
+            })
+    });
+    compile(func, &CompileOptions::default(), None).expect("compiles");
 }
 
 #[test]

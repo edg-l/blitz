@@ -159,10 +159,10 @@ pub(super) fn groups_of(
             .map(|(_, m)| m.addr)
             .expect("the lowest member");
         for (k, member) in &mut members {
-            let offset = *k - low;
-            if offset >= step || offset % elem != 0 {
-                return Err("accesses of one stream that are not fields of one record".into());
-            }
+            let offset = k
+                .checked_sub(low)
+                .filter(|offset| *offset < step && offset % elem == 0)
+                .ok_or("accesses of one stream that are not fields of one record")?;
             member.field = (offset / elem) as usize;
         }
         groups.push(Group {

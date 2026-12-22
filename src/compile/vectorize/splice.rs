@@ -334,7 +334,7 @@ fn induction_start(
         VecOp::Const(bits)
     };
     match counter.init {
-        End::Const(init) => Translator::vec(egraph, from(init + first), &[]),
+        End::Const(init) => Translator::vec(egraph, from(init.wrapping_add(first)), &[]),
         End::Value(init) => {
             let splat = Translator::vec(egraph, VecOp::Splat(lanes), &[init]);
             let offsets = Translator::vec(egraph, from(first), &[]);
