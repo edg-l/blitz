@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 
 use crate::egraph::egraph::EGraph;
-use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp};
 use crate::x86::abi::{ArgLoc, assign_args};
@@ -81,11 +81,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     let in_registers = assign_args(arg_tys)
         .iter()
         .all(|loc| matches!(loc, ArgLoc::Reg(_)));
-    let returns_result = match (val, results.first()) {
-        (None, None) => true,
-        (Some(v), Some(r)) => egraph.find_immutable(v.class()) == egraph.find_immutable(r.class()),
-        _ => false,
-    };
+    let returns_result = returns_call_result(egraph, val.as_ref(), results);
     if !in_registers || !returns_result || args.len() != arg_tys.len() {
         return None;
     }
@@ -96,9 +92,22 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     })
 }
 
+/// Whether a return hands back exactly what the call before it returned.
+pub(super) fn returns_call_result(
+    egraph: &EGraph,
+    returned: Option<&EffOperand>,
+    results: &[EffOperand],
+) -> bool {
+    match (returned, results.first()) {
+        (None, None) => true,
+        (Some(v), Some(r)) => egraph.find_immutable(v.class()) == egraph.find_immutable(r.class()),
+        _ => false,
+    }
+}
+
 /// Whether a value computed from the address of a stack slot is stored or passed
 /// to a call. Loading and storing *through* one is not an escape.
-fn frame_escapes(func: &Function, egraph: &EGraph) -> bool {
+pub(super) fn frame_escapes(func: &Function, egraph: &EGraph) -> bool {
     if func.stack_slots.is_empty() {
         return false;
     }

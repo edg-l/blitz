@@ -137,6 +137,8 @@ pub struct CompileOptions {
     /// Turn a tail call to this same function into a jump to the top of its own
     /// body. Off at `-O0`: the recursion's frames are what a debugger walks.
     pub enable_tail_calls: bool,
+    /// Turn a self tail call into a loop in the IR; see `compile::tail_loop`.
+    pub enable_tail_loop: bool,
     /// Drop instructions from the final stream whose result nothing reads.
     /// Off at `-O0`, where a value nobody reads is still one somebody may inspect.
     pub enable_dead_insts: bool,
@@ -184,6 +186,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("sccp", |o| &mut o.enable_sccp),
     ("inlining", |o| &mut o.enable_inlining),
     ("tail-calls", |o| &mut o.enable_tail_calls),
+    ("tail-loop", |o| &mut o.enable_tail_loop),
     ("dead-insts", |o| &mut o.enable_dead_insts),
     ("mem-fold", |o| &mut o.enable_mem_fold),
     ("peephole", |o| &mut o.enable_peephole),
@@ -282,6 +285,7 @@ impl CompileOptions {
             enable_inlining: false,
             whole_program: false,
             enable_tail_calls: false,
+            enable_tail_loop: false,
             enable_dead_insts: false,
             enable_mem_fold: false,
             max_inline_depth: 3,
@@ -319,6 +323,7 @@ impl CompileOptions {
             enable_inlining: true,
             whole_program: false,
             enable_tail_calls: true,
+            enable_tail_loop: true,
             enable_dead_insts: true,
             enable_mem_fold: true,
             max_inline_depth: 3,

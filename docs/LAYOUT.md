@@ -9,6 +9,8 @@ module, script or tool that is added or moved.
 ```
 Source (C via tinyc)
   -> IR construction (CFG of BasicBlocks with effectful ops; pure ops in e-graph)
+  -> Self tail calls to loops (-O1; before inlining, which refuses a recursive
+     function)
   -> Function inlining (-O1; off at -O0)
   -> DCE pass 1 (both levels; unreachable block elimination after inlining)
   -> Store-to-load / load-to-load forwarding (-O1; intra-block)
@@ -156,6 +158,7 @@ Source (C via tinyc)
   - `terminator.rs` -- Lowers returns, jumps and branches, and picks which side of a branch falls through
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
+  - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
   - `tail_call.rs` -- Which calls leave the function by a jump, decided before the frame layout so that a function with no other call needs no stack alignment; a pointer to a local that escapes keeps every call a call
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
     on the emitted item lists after allocation, so nothing in the e-graph or the
@@ -191,7 +194,8 @@ Source (C via tinyc)
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
-  the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `oracles.sh` (the
+  the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
+  calling themselves in tail position), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -212,7 +216,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last three) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last four) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

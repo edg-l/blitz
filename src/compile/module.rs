@@ -2,7 +2,7 @@ use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, compile, dce};
+use super::{CompileError, CompileOptions, compile, dce, tail_loop};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -17,10 +17,17 @@ fn verify_all(stage: &str, functions: &[Function]) {
     }
 }
 
-/// Runs the passes that see every function of the module at once: inlining, and
-/// what it makes removable.
+/// Runs the passes that see every function of the module at once: inlining, what
+/// makes more calls inlinable before it, and what it makes removable after.
 pub(super) fn run_module_passes(functions: &mut Vec<Function>, opts: &CompileOptions) {
     verify_all("ir-construction", functions);
+
+    if opts.enable_tail_loop {
+        for func in functions.iter_mut() {
+            tail_loop::run_tail_loop(func);
+        }
+        verify_all("tail-loop", functions);
+    }
 
     inline::inline_module(functions, opts);
     verify_all("inlining", functions);

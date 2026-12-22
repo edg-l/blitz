@@ -95,6 +95,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [A scalar SSE result merged into its register's old contents](#a-scalar-sse-result-merged-into-its-registers-old-contents)
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
 - [Tail call optimization](#tail-call-optimization)
+- [A self tail call as a loop in the IR](#a-self-tail-call-as-a-loop-in-the-ir)
 - [Dead call elimination](#dead-call-elimination)
 - [Dead instructions in the final stream](#dead-instructions-in-the-final-stream)
 - [No stack adjustment without a returning call](#no-stack-adjustment-without-a-returning-call)
@@ -1803,6 +1804,36 @@ return no call directly.
 where the recursion's frames are what a debugger walks.
 `lit/functions/tail_self_call.c` pins it, with `n * f(n - 1)` as the control
 that must keep its call.
+
+## A self tail call as a loop in the IR
+
+`compile::tail_loop` turns a self tail call into a jump before inlining. The jump
+`tail_call` makes comes after allocation, so no loop pass saw that loop, and the inliner
+refused the function as recursive.
+
+```
+                                          cycles
+tail_recursion, before                    12.6M
+tail_recursion, self tail call a loop     10.0M     -21% (-22.4% in compare_perf)
+  and even_step/odd_step merged by hand    9.7M      -3.0% more
+  and step's sum as a formula by hand      6.7M      -33% more
+  both by hand                             6.2M
+gcc -O2                                   11.3M
+clang -O2                                  4.1M
+
+Ackermann, before                         12.0M     38.8M instructions
+Ackermann, now                            10.5M     47.8M instructions
+Ackermann, now, without LICM               8.4M     31.6M instructions
+gcc -O2                                   12.0M
+```
+
+`step` is inlined into `main` and its mask leaves the loop. **Merging two functions that
+tail-call each other is closed**: 3.0% on the one kernel that has the shape.
+
+Of the 1008 identity comparisons four changed, all recursive functions. A generator of
+the shape (`gen_tail.py`) had to pass one invocation's array to the next, read after the
+next filled its own: an array that is refilled and never handed on gives the right answer
+even when two invocations share a frame.
 
 ## Loop headers were aligned by accident
 

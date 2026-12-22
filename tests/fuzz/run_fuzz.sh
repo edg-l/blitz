@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | index | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | mask | tail | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -41,6 +41,9 @@
 # `mask` comes from gen_mask.py: several running totals a loop, masked as they
 # step, read whole and in part inside the loop and after it. `compile::mask_sink`
 # decides from the readers whether a mask may move.
+#
+# `tail` comes from gen_tail.py: functions that call themselves in tail position,
+# which `compile::tail_loop` turns into loops, and near misses that must stay calls.
 #
 # The table at the end counts the programs of each shape whose -O1 compile used
 # each transform (`trace::TRANSFORMS`). A full sweep in which one is never used
@@ -135,7 +138,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index mask"
+    SHAPES="abi mixed args pressure state index mask tail"
 else
     SHAPES="$SHAPE"
 fi

@@ -58,6 +58,7 @@ mod specialize;
 pub(crate) mod split;
 mod state;
 mod tail_call;
+mod tail_loop;
 mod terminator;
 mod vectorize;
 

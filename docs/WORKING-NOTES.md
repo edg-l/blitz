@@ -39,17 +39,18 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A self tail call as a loop in the IR.** `step` in `tail_recursion` masks its total in
-  a call argument, and its loop only exists after lowering, so no loop pass sees it.
-  *First*: turn a self tail call into a back edge before inlining, in
-  `compile/mod.rs`'s pass order, and see which loop passes then fire.
-  *Worth*: removing its masks by hand gave 40.5% on that kernel.
-  *Then*: `even_step`/`odd_step` call each other, which clang also merges into one loop.
-  Measure what is left before doing it.
+1. **A summing loop replaced by its formula.** clang computes the sum of `step` in
+  `tail_recursion` directly. Writing the formula by hand takes 33% off that kernel.
+  *First*: a loop whose exit test counts to a known limit and whose total adds a linear
+  function of the counter: replace the total's value after the loop, where the loop does
+  nothing else, and let dead code removal take the loop. The product `n * (n + 1)` can
+  overflow where the sum does not, so prove the width or widen it.
 
-2. **A summing loop replaced by its formula.** clang computes `step`'s sum directly,
-  which is most of the `x3.55`. Needs item 1.
-  *First*: write the formula by hand in the C and time it.
+2. **LICM keeps a constant in a register across a call.** In a loop that calls, a hoisted
+  `mov r, 1` costs a callee-saved register, with its push and pop on every invocation, to
+  save an immediate. `BLITZ_PASSES=-licm` takes 20% off the Ackermann function.
+  *First*: refuse to hoist a constant an instruction can hold as an immediate or remake in
+  one, only where the loop calls, and time the 24 kernels.
 
 3. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
   *First*: read clang's code for both; vectorized loops with branches in the body are the

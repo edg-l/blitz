@@ -45,6 +45,6 @@ state_machine.c	O1	201	843	0	0	37	6
 struct_fields.c	O0	435	2501	111	146	78	82
 struct_fields.c	O1	163	694	1	2	21	0
 tail_recursion.c	O0	294	1268	69	89	66	63
-tail_recursion.c	O1	70	267	2	3	13	2
+tail_recursion.c	O1	64	256	1	2	12	1
 transpose.c	O0	518	3091	146	179	89	96
 transpose.c	O1	173	814	1	2	28	3

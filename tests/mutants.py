@@ -226,7 +226,7 @@ def collect_programs():
     generated = WORK / "programs"
     generated.mkdir(exist_ok=True)
     wanted = []
-    for shape in ("mixed", "args", "pressure", "state", "index", "mask"):
+    for shape in ("mixed", "args", "pressure", "state", "index", "mask", "tail"):
         own = ROOT / f"tests/fuzz/gen_{shape}.py"
         generator = [own] if own.is_file() else [ROOT / "tests/fuzz/gen_c.py", "--shape", shape]
         wanted += [([sys.executable, *generator, "--seed", str(s), "--out", generated / f"{shape}{s}.c"],

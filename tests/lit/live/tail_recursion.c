@@ -1,9 +1,9 @@
 // Tail recursion, which is a loop written the other way round.
 //
 // `step` calls itself in tail position and nowhere else, so every call is a
-// frame blitz builds and tears down for an iteration that needs neither.
-// `gcc -O2` turns it into a jump and the recursion disappears; blitz does not
-// have tail-call optimization, and this kernel is what would price it.
+// frame built and torn down for an iteration that needs neither. The compiler
+// has to see a loop there. `even_step` and `odd_step` need a tail call to another
+// function.
 //
 // The corpus had nothing to price it with: `bench`, `live` and the generated
 // programs contain **zero** tail-call sites between them, and the 59 in `lit`

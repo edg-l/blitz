@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Generate functions that call themselves in tail position, with their answer.
+
+`return f(n - 1, b, a + x)` is a jump back to the top with every parameter replaced
+at once. What can go wrong is a parameter read after its replacement, state of one
+invocation seen by the next, and a call taken for a tail call that is not one. So
+these vary: how many parameters, past the six that travel in registers, and their
+widths; arguments swapped, shifted along, and computed from each other; one to three
+tail calls and which arm holds them; loops before them; a local
+array, sometimes handed to the next invocation, which reads it after filling its own;
+stores through a pointer parameter; and a second call whose result is used.
+
+Free of undefined behavior by construction. `n` falls by at least one a call and the
+function returns at zero. Every other argument is masked to its parameter's range,
+at most 4095, so no `int` sum of the few terms here comes near 2^31. A local array is
+filled before it is read, and the caller whose array is read has not returned. The program is run here to get its answer.
+"""
+import swarm
+
+from gen_main import main
+
+RANGE = {"int": 4095, "long": 4095, "unsigned int": 4095,
+         "short": 4095, "unsigned char": 255}
+
+
+class Gen:
+    def __init__(self, seed):
+        self.r = swarm.source(seed)
+        r = self.r
+        self.count = r.choice([1, 2, 2, 3, 3, 4, 6, 8])
+        self.types = [r.choice(["int", "int", "int", "long", "unsigned int", "short",
+                                "unsigned char"]) for _ in range(self.count)]
+        self.local = r.random() < 0.4
+        self.filled = False
+        self.escapes = self.local and r.random() < 0.4
+        self.memory = r.random() < 0.5
+        self.twice = r.random() < 0.2
+
+    def value(self):
+        """(C text of type int, function of env): 0 to 2^16."""
+        r = self.r
+        p, q = r.randrange(self.count), r.randrange(self.count)
+        k = r.choice([1, 2, 3, 5, 7])
+        options = [
+            (f"(int)p{p}", lambda e: e["p"][p]),
+            (f"(int)p{p}", lambda e: e["p"][p]),
+            (f"((int)p{p} + (int)p{q})", lambda e: e["p"][p] + e["p"][q]),
+            (f"((int)p{p} * {k})", lambda e: e["p"][p] * k),
+            (f"((int)p{p} ^ {k})", lambda e: e["p"][p] ^ k),
+            (f"(n * {k})", lambda e: e["n"] * k),
+            ("s", lambda e: e["s"]),
+        ]
+        if self.filled:
+            options.append((f"a[(int)p{p} & 3]", lambda e: e["a"][e["p"][p] & 3]))
+        if self.escapes:
+            options += [(f"q[(int)p{p} & 3]", lambda e: e["q"][e["p"][p] & 3])] * 2
+        if self.memory:
+            options.append((f"m[(int)p{p} & 7]", lambda e: e["m"][e["p"][p] & 7]))
+        return r.choice(options)
+
+    def argument(self, i):
+        """The next value of parameter `i`, in its type."""
+        r = self.r
+        ty, top = self.types[i], RANGE[self.types[i]]
+        if r.random() < 0.4:
+            same = [j for j in range(self.count) if RANGE[self.types[j]] <= top]
+            j = r.choice(same)
+            return f"({ty})p{j}", lambda e: e["p"][j]
+        a, b = self.value(), self.value()
+        return (f"({ty})(({a[0]} + {b[0]}) & {top})",
+                lambda e: (a[1](e) + b[1](e)) & top)
+
+    def call(self):
+        """(C text, function of env giving the next invocation's n, parameters and q)."""
+        r = self.r
+        k = r.choice([1, 1, 1, 2, 3])
+        args = [self.argument(i) for i in range(self.count)]
+        q = r.choice(["a", "a", "q"]) if self.escapes else None
+        text = ", ".join([f"n - {k}"] + (["m"] if self.memory else [])
+                         + ([q] if q else []) + [a for a, _ in args])
+        return f"f({text})", lambda e: (e["n"] - k, [g(e) for _, g in args], e.get(q))
+
+    def condition(self):
+        a, b = self.value(), self.r.choice([1, 2, 4])
+        return f"(({a[0]}) & {b}) != 0", lambda e: (a[1](e) & b) != 0
+
+    def before(self):
+        """What an invocation does before it calls again."""
+        r = self.r
+        lines, runs = [], []
+        if self.local:
+            v = self.value()
+            lines += ["int a[4];", "for (int i = 0; i < 4; i = i + 1) {",
+                      f"    a[i] = ({v[0]} & 4095) + i;", "}"]
+            self.filled = True
+
+            def fill(e, v=v):
+                x = v[1](e) & 4095
+                e["a"] = [x + i for i in range(4)]
+            runs.append(fill)
+        for _ in range(r.randrange(0, 4)):
+            kind, v = r.random(), self.value()
+            if kind < 0.3 and self.memory:
+                at = r.randrange(8)
+                lines.append(f"m[{at}] = {v[0]} & 4095;")
+
+                def run(e, v=v, at=at):
+                    e["m"][at] = v[1](e) & 4095
+            elif kind < 0.5:
+                times = r.choice([1, 3, 8])
+                lines += [f"for (int j = 0; j < {times}; j = j + 1) {{",
+                          f"    s = (s + {v[0]} + j) & 4095;", "}"]
+
+                def run(e, v=v, times=times):
+                    for j in range(times):
+                        e["s"] = (e["s"] + v[1](e) + j) & 4095
+            else:
+                lines.append(f"s = (s ^ {v[0]}) & 4095;")
+
+                def run(e, v=v):
+                    e["s"] = (e["s"] ^ v[1](e)) & 4095
+            runs.append(run)
+        return lines, runs
+
+    def program(self):
+        r = self.r
+        lines, runs = self.before()
+        result = self.value()
+        calls = [(self.condition(), self.call()) for _ in range(r.randrange(0, 3))]
+        last = self.call()
+        nested = self.call()
+
+        def f(n, p, q, m):
+            while True:
+                e = {"n": n, "p": p, "m": m, "s": 0, "q": q}
+                if n <= 0:
+                    return (e["p"][0] + (m[3] if self.memory else 0)) & 65535
+                for run in runs:
+                    run(e)
+                if self.twice and n < 5:
+                    n2, p2, q2 = nested[1](e)
+                    return (f(n2, p2, q2, m) + result[1](e)) & 65535
+                step = next((g for (_, c), (_, g) in calls if c(e)), last[1])
+                n, p, q = step(e)
+
+        body = ["if (n <= 0) {",
+                "    return ((int)p0" + (" + m[3]" if self.memory else "") + ") & 65535;",
+                "}", "int s = 0;"] + lines
+        if self.twice:
+            body += ["if (n < 5) {", f"    return ({nested[0]} + {result[0]}) & 65535;", "}"]
+        for (cond, _), (text, _) in calls:
+            body += [f"if ({cond}) {{", f"    return {text};", "}"]
+        body.append(f"return {last[0]};")
+
+        params = ", ".join(["int n"] + (["int* m"] if self.memory else [])
+                           + (["int* q"] if self.escapes else [])
+                           + [f"{ty} p{i}" for i, ty in enumerate(self.types)])
+        main_body, answers = [], []
+        first = [11, 22, 33, 44]
+        memory = [(i * 37) & 255 for i in range(8)]
+        for _ in range(3):
+            n = r.choice([0, 1, 2, 7, 40, 200])
+            p = [r.randrange(0, RANGE[ty] + 1) for ty in self.types]
+            args = ", ".join([str(n)] + (["m"] if self.memory else [])
+                             + (["q"] if self.escapes else []) + [str(v) for v in p])
+            main_body.append(f'printf("%d\\n", f({args}));')
+            answers.append(f(n, p, first, memory))
+        if self.memory:
+            main_body.append('printf("%d %d\\n", m[0], m[5]);')
+            answers.append(f"{memory[0]} {memory[5]}")
+            main_body = ["int m[8];", "for (int i = 0; i < 8; i = i + 1) {",
+                         "    m[i] = (i * 37) & 255;", "}"] + main_body
+        if self.escapes:
+            main_body = ["int q[4];"] + [f"q[{i}] = {v};" for i, v in enumerate(first)] + main_body
+        expect = "".join(f"// OUTPUT: {a}\n" for a in answers)
+        attr = "__attribute__((noinline)) " if r.random() < 0.4 else ""
+        return (f"{expect}// EXIT: 0\n\nextern int printf(char* fmt, ...);\n\n"
+                f"{attr}int f({params}) {{\n" + "".join(f"    {x}\n" for x in body)
+                + "}\n\nint main(int argc, char** argv) {\n"
+                + "".join(f"    {x}\n" for x in main_body) + "    return 0;\n}\n")
+
+
+if __name__ == "__main__":
+    main(Gen)
