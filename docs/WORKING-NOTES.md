@@ -108,6 +108,11 @@ where one target and one e-graph can do what gcc and clang do not.
   own entry test instead.
 - The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
   `flags_remat` then emits a `cmp` of the same operands.
+- `BLITZ_DEBUG=waste` lists what is left over the `live` kernels: mostly register copies
+  whose value could have been computed in place, and loops closed by a `jmp`.
+- `BLITZ_VERIFY` does not check that loads and stores keep their order.
+- `compare_perf.sh` cannot tell a slower loop from the same loop at a worse address. When
+  the hot loop's bytes are identical, time it at several offsets and say so.
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the

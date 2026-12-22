@@ -63,7 +63,7 @@ gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests
 gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
     bash tests/run_codesize.sh --check
 if [ "$full" = 1 ]; then
-    gate fuzz 'grep -E "programs" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
+    gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
         bash tests/fuzz/run_fuzz.sh
     gate unit-verify "awk '/^test result/ {f += \$6} END {print f \" failed\"}'" -- \
         env BLITZ_VERIFY=strict $CARGO test --all-targets --workspace

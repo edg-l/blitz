@@ -256,11 +256,29 @@ fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
 ///
 /// A byte load is `movzx`, because the plain form would leave the upper bits
 /// alone. The extension of its result is a node of its own and lowers to a second
-/// `movzx`. The two are often in different blocks of the CFG with nothing but a
-/// fallthrough between them. A block entered only from the one laid out before
-/// it therefore starts with what that one established, and any other with
-/// nothing.
+/// `movzx`.
 pub fn redundant_extensions(
+    insts: &[MachInst],
+    labels: &BTreeMap<LabelId, usize>,
+) -> BTreeSet<usize> {
+    let mut found = extensions_of_clear_bits(insts, labels);
+    found.retain(|&i| match &insts[i] {
+        MachInst::MovzxBR { dst, src }
+        | MachInst::MovzxWR { dst, src }
+        | MachInst::MovRR { dst, src, .. } => dst == src,
+        _ => false,
+    });
+    found
+}
+
+/// Indices into `insts` of zero extensions, onto the same register or another,
+/// whose source has those bits clear already.
+///
+/// The load and the extension are often in different blocks of the CFG with
+/// nothing but a fallthrough between them. A block entered only from the one laid
+/// out before it therefore starts with what that one established, and any other
+/// with nothing.
+pub(crate) fn extensions_of_clear_bits(
     insts: &[MachInst],
     labels: &BTreeMap<LabelId, usize>,
 ) -> BTreeSet<usize> {
@@ -282,17 +300,27 @@ pub fn redundant_extensions(
         for i in range {
             let inst = &insts[i];
             let def = zero_extended_def(inst);
-            let onto_itself = match inst {
-                MachInst::MovzxBR { dst, src }
-                | MachInst::MovzxWR { dst, src }
-                | MachInst::MovRR { dst, src, .. } => dst == src,
-                _ => false,
+            let source = match inst {
+                MachInst::MovzxBR { src, .. }
+                | MachInst::MovzxWR { src, .. }
+                | MachInst::MovRR {
+                    size: OpSize::S32,
+                    src,
+                    ..
+                } => Some(src),
+                _ => None,
             };
-            if let Some((reg, bits)) = def
-                && onto_itself
-                && width.get(&reg).is_some_and(|&known| known <= bits)
+            let known = match source {
+                Some(Operand::Reg(r)) => width.get(r).copied(),
+                _ => None,
+            };
+            if let (Some((reg, bits)), Some(known)) = (def, known)
+                && known <= bits
             {
                 found.insert(i);
+                // The copy holds what the source does, which may be narrower than
+                // the width it was extended from.
+                width.insert(reg, known);
                 continue;
             }
             for reg in inst.defs() {

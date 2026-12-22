@@ -308,6 +308,7 @@ pub(super) fn record_counter_ranges(func: &Function, egraph: &mut EGraph) {
     for loop_info in detect_loops(func) {
         for (class, largest) in bounded_induction_vars(func, egraph, &loop_info, &preds) {
             egraph.add_upper_bound(class, largest);
+            crate::trace::fired("counter-range");
             if crate::trace::is_enabled("indvar") {
                 eprintln!("[indvar] c{} is in 0..={largest}", class.0);
             }

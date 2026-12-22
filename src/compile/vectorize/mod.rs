@@ -144,6 +144,9 @@ pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
             Ok((vec_headers, done_how)) => {
                 // The vector loops it made are loops too, and already done.
                 done.extend(vec_headers);
+                if holds_a_loop {
+                    crate::trace::fired("vec-outer");
+                }
                 count += 1;
                 if trace {
                     eprintln!("[vectorize] fn={}: {done_how}", func.name);
@@ -505,6 +508,7 @@ fn vectorize_loop(
 
     let header_id = func.blocks[loop_info.header_idx].id;
     let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
+    count_shape(&plan, spliced);
     Ok((
         vec![vec_header],
         format!(
@@ -518,6 +522,46 @@ fn vectorize_loop(
             },
         ),
     ))
+}
+
+/// Records which of the vectorizer's cases a loop was, for `BLITZ_DEBUG=fired`.
+fn count_shape(plan: &Plan, counter_in_lanes: bool) {
+    let counter = &plan.counter;
+    let records = |stores: bool| {
+        plan.groups
+            .iter()
+            .any(|g| g.is_store == stores && g.fields > 1)
+    };
+    let reduces = |f: &dyn Fn(&Reduction) -> bool| plan.reductions.iter().any(f);
+    let adds = |r: &Reduction| r.combine == reduce::Combine::Add;
+    let cases = [
+        ("vec-constant-length", counter.range().is_some()),
+        ("vec-runtime-end", matches!(counter.limit, End::Value(_))),
+        ("vec-runtime-start", matches!(counter.init, End::Value(_))),
+        ("vec-count-down", counter.step < 0),
+        ("vec-stride-2", counter.step == 2),
+        ("vec-counter-in-lanes", counter_in_lanes),
+        ("vec-store", plan.groups.iter().any(|g| g.is_store)),
+        (
+            "vec-sum",
+            reduces(&|r| adds(r) && matches!(r.kind, ReductionKind::Lanes(_))),
+        ),
+        (
+            "vec-sum-bytes",
+            reduces(&|r| matches!(r.kind, ReductionKind::Bytes)),
+        ),
+        (
+            "vec-sum-words",
+            reduces(&|r| matches!(r.kind, ReductionKind::Words)),
+        ),
+        ("vec-bitwise", reduces(&|r| !adds(r))),
+        ("vec-masked", reduces(&|r| r.mask.is_some())),
+        ("vec-records-load", records(false)),
+        ("vec-records-store", records(true)),
+    ];
+    for (name, _) in cases.iter().filter(|(_, is)| *is) {
+        crate::trace::fired(name);
+    }
 }
 
 /// The single header parameter the loop counts on, with where it starts and

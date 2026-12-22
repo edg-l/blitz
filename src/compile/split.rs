@@ -1078,6 +1078,7 @@ pub(super) fn plan_splits(
                 }
             });
         if let Some((call_inst_idx, excess)) = call_crossing {
+            crate::trace::fired("spill-across-call");
             if trace {
                 tracing::debug!(
                     target: "blitz::split",
@@ -1124,6 +1125,7 @@ pub(super) fn plan_splits(
             },
         );
         if let Some((call_inst_idx, excess)) = xmm_call_crossing {
+            crate::trace::fired("xmm-across-call");
             if trace {
                 tracing::debug!(
                     target: "blitz::split",
@@ -1143,6 +1145,19 @@ pub(super) fn plan_splits(
                 },
             );
         }
+    }
+
+    for (_, inst) in per_block_insertions.iter().flatten() {
+        match inst.op {
+            Op::Pseudo(PseudoOp::SpillStore(_) | PseudoOp::XmmSpillStore(_)) => {
+                crate::trace::fired("spill");
+            }
+            Op::Pseudo(_) => {}
+            _ => crate::trace::fired("remat"),
+        }
+    }
+    if !slot_spilled_params.is_empty() {
+        crate::trace::fired("param-in-slot");
     }
 
     let plan = SplitPlan {

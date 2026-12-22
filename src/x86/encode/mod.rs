@@ -355,7 +355,9 @@ impl Encoder {
             match fixup.kind {
                 FixupKind::Rel8 => {
                     let rel_i64 = target as i64 - (offset as i64 + 1);
-                    debug_assert!(
+                    // Checked in every build: past here the displacement is cut to
+                    // a byte and the branch goes somewhere else.
+                    assert!(
                         (-128..=127).contains(&rel_i64),
                         "Rel8 fixup out of range: target={} offset={} rel={} — branch relaxation should have widened to Rel32",
                         target,

@@ -30,10 +30,10 @@ use crate::regalloc::allocator::RegAllocResult;
 use crate::regalloc::slots::SlotAllocator;
 use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule, schedule_in_order};
 use crate::x86::abi::{
-    SCRATCH_GPR, check_signature, compute_frame_layout, emit_epilogue, emit_prologue,
+    FrameLayout, SCRATCH_GPR, check_signature, compute_frame_layout, emit_epilogue, emit_prologue,
     sequentialize_copies,
 };
-use crate::x86::encode::{Encoder, inst_size};
+use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst};
 use crate::x86::reg::Reg;
 
@@ -561,6 +561,7 @@ pub(super) fn run_egraph_and_extract(
     // argument that was `x * 0` on the way in is a constant now. What a removed
     // parameter's uses fold to is the rules' to find, so they run again.
     if opts.enable_sccp && sccp::run_sccp(func, egraph) {
+        crate::trace::fired("sccp");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
         rewrite_egraph(func, egraph, extra_roots)?;
@@ -691,7 +692,9 @@ pub(super) fn run_ir_passes(
     // hoisting and saturation both benefit from fewer memory ops.
     if opts.enable_store_forwarding {
         let alias = AliasInfo::new();
-        forward::run_forwarding(func, egraph, &alias);
+        if forward::run_forwarding(func, egraph, &alias) > 0 {
+            crate::trace::fired("store-forwarding");
+        }
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("forwarding", func, egraph);
     }
@@ -700,19 +703,23 @@ pub(super) fn run_ir_passes(
     // fewer pending-store "observed by load" cancellations = more kills).
     if opts.enable_dse {
         let alias = AliasInfo::new();
-        dse::run_dse(func, egraph, &alias);
+        if dse::run_dse(func, egraph, &alias) > 0 {
+            crate::trace::fired("dse");
+        }
         crate::verify::verify_stage("dse", func, egraph);
     }
 
     // A branch on a materialized condition reads the condition. Before
     // if-conversion, so the branches it judges are the real ones.
     if opts.enable_branch_cond && branch_cond::run_branch_cond(func, egraph) {
+        crate::trace::fired("branch-cond");
         crate::verify::verify_stage("branch-cond", func, egraph);
     }
 
     // A copy of the loop per state. Before if-conversion, which would turn the
     // choice between two next states into a `Select` no copy can be named by.
     if opts.enable_specialize && specialize::run_specialize(func, egraph) {
+        crate::trace::fired("specialize");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("specialize", func, egraph);
     }
@@ -720,6 +727,7 @@ pub(super) fn run_ir_passes(
     // If-conversion: before LICM, so loop detection sees the arms gone, and
     // before the rewrite, which chooses each `Select`'s machine form.
     if opts.enable_ifconv && ifconv::run_ifconv(func, egraph) {
+        crate::trace::fired("ifconv");
         crate::verify::verify_stage("ifconv", func, egraph);
     }
 
@@ -731,6 +739,7 @@ pub(super) fn run_ir_passes(
     // is recomputed in the body instead of hoisted. Before the rules, so a
     // constant is one they fold through.
     if opts.enable_sccp && sccp::run_sccp(func, egraph) {
+        crate::trace::fired("sccp");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("sccp", func, egraph);
     }
@@ -739,6 +748,7 @@ pub(super) fn run_ir_passes(
     // if-conversion, so a conditional step is a `Select` it can look through,
     // and before the vectorizer, which is left a plain sum.
     if opts.enable_mask_sink && mask_sink::run_mask_sink(func, egraph) {
+        crate::trace::fired("mask-sink");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("mask-sink", func, egraph);
     }
@@ -757,6 +767,9 @@ pub(super) fn run_ir_passes(
     // LICM: detect loops, insert preheaders, identify invariant classes.
     let mut extra_roots = if opts.enable_licm {
         let roots = licm::run_licm(func, egraph);
+        if !roots.is_empty() {
+            crate::trace::fired("licm");
+        }
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("licm", func, egraph);
         roots
@@ -768,6 +781,7 @@ pub(super) fn run_ir_passes(
     // a register. After LICM, whose preheaders it seeds from, and before LSR,
     // which would otherwise turn the dropped load's address into a pointer.
     if opts.enable_carry && carry::run_carry(func, egraph) {
+        crate::trace::fired("carry");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("carry", func, egraph);
     }
@@ -962,6 +976,7 @@ pub fn compile(
                     extraction = new_extraction;
                     lin = new_lin;
                     commit_args(&mut func, &egraph, &lin, &block_param_map)?;
+                    crate::trace::fired("phi-removal");
                     if crate::trace::is_enabled("phi") && crate::trace::fn_matches(&func.name) {
                         tracing::debug!(
                             target: "blitz::phi",
@@ -1248,6 +1263,9 @@ pub fn compile(
         // VReg -- the splitter's reloads among them -- draws from it, so a VReg
         // minted here and not recorded there is handed out twice.
         let n = flags_remat::remat_flags(&mut block_schedules, &flags_classes, &mut next_vreg);
+        if n > 0 {
+            crate::trace::fired("flags-remat");
+        }
         if n > 0 && crate::trace::is_enabled("sched") && crate::trace::fn_matches(&func.name) {
             eprintln!(
                 "[sched] {}: re-emitted {n} comparison(s) for stale flags",
@@ -1952,6 +1970,9 @@ pub fn compile(
     } else {
         vec![None; func.blocks.len()]
     };
+    if tail_calls.iter().any(Option::is_some) {
+        crate::trace::fired("tail-call");
+    }
     // A tail call is a jump: it pushes no return address and runs after the frame
     // is gone, so only the calls that return here need RSP moved and aligned.
     let returning_calls = func.blocks.iter().zip(&tail_calls).any(|(block, tail)| {
@@ -2262,6 +2283,7 @@ pub fn compile(
     let rotated_headers = if opts.enable_loop_rotation {
         let rotated = rotate::rotate_loops(&mut block_items, func, &layout_order);
         if !rotated.is_empty() {
+            crate::trace::fired("rotate");
             remove_fallthrough_jumps(&mut block_items, func, &layout_order);
         }
         rotated
@@ -2339,21 +2361,30 @@ pub fn compile(
         let mut dead = if opts.enable_dead_insts {
             let mut dead =
                 crate::emit::dead_inst::dead_value_moves(&scratch, &scratch_labels, frame_pointer);
-            dead.extend(crate::emit::dead_inst::redundant_extensions(
-                &scratch,
-                &scratch_labels,
-            ));
+            if !dead.is_empty() {
+                crate::trace::fired("dead-inst");
+            }
+            let extensions =
+                crate::emit::dead_inst::redundant_extensions(&scratch, &scratch_labels);
+            if !extensions.is_empty() {
+                crate::trace::fired("repeated-extension");
+            }
+            dead.extend(extensions);
             dead
         } else {
             BTreeSet::new()
         };
         if opts.enable_mem_fold {
+            let before = dead.len();
             crate::emit::mem_fold::fold_memory_updates(
                 &mut scratch,
                 &scratch_labels,
                 frame_pointer,
                 &mut dead,
             );
+            if dead.len() > before {
+                crate::trace::fired("mem-fold");
+            }
         }
         if !dead.is_empty() {
             let mut drop_at: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); block_items.len()];
@@ -2403,16 +2434,12 @@ pub fn compile(
 
     let (mut flat_insts, mut label_positions) = flatten(&block_items);
 
-    // The default `inst_size` routes Ret through `encode_inst` (a single c3 byte).
-    // Counting that would let byte offsets drift, potentially leaving a short jump
-    // whose real displacement is out of rel8 range (panics at fixup time), so each
-    // Ret counts as its epilogue.
+    // Sized by the function that encodes it, so that no instruction can come out
+    // longer than relaxation was told and leave a short jump out of rel8 range.
     let inst_size_for_relax = |inst: &MachInst| -> usize {
-        if matches!(inst, MachInst::Ret) {
-            epilogue_size
-        } else {
-            inst_size(inst)
-        }
+        let mut scratch = Encoder::new();
+        encode_in_frame(&mut scratch, inst, false, &frame_layout);
+        scratch.buf.len()
     };
 
     // Step 10a2: place loop headers: on a `LOOP_ALIGN` boundary, and where no
@@ -2504,20 +2531,9 @@ pub fn compile(
         for item in items {
             match item {
                 BlockItem::Inst(inst) => {
-                    let short = is_short[flat_idx];
+                    debug_assert_eq!(*inst, flat_insts[flat_idx]);
+                    encode_in_frame(&mut encoder, inst, is_short[flat_idx], &frame_layout);
                     flat_idx += 1;
-                    if *inst == MachInst::Ret {
-                        emit_epilogue(&mut encoder, &frame_layout);
-                    } else {
-                        // A tail call to another function tears this frame down
-                        // first: the callee's prologue builds its own, and RSP has
-                        // to be back on the return address the original `call`
-                        // pushed so the callee returns past this function.
-                        if matches!(inst, MachInst::TailCallDirect { .. }) {
-                            crate::x86::abi::emit_frame_teardown(&mut encoder, &frame_layout);
-                        }
-                        encoder.encode_inst_with_form(&flat_insts[flat_idx - 1], short);
-                    }
                 }
                 BlockItem::BindLabel(label_id) => {
                     encoder.bind_label(*label_id);
@@ -2548,17 +2564,50 @@ pub fn compile(
         let k = crate::trace::classify_copies(&flat_insts, &label_positions);
         let (copies, two_address) = (k.total, k.two_address);
         let (cp_edge, cp_arg, cp_entry, cp_other) = (k.edge, k.call_arg, k.entry, k.other);
+        let waste = crate::emit::waste::find_waste(
+            &flat_insts,
+            &label_positions,
+            frame_layout.uses_frame_pointer,
+        )
+        .len();
         tracing::debug!(
             target: "blitz::stats",
             "name={} insts={} bytes={func_size} spills={spills} reloads={reloads} \
              copies={copies} two_addr={two_address} cp_edge={cp_edge} cp_arg={cp_arg} \
-             cp_entry={cp_entry} cp_other={cp_other} frame={} slots={}",
+             cp_entry={cp_entry} cp_other={cp_other} waste={waste} frame={} slots={}",
             func.name,
             flat_insts.len(),
             frame_layout.frame_size,
             slots.count(),
         );
     }
+
+    if crate::trace::is_enabled("waste") && crate::trace::fn_matches(&func.name) {
+        for f in crate::emit::waste::find_waste(
+            &flat_insts,
+            &label_positions,
+            frame_layout.uses_frame_pointer,
+        ) {
+            let because = f
+                .because_of
+                .map(|j| {
+                    format!(
+                        "  after {}: {}",
+                        j,
+                        crate::trace::disasm_one(&flat_insts[j])
+                    )
+                })
+                .unwrap_or_default();
+            eprintln!(
+                "[waste] fn={} {:<9} {}: {}{because}",
+                func.name,
+                f.kind.name(),
+                f.at,
+                crate::trace::disasm_one(&flat_insts[f.at]),
+            );
+        }
+    }
+    crate::trace::report_fired(&func.name);
 
     if crate::trace::is_enabled("asm") && crate::trace::fn_matches(&func.name) {
         let code_bytes = &encoder.buf[func_start..];
@@ -2593,6 +2642,23 @@ pub fn compile(
         globals: vec![],
         rodata,
     })
+}
+
+/// Encodes one instruction of a function's body with whatever its frame adds:
+/// both ways of leaving the function restore RSP and the saved registers first.
+///
+/// A tail call to another function does so because the callee's prologue builds
+/// its own frame, and RSP has to be back on the return address the original
+/// `call` pushed for the callee to return past this function.
+fn encode_in_frame(encoder: &mut Encoder, inst: &MachInst, short: bool, layout: &FrameLayout) {
+    match inst {
+        MachInst::Ret => emit_epilogue(encoder, layout),
+        MachInst::TailCallDirect { .. } => {
+            crate::x86::abi::emit_frame_teardown(encoder, layout);
+            encoder.encode_inst(inst);
+        }
+        _ => encoder.encode_inst_with_form(inst, short),
+    }
 }
 
 /// The `.rodata` entry for every vector constant the instructions load, once

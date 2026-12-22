@@ -138,6 +138,7 @@ impl ScheduleDag {
                 && !after.contains(&reader)
                 && !self.succs[reader].contains(&def)
             {
+                crate::trace::fired("order-update");
                 self.succs[reader].push(def);
                 self.preds[def].push(reader);
             }

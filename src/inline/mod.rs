@@ -81,6 +81,7 @@ pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
 
             let callee_clone = clone_function(&functions[callee_idx]);
             inline_call_site(&mut functions[caller_idx], block_idx, op_idx, &callee_clone);
+            crate::trace::fired("inline");
         }
     }
 

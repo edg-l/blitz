@@ -24,6 +24,8 @@ something different after it does.
 
 | file | shape, seed | what it caught |
 | --- | --- | --- |
+| `fixed/index-tail-call-relax.c` | index 116 | `-O1` did not compile, and a build without assertions jumped to the wrong place: relaxation sized a tail call without the frame teardown in front of it, so a short jump over one could be out of range. |
+| `fixed/index-tail-call-relax-back.c` | index 389 | The same, on a loop's back edge. |
 | `fixed/pressure-seed131.c` | pressure 131 | `-O1` printed 1375 for 1411. A loop preheader carrying 16 parameters that hoisted nothing. |
 | `fixed/pressure-seed165.c` | pressure 165 | `-O1` printed 3232 for 3260, same shape. |
 | `fixed/pressure-seed158.c` | pressure 158 | `-O1` exited 3 where `-O0` printed -2051. |

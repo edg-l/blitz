@@ -234,6 +234,7 @@ pub(super) fn sink_terminator_values(
         if group <= vreg_group[&v] {
             continue;
         }
+        crate::trace::fired("sink-update");
         for moved in [v, inst.dst] {
             vreg_group.insert(moved, group);
         }

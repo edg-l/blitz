@@ -231,6 +231,17 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   value when it has one, and that is what makes the bug visible in one screen:
   two copies with different `k` reading the same `src` cannot both be right. Ten
   copies reading RAX was the whole diagnosis.
+- `BLITZ_DEBUG=waste` -- instructions a better choice earlier would have left out,
+  each with its kind and the instruction it repeats or could have been part of:
+  `compare`, `lea`, `copy`, `early-def` (a next value computed before the last read
+  of the old one), `extension`, `loop-jmp`. For slow code, not wrong code.
+  `tests/run_codesize.sh` baselines the count, so a rise fails the gate. A finding
+  is a lead: the allocator may have had a reason the check cannot see.
+- `BLITZ_DEBUG=fired` -- how often each transform in `trace::TRANSFORMS` was
+  applied, one line per function. `run_fuzz.sh` tallies it into a table of transform
+  against program shape, and a full sweep fails if one was never used. **A new pass
+  calls `trace::fired` where it commits and gets a name in that list.** Reaching a
+  transform is not testing it: plant a bug in it and see the sweep fail.
 - `BLITZ_VERIFY=1` / `=strict` -- IR structure, canonical ClassIds, and at machine
   level: no surviving vreg, no read of a register unwritten on some path, no reload
   of a slot nothing stored. Cannot see a register holding the *wrong* value.

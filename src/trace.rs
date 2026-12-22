@@ -4,7 +4,7 @@
 //!
 //! - `BLITZ_DEBUG`: comma-separated list of categories to enable.
 //!   Categories: `sched`, `liveness`, `regalloc`, `asm`, `licm`, `egraph`, `dce`, `alias`,
-//!   `split`, `phi`, `coalesce`, `slots`, `stats`, `all`.
+//!   `split`, `phi`, `coalesce`, `slots`, `stats`, `waste`, `fired`, `all`.
 //!
 //! - `BLITZ_DEBUG_FN`: optional substring filter on function names.
 //!   When set, only functions whose name contains this string produce output.
@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::ir::op::ClassId;
@@ -37,7 +38,7 @@ struct BlitzDebugConfig {
 }
 
 /// Every valid `BLITZ_DEBUG` category. `all` enables the lot.
-const CATEGORIES: [&str; 20] = [
+const CATEGORIES: [&str; 22] = [
     "sched",
     "liveness",
     "regalloc",
@@ -58,7 +59,89 @@ const CATEGORIES: [&str; 20] = [
     "merges",
     "vectorize",
     "indvar",
+    "waste",
+    "fired",
 ];
+
+/// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
+/// never ran is reported as zero.
+pub const TRANSFORMS: [&str; 46] = [
+    "inline",
+    "store-forwarding",
+    "dse",
+    "branch-cond",
+    "specialize",
+    "ifconv",
+    "sccp",
+    "mask-sink",
+    "licm",
+    "carry",
+    "counter-range",
+    "phi-removal",
+    "vec-constant-length",
+    "vec-runtime-end",
+    "vec-runtime-start",
+    "vec-count-down",
+    "vec-stride-2",
+    "vec-counter-in-lanes",
+    "vec-store",
+    "vec-sum",
+    "vec-sum-bytes",
+    "vec-sum-words",
+    "vec-bitwise",
+    "vec-masked",
+    "vec-records-load",
+    "vec-records-store",
+    "vec-outer",
+    "lsr-pointer",
+    "lsr-running-sum",
+    "lsr-exit-test",
+    "lsr-bound-clamped",
+    "lsr-wrap-refused",
+    "order-update",
+    "sink-update",
+    "flags-remat",
+    "spill",
+    "remat",
+    "param-in-slot",
+    "spill-across-call",
+    "xmm-across-call",
+    "rotate",
+    "tail-dup",
+    "tail-call",
+    "mem-fold",
+    "dead-inst",
+    "repeated-extension",
+];
+
+static FIRED: [AtomicU32; TRANSFORMS.len()] = [const { AtomicU32::new(0) }; TRANSFORMS.len()];
+
+/// Counts one use of a transform, for `BLITZ_DEBUG=fired`. Called where a pass
+/// has committed to the change, not where it considers one.
+pub fn fired(transform: &str) {
+    if !is_enabled("fired") {
+        return;
+    }
+    let at = TRANSFORMS
+        .iter()
+        .position(|&t| t == transform)
+        .unwrap_or_else(|| panic!("{transform} is not in trace::TRANSFORMS"));
+    FIRED[at].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Prints what fired since the last call as one `blitz::fired` line, which
+/// `tests/fuzz/run_fuzz.sh` tallies, and starts over.
+pub fn report_fired(func_name: &str) {
+    if !is_enabled("fired") {
+        return;
+    }
+    let counts: Vec<String> = TRANSFORMS
+        .iter()
+        .zip(&FIRED)
+        .map(|(name, count)| format!("{name}={}", count.swap(0, Ordering::Relaxed)))
+        .collect();
+    tracing::debug!(target: "blitz::fired", "name={func_name} {}", counts.join(" "));
+}
 
 fn start_time() -> &'static Instant {
     START.get_or_init(Instant::now)
@@ -152,6 +235,25 @@ pub fn order_seed() -> Option<u64> {
 /// Returns true if any BLITZ_DEBUG category is enabled.
 pub fn any_enabled() -> bool {
     !config().categories.is_empty()
+}
+
+/// `inst` as objdump prints it, without its address and bytes. A branch prints as
+/// its mnemonic, since one instruction on its own has no target.
+pub fn disasm_one(inst: &crate::x86::inst::MachInst) -> String {
+    use crate::x86::inst::MachInst;
+    if let MachInst::Jmp { target } = inst {
+        return format!("jmp L{target}");
+    }
+    let mut encoder = crate::x86::encode::Encoder::new();
+    encoder.encode_inst(inst);
+    crate::test_utils::objdump_disasm(&encoder.buf)
+        .and_then(|text| {
+            // Address, bytes, text. A long instruction's bytes wrap onto a line
+            // with no text.
+            let text = text.lines().find_map(|l| l.split('\t').nth(2))?;
+            Some(text.trim().to_string())
+        })
+        .unwrap_or_else(|| format!("{inst:?}"))
 }
 
 /// Dmesg-style timer: `[  elapsed_ms]`.

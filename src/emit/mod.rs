@@ -6,6 +6,7 @@ pub mod object;
 pub mod peephole;
 pub mod phi_elim;
 pub mod relax;
+pub mod waste;
 
 pub use align::{apply_pads, loop_header_pads, shift_positions};
 pub use object::{FunctionInfo, ObjectFile};

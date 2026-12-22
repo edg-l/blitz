@@ -42,6 +42,11 @@
 # step, read whole and in part inside the loop and after it. `compile::mask_sink`
 # decides from the readers whether a mask may move.
 #
+# The table at the end counts the programs of each shape whose -O1 compile used
+# each transform (`trace::TRANSFORMS`). A full sweep in which one is never used
+# fails: passing says nothing about a pass no program reached. The cure is a
+# generator that makes the shape the pass consumes.
+#
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
 # check.
@@ -121,6 +126,7 @@ if [ "$1" = --one ]; then
             exit 0
         fi
     fi
+    FIRED="$WORK/fired"
     st=0
     check_program "$key" "$label" "$src" > "$WORK/out" || st=$?
     case "$st" in
@@ -196,6 +202,52 @@ for shape in $SHAPES; do
     fi
     total_fail=$((total_fail + fail))
 done
+
+# How many programs of each shape made the compiler use each transform. A
+# transform with a zero in every column is one this sweep says nothing about.
+fired_table() {
+    for shape in $SHAPES; do
+        printf 'shape %s\n' "$shape"
+        while read -r seed; do
+            printf 'program\n'
+            cat "$WORK/$shape-$seed/fired" 2>/dev/null || true
+        done < "$WORK/$shape.list"
+    done | awk '
+        $1 == "shape" { shapes[++ns] = $2; next }
+        $1 == "program" { program++; next }
+        {
+            for (i = 1; i <= NF; i++) {
+                if (split($i, kv, "=") != 2 || kv[1] == "name") continue
+                if (!(kv[1] in known)) { known[kv[1]] = 1; order[++n] = kv[1] }
+                if (kv[2] > 0 && !((program, kv[1]) in seen)) {
+                    seen[program, kv[1]] = 1
+                    hits[shapes[ns], kv[1]]++
+                    total[kv[1]]++
+                }
+            }
+        }
+        END {
+            printf "%-22s", "programs using"
+            for (s = 1; s <= ns; s++) printf " %8s", shapes[s]
+            printf "\n"
+            for (i = 1; i <= n; i++) {
+                printf "%-22s", order[i]
+                for (s = 1; s <= ns; s++) printf " %8d", hits[shapes[s], order[i]]
+                printf "\n"
+                if (!total[order[i]]) never = never " " order[i]
+            }
+            if (never != "") printf "never used:%s\n", never
+        }
+    '
+}
+fired_table > "$WORK/fired.txt"
+cat "$WORK/fired.txt"
+# At the default width every transform is reached, so one that is not means a
+# generator stopped making the shape or a pass stopped seeing it.
+if [ "$SHAPE" = all ] && [ "$COUNT" -ge 400 ] && grep -q '^never used:' "$WORK/fired.txt"; then
+    echo "FAIL: this sweep does not test the transforms named above"
+    total_fail=$((total_fail + 1))
+fi
 
 if [ "$total_fail" -eq 0 ]; then
     rm -rf "$WORK"

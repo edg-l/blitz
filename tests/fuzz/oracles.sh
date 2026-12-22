@@ -12,7 +12,8 @@
 # `run_corpus.sh` supplies saved ones; the oracles must not differ between them,
 # or a program promoted from one to the other changes verdict on the move.
 #
-# Callers set: TINYC, CC, COMPILE_TIMEOUT, WORK, and optionally RESULTS.
+# Callers set: TINYC, CC, COMPILE_TIMEOUT, WORK, and optionally RESULTS and FIRED,
+# a file to write the -O1 compile's transform counts to (`BLITZ_DEBUG=fired`).
 
 # One line per program and level when RESULTS is set, so a run can be compared
 # with another instead of read.
@@ -69,6 +70,10 @@ check_program() {
     # compile errors for a whole session. A compile error at one level says
     # nothing about the other.
     prog_failed=0
+    _debug="${BLITZ_DEBUG:-}"
+    if [ -n "$FIRED" ]; then
+        _debug=fired
+    fi
     o0_out=""; o0_ok=0
     o1_out=""; o1_ok=0
     for level in -O0 -O1; do
@@ -76,9 +81,13 @@ check_program() {
         # forever otherwise absorbs the entire run: one hang in the parallel-copy
         # sequentializer ate a 40-program sweep before anyone noticed the harness
         # was not merely slow. A hang is a finding, and reported as one.
-        if ! timeout "$COMPILE_TIMEOUT" "$TINYC" "$_src" "$level" -o "$WORK/o" \
-            > "$WORK/log" 2>&1; then
-            st=$?
+        st=0
+        BLITZ_DEBUG="$_debug" timeout "$COMPILE_TIMEOUT" "$TINYC" "$_src" "$level" \
+            -o "$WORK/o" > "$WORK/log" 2>&1 || st=$?
+        if [ -n "$FIRED" ] && [ "$level" = -O1 ]; then
+            grep 'blitz::fired:' "$WORK/log" > "$FIRED" || true
+        fi
+        if [ "$st" -ne 0 ]; then
             prog_failed=1
             if [ "$st" -eq 124 ]; then
                 printf "\nFAIL %s: blitz %s HUNG (over %ss)\n  %s\n" \
@@ -86,7 +95,7 @@ check_program() {
                 record "$_key" "$level" "fail hang"
             else
                 printf "\nFAIL %s: blitz %s did not compile\n  %s\n" "$_label" "$level" "$_src"
-                head -2 "$WORK/log" | sed 's/^/  /'
+                grep -v 'blitz::fired:' "$WORK/log" | head -2 | sed 's/^/  /'
                 record "$_key" "$level" "fail no-compile"
             fi
             continue

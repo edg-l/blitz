@@ -166,15 +166,16 @@ Source (C via tinyc)
   - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction (`BLITZ_PASSES=-mem-fold`)
   - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
+  - `waste.rs` -- Finds instructions a better choice earlier would have left out; changes nothing. `BLITZ_DEBUG=waste` prints them, `run_codesize.sh` holds their count
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
   - `object.rs`, `elf.rs` -- Object building and ELF writing
-- `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments
+- `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
-  the counter), `gen_mask.py` (masked running totals), `oracles.sh` (the
+  the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -187,7 +188,7 @@ Source (C via tinyc)
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
-| `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies against `tests/baselines/` |
+| `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |
 | `tests/loop_census.py` | What the innermost loops spend instructions on: spills, copies, index arithmetic |
 | `tests/profile.sh` | Where compile time goes |
@@ -195,7 +196,7 @@ Source (C via tinyc)
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
 | `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output |
-| `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep, saved corpus, the three-oracle check |
+| `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep with its transform coverage table, saved corpus, the three-oracle check |
 | `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
 | `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |
 | `tests/fuzz/compare_ref.sh` | Generated programs before and after, per (program, level) |

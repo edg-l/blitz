@@ -5,7 +5,10 @@ What `gen_c.py` seldom builds and the vectorizer has to get right: arrays read
 and written against the loop's counter as well as with it, at strides, from
 counters of three widths that go up or down between ends that are constants or
 known only when the program runs, in place and between arrays, as copies and as
-reductions. The arrays are locals, and functions hand them on in tail position,
+reductions. Beside those, the loops other passes look for: one that reads what the
+previous iteration stored (`compile::carry`), and a loop around a loop with a total
+of its own (`compile::vectorize::outer`). A whole loop may sit under a condition
+that was stored in a variable first (`compile::branch_cond`). The arrays are locals, and functions hand them on in tail position,
 where the callee must not outlive the frame it was given a pointer into.
 
 Free of undefined behavior by construction: a subscript is chosen from forms
@@ -101,13 +104,131 @@ class Gen:
             f = lambda i, e, f=f, g=g, h=ops[op]: h(f(i, e), g(i, e))
         return text, f
 
+    def recurrence(self, ty, arrays, env, out):
+        """`a[i] = (a[i - 1] op value) & mask`, counting either way.
+
+        Now and then the store is conditional or a second store follows, and the
+        location may then hold something other than what the last iteration wrote.
+        """
+        r = self.r
+        a, mask = r.choice(arrays), WIDTH_MASK[ty]
+        step = r.choice([1, 1, 1, 2])
+        lo, hi = r.randrange(step, 9), r.randrange(9, N + 1)
+        lo_text, hi_text = (f"{k} + zero0" if r.random() < 0.3 else f"{k}" for k in (lo, hi))
+        if r.random() < 0.6:
+            values, prev, back = range(lo, hi, step), f"i - {step}", -step
+            header = f"for (int i = {lo_text}; i < {hi_text}; i = i + {step})"
+        else:
+            # Mirrored, so that the element read is above the one written.
+            values, prev, back = range(N - 1 - lo, N - 1 - hi, -step), f"i + {step}", step
+            header = (f"for (int i = {N - 1 - lo} + zero0; i >= {N - hi}; i = i - {step})")
+        text, f = self.value(values, arrays)
+        op = r.choice(["+", "+", "^"])
+        when = r.choice([None, None, None, 1, 3])
+        # Half of these overwrite the element the next iteration reads, on some
+        # iterations only: on every one, the first store would just be dead.
+        second = r.choice([None, None, None, self.subscript(values), ("i", lambda i: i)])
+        bit = r.choice([1, 2, 4])
+        store = f"{a}[i] = ({a}[{prev}] {op} ({text})) & {mask};"
+        out.append(f"    {header} {{")
+        if when is None:
+            out.append(f"        {store}")
+        else:
+            out.append(f"        if ((i & {when}) == 0) {{")
+            out.append(f"            {store}")
+            out.append("        }")
+        if second is not None:
+            out.append(f"        if ((i & {bit}) == 0) {{")
+            out.append(f"            {a}[{second[0]}] = i;")
+            out.append("        }")
+        out.append("    }")
+        for i in values:
+            if when is None or i & when == 0:
+                old, new = env[a][i + back], f(i, env)
+                env[a][i] = (old + new if op == "+" else old ^ new) & mask
+            if second is not None and i & bit == 0:
+                env[a][second[1](i)] = i
+
+    def nest(self, ty, arrays, env, out):
+        """`for j { t = ...; for k { t += x[..k..] * y[k * w + j]; } d[j] = t; }`."""
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        d = r.choice(arrays)
+        # Usually other arrays than the one written: a load that may read a store
+        # keeps the nest scalar.
+        sources = [a for a in arrays if a != d]
+        if r.random() < 0.15:
+            sources = arrays
+        x, y = r.choice(sources), r.choice(sources)
+        width, inner = r.choice([(4, 8), (8, 4), (12, 2), (9, 3), (16, 2), (5, 6)])
+        outer = r.choice([width, width, width - 1])
+        triangle = r.random() < 0.15
+        if triangle:
+            inner = min(inner, outer)
+        at = r.choice(["k", "k * 2 + 1", f"{N - 1} - k"])
+        x_at = {"k": lambda k: k, "k * 2 + 1": lambda k: k * 2 + 1}.get(at, lambda k: N - 1 - k)
+        start, start_f = r.choice([("0", lambda j: 0), ("j", lambda j: j), ("x", lambda j: env["x"])])
+        op = r.choice(["+", "+", "+", "^"])
+        inner_end = f"{inner} + zero0" if r.random() < 0.3 else f"{inner}"
+        test = f"k < {inner_end}" + (" && k < j" if triangle else "")
+        product = r.random() < 0.7
+        term = (f"({x}[{at}] & 63) * ({y}[k * {width} + j] & 63)" if product
+                else f"{x}[{at}] + {y}[k * {width} + j]")
+        out.append(f"    for (int j = 0; j < {outer}; j = j + 1) {{")
+        out.append(f"        int t = {start};")
+        out.append(f"        for (int k = 0; {test}; k = k + 1) {{")
+        out.append(f"            t = t {op} ({term});")
+        out.append("        }")
+        out.append(f"        {d}[j] = t & {mask};")
+        out.append("    }")
+        for j in range(outer):
+            t = start_f(j)
+            for k in range(min(inner, j) if triangle else inner):
+                left, right = env[x][x_at(k)], env[y][k * width + j]
+                v = (left & 63) * (right & 63) if product else left + right
+                t = t + v if op == "+" else t ^ v
+            env[d][j] = t & mask
+
+    def guarded(self, ty, arrays, env, out):
+        """One statement, at times under a condition read back from a variable."""
+        r = self.r
+        kind = r.choice([self.statement] * 4 + [self.recurrence, self.nest])
+        if r.random() < 0.8:
+            kind(ty, arrays, env, out)
+            return
+        # Equality is where `<` and `<=` differ.
+        name, limit = f"c{len(out)}", r.choice([r.randrange(0, 9000), env["s"]])
+        test, holds = r.choice([
+            (f"s < {limit}", env["s"] < limit),
+            (f"s < {limit} && x > 2", env["s"] < limit and env["x"] > 2),
+            (f"(s > {limit}) == (x > 4)", (env["s"] > limit) == (env["x"] > 4)),
+        ])
+        when, runs = r.choice([(name, holds), (f"{name} == 0", not holds)])
+        out.append(f"    int {name} = {test};")
+        out.append(f"    if ({when}) {{")
+        # A statement that is not run still has to be written, against state it
+        # must leave alone.
+        scratch = {k: list(v) if isinstance(v, list) else v for k, v in env.items()}
+        kind(ty, arrays, env if runs else scratch, out)
+        out.append("    }")
+
     def statement(self, ty, arrays, env, out):
         r = self.r
         header, values = self.loop()
         body, run = [], []
         for _ in range(r.choice([1, 1, 1, 2])):
             text, f = self.value(values, arrays)
-            if r.random() < 0.25:
+            if r.random() < (0.35 if ty in ("short", "unsigned char") else 0.15):
+                # The element as it is, widened by the addition and nothing else.
+                a, (sub, g) = r.choice(arrays), self.subscript(values)
+                op = r.choice(["+", "+", "+", "^"])
+                body.append(f"s = s {op} {a}[{sub}];")
+
+                def widen(i, a=a, g=g, op=op):
+                    v = env[a][g(i)]
+                    env["s"] = env["s"] + v if op == "+" else env["s"] ^ v
+                run.append(widen)
+            elif r.random() < 0.25:
                 # Masked every step, from a start that may not fit the mask: the
                 # start is kept whole when no iteration runs.
                 op, keep = r.choice(["+", "^"]), r.choice([63, 255, 4095])
@@ -171,7 +292,7 @@ class Gen:
                 for i in range(N):
                     env[a][i if src == "i" else N - 1 - i] = (i * k + env["x"] + m) & mask
             for _ in range(r.randrange(1, 4)):
-                self.statement(ty, ["p"] + locals_, env, out)
+                self.guarded(ty, ["p"] + locals_, env, out)
             if depth + 1 == count:
                 sub = r.randrange(N)
                 out.append(f"    return s + p[{sub}] * 3 + a[{sub}];")

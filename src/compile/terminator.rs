@@ -184,6 +184,7 @@ pub(super) fn duplicate_return_tails(
         {
             items.pop();
             items.extend(tail.iter().cloned().map(BlockItem::Inst));
+            crate::trace::fired("tail-dup");
         }
     }
 }

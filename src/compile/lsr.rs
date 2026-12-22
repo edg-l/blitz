@@ -273,6 +273,7 @@ fn reduce_loop(
         }
         room = room.saturating_sub(1);
         reduced += 1;
+        crate::trace::fired("lsr-pointer");
         pointers.push(Pointer {
             class: pointer,
             addr,
@@ -291,6 +292,11 @@ fn reduce_loop(
             pointer,
             extra_roots,
         );
+        match replaced {
+            Ok(()) => crate::trace::fired("lsr-exit-test"),
+            Err(TOO_FAR) => crate::trace::fired("lsr-wrap-refused"),
+            Err(_) => {}
+        }
         if trace {
             match replaced {
                 Ok(()) => eprintln!(
@@ -362,6 +368,7 @@ fn reduce_multiples(
         }
         egraph.merge(sum, multiple);
         carried += 1;
+        crate::trace::fired("lsr-running-sum");
         if trace {
             eprintln!("[lsr]     {multiple:?} -> param {param_idx}, a running sum of {step}");
         }
@@ -609,6 +616,9 @@ fn replace_exit_test(
     Ok(())
 }
 
+/// Why [`safe_bound`] refuses.
+const TOO_FAR: &str = "the address at the bound may wrap";
+
 /// `bound`, or a value the loop's test cannot tell from it, whose address is
 /// ordered against `addr(init)` the way `bound` is against `init`.
 ///
@@ -635,7 +645,6 @@ fn safe_bound(
 ) -> Result<ClassId, &'static str> {
     const UP: i128 = 1 << 46;
     const DOWN: i128 = 1 << 16;
-    const TOO_FAR: &str = "the address at the bound may wrap";
 
     let ends_only_at_the_test = loop_info
         .body
@@ -722,6 +731,7 @@ fn safe_bound(
     if up && largest.is_some() && egraph.get_constant(nearest).is_some_and(|(k, _)| k <= 0) {
         return Ok(bound);
     }
+    crate::trace::fired("lsr-bound-clamped");
     let cc = if up { CondCode::Slt } else { CondCode::Sgt };
     let beyond = egraph.add(ENode {
         op: Op::Pure(PureOp::Icmp(cc)),
