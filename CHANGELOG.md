@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Faster code: 19% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
+Faster code: 20% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
 level with it. Compiling is faster too, most of all for functions with many loops.
 
 ### Changed

@@ -11,11 +11,11 @@ wrong.
 
 ## Where it stands
 
-- **`x0.814` against `gcc -O2`, `x1.036` against `clang -O2`**: cycles, geomean over
+- **`x0.796` against `gcc -O2`, `x1.016` against `clang -O2`**: cycles, geomean over
   the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `sort_search` (`x1.22`), `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
-  Worst against clang: `tail_recursion` (`x1.83`), `array_stride` (`x1.73`),
-  `nested_carried` (`x1.67`), `call_in_pressure` (`x1.46`), `early_exit` (`x1.32`).
+  Worst against gcc: `sort_search` (`x1.17`), `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
+  Worst against clang: `tail_recursion` (`x1.83`), `nested_carried` (`x1.67`), `call_in_pressure` (`x1.46`),
+  `early_exit` (`x1.32`), `array_stride` (`x1.30`).
   `byte_copy`'s `x0.66` against gcc is partly where its loop landed (`docs/MEASURED.md`).
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes

@@ -17,8 +17,8 @@ with blitz's IR and get back an ELF object file that links with `cc` like any ot
 Blitz does the optimizing, the instruction selection and the register allocation. It is
 all Rust, with three direct dependencies and no LLVM to install.
 
-On its own set of 24 small benchmark loops, the code it generates takes **19% fewer cycles
-than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 4% more cycles than it does.
+On its own set of 24 small benchmark loops, the code it generates takes **20% fewer cycles
+than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 2% more cycles than it does.
 
 ## Quick start
 
@@ -140,39 +140,39 @@ Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
 |---|:---:|:---:|
-| **Geometric mean, 24 loops** | **0.81** | **1.04** |
-| Best | 0.35 | 0.35 |
-| Worst | 1.22 | 1.83 |
+| **Geometric mean, 24 loops** | **0.80** | **1.02** |
+| Best | 0.36 | 0.36 |
+| Worst | 1.17 | 1.83 |
 
 <details>
 <summary>All 24 loops</summary>
 
 | Loop | vs gcc | vs clang |
 |---|:---:|:---:|
-| `call_inlinable` | 0.35 | 0.35 |
-| `branchy_filter` | 0.38 | 0.99 |
-| `bitscan` | 0.43 | 0.96 |
-| `array_stride` | 0.54 | 1.73 |
+| `call_inlinable` | 0.36 | 0.36 |
+| `branchy_filter` | 0.36 | 1.00 |
+| `array_stride` | 0.41 | 1.30 |
+| `bitscan` | 0.44 | 0.97 |
 | `early_exit` | 0.58 | 1.32 |
 | `tail_recursion` | 0.58 | 1.83 |
+| `accum_pair` | 0.60 | 0.93 |
 | `byte_copy` | 0.66 | 0.44 |
-| `accum_pair` | 0.71 | 1.12 |
-| `state_machine` | 0.86 | 0.70 |
 | `mixed_width` | 0.86 | 1.01 |
+| `state_machine` | 0.87 | 0.70 |
 | `nested_carried` | 0.97 | 1.67 |
-| `histogram` | 0.99 | 1.19 |
+| `pointer_chase` | 0.98 | 1.03 |
+| `histogram` | 0.99 | 1.20 |
 | `call_hot` | 1.00 | 1.00 |
 | `funnel_mix` | 1.00 | 1.00 |
 | `int_divide` | 1.00 | 1.00 |
-| `float_convert` | 1.01 | 1.03 |
 | `call_in_pressure` | 1.01 | 1.46 |
-| `pointer_chase` | 1.02 | 1.05 |
-| `transpose` | 1.04 | 1.23 |
+| `float_convert` | 1.02 | 1.03 |
+| `transpose` | 1.03 | 1.22 |
 | `matmul_rt` | 1.07 | 0.73 |
-| `hash_mix` | 1.07 | 1.01 |
+| `hash_mix` | 1.08 | 1.01 |
 | `float_reduce` | 1.14 | 1.09 |
 | `struct_fields` | 1.16 | 1.23 |
-| `sort_search` | 1.22 | 1.24 |
+| `sort_search` | 1.17 | 1.24 |
 
 </details>
 
