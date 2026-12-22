@@ -11,13 +11,13 @@ wrong.
 
 ## Where it stands
 
-- **`x0.989` against `gcc -O2`, `x1.263` against `clang -O2`**: cycles, geomean over
+- **`x0.880` against `gcc -O2`, `x1.125` against `clang -O2`**: cycles, geomean over
   the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `sort_search` (`x1.22`), `struct_fields` (`x1.16`),
-  `float_reduce` (`x1.14`), `byte_copy` (`x1.13`), `branchy_filter` (`x1.11`).
-  Worst against clang: `branchy_filter` (`x3.20`), `array_stride` (`x3.12`),
-  `tail_recursion` (`x2.76`), `bitscan` (`x2.34`).
-- **Level with gcc on these kernels is not level with gcc.** They are small, they are
+  Worst against gcc: `sort_search` and `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
+  Worst against clang: `array_stride` (`x3.15`), `bitscan` (`x2.18`), `tail_recursion`
+  (`x1.83`), `nested_carried` (`x1.68`), `call_in_pressure` (`x1.47`).
+  `byte_copy`'s `x0.70` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+- **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
