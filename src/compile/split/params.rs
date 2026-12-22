@@ -229,7 +229,7 @@ impl<'a> ParamRouter<'a> {
                     .iter()
                     .filter(|&&v| self.round.is_of_class(v, budget.class))
                     .count();
-                let room = (budget.budget as usize).saturating_sub(taken);
+                let room = (budget.for_block_params() as usize).saturating_sub(taken);
                 let holding: Vec<VReg> = by_cost
                     .iter()
                     .copied()
@@ -268,7 +268,10 @@ impl<'a> ParamRouter<'a> {
                     .map(|&(_, vreg)| vreg)
                     .filter(|&vreg| self.round.is_of_class(vreg, budget.class))
                     .collect();
-                let Some(excess) = live.len().checked_sub(budget.budget as usize + 1) else {
+                let Some(excess) = live
+                    .len()
+                    .checked_sub(budget.for_block_params() as usize + 1)
+                else {
                     continue;
                 };
                 let excess = excess + 1;
@@ -336,7 +339,7 @@ impl<'a> ParamRouter<'a> {
             let live_out = &req.liveness.live_out[block_idx];
             let pressures = pressures_only(schedule, live_out, classes, req.arg_locs);
             let overfull = |(pressure, class): (&Vec<u32>, &ClassBudget)| {
-                pressure.iter().any(|&p| p > class.budget)
+                pressure.iter().any(|&p| p > class.for_block_params())
             };
             if !pressures.iter().zip(classes).any(overfull) {
                 continue;
@@ -344,7 +347,7 @@ impl<'a> ParamRouter<'a> {
             let live = live_before(schedule, live_out, req.arg_locs);
             for (class, pressure) in classes.into_iter().zip(&pressures) {
                 for (point, &held) in pressure.iter().enumerate() {
-                    if held <= class.budget {
+                    if held <= class.for_block_params() {
                         continue;
                     }
                     let read_here = schedule.get(point).map_or(&[][..], |i| &i.operands);
@@ -353,7 +356,11 @@ impl<'a> ParamRouter<'a> {
                         .filter(|v| self.round.is_of_class(*v, class.class))
                         .filter(|v| !read_here.contains(v))
                         .collect();
-                    self.relieve_point(&movable, (held - class.budget) as usize, block_idx);
+                    self.relieve_point(
+                        &movable,
+                        (held - class.for_block_params()) as usize,
+                        block_idx,
+                    );
                 }
             }
         }

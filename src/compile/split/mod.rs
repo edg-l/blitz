@@ -19,7 +19,7 @@ use crate::egraph::extract::{ClassVRegMap, ExtractionResult, VReg};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op};
 use crate::ir::types::Type;
-use crate::regalloc::coloring::allocatable_caller_saved_gprs;
+use crate::regalloc::coloring::{allocatable_caller_saved_gprs, available_colors};
 use crate::regalloc::global_liveness::GlobalLiveness;
 use crate::regalloc::interference::instruction_clobbers;
 use crate::regalloc::{SlotAllocator, VRegBitSet, build_vreg_classes_from_all_blocks};
@@ -86,6 +86,15 @@ struct ClassBudget {
     budget: u32,
     /// The function's VRegs of this class.
     members: VRegBitSet,
+}
+
+impl ClassBudget {
+    /// The budget where a jump passes values to block parameters. The allocator cannot
+    /// relieve a jump wider than the register file, so a budget `BLITZ_STRESS` raised
+    /// does not count there.
+    fn for_block_params(&self) -> u32 {
+        self.budget.min(available_colors(self.class, false))
+    }
 }
 
 /// What every decision of one planning round reads.

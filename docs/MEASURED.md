@@ -124,7 +124,10 @@ their first 900 programs held a bug the ordinary mix had not shown.
 
 Limiting the registers the allocator itself may use does not work: values that calls pin to
 fixed registers count against the limit, and most functions stop compiling for that reason
-alone. Telling the splitter a wrong count keeps every function compilable.
+alone. Telling the splitter a wrong count works, too many as well as too few: only a count
+above the real one brings out a spill loop that gives up early. The exception is a jump
+that passes more values than there are registers. Only the splitter can relieve one, so it
+always sees the real count there (`ClassBudget::for_block_params`).
 
 ## Upper bounds beside the known bits, and a swap worth 6.5%
 
