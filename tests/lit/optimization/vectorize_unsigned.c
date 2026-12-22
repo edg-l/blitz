@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         show(b);
         printf("%d\n", through(a, (unsigned int)n));
     }
-    int least = (0 - 2147483647) - argc;
+    int least = (0 - 2147483647) - 1;
     for (int k = 0; k < 6; k = k + 1) {
         printf("%d\n", lowest(least, least + k));
     }

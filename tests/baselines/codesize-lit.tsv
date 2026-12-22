@@ -738,8 +738,8 @@ optimization/vectorize_runtime.c	O0	757	3683	186	229	163	141
 optimization/vectorize_runtime.c	O1	395	1562	6	22	99	35
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37	38
 optimization/vectorize_stride2.c	O1	100	454	0	0	16	0
-optimization/vectorize_unsigned.c	O0	779	3673	194	239	158	164
-optimization/vectorize_unsigned.c	O1	377	1569	8	24	50	21
+optimization/vectorize_unsigned.c	O0	773	3640	193	237	156	162
+optimization/vectorize_unsigned.c	O1	366	1459	6	15	50	18
 pointers/cast_and_deref.c	O0	24	102	6	7	1	1
 pointers/cast_and_deref.c	O1	9	29	0	0	0	0
 pointers/char_ptr.c	O0	11	48	3	3	0	0
