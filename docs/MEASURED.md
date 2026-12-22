@@ -2553,3 +2553,7 @@ pressure-driven, run ahead of allocation, and gated on a real colouring probe
 Braun-Hack import that looked available here is the eviction **rule**, not the
 ordering -- and the Belady entry in `docs/MEASURED.md` is what happened when
 that rule was tried.
+
+A probe that does not fit still chooses spills and writes a failure message nobody
+reads. Returning before both moved compile time by -1.3% on `big.c` and -0.4% on a
+large generated `args` program, inside the noise of each. Not kept.
