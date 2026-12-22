@@ -2344,7 +2344,8 @@ a load once and splats it, as the outer one does.
 
 ## Vector bodies copied behind one test
 
-**Worth 27% and 18% in clang's code, 0.4% in ours.** `array_stride` with its strides written
+**-3.4% over the 24 kernels, once three flaws in the copies were gone; -0.4% with them.**
+What it is worth in clang's code: `array_stride` with its strides written
 out by hand, compiled by clang with one thing changed at a time by `#pragma clang loop`,
 millions of cycles:
 
@@ -2357,11 +2358,28 @@ one vector per test, strides 3 and 4 scalar        13.0   (blitz 13.3)
   fill x4, 4 accumulators, 3 and 4 gathered by 2    6.4   -51%   (clang by default: 6.4)
 ```
 
-The same copying in blitz, for vector loops of constant length, over the 24 kernels at 3
-rounds: up to 2 copies -0.41%, up to 4 -0.38%, up to 8 +6.5%. `mixed_width` gains 9% at 4,
+The copying alone in blitz (`vectorize::repeat`, loops of constant length), 3 rounds: up to 2 copies -0.41%, up to 4 -0.38%, up to 8 +6.5%. `mixed_width` gains 9% at 4,
 `branchy_filter` loses 12% at 2 and at 4. `array_stride` itself gains 3% to 8%. The emitted
 code says why: the copies' loads are all scheduled first and spill the constants, each copy
 computes its address apart, and `i * 7` is redone in every copy.
+
+Against the same reference, each fix on top of the last:
+
+```
+                                                     geomean   array_stride  branchy_filter
+copies alone                                          -0.38%       -3.2%         +12.0%
++ offsets into displacements, one x * K for all       -2.41%      -19.4%          +8.3%
++ a value does not sink past two of its operands      -3.39%      -19.8%         -12.4%
+the fixes without the copies                          -0.60%       -3.1%          same code
+```
+
+Also `call_inlinable` -11.5%, `mixed_width` -8.9%, `byte_copy` -6.3%, `state_machine` -5.7%,
+`bitscan` -5.5%. **Up to 8 copies loses**: 1% to 4% better on four kernels, `call_inlinable` +15%,
+which has more constants than registers. Instructions grow 19% over the programs that change.
+
+**`zext(x + K) = zext(x) + K` as an equality of values lost**: 5 of 5 changed programs got
+longer, since a loop wants `x + K` for itself as its next counter. Said only inside an
+address (`addr_mode::extended_sum`), it changes 4 programs.
 
 ## Loop specialization by state
 

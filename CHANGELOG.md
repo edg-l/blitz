@@ -13,6 +13,7 @@ level with it.
 - A loop that only counts and sums is replaced by its formula.
 - Short loops with a constant number of rounds are unrolled where that lets the loop around
   or inside them be vectorized.
+- A vector loop of constant length does up to four vectors per test of its counter.
 - Right shifts are vectorized, and so are loops that read one fixed element every time.
 - Integer constants are no longer moved out of loops, which frees registers in them.
 

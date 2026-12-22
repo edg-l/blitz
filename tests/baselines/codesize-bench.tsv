@@ -1,7 +1,7 @@
 # program	level	insts	bytes	spills	reloads	copies	waste
 # corpus: bench -- written by tests/run_codesize.sh --update
 binary_search.c	O0	304	1609	83	102	50	49
-binary_search.c	O1	91	419	0	0	20	1
+binary_search.c	O1	101	415	0	0	21	1
 bitcount.c	O0	285	1390	72	89	58	58
 bitcount.c	O1	67	274	0	0	17	0
 crc32.c	O0	251	1273	67	79	47	50
@@ -9,19 +9,19 @@ crc32.c	O1	132	509	0	0	35	10
 dot_product.c	O0	297	1789	75	89	46	45
 dot_product.c	O1	95	497	4	4	14	2
 fib_memo.c	O0	327	1522	78	103	65	56
-fib_memo.c	O1	127	525	0	0	39	4
+fib_memo.c	O1	128	525	0	0	39	4
 hash_table.c	O0	500	2799	126	166	97	94
-hash_table.c	O1	144	630	0	0	29	7
+hash_table.c	O1	149	630	0	0	29	7
 loop_nest.c	O0	513	2873	123	164	108	114
-loop_nest.c	O1	179	786	0	0	31	0
+loop_nest.c	O1	187	866	0	0	31	0
 matmul.c	O0	488	2790	115	159	101	104
-matmul.c	O1	161	660	0	0	24	1
+matmul.c	O1	163	660	0	0	24	1
 nbody_step.c	O0	657	4165	165	217	102	105
 nbody_step.c	O1	167	852	4	4	23	2
 queens.c	O0	392	2227	102	142	59	58
-queens.c	O1	134	527	4	12	22	4
+queens.c	O1	136	527	4	12	22	4
 sieve.c	O0	253	1420	63	84	42	44
-sieve.c	O1	71	332	0	0	12	2
+sieve.c	O1	74	348	0	0	12	2
 sort_insert.c	O0	392	2233	96	125	74	73
 sort_insert.c	O1	97	407	0	0	20	2
 sort_quick.c	O0	472	2528	117	164	82	80
@@ -29,4 +29,4 @@ sort_quick.c	O1	117	491	0	0	30	3
 strops.c	O0	470	2226	114	150	84	81
 strops.c	O1	133	524	0	0	24	5
 struct_walk.c	O0	359	1975	83	113	70	70
-struct_walk.c	O1	153	663	0	0	24	4
+struct_walk.c	O1	256	1047	0	0	39	7

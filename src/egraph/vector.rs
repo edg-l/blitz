@@ -20,6 +20,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("vec_identity", identity),
     ("vec_splat_const", splat_const),
     ("vec_mul_const", mul_const),
+    ("vec_fold_offset", fold_offset),
     ("vec_byte_shift", byte_shift),
     ("vec_mul_dwords", mul_dwords),
     ("vec_and_not", and_not),
@@ -142,7 +143,72 @@ fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let sum = terms.fold(first, |acc, t| {
         vec_node(egraph, VecOp::Add(lanes), &[acc, t])
     });
-    smallvec![sum]
+    let mut equal = smallvec![sum];
+    // `x * (2^n - 1) = (x << n) - x`, two operations however many bits are set.
+    let n = (k + 1).trailing_zeros();
+    if k > 3 && (k + 1).is_power_of_two() && n < lanes.lane_bits() {
+        let shifted = shl_by(egraph, x, lanes, n);
+        equal.push(vec_node(egraph, VecOp::Sub(lanes), &[shifted, x]));
+    }
+    equal
+}
+
+/// Moves constants outwards, where they meet:
+///
+/// - `(x + C) + D = x + (C + D)`
+/// - `(x + C) * D = x * D + C * D`
+///
+/// Exact in every lane, since lanes wrap. Copies of a vector body differ by a constant
+/// in their counter, and this leaves one `x * D` for all of them.
+fn fold_offset(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let (lanes, is_mul) = match snap.op {
+        Op::Pure(PureOp::Vec(VecOp::Add(lanes))) => (lanes, false),
+        Op::Pure(PureOp::Vec(VecOp::Mul(lanes))) => (lanes, true),
+        _ => return smallvec![],
+    };
+    let Some((sum, d)) = with_constant(egraph, &snap.children) else {
+        return smallvec![];
+    };
+    let inner = egraph
+        .class(egraph.unionfind.find_immutable(sum))
+        .nodes
+        .iter()
+        .filter(|n| n.op == Op::Pure(PureOp::Vec(VecOp::Add(lanes))))
+        .find_map(|n| with_constant(egraph, &n.children));
+    let Some((x, c)) = inner else {
+        return smallvec![];
+    };
+    if is_mul {
+        let offset = lane_wise(lanes, c, d, u64::wrapping_mul);
+        let offset = vec_node(egraph, VecOp::Const(offset), &[]);
+        let by = vec_node(egraph, VecOp::Const(d), &[]);
+        let product = vec_node(egraph, VecOp::Mul(lanes), &[x, by]);
+        smallvec![vec_node(egraph, VecOp::Add(lanes), &[product, offset])]
+    } else {
+        let offset = lane_wise(lanes, c, d, u64::wrapping_add);
+        let offset = vec_node(egraph, VecOp::Const(offset), &[]);
+        smallvec![vec_node(egraph, VecOp::Add(lanes), &[x, offset])]
+    }
+}
+
+/// The operand that is not a constant, and the bits of the one that is.
+fn with_constant(egraph: &EGraph, children: &[ClassId]) -> Option<(ClassId, u128)> {
+    let bits = |i: usize| const_bits(egraph, children[i]);
+    match (bits(0), bits(1)) {
+        (None, Some(k)) => Some((children[0], k)),
+        (Some(k), None) => Some((children[1], k)),
+        _ => None,
+    }
+}
+
+/// `f` of each lane of `a` and `b`, kept to the lane's width.
+fn lane_wise(lanes: Lanes, a: u128, b: u128, f: fn(u64, u64) -> u64) -> u128 {
+    let bits = lanes.lane_bits();
+    let mask = u64::MAX >> (64 - bits);
+    (0..lanes.count()).fold(0, |all, i| {
+        let lane = |v: u128| (v >> (i * bits)) as u64 & mask;
+        all | u128::from(f(lane(a), lane(b)) & mask) << (i * bits)
+    })
 }
 
 /// `a * b` in 32-bit lanes, which SSE2 has no instruction for, from the

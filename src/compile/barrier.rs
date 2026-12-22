@@ -9,6 +9,8 @@ use crate::regalloc::interference::VRegSet;
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::flags_remat::writes_flags;
+
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
 /// all non-terminator barriers. This ensures the flags-setting instruction
 /// (e.g. X86Sub) is scheduled in the last barrier group, after all calls that
@@ -342,11 +344,33 @@ pub(super) fn assign_barrier_groups(
             consumers.entry(op).or_default().push(inst.dst);
         }
     }
+    let defined: BTreeSet<VReg> = sched.iter().map(|inst| inst.dst).collect();
     let mut changed = true;
     while changed {
         changed = false;
         for inst in sched.iter().rev() {
             let v = inst.dst;
+
+            // Moving `v` later frees one register and holds one for each operand that
+            // nothing else reads that late. A running total is where the two differ:
+            // each step would follow the next one below the last load, and every
+            // loaded value would wait there with it. A value from outside the block
+            // is not counted, since it may be live across the block anyway. An
+            // instruction with a flags half stays with whatever reads the flags.
+            let outlives_its_operands = |inst: &ScheduledInst, target: usize| {
+                let read_until = |operand: &VReg| {
+                    let read_by = consumers[operand].iter().filter(|&&c| c != inst.dst);
+                    let by_inst = read_by.filter_map(|c| vreg_group.get(c).copied()).max();
+                    by_inst.max(vreg_to_arg_of_barrier.get(operand).copied())
+                };
+                let operands: BTreeSet<VReg> = inst.operands.iter().copied().collect();
+                !writes_flags(&inst.op)
+                    && operands
+                        .iter()
+                        .filter(|o| defined.contains(o) && read_until(o) < Some(target))
+                        .count()
+                        > 1
+            };
 
             // Skip barrier results (LoadResult, CallResult): they are anchored
             // to the group right after their producing barrier. Moving them later
@@ -382,7 +406,7 @@ pub(super) fn assign_barrier_groups(
             let target = latest.min(cap);
 
             // Only increase (move later); never decrease below forward-pass minimum.
-            if target > current {
+            if target > current && !outlives_its_operands(inst, target) {
                 vreg_group.insert(v, target);
                 changed = true;
             }

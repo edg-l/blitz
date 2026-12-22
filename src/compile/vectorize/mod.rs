@@ -126,6 +126,7 @@ mod flatten;
 mod group;
 mod outer;
 mod reduce;
+mod repeat;
 mod splice;
 mod translate;
 
@@ -270,6 +271,14 @@ impl Counter {
         })
     }
 
+    /// How many whole vectors of `per_vector` iterations a loop of constant length
+    /// holds, the last iteration left out where `spare` asks for it.
+    fn vectors(&self, per_vector: i64, spare: bool) -> Option<i64> {
+        let (lo, hi) = self.range()?;
+        let stride = self.step.abs();
+        Some(((hi - lo + stride - 1) / stride - i64::from(spare)) / per_vector)
+    }
+
     /// The vector loop's own test, `counter cc bound`. It is strict whatever the
     /// scalar loop's is, so that the end of the type is a bound nothing passes.
     fn vector_test(&self) -> CondCode {
@@ -322,11 +331,11 @@ impl Counter {
             // At least one whole vector, or the vector loop is a test nothing
             // passes.
             let stride = self.step.abs();
-            let iterations = (hi - lo + stride - 1) / stride - i64::from(spare);
-            if iterations < per_vector {
+            let vectors = self.vectors(per_vector, spare).unwrap_or(0);
+            if vectors < 1 {
                 return Err("fewer iterations than one vector holds".into());
             }
-            let whole = (iterations / per_vector) * per_vector;
+            let whole = vectors * per_vector;
             return Ok(VecBound::Const(if self.step > 0 {
                 lo + whole * stride
             } else {
@@ -634,10 +643,18 @@ fn vectorize_loop(
         egraph.add_upper_bound(counter, largest);
     }
     count_shape(&plan, spliced);
+    let copies = plan.counter.vectors(per_vector, over_reads).map_or(1, |n| {
+        repeat::copies(n, effects.len() + plan.reductions.len())
+    });
+    let copied = copies > 1 && repeat::repeat(func, egraph, vec_header, copies).is_some();
+    let copies = if copied { copies } else { 1 };
+    if copied {
+        crate::trace::fired("vec-repeat");
+    }
     Ok((
         vec![vec_header],
         format!(
-            "b{header_id}: {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
+            "b{header_id}: {copies}x {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
              {interleaved} interleaved record(s), {elements} stepping {step}{}",
             plan.reductions.len(),
             if spliced {

@@ -125,7 +125,8 @@ Source (C via tinyc)
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
   - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver
     and the loop's shape; `splice.rs` the vector loop put in front of the scalar
-    one; `reduce.rs` reductions; `group.rs` records and their
+    one; `repeat.rs` up to four copies of its body per test of the counter;
+    `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
     `flatten.rs` a body's `if`s said as `Select`s, which become masks;
     `outer.rs` a loop holding one inner loop, its values uniform or varying

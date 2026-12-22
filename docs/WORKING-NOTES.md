@@ -42,21 +42,13 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **More than one vector per test of the counter.** clang on `array_stride` (`x2.16`) copies
-  the vector body up to eight times per round and gathers strides 3 and 4 with four loads.
-  What each part is worth there is in `docs/MEASURED.md`. The copying itself is written, for
-  loops of constant length, in `~/.cache/blitz-perf/vec-repeat.patch`, and is not worth
-  having until the code of a copy is right:
-  - The scheduler puts the loads of every copy first. `branchy_filter` then runs out of
-    vector registers and reloads its constants from the stack (+12%). A copy should be
-    finished before the next begins when the values do not fit.
-  - A copy's address is `lea eax, [rcx+4]` and then a load, because the 32-bit counter is
-    extended after the constant is added. The counter's upper bound shows that the sum
-    cannot wrap, so the constant belongs in the displacement.
-  - `i * 7` is computed again for each copy, where `(i + 4) * 7` is `i * 7 + 28`. The last copy
-    even takes `pmuludq` where the others take shifts and adds.
-  *First*: the displacement, which can be checked alone, then the schedule.
-  Gathering strides 3 and 4 (-20% on this kernel) is independent of all three.
+1. **Strides 3 and 4 in vectors.** clang gathers them with four loads and is ahead on
+  `array_stride`; the gather is worth 20% there in its code (`docs/MEASURED.md`, "Vector
+  bodies copied behind one test"). A second accumulator is worth another 6% to 11%.
+  Copies of a body are made for loops of constant length only: one with a length known
+  at run time needs a loop for the vectors left over.
+  *First*: a load group of one member at stride 3 or 4 as four scalar loads and two
+  unpacks, for a sum, and see what `vectorize::group` needs to accept it.
 
 2. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on

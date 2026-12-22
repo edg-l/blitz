@@ -1,5 +1,6 @@
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
+use crate::egraph::known_bits::type_mask;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
@@ -94,8 +95,7 @@ fn addr(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     && matches!(n, 1..=3)
                 {
                     let scale = 1u8 << n;
-                    let addr = egraph.add_op(PureOp::Addr { scale, disp: 0 }, &[base, idx]);
-                    equal.push(addr);
+                    scaled(egraph, base, idx, scale, &mut equal);
                 }
             }
             // Pattern: Add(base, Mul(idx, Iconst(s))) -> Addr{scale:s, disp:0}(base, idx)
@@ -121,19 +121,53 @@ fn addr(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     && is_valid_scale(s)
                     && s != 1
                 {
-                    let addr = egraph.add_op(PureOp::Addr { scale: s, disp: 0 }, &[base, idx]);
-                    equal.push(addr);
+                    scaled(egraph, base, idx, s, &mut equal);
                 }
             }
         }
     }
 
     // Pattern 3: Add(base, idx) -> Addr{scale:1, disp:0}(base, idx) [generic]
-    {
-        let addr = egraph.add_op(PureOp::Addr { scale: 1, disp: 0 }, &[base, rhs]);
-        equal.push(addr);
-    }
+    scaled(egraph, base, rhs, 1, &mut equal);
     equal
+}
+
+/// Adds `base + idx * scale`, and before it the same address with a constant taken
+/// out of the index into the displacement, where there is one.
+fn scaled(egraph: &mut EGraph, base: ClassId, idx: ClassId, scale: u8, equal: &mut Equivalents) {
+    if let Some((x, k)) = extended_sum(egraph, idx)
+        && let Some(disp) = k.checked_mul(i64::from(scale))
+        && let Ok(disp) = i32::try_from(disp)
+    {
+        let x = egraph.add_op(PureOp::Zext(Type::I64), &[x]);
+        equal.push(egraph.add_op(PureOp::Addr { scale, disp }, &[base, x]));
+    }
+    equal.push(egraph.add_op(PureOp::Addr { scale, disp: 0 }, &[base, idx]));
+}
+
+/// `(x, K)` for an index `Zext(x + K)` that is also `Zext(x) + K`, which it is where the
+/// largest value of `x` leaves room for `K` in the narrow type.
+///
+/// Said only about an address. As an equality of the two values it costs an
+/// instruction wherever `x + K` is wanted for itself as well, as a loop's next
+/// counter is.
+fn extended_sum(egraph: &EGraph, idx: ClassId) -> Option<(ClassId, i64)> {
+    let nodes = |c| &egraph.class(egraph.unionfind.find_immutable(c)).nodes;
+    let narrow = nodes(idx)
+        .iter()
+        .find(|n| matches!(n.op, Op::Pure(PureOp::Zext(_))))?
+        .children[0];
+    let max = type_mask(&egraph.class(egraph.unionfind.find_immutable(narrow)).ty);
+    nodes(narrow).iter().find_map(|n| {
+        if n.op != Op::Pure(PureOp::Add) {
+            return None;
+        }
+        let (k, _) = egraph.get_constant(n.children[1])?;
+        let most = egraph
+            .upper_bound(n.children[0])
+            .checked_add(u64::try_from(k).ok()?)?;
+        (k > 0 && most <= max).then_some((n.children[0], k))
+    })
 }
 
 // ── LEA formation rules ───────────────────────────────────────────────────────
@@ -357,6 +391,34 @@ mod tests {
 
         let addr = g.add_op(PureOp::Addr { scale: 8, disp: 0 }, &[base, idx]);
         assert_eq!(g.find(add), g.find(addr));
+    }
+
+    /// Whether `base + zext(x + k) * 4` is `base + zext(x) * 4 + 4k` for an `x` of at
+    /// most `most`.
+    fn offset_leaves_the_index(most: u64, k: i64) -> bool {
+        let mut g = EGraph::with_rules();
+        let base = var(&mut g);
+        let x = g.add_op(PureOp::Param(1000, Type::I32), &[]);
+        g.add_upper_bound(x, most);
+        let offset = g.add_op(PureOp::Iconst(k, Type::I32), &[]);
+        let sum = g.add_op(PureOp::Add, &[x, offset]);
+        let idx = g.add_op(PureOp::Zext(Type::I64), &[sum]);
+        let two = iconst(&mut g, 2);
+        let bytes = g.add_op(PureOp::Shl, &[idx, two]);
+        let whole = g.add_op(PureOp::Add, &[base, bytes]);
+        let x = g.add_op(PureOp::Zext(Type::I64), &[x]);
+        let disp = (k * 4) as i32;
+        let apart = g.add_op(PureOp::Addr { scale: 4, disp }, &[base, x]);
+        g.rebuild();
+        g.find(whole) == g.find(apart)
+    }
+
+    #[test]
+    fn a_constant_leaves_an_index_only_where_the_sum_cannot_wrap() {
+        assert!(offset_leaves_the_index(511, 4));
+        assert!(offset_leaves_the_index(0xFFFF_FFFB, 4));
+        assert!(!offset_leaves_the_index(0xFFFF_FFFC, 4));
+        assert!(!offset_leaves_the_index(511, -4));
     }
 
     // invalid scale 6 rejected — no Addr{scale:6} created
