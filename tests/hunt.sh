@@ -3,6 +3,8 @@
 # as there is time for. Never part of `gates.sh`, whose job is to be quick and to give
 # the same answer for the same compiler.
 #
+# Stops at the first batch that finds something, or when the time is up.
+#
 #   bash tests/hunt.sh [minutes]            everything below, sharing the time (default 10)
 #   bash tests/hunt.sh [minutes] programs   random C programs, by what they print
 #   bash tests/hunt.sh [minutes] passes     the same kind of program, interpreted before
@@ -11,7 +13,8 @@
 #   bash tests/hunt.sh [minutes] bytes      a few operations on two bytes, over all 65536
 #                                           pairs of them: the rewrite rules one by one
 #
-# Every run starts from seeds no run has used.
+# Every run starts from seeds no run has used, but for the batch the last one stopped at.
+# That one is run again, which is the check that the bug is fixed.
 #
 # What it finds is kept in ~/.cache/blitz-hunt/found/, one file per finding, and the
 # summary groups findings that fail the same way. Save one into tests/fuzz/corpus/ to
@@ -84,13 +87,15 @@ hunt_programs() {
             if ! grep -q ' programs (' "$log"; then
                 echo "the $shape sweep did not finish:"; tail -5 "$log"; found=$((found + 1))
             fi
+            if [ "$found" -gt 0 ]; then
+                break 2
+            fi
         done
         seed=$((seed + BATCH))
         echo "$seed" > "$STATE/next-seed"
         printf '\rprograms: %d checked, %d found ' "$total" "$found"
     done
-    printf '\rprograms: %d checked (seeds %d to %d, %d shapes), %d found\n' \
-        "$total" "$first" "$((seed - 1))" "$(echo "$SHAPES" | wc -w)" "$found"
+    printf '\rprograms: %d checked (from seed %d), %d found\n' "$total" "$first" "$found"
 }
 
 # One program of one shape at both levels under the interpreter.
@@ -113,20 +118,23 @@ interpret_one() {
 }
 export -f interpret_one generate_program
 
+count_findings() { find "$FOUND" -name '*.txt' | wc -l; }
+
 # `<kind> <deadline> <seeds per job>`: jobs over fresh seeds until the time is up.
 # Findings are counted by what appears in found/.
 hunt_seeds() {
-    local kind=$1 deadline=$2 per=$3 seed first total=0 before new
+    local kind=$1 deadline=$2 per=$3 seed first total=0 before new=0
     seed="$(next_seed "-$kind")"
     first=$seed
-    before="$(find "$FOUND" -name '*.txt' | wc -l)"
+    before="$(count_findings)"
     while [ "$(date +%s)" -lt "$deadline" ]; do
+        local step=$((per * JOBS))
         if [ "$kind" = passes ]; then
+            step=$per
             for shape in $SHAPES; do
                 seq "$seed" $((seed + per - 1)) | sed "s/^/$shape /"
             done | xargs -P "$JOBS" -L 1 bash -c 'interpret_one "$0" "$1"'
             total=$((total + per * $(echo "$SHAPES" | wc -w)))
-            seed=$((seed + per))
         else
             local mode=""
             if [ "$kind" = bytes ]; then
@@ -135,11 +143,14 @@ hunt_seeds() {
             seq "$seed" "$per" $((seed + per * JOBS - 1)) \
                 | xargs -P "$JOBS" -I{} "$RUN/irfuzz" $mode {} "$per" "$FOUND"
             total=$((total + per * JOBS))
-            seed=$((seed + per * JOBS))
         fi
+        new=$(($(count_findings) - before))
+        if [ "$new" -gt 0 ]; then
+            break
+        fi
+        seed=$((seed + step))
         echo "$seed" > "$STATE/next-seed-$kind"
     done
-    new=$(($(find "$FOUND" -name '*.txt' | wc -l) - before))
     found=$((found + new))
     echo "$kind: $total checked (from seed $first), $new found"
 }
@@ -158,6 +169,9 @@ if [ "$WHAT" = all ]; then
     for what in programs passes ir bytes; do
         at=$((at + MINUTES * 15))
         hunt "$what" "$at"
+        if [ "$found" -gt 0 ]; then
+            break
+        fi
     done
 else
     hunt "$WHAT" "$((start + MINUTES * 60))"
