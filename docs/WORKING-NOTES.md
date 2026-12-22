@@ -39,17 +39,11 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **LICM keeps a constant in a register across a call.** In a loop that calls, a hoisted
-  `mov r, 1` costs a callee-saved register, with its push and pop on every invocation, to
-  save an immediate. `BLITZ_PASSES=-licm` takes 20% off the Ackermann function.
-  *First*: refuse to hoist a constant an instruction can hold as an immediate or remake in
-  one, only where the loop calls, and time the 24 kernels.
-
-2. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
+1. **clang's `x3.2` on `branchy_filter` and `array_stride`.** Cause unknown.
   *First*: read clang's code for both; vectorized loops with branches in the body are the
   suspect for the first.
 
-3. **A price that sees the critical path.** The one form the search found that is
+2. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
   `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
   node cannot tell that chain from any other.
@@ -57,11 +51,11 @@ where one target and one e-graph can do what gcc and clang do not.
   only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
   *Stop if* it does not take each form only where it wins.
 
-4. **Programs that are not ours.** Every number above is from 24 kernels written for this
+3. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-5. **Vectorizer: what is left.** Legality is one rule
+4. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.

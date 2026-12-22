@@ -97,6 +97,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Tail call optimization](#tail-call-optimization)
 - [A self tail call as a loop in the IR](#a-self-tail-call-as-a-loop-in-the-ir)
 - [A summing loop as a formula](#a-summing-loop-as-a-formula)
+- [LICM leaves integer constants alone](#licm-leaves-integer-constants-alone)
 - [Dead call elimination](#dead-call-elimination)
 - [Dead instructions in the final stream](#dead-instructions-in-the-final-stream)
 - [No stack adjustment without a returning call](#no-stack-adjustment-without-a-returning-call)
@@ -1858,6 +1859,31 @@ once. It missed an extension taken as linear over a counter that wraps until uns
 counters passing zero were made common, and then caught it in 5 of 1000. A trip count
 read as signed needs more than 2^31 iterations, which no `-O0` run can afford, so
 `lit/optimization/closed_form_long_count.c` holds that one at `-O1` alone.
+
+## LICM leaves integer constants alone
+
+LICM ranked a constant last and still hoisted it where there was room. In a loop that
+calls, that is a callee-saved register, pushed and popped on every invocation.
+
+```
+Ackermann          10.48M -> 8.40M cycles    -20%    47.8M -> 31.6M instructions
+```
+
+Skipping them only in loops that call gives the same, and leaves every `live` kernel's
+code unchanged. Skipping them everywhere needs no special case and changes 14 kernels,
+all within 1.7% but one. Over the changed codesize rows reloads fall 14.0% and
+spills 3.9%.
+
+**`byte_copy`'s -37% is where the code landed.** The same two builds moved by whole
+16-byte steps:
+
+```
+moved by      0       16       32       48
+before     21.2M    21.8M    21.3M    21.0M
+after      13.2M    13.4M    20.0M    21.5M
+```
+
+Its compare loop has one `movzx` fewer. Why the loop runs at two speeds is not known.
 
 ## Loop headers were aligned by accident
 

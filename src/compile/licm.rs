@@ -306,11 +306,8 @@ fn loop_demand(func: &Function, egraph: &EGraph, loop_info: &LoopInfo) -> (u32, 
 /// How much work hoisting this class saves per iteration, as the number of
 /// invariant classes its expression covers.
 ///
-/// This is what orders the candidates, and the ordering is the policy: a class
-/// standing for a whole invariant subtree is worth a register, and a bare
-/// `iconst` at the bottom of one is not -- the allocator rematerializes a
-/// constant for free, so hoisting it spends a register to save nothing. Sorting
-/// by subtree size puts the leaves last without naming them.
+/// This is what orders the candidates: a class standing for a whole invariant
+/// subtree is worth a register before a leaf is.
 fn invariant_subtree_size(
     cid: ClassId,
     egraph: &EGraph,
@@ -404,6 +401,10 @@ pub(super) fn find_invariant_classes(
 ///
 /// The budget is the register file less what the loop already needs, and the
 /// candidates are taken largest-subtree-first until it runs out.
+///
+/// An integer constant is never worth one. An instruction holds it as an immediate or
+/// one `mov` makes it, and across a call it would take a callee-saved register, which
+/// the function pushes and pops every time it runs.
 fn within_budget(
     func: &Function,
     egraph: &EGraph,
@@ -426,8 +427,11 @@ fn within_budget(
     let invariant_set: BTreeSet<ClassId> = invariant.iter().copied().collect();
     let mut size_cache: HashMap<ClassId, u32> = HashMap::new();
     let mut visiting: BTreeSet<ClassId> = BTreeSet::new();
+    let is_integer_constant =
+        |cid: ClassId| egraph.class(cid).ty.is_integer() && egraph.get_constant(cid).is_some();
     let mut ranked: Vec<(u32, ClassId)> = invariant
         .into_iter()
+        .filter(|&cid| !is_integer_constant(cid))
         .map(|cid| {
             (
                 invariant_subtree_size(cid, egraph, &invariant_set, &mut size_cache, &mut visiting),
