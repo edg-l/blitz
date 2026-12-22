@@ -37,6 +37,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
 - [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
@@ -308,6 +309,35 @@ codesize    matmul_rt O1 insts 128 -> 144, the vector loop and its fold
 Most loops the old recognizer refused still are, for reasons outside it: a
 recurrence that is not a reduction (`lo = (lo + buf[i]) ^ mixed`), a value
 that is not lane-wise (a division, a gather), or a body that branches.
+
+## Unsigned counters and `!=` tests
+
+`for (size_t i = 0; i < n; i++)`, `i != n` and `for (i = n; i != 0; i--)` are
+vectorized with the test in the loop's own order. Ticks per call for
+`d[i] = s[i] * 3`, Zen 3, best of 400:
+
+```
+elements                        1      3      8     64     4096
+size_t, <        before       3.9    5.5    9.4   55.8   3550.1
+                 after        5.5    7.1    6.3   18.9    970.9
+                 gcc -O3      4.7    6.3    7.1   18.9    968.1
+unsigned int, <  before       6.3    7.9   11.8   65.8   4090.1
+                 after        7.9    9.4    8.6   22.8   1095.2
+                 gcc -O3      7.9    8.6    8.6   21.2    970.5
+int, !=          before       5.5    7.9   11.8   90.5   5867.4
+                 after        7.1    8.6    8.6   22.0   1096.2
+                 gcc -O3      6.3    8.6    8.6   21.2    970.5
+size_t, down     before       4.7    6.7   11.5   72.8   4544.1
+                 after        6.5    8.8    7.9   29.1   1630.7
+                 gcc -O3      5.5    7.1    8.6   30.7   1632.4
+```
+
+A 32-bit counter stays 12% behind gcc: the vector loop extends it to an address every
+iteration, where gcc steps a 64-bit one.
+
+The vector test is strict whatever the scalar one is. With `<=` kept, a limit clamped
+to the type's least value was still passed by a counter starting there, and
+`for (i = INT_MIN; i <= n; i++)` ran four iterations where it should run one.
 
 ## Pointers that may overlap
 

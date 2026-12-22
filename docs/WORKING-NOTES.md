@@ -85,10 +85,11 @@ where one target and one e-graph can do what gcc and clang do not.
   loop if-converts into a `Select`, which `reduce::step_of` does not read as
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
-  A counter can end at a value known only at run time, but an unsigned test, `i != n` and an
-  outer loop with a runtime bound are refused.
-  *First*: an unsigned or `!=` test in `counter_of`, which is how most C with `size_t`
-  lengths is written.
+  A counter can be signed, unsigned or run until it meets its limit, and can end at a value
+  known only at run time. Refused: a runtime limit counted down to, and an outer loop with
+  a runtime bound.
+  *First*: a nest whose outer bound is a runtime value, through `Counter::vector_bound` as
+  flat loops have it, and time a matrix product with a size argument.
 
 ### Small, each measured or seen once
 

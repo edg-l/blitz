@@ -38,8 +38,8 @@ use crate::ir::types::Type;
 use super::alias::AliasInfo;
 use super::cfg::{compute_idom, compute_rpo, dominates};
 use super::indvar::{
-    entry_values, header_edges, induction_vars, linear_form, loop_linear_form, push_header_arg,
-    rebuild_at_entry, single_node,
+    Linear, entry_values, header_edges, induction_vars, linear_form, loop_linear_form,
+    push_header_arg, rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -266,7 +266,9 @@ fn inside_one_slot(func: &Function, egraph: &EGraph, addr: ClassId, ty: &Type) -
         Some(Op::Pseudo(PseudoOp::StackAddr(n))) => Some(*n),
         _ => None,
     };
-    let Some(form) = linear_form(egraph, addr, &mut |leaf| slot_of(leaf).is_some()) else {
+    let Some(form) = linear_form(egraph, addr, &mut |leaf| {
+        slot_of(leaf).map(|_| Linear::leaf(leaf))
+    }) else {
         return false;
     };
     // Exactly one slot, counted once: `stack + 8`, not `2*stack` or nothing.

@@ -393,7 +393,7 @@ impl Linear {
         }
     }
 
-    fn leaf(c: ClassId) -> Self {
+    pub fn leaf(c: ClassId) -> Self {
         Linear {
             terms: BTreeMap::from([(c, 1)]),
             constant: 0,
@@ -435,8 +435,8 @@ impl Linear {
     }
 }
 
-/// `c` as a [`Linear`] over the classes `is_leaf` accepts, or `None` when some
-/// part of it is neither linear nor a leaf.
+/// `c` as a [`Linear`] over the classes `leaf` gives a form of their
+/// own, or `None` when some part of it is neither linear nor one of those.
 ///
 /// The one analysis of address arithmetic the loop passes share: `add`, `sub`,
 /// a `mul` or `shl` by a constant, and `sext` are followed, and anything else
@@ -451,12 +451,12 @@ impl Linear {
 pub(super) fn linear_form(
     egraph: &EGraph,
     c: ClassId,
-    is_leaf: &mut dyn FnMut(ClassId) -> bool,
+    leaf: &mut dyn FnMut(ClassId) -> Option<Linear>,
 ) -> Option<Linear> {
     fn walk(
         egraph: &EGraph,
         c: ClassId,
-        is_leaf: &mut dyn FnMut(ClassId) -> bool,
+        leaf: &mut dyn FnMut(ClassId) -> Option<Linear>,
         memo: &mut HashMap<ClassId, Option<Linear>>,
         depth: u32,
     ) -> Option<Linear> {
@@ -474,7 +474,7 @@ pub(super) fn linear_form(
             Some(Linear::constant(k))
         } else {
             let structural = single_node(egraph, c).and_then(|node| {
-                let mut form = |i: usize| walk(egraph, node.children[i], is_leaf, memo, depth + 1);
+                let mut form = |i: usize| walk(egraph, node.children[i], leaf, memo, depth + 1);
                 match node.op {
                     Op::Pure(PureOp::Add) => form(0)?.plus(&form(1)?, 1),
                     Op::Pure(PureOp::Sub) => form(0)?.plus(&form(1)?, -1),
@@ -495,12 +495,12 @@ pub(super) fn linear_form(
                     _ => None,
                 }
             });
-            structural.or_else(|| is_leaf(c).then(|| Linear::leaf(c)))
+            structural.or_else(|| leaf(c))
         };
         memo.insert(c, result.clone());
         result
     }
-    walk(egraph, c, is_leaf, &mut HashMap::new(), 0)
+    walk(egraph, c, leaf, &mut HashMap::new(), 0)
 }
 
 /// The leaves a loop's addresses are linear over: the counter `iv`, and every
@@ -515,7 +515,9 @@ pub(super) fn loop_linear_form(
     invariant_cache: &mut HashMap<ClassId, bool>,
 ) -> Option<Linear> {
     linear_form(egraph, c, &mut |leaf| {
-        leaf == iv.class || is_invariant(egraph, leaf, param_steps, loop_defined, invariant_cache)
+        let known = leaf == iv.class
+            || is_invariant(egraph, leaf, param_steps, loop_defined, invariant_cache);
+        known.then(|| Linear::leaf(leaf))
     })
 }
 

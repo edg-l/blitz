@@ -64,7 +64,8 @@
 //! The **scalar tail is free**: the original header still tests `i < limit`
 //! and receives `vec_end`. A trip count **below a vector** needs no case:
 //! `vec_end == init` and control falls into the untouched loop. A limit or a
-//! start only the running program knows is a value in place of the constant:
+//! start only the running program knows is a value in place of the constant, and
+//! an unsigned or `!=` test keeps its own order:
 //! see [`Counter::vector_bound`] for the test the vector loop then makes. There is **no
 //! over-read**: the last vector iteration ends where the scalar loop would
 //! have stepped past it. A record whose highest field is not its last reads
@@ -106,8 +107,8 @@ use super::alias::AliasInfo;
 use super::cfg::predecessor_indices;
 use super::dependence::{Access, OverlapCheck, overlap_checks};
 use super::indvar::{
-    HeaderEdges, InductionVar, bounded_induction_vars, entry_values, header_edges, induction_vars,
-    is_invariant, loop_linear_form, rebuild_at_entry, single_node,
+    HeaderEdges, InductionVar, Linear, bounded_induction_vars, entry_values, header_edges,
+    induction_vars, is_invariant, linear_form, rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -178,8 +179,7 @@ pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
 }
 
 /// The loop's counter: the one header parameter that moves, by one either
-/// way, tested against a value the loop does not change -- `i < limit` or
-/// `i <= limit` counting up, `i >= limit` counting down.
+/// way or by two upwards, tested against a value the loop does not change.
 ///
 /// The others are carried, not counted -- a bound, a base, an invariant. The
 /// vector loop takes the same parameter list so it can hand every one of them
@@ -192,11 +192,21 @@ struct Counter {
     /// What the preheader enters with.
     init: End,
     limit: End,
-    /// The test that keeps the loop going, `counter keep_going limit`. A
-    /// constant `<= limit` is stated as `< limit + 1`.
-    keep_going: CondCode,
+    order: Order,
+    /// Whether the loop also runs for the limit itself: `<=` and `>=`.
+    inclusive: bool,
     /// `1`, `2` or `-1`.
     step: i64,
+}
+
+/// How the loop's test compares the counter with the limit. Two constant ends are
+/// `Signed`, whatever the test, where that says the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Signed,
+    Unsigned,
+    /// `i != limit`, which stops on the limit and nowhere else.
+    NotEqual,
 }
 
 /// Where a counter starts or stops.
@@ -218,11 +228,17 @@ impl End {
 /// What the vector loop compares its counter with.
 enum VecBound {
     Const(i64),
-    /// `max(limit, floor) - reach`, for a limit known only when the loop runs.
+    /// `max(limit, floor) - reach` in the counter's order, for a limit known only
+    /// when the loop runs.
     Below {
         limit: ClassId,
         floor: i64,
         reach: i64,
+    },
+    /// `init` plus the whole vectors between it and the limit, for a loop that
+    /// stops on its limit alone.
+    WholeVectors {
+        per_vector: i64,
     },
 }
 
@@ -230,33 +246,52 @@ impl Counter {
     /// The elements the loop visits, as `lo..hi`, in whichever order, when
     /// both ends are constants.
     fn range(&self) -> Option<(i64, i64)> {
-        match (self.init, self.limit) {
-            (End::Const(init), End::Const(limit)) if self.step > 0 => Some((init, limit)),
-            (End::Const(init), End::Const(limit)) => Some((limit, init + 1)),
-            _ => None,
+        let (End::Const(init), End::Const(limit)) = (self.init, self.limit) else {
+            return None;
+        };
+        let inclusive = i64::from(self.inclusive);
+        Some(if self.step > 0 {
+            (init, limit + inclusive)
+        } else {
+            (limit + 1 - inclusive, init + 1)
+        })
+    }
+
+    /// The vector loop's own test, `counter cc bound`. It is strict whatever the
+    /// scalar loop's is, so that the end of the type is a bound nothing passes.
+    fn vector_test(&self) -> CondCode {
+        match (self.order, self.step > 0) {
+            (Order::Signed, true) => CondCode::Slt,
+            (Order::Signed, false) => CondCode::Sgt,
+            (Order::Unsigned, true) => CondCode::Ult,
+            (Order::Unsigned, false) => CondCode::Ugt,
+            (Order::NotEqual, _) => CondCode::Ne,
         }
     }
 
-    /// A bound the counter fails from the start: the end of its type that no value
-    /// passes `keep_going` against, or, counting down, that only itself does.
-    fn never(&self) -> Result<i64, &'static str> {
+    /// A bound [`Counter::vector_test`] fails from the start.
+    fn never(&self) -> End {
         let min = -1i64 << (self.ty.bit_width() - 1);
-        match self.init {
-            _ if self.step > 0 => Ok(min),
-            End::Const(init) if init < !min => Ok(!min),
-            _ => Err("counting down from a start that may be the greatest of its type"),
+        match (self.order, self.step > 0) {
+            (Order::Signed, true) => End::Const(min),
+            (Order::Signed, false) => End::Const(!min),
+            (Order::Unsigned, true) => End::Const(0),
+            // All ones, the greatest unsigned value.
+            (Order::Unsigned, false) => End::Const(-1),
+            (Order::NotEqual, _) => self.init,
         }
     }
 
-    /// The bound the vector loop runs while `counter keep_going bound`, for
-    /// vectors of `per_vector` iterations. With `spare` the last iteration is
-    /// left to the scalar loop.
+    /// The bound the vector loop runs while [`Counter::vector_test`] holds
+    /// against, for vectors of `per_vector` iterations. With `spare` the last
+    /// iteration is left to the scalar loop.
     ///
     /// Counting up, a vector at `v` covers `v..v + L*step` and runs while its
     /// last iteration passes the scalar test, `v + reach < limit` with
-    /// `reach = (L - 1) * step`. Counting down (by one) it covers `v-L+1..=v`
-    /// and runs while `v - reach >= limit`. Either way the counter it leaves
-    /// with is the scalar loop's next `i`.
+    /// `reach = (L - 1) * step`, or one less where the limit itself is included.
+    /// Counting down (by one) it covers `v-L+1..=v` and runs while
+    /// `v - reach > limit`. Either way the counter it leaves with is the scalar
+    /// loop's next `i`.
     ///
     /// `limit - reach` wraps for a limit near the type's minimum, to a bound
     /// every counter is below. So the limit is raised to `floor` first: the
@@ -264,6 +299,11 @@ impl Counter {
     /// constant one the lowest limit that does not wrap. The step past a whole
     /// vector is `v + L*step`, which passes `limit` by no more than the scalar
     /// loop's own last step does.
+    ///
+    /// A loop that runs until it meets its limit has no order to compare in, and
+    /// one whose limit is behind it goes all the way round the type. Its trip
+    /// count is the distance in wrapping arithmetic either way, and rounding that
+    /// down to whole vectors gives a value the vector counter lands on.
     fn vector_bound(&self, per_vector: i64, spare: bool) -> Result<VecBound, String> {
         if let Some((lo, hi)) = self.range() {
             // At least one whole vector, or the vector loop is a test nothing
@@ -277,11 +317,23 @@ impl Counter {
             return Ok(VecBound::Const(if self.step > 0 {
                 lo + whole * stride
             } else {
-                hi - whole + per_vector - 1
+                hi - whole + per_vector - 2
             }));
         }
-        let min = -1i64 << (self.ty.bit_width() - 1);
-        let reach = (per_vector - 1 + i64::from(spare)) * self.step.abs();
+        if self.order == Order::NotEqual {
+            return if self.step.abs() == 1 && !spare {
+                Ok(VecBound::WholeVectors { per_vector })
+            } else {
+                Err("a counter that may step over the limit it stops on".into())
+            };
+        }
+        let max = !(-1i64 << (self.ty.bit_width() - 1));
+        let min = match self.order {
+            Order::Unsigned => 0,
+            _ => !max,
+        };
+        let reach =
+            (per_vector - 1 + i64::from(spare)) * self.step.abs() - i64::from(self.inclusive);
         match self.limit {
             End::Value(limit) if self.step > 0 => {
                 let lowest = min + reach;
@@ -299,13 +351,54 @@ impl Counter {
             End::Const(limit) if self.step > 0 && limit >= min + reach => {
                 Ok(VecBound::Const(limit - reach))
             }
-            End::Const(limit) if self.step < 0 && !spare && limit <= !min - reach => {
+            End::Const(limit) if self.step < 0 && !spare && limit <= max - reach => {
                 Ok(VecBound::Const(limit + reach))
             }
             _ => {
                 Err("a limit too near the end of its type, or a runtime one counted down to".into())
             }
         }
+    }
+
+    /// `c` over the counter, where it is the counter plus a constant, widened by a
+    /// zero extension that cannot tell a wrapped sum from a whole one.
+    ///
+    /// An unsigned index narrower than an address wraps by definition, so unlike a
+    /// sign extension this one is not read as exact on the program's word. The
+    /// loop's test is what shows it: inside the body `i < n` leaves room for
+    /// `i + 1` below the type's end, and a start or a limit that is a constant
+    /// leaves that much room above zero.
+    fn extended(&self, egraph: &EGraph, c: ClassId) -> Option<Linear> {
+        let node = single_node(egraph, c)?;
+        let Op::Pure(PureOp::Zext(_)) = node.op else {
+            return None;
+        };
+        if egraph
+            .class(egraph.unionfind.find_immutable(node.children[0]))
+            .ty
+            != self.ty
+        {
+            return None;
+        }
+        let form = linear_form(egraph, node.children[0], &mut |leaf| {
+            (leaf == self.class).then(|| Linear::leaf(leaf))
+        })?;
+        if form.terms != BTreeMap::from([(self.class, 1)]) {
+            return None;
+        }
+        let first = if self.step > 0 { self.init } else { self.limit };
+        let after = i64::from(self.step < 0 && !self.inclusive);
+        let least = match (self.order, first) {
+            (_, End::Const(k)) if k >= 0 => k + after,
+            (Order::Unsigned, End::Value(_)) => after,
+            _ => return None,
+        };
+        // Going round the type is what `i != n` does when `n` is behind.
+        if self.order == Order::NotEqual && !matches!(first, End::Const(0)) {
+            return None;
+        }
+        let room = i64::from(self.step > 0 && !self.inclusive);
+        (least + form.constant >= 0 && form.constant <= room).then_some(form)
     }
 }
 
@@ -479,14 +572,15 @@ fn vectorize_loop(
             };
             Access {
                 addr,
-                form: loop_linear_form(
-                    egraph,
-                    addr,
-                    &iv,
-                    &param_steps,
-                    &loop_defined,
-                    &mut inv_cache,
-                ),
+                form: linear_form(egraph, addr, &mut |leaf| {
+                    let known = leaf == counter.class
+                        || is_invariant(egraph, leaf, &param_steps, &loop_defined, &mut inv_cache);
+                    if known {
+                        Some(Linear::leaf(leaf))
+                    } else {
+                        counter.extended(egraph, leaf)
+                    }
+                }),
                 bytes: i64::from(ty.bit_width() / 8),
                 is_store,
             }
@@ -576,6 +670,8 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
         ("vec-runtime-start", matches!(counter.init, End::Value(_))),
         ("vec-count-down", counter.step < 0),
         ("vec-stride-2", counter.step == 2),
+        ("vec-unsigned-test", counter.order == Order::Unsigned),
+        ("vec-until-equal", counter.order == Order::NotEqual),
         ("vec-counter-in-lanes", counter_in_lanes),
         ("vec-store", plan.groups.iter().any(|g| g.is_store)),
         (
@@ -654,19 +750,22 @@ fn counter_of(
     }
     // `limit > i` is `i < limit`.
     let find = |c| egraph.unionfind.find_immutable(c);
-    let (mut keep_going, limit) = if find(node.children[0]) == iv.class {
+    let (keep_going, limit) = if find(node.children[0]) == iv.class {
         (*cc, node.children[1])
     } else if find(node.children[1]) == iv.class {
         (cc.swapped()?, node.children[0])
     } else {
         return None;
     };
-    match keep_going {
-        CondCode::Slt | CondCode::Sle if iv.step > 0 => {}
-        CondCode::Sge if iv.step < 0 => {}
+    let (mut order, inclusive) = match (keep_going, iv.step > 0) {
+        (CondCode::Slt, true) | (CondCode::Sgt, false) => (Order::Signed, false),
+        (CondCode::Sle, true) | (CondCode::Sge, false) => (Order::Signed, true),
+        (CondCode::Ult, true) | (CondCode::Ugt, false) => (Order::Unsigned, false),
+        (CondCode::Ule, true) | (CondCode::Uge, false) => (Order::Unsigned, true),
+        (CondCode::Ne, _) => (Order::NotEqual, false),
         _ => return None,
-    }
-    let mut limit = End::of(egraph, limit);
+    };
+    let limit = End::of(egraph, limit);
     if let End::Value(limit) = limit {
         let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
         let steps = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
@@ -674,15 +773,6 @@ fn counter_of(
             return None;
         }
     }
-    if let (CondCode::Sle, End::Const(last)) = (keep_going, limit) {
-        // `i <= MAX` never fails, and has no limit to state.
-        if last == !(-1i64 << (ty.bit_width() - 1)) {
-            return None;
-        }
-        limit = End::Const(last + 1);
-        keep_going = CondCode::Slt;
-    }
-
     // The value the loop starts at, which fixes where the vector iterations end.
     let init_class = match func.blocks[preheader_idx].ops.last()? {
         EffectfulOp::Jump { args, .. } => args.class_ids().nth(param_idx)?,
@@ -690,13 +780,39 @@ fn counter_of(
     };
     let init = End::of(egraph, init_class);
 
+    let (min, max) = (
+        -1i64 << (ty.bit_width() - 1),
+        !(-1i64 << (ty.bit_width() - 1)),
+    );
+    // A constant is held sign-extended, so a negative one is the upper half of an
+    // unsigned type.
+    let in_upper_half = |end| matches!(end, End::Const(k) if k < 0);
+    if order == Order::Unsigned && (in_upper_half(init) || in_upper_half(limit)) {
+        return None;
+    }
+    if let (End::Const(from), End::Const(to)) = (init, limit) {
+        // The distance the counter goes, which a counter that has to meet its
+        // limit covers in whole steps.
+        let distance = i128::from(to) - i128::from(from);
+        let step = i128::from(iv.step);
+        if order == Order::NotEqual && (distance % step != 0 || distance / step <= 0) {
+            return None;
+        }
+        // `i <= MAX` never fails, and has no end to state.
+        if inclusive && to == if iv.step > 0 { max } else { min } {
+            return None;
+        }
+        order = Order::Signed;
+    }
+
     Some(Counter {
         class: iv.class,
         ty,
         param_idx,
         init,
         limit,
-        keep_going,
+        order,
+        inclusive,
         step: iv.step,
     })
 }
@@ -841,59 +957,73 @@ fn splice(
     if induction.is_some() && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
     }
-    let bound = match *vec_bound {
+    let entry_params = entry_values(func, egraph, loop_info, edges)
+        .ok_or("the preheader does not jump to the header")?;
+    let on_entry = |egraph: &mut EGraph, value| {
+        rebuild_at_entry(
+            egraph,
+            value,
+            &entry_params,
+            loop_defined,
+            &mut HashMap::new(),
+        )
+        .ok_or("a value not computable on entry to the loop")
+    };
+    let end = |egraph: &mut EGraph, end| match end {
+        End::Const(k) => Ok(constant(egraph, k, &counter.ty)),
+        End::Value(value) => on_entry(egraph, value),
+    };
+    let node = |egraph: &mut EGraph, op, children| {
+        egraph.add(ENode {
+            op: Op::Pure(op),
+            children,
+        })
+    };
+    let mut bound = match *vec_bound {
         VecBound::Const(k) => constant(egraph, k, &counter.ty),
         VecBound::Below {
             limit,
             floor,
             reach,
         } => {
-            let limit = tr
-                .scalar(egraph, limit)
-                .ok_or("a limit not in the header's terms")?;
+            let limit = on_entry(egraph, limit)?;
             let floor = constant(egraph, floor, &counter.ty);
-            let below = egraph.add(ENode {
-                op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-                children: smallvec![limit, floor],
-            });
-            let raised = egraph.add(ENode {
-                op: Op::Pure(PureOp::Select(CondCode::Slt)),
-                children: smallvec![below, floor, limit],
-            });
+            let less = counter.vector_test();
+            let below = node(egraph, PureOp::Icmp(less), smallvec![limit, floor]);
+            let raised = node(egraph, PureOp::Select(less), smallvec![below, floor, limit]);
             let back = constant(egraph, -reach, &counter.ty);
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::Add),
-                children: smallvec![raised, back],
-            })
+            node(egraph, PureOp::Add, smallvec![raised, back])
+        }
+        VecBound::WholeVectors { per_vector } => {
+            let init = end(egraph, counter.init)?;
+            let limit = end(egraph, counter.limit)?;
+            let whole = constant(egraph, -per_vector, &counter.ty);
+            if counter.step > 0 {
+                let count = node(egraph, PureOp::Sub, smallvec![limit, init]);
+                let covered = node(egraph, PureOp::And, smallvec![count, whole]);
+                node(egraph, PureOp::Add, smallvec![init, covered])
+            } else {
+                let count = node(egraph, PureOp::Sub, smallvec![init, limit]);
+                let covered = node(egraph, PureOp::And, smallvec![count, whole]);
+                node(egraph, PureOp::Sub, smallvec![init, covered])
+            }
         }
     };
-    let bound = if checks.is_empty() {
-        bound
-    } else {
-        let entry = entry_values(func, egraph, loop_info, edges)
-            .ok_or("the preheader does not jump to the header")?;
-        let never = counter.never()?;
-        let never = constant(egraph, never, &counter.ty);
-        let on_entry = |egraph: &mut EGraph, addr| {
-            rebuild_at_entry(egraph, addr, &entry, loop_defined, &mut HashMap::new())
-                .ok_or("an address not computable on entry to the loop")
-        };
-        let mut bound = bound;
+    if !checks.is_empty() {
+        let never = end(egraph, counter.never())?;
         for check in checks {
             let first = on_entry(egraph, check.first)?;
             let second = on_entry(egraph, check.second)?;
             bound = unless_overlapping(egraph, check, first, second, never, bound);
         }
-        bound
-    };
+    }
     let mut placed = tr.effects;
     placed.extend(vec_stores);
     placed.sort_by_key(|&(key, _)| key);
     let body_ops: Vec<EffectfulOp> = placed.into_iter().map(|(_, op)| op).collect();
 
-    // The scalar loop's own test against the vector bound, leaving for the
-    // scalar loop when it does not hold.
-    let keep_going = counter.keep_going;
+    // Leaving for the scalar loop when the test does not hold.
+    let keep_going = counter.vector_test();
     let cond = egraph.add(ENode {
         op: Op::Pure(PureOp::Icmp(keep_going)),
         children: smallvec![vec_i, bound],

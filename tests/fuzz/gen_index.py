@@ -3,8 +3,9 @@
 
 What `gen_c.py` seldom builds and the vectorizer has to get right: arrays read
 and written against the loop's counter as well as with it, at strides, from
-counters of three widths that go up or down between ends that are constants or
-known only when the program runs, in place and between arrays, as copies and as
+counters of three widths, signed and not, that go up or down until a comparison
+fails or they meet their limit, between ends that are constants or known only when
+the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
 previous iteration stored (`compile::carry`), and a loop around a loop with a total
 of its own (`compile::vectorize::outer`). A whole loop may sit under a condition
@@ -44,6 +45,28 @@ class Gen:
         # `zero` is a global loaded at the top of the function, so an end that
         # adds it is a value the compiler cannot know.
         end = lambda k: f"{k} + zero0" if r.random() < 0.5 else f"{k}"
+        if r.random() < 0.35:
+            # Unsigned, or stopping only on the limit itself. No limit below zero:
+            # as an unsigned value it is one the loop would run on to.
+            ty = r.choice(["unsigned int", "unsigned int", "unsigned long", "int", "long"])
+            count = len(range(lo, hi, step)) if r.random() < 0.85 else 0
+            unsigned = ty.startswith("unsigned")
+            if r.random() < 0.6:
+                stop = lo + step * count
+                tests = [("!=", stop)]
+                if unsigned:
+                    tests.append(("<", stop - r.randrange(step) if count else lo))
+                    if count:
+                        tests.append(("<=", stop - step))
+                op, limit = r.choice(tests)
+                return (f"for ({ty} i = {end(lo)}; i {op} {end(limit)}; i = i + {step})",
+                        range(lo, stop, step))
+            lo = max(lo, 1)
+            count = min(count, N - lo)
+            tests = [("!=", lo - 1)] + ([(">", lo - 1), (">=", lo)] if unsigned else [])
+            op, limit = r.choice(tests)
+            return (f"for ({ty} i = {end(lo + count - 1)}; i {op} {end(limit)}; i = i - 1)",
+                    range(lo + count - 1, lo - 1, -1))
         if r.random() < 0.65:
             if r.random() < 0.2:
                 # No iterations, down to a limit where subtracting from it wraps.
@@ -212,9 +235,17 @@ class Gen:
         # In 0..=30 once the offset is added: at most 11 + 18 + 1.
         values = range(n - 1, -1, -1) if down else range(0, n, step)
 
+        # Counting down to zero without passing it, the counter is one above the
+        # element.
+        ty_i, op = r.choice([("int", None), ("int", None), ("unsigned int", None),
+                             ("unsigned long", None), ("int", "!="), ("unsigned int", "!="),
+                             ("long", "!=")])
+        above = down and (op or ty_i != "int")
+        here = "i - 1" if above else "i"
+
         def read(name, k):
             a, off = at[name]
-            return (f"{name}[i + {k}]" if k else f"{name}[i]",
+            return (f"{name}[{here} + {k}]" if k else f"{name}[{here}]",
                     lambda i: env[a][off + i + k])
 
         body, run = [], []
@@ -240,7 +271,7 @@ class Gen:
                 run.append(fold)
             else:
                 dest = r.choice(["d", "d", "d", names[-1]])
-                body.append(f"{dest}[i] = ({text}) & {mask};")
+                body.append(f"{dest}[{here}] = ({text}) & {mask};")
 
                 def store(i, dest=dest, value=value):
                     a, off = at[dest]
@@ -249,8 +280,14 @@ class Gen:
         params = ", ".join(f"{ty}* {name}" for name in names)
         fixed = r.random() < 0.3
         end = f"{n}" if fixed else "n"
-        header = (f"for (int i = {end} - 1; i >= 0; i = i - 1)" if down
-                  else f"for (int i = 0; i < {end}; i = i + {step})")
+        if above:
+            header = f"for ({ty_i} i = {end}; i {op or '>'} 0; i = i - 1)"
+        elif down:
+            header = f"for (int i = {end} - 1; i >= 0; i = i - 1)"
+        elif op and n % step == 0:
+            header = f"for ({ty_i} i = 0; i != {end}; i = i + {step})"
+        else:
+            header = f"for ({ty_i} i = 0; i < {end}; i = i + {step})"
         fn = f"h{len(self.helpers)}"
         self.helpers.append(
             f"__attribute__((noinline)) int {fn}({params}, int n, int s) {{\n    {header} {{\n"

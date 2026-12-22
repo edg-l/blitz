@@ -45,7 +45,7 @@ use crate::ir::vector::{Lanes, VecOp};
 use crate::compile::alias::AliasInfo;
 use crate::compile::dependence::{Access, disjoint, window_conflict};
 use crate::compile::indvar::{
-    InductionVar, header_arg, header_edges, induction_vars, linear_form, single_node,
+    InductionVar, Linear, header_arg, header_edges, induction_vars, linear_form, single_node,
 };
 use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
@@ -319,7 +319,11 @@ pub(super) fn vectorize_outer(
             Access {
                 addr,
                 form: linear_form(egraph, addr, &mut |leaf| {
-                    leaf == counter.class || lanewise.uniform(leaf)
+                    if leaf == counter.class || lanewise.uniform(leaf) {
+                        Some(Linear::leaf(leaf))
+                    } else {
+                        counter.extended(egraph, leaf)
+                    }
                 }),
                 bytes: i64::from(ty.bit_width() / 8),
                 is_store,

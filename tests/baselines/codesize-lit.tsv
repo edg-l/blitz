@@ -561,7 +561,7 @@ inline/inline_void_side_effect.c	O1	6	20	0	0	0	0
 inline/inline_with_args.c	O0	20	89	6	6	2	2
 inline/inline_with_args.c	O1	2	6	0	0	0	0
 inline/inline_with_loop.c	O0	75	323	19	23	8	9
-inline/inline_with_loop.c	O1	30	88	0	0	5	0
+inline/inline_with_loop.c	O1	45	168	0	0	4	0
 inline/noinline_respected.c	O0	18	79	5	5	2	2
 inline/noinline_respected.c	O1	5	15	0	0	1	0
 inline/single_caller_eliminated.c	O0	18	79	5	5	2	2
@@ -738,6 +738,8 @@ optimization/vectorize_runtime.c	O0	757	3683	186	229	163	141
 optimization/vectorize_runtime.c	O1	395	1562	6	22	99	35
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37	38
 optimization/vectorize_stride2.c	O1	100	454	0	0	16	0
+optimization/vectorize_unsigned.c	O0	779	3673	194	239	158	164
+optimization/vectorize_unsigned.c	O1	377	1569	8	24	50	21
 pointers/cast_and_deref.c	O0	24	102	6	7	1	1
 pointers/cast_and_deref.c	O1	9	29	0	0	0	0
 pointers/char_ptr.c	O0	11	48	3	3	0	0
