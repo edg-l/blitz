@@ -1,88 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Blitz">
   <title>Blitz</title>
-  <desc>A lightning bolt extracted from an e-graph: candidate nodes and edges behind one chosen path.</desc>
-
+  <desc>A letter B whose upright is a lightning bolt.</desc>
   <defs>
-    <linearGradient id="bolt" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0%" stop-color="#7DD3FC"/>
-      <stop offset="45%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#7C3AED"/>
-    </linearGradient>
-
-    <!-- A band of light that travels down the bolt. Purely additive: with SMIL
-         stripped the stops sit where they start and the overlay is invisible. -->
-    <linearGradient id="shine" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0">
-        <animate attributeName="offset" values="-0.35;1" dur="3.2s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.55">
-        <animate attributeName="offset" values="-0.20;1.15" dur="3.2s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0">
-        <animate attributeName="offset" values="-0.05;1.30" dur="3.2s" repeatCount="indefinite"/>
-      </stop>
-    </linearGradient>
-
-    <radialGradient id="halo" cx="50%" cy="42%" r="55%">
-      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.30"/>
-      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
-    </radialGradient>
-
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="6" result="b"/>
-      <feMerge>
-        <feMergeNode in="b"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-
-    <path id="boltPath" d="M157,28 L89,140 L127,140 L99,228 L167,110 L129,110 Z"/>
+    <!-- Clears everything left of the bolt, and an 8-unit gap around it. -->
+    <mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="#fff"/>
+      <path d="M0 0H130V20L112 100H148L60 236V256H0Z"/>
+      <path d="M74 20H130L112 100H148L60 236L84 142H38Z" stroke="#000" stroke-width="16"/>
+    </mask>
   </defs>
-
-  <rect width="256" height="256" rx="56" fill="#0B1120"/>
-  <rect width="256" height="256" rx="56" fill="url(#halo)"/>
-
-  <!-- The e-graph the bolt is extracted from: alternatives that did not win.
-       Deliberately low contrast, so at favicon size it reads as texture and the
-       bolt still carries the mark. -->
-  <g stroke="#38BDF8" stroke-width="1.5" fill="none" opacity="0.22">
-    <path d="M62,70 L110,54 M110,54 L128,92 M62,70 L46,122 M46,122 L128,92
-             M196,62 L128,92 M196,62 L210,126 M210,126 L128,92
-             M128,92 L128,166 M46,122 L74,198 M74,198 L128,166
-             M210,126 L202,194 M202,194 L128,166 M74,198 L146,200 M146,200 L128,166
-             M146,200 L202,194"/>
-  </g>
-  <g fill="#7DD3FC" opacity="0.5">
-    <circle cx="62" cy="70" r="4">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="0s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="110" cy="54" r="3.5">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="1.3s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="196" cy="62" r="4">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="2.1s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="46" cy="122" r="3.5">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="0.7s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="210" cy="126" r="4">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="2.8s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="74" cy="198" r="3.5">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="1.9s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="146" cy="200" r="3.5">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="3.4s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="202" cy="194" r="4">
-      <animate attributeName="opacity" values="0.35;1;0.35" dur="4s" begin="0.4s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="128" cy="92" r="3"/>
-    <circle cx="128" cy="166" r="3"/>
-  </g>
-
-  <!-- The extracted node: one path chosen out of all of them. -->
-  <use href="#boltPath" fill="url(#bolt)" filter="url(#soft)"/>
-  <use href="#boltPath" fill="url(#shine)"/>
-  <use href="#boltPath" fill="none" stroke="#BFDBFE" stroke-width="1.5" stroke-opacity="0.55"/>
+  <path mask="url(#gap)" fill="#FF5A1F" d="M40 20H146A54 54 0 0 1 177.9 117.6A62 62 0 0 1 152 236H40Z"/>
+  <path fill="#FF9500" d="M74 20H130L112 100H148L60 236L84 142H38Z"/>
 </svg>

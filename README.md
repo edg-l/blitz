@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="logo.svg" width="132" alt="Blitz logo">
+<img src="logo.svg" width="144" alt="Blitz logo">
 
 # Blitz
 
