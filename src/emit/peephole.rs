@@ -1009,7 +1009,7 @@ mod tests {
             MachInst::MovRM {
                 size: OpSize::S64,
                 dst: reg(Reg::RCX),
-                addr: addr.clone(),
+                addr,
             },
         ];
         let out = peephole(insts, &[]);
@@ -1040,7 +1040,7 @@ mod tests {
             MachInst::MovRM {
                 size: OpSize::S32,
                 dst: reg(Reg::RCX),
-                addr: addr.clone(),
+                addr,
             },
         ];
         let out = peephole(insts, &[]);
@@ -1069,7 +1069,7 @@ mod tests {
             MachInst::MovRM {
                 size: OpSize::S64,
                 dst: reg(Reg::RCX),
-                addr: addr.clone(),
+                addr,
             },
         ];
         let out = peephole(insts, &[]);
@@ -1090,7 +1090,7 @@ mod tests {
             MachInst::MovRM {
                 size: OpSize::S64,
                 dst: reg(Reg::RAX),
-                addr: addr.clone(),
+                addr,
             },
         ];
         let out = peephole(insts, &[]);
@@ -1156,7 +1156,7 @@ mod tests {
             MachInst::MovRM {
                 size: OpSize::S32,
                 dst: reg(Reg::RCX),
-                addr: addr.clone(),
+                addr,
             },
         ];
         let out = peephole(insts, &[]);

@@ -23,7 +23,7 @@ int main(void) {
 }
 "#;
 
-pub fn main() {
+pub(crate) fn main() {
     let particle = Layout::c(&[Type::I32, Type::F64, Type::F64]);
     const X: usize = 1;
     const V: usize = 2;

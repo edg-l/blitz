@@ -30,7 +30,7 @@ pub(super) struct Colouring {
 }
 
 impl Colouring {
-    pub fn fits(&self) -> bool {
+    pub(super) fn fits(&self) -> bool {
         self.gpr_overshoot == 0 && self.xmm_overshoot == 0
     }
 }

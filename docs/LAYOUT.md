@@ -86,7 +86,8 @@ Source (C via tinyc)
 
 - `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `vector.rs` (`Lanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
   `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
-  | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args)
+  | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args). A new op states its
+  type in `op/typing.rs` and its register classes in `op/classes.rs`
 - `src/egraph/` -- E-graph, union-find, rewrite rules, cost-based extraction
   - `rewrite.rs` -- `NodeRule` (one node in, the classes it equals out) and `on_create`, which runs every family on a node the moment `EGraph::add` makes its class
   - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in

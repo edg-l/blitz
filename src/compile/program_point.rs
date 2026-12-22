@@ -1,6 +1,3 @@
-use crate::ir::op::{Op, PseudoOp};
-use crate::schedule::scheduler::ScheduledInst;
-
 /// A stable, total-ordered program point within a function.
 ///
 /// Points are lexicographically ordered: first by `block` index (in the
@@ -50,57 +47,11 @@ impl ProgramPoint {
             inst: inst_idx as u32,
         }
     }
-
-    /// Map a barrier op (by its 0-based index among non-terminator effectful ops
-    /// in the block) to its program point in the scheduled instruction list.
-    ///
-    /// Barrier result instructions (`LoadResult`, `CallResult`, `VoidCallBarrier`,
-    /// `StoreBarrier`) appear in the schedule in the same order as the
-    /// corresponding effectful ops in `block.ops`. This function finds the
-    /// schedule position of the `barrier_idx`-th such instruction and returns
-    /// it as a `ProgramPoint`.
-    ///
-    /// If the schedule has no barrier-result instruction at `barrier_idx`
-    /// (e.g. barrier_idx is out of range), the function falls back to
-    /// `(barrier_idx + 1)` as the `inst` value.
-    pub fn barrier_point(block_idx: usize, barrier_idx: usize, schedule: &[ScheduledInst]) -> Self {
-        // Collect schedule indices of all barrier-result instructions, in order.
-        let barrier_positions: Vec<usize> = schedule
-            .iter()
-            .enumerate()
-            .filter(|(_, inst)| {
-                matches!(
-                    &inst.op,
-                    Op::Pseudo(PseudoOp::LoadResult(..))
-                        | Op::Pseudo(PseudoOp::CallResult(..))
-                        | Op::Pseudo(PseudoOp::VoidCallBarrier)
-                        | Op::Pseudo(PseudoOp::StoreBarrier)
-                )
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        // inst values for real instructions start at 1 (0 = BLOCK_ENTRY).
-        let inst = barrier_positions
-            .get(barrier_idx)
-            .map(|&p| p + 1)
-            .unwrap_or(barrier_idx + 1) as u32;
-
-        debug_assert!(
-            inst < u32::MAX - 1,
-            "barrier_point inst {inst} exceeds maximum (schedule too large)"
-        );
-        ProgramPoint {
-            block: block_idx as u32,
-            inst,
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::op::PureOp;
 
     #[test]
     fn ordering() {
@@ -137,50 +88,5 @@ mod tests {
         // Different blocks have different entry/exit.
         assert_ne!(ProgramPoint::block_entry(0), ProgramPoint::block_entry(1));
         assert_ne!(ProgramPoint::block_exit(0), ProgramPoint::block_exit(1));
-    }
-
-    #[test]
-    fn barrier_point_finds_barrier_result() {
-        use crate::egraph::extract::VReg;
-        use crate::ir::types::Type;
-
-        // Build a minimal schedule with a CallResult at schedule index 1.
-        // Barrier index 0 corresponds to the 0th barrier-result instruction
-        // in the schedule, which is the CallResult at position 1.
-        let v0 = VReg(0);
-        let v1 = VReg(1);
-        let v2 = VReg(2);
-
-        let schedule = vec![
-            ScheduledInst {
-                op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-                dst: v0,
-                operands: vec![],
-            },
-            ScheduledInst {
-                op: Op::Pseudo(PseudoOp::CallResult(0, Type::I64)),
-                dst: v1,
-                operands: vec![],
-            },
-            ScheduledInst {
-                op: Op::Pure(PureOp::Iconst(2, Type::I64)),
-                dst: v2,
-                operands: vec![],
-            },
-        ];
-
-        // The CallResult is at schedule index 1; inst = 1+1 = 2.
-        let pp = ProgramPoint::barrier_point(0, 0, &schedule);
-        assert_eq!(pp.block, 0);
-        assert_eq!(pp.inst, 2);
-
-        // It should be strictly between BLOCK_ENTRY and BLOCK_EXIT.
-        assert!(ProgramPoint::block_entry(0) < pp);
-        assert!(pp < ProgramPoint::block_exit(0));
-
-        // Barrier index 1 with no second barrier falls back to barrier_idx+1 = 2.
-        let pp2 = ProgramPoint::barrier_point(0, 1, &schedule);
-        assert_eq!(pp2.block, 0);
-        assert_eq!(pp2.inst, 2); // fallback: barrier_idx+1 = 2
     }
 }

@@ -59,7 +59,7 @@ pub(in crate::compile) struct SplitPlan {
 impl SplitPlan {
     /// Whether the plan changes nothing, which is how the caller knows that
     /// splitting has converged.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.insertions.iter().all(Vec::is_empty)
             && self.rewrites.is_empty()
             && self.reload_classes.is_empty()
@@ -82,7 +82,7 @@ pub(super) struct PlanBuilder<'a> {
 }
 
 impl<'a> PlanBuilder<'a> {
-    pub fn new(
+    pub(super) fn new(
         n_blocks: usize,
         next_vreg: u32,
         slots: &'a mut SlotAllocator,
@@ -101,16 +101,16 @@ impl<'a> PlanBuilder<'a> {
     }
 
     /// One more than the highest VReg in use.
-    pub fn vreg_count(&self) -> usize {
+    pub(super) fn vreg_count(&self) -> usize {
         self.next_vreg as usize
     }
 
-    pub fn victims(&self) -> &BTreeSet<VReg> {
+    pub(super) fn victims(&self) -> &BTreeSet<VReg> {
         &self.victims
     }
 
     /// Records that this round, or an earlier one, moved `vreg` to a slot.
-    pub fn claim(&mut self, vreg: VReg) {
+    pub(super) fn claim(&mut self, vreg: VReg) {
         self.victims.insert(vreg);
     }
 
@@ -121,13 +121,13 @@ impl<'a> PlanBuilder<'a> {
     }
 
     /// Reserves a slot wide enough for `vreg`.
-    pub fn slot_for(&mut self, vreg: VReg) -> i64 {
+    pub(super) fn slot_for(&mut self, vreg: VReg) -> i64 {
         let bytes = slot_bytes(vreg, self.vreg_types);
         self.slots.alloc_bytes(SlotOwner::Splitter, bytes) as i64
     }
 
     /// Stores `value` before instruction `at` of `block`.
-    pub fn store(&mut self, block: usize, at: usize, value: VReg, op: PseudoOp) {
+    pub(super) fn store(&mut self, block: usize, at: usize, value: VReg, op: PseudoOp) {
         // Names the instruction and no value: a store has no result.
         let dst = self.fresh_vreg();
         let store = ScheduledInst {
@@ -140,7 +140,7 @@ impl<'a> PlanBuilder<'a> {
 
     /// Produces `source` again with `op`, in a VReg of its own, before instruction
     /// `at` of `block`.
-    pub fn reload(
+    pub(super) fn reload(
         &mut self,
         source: VReg,
         class: ValueClass,
@@ -163,7 +163,7 @@ impl<'a> PlanBuilder<'a> {
     }
 
     /// Makes the operand at `(block, instruction, operand)` read `to`.
-    pub fn rewrite(&mut self, (block, inst, operand): (usize, usize, usize), to: VReg) {
+    pub(super) fn rewrite(&mut self, (block, inst, operand): (usize, usize, usize), to: VReg) {
         self.plan.rewrites.push(OperandRewrite {
             block,
             inst,
@@ -174,7 +174,7 @@ impl<'a> PlanBuilder<'a> {
 
     /// Gives the use of `source` at `(block, instruction, operand)` a reload of its
     /// own.
-    pub fn reload_use(
+    pub(super) fn reload_use(
         &mut self,
         source: VReg,
         class: ValueClass,
@@ -185,15 +185,19 @@ impl<'a> PlanBuilder<'a> {
         self.rewrite(at, reload);
     }
 
-    pub fn end_range_at_last_reference(&mut self, vreg: VReg) {
+    pub(super) fn end_range_at_last_reference(&mut self, vreg: VReg) {
         self.plan.shortened.push(vreg);
     }
 
-    pub fn put_param_in_slot(&mut self, position: (BlockId, u32), info: SlotSpilledParamInfo) {
+    pub(super) fn put_param_in_slot(
+        &mut self,
+        position: (BlockId, u32),
+        info: SlotSpilledParamInfo,
+    ) {
         self.plan.slot_params.insert(position, info);
     }
 
-    pub fn finish(self) -> SplitPlan {
+    pub(super) fn finish(self) -> SplitPlan {
         for (_, inst) in self.plan.insertions.iter().flatten() {
             match inst.op {
                 Op::Pseudo(PseudoOp::SpillStore(_) | PseudoOp::XmmSpillStore(_)) => {

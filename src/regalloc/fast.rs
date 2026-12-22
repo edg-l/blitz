@@ -67,8 +67,8 @@ use super::coloring::allocatable_order;
 use super::interference::VRegSet;
 use super::slots::{SlotAllocator, SlotOwner};
 use super::{
-    AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, first_unused_vreg,
-    slot_bytes,
+    AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, class_of,
+    first_unused_vreg, slot_bytes,
 };
 
 /// Where every value of the function lives, and what the scratch VRegs minted
@@ -337,10 +337,6 @@ fn is_flags(classes: &BTreeMap<VReg, RegClass>, v: VReg) -> bool {
     matches!(classes.get(&v), Some(RegClass::Flags))
 }
 
-fn class_of(classes: &BTreeMap<VReg, RegClass>, v: VReg) -> RegClass {
-    classes.get(&v).copied().unwrap_or(RegClass::GPR)
-}
-
 /// Which half of a pair a projection names, and where that half is kept.
 struct Projected {
     half: PureOp,
@@ -478,7 +474,7 @@ fn pass_through_terminator_args(
         let held = frame.fresh_like(op);
         frame.assignment.insert(held, Assignment::Reg(reg));
         out.push(ScheduledInst {
-            op: load_op(class, slot),
+            op: Op::Pseudo(PseudoOp::spill_load(slot, class)),
             dst: held,
             operands: vec![],
         });
@@ -489,7 +485,7 @@ fn pass_through_terminator_args(
             .insert(shadow, Assignment::Slot(shadow_slot));
         let sink = frame.fresh_sink();
         out.push(ScheduledInst {
-            op: store_op(class, shadow_slot),
+            op: Op::Pseudo(PseudoOp::spill_store(shadow_slot, class)),
             dst: sink,
             operands: vec![held],
         });
@@ -565,7 +561,7 @@ fn expand(
         if let Some(&slot) = frame.slot.get(&inst.dst) {
             let sink = frame.fresh_sink();
             out.push(ScheduledInst {
-                op: store_op(class, slot),
+                op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
                 dst: sink,
                 operands: vec![tmp],
             });
@@ -660,7 +656,7 @@ fn expand(
         let tmp = frame.fresh_like(op);
         frame.assignment.insert(tmp, Assignment::Reg(reg));
         out.push(ScheduledInst {
-            op: load_op(class, slot),
+            op: Op::Pseudo(PseudoOp::spill_load(slot, class)),
             dst: tmp,
             operands: vec![],
         });
@@ -723,7 +719,7 @@ fn expand(
         for (half, class, slot) in copied {
             let sink = frame.fresh_sink();
             out.push(ScheduledInst {
-                op: store_op(class, slot),
+                op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
                 dst: sink,
                 operands: vec![half],
             });
@@ -747,24 +743,10 @@ fn expand(
     if let Some(&slot) = frame.slot.get(&inst.dst) {
         let sink = frame.fresh_sink();
         out.push(ScheduledInst {
-            op: store_op(class, slot),
+            op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
             dst: sink,
             operands: vec![tmp],
         });
     }
     Ok(())
-}
-
-fn load_op(class: RegClass, slot: u32) -> Op {
-    match class {
-        RegClass::XMM => Op::Pseudo(PseudoOp::XmmSpillLoad(slot as i64)),
-        _ => Op::Pseudo(PseudoOp::SpillLoad(slot as i64)),
-    }
-}
-
-fn store_op(class: RegClass, slot: u32) -> Op {
-    match class {
-        RegClass::XMM => Op::Pseudo(PseudoOp::XmmSpillStore(slot as i64)),
-        _ => Op::Pseudo(PseudoOp::SpillStore(slot as i64)),
-    }
 }

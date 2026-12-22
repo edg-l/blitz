@@ -9,7 +9,7 @@ use blitzgen::emit::object::{GlobalInfo, ObjectFile};
 /// Link `obj`, with `c_source` if there is any, run the program and return its output.
 ///
 /// Pass `-- --asm` to an example to see the machine code too.
-pub fn run(name: &str, obj: &ObjectFile, c_source: Option<&str>) -> String {
+pub(crate) fn run(name: &str, obj: &ObjectFile, c_source: Option<&str>) -> String {
     let dir = std::env::temp_dir().join(format!("blitz-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create a temporary directory");
     let (object, program) = (dir.join("blitz.o"), dir.join("demo"));
@@ -38,7 +38,7 @@ pub fn run(name: &str, obj: &ObjectFile, c_source: Option<&str>) -> String {
 }
 
 /// A NUL-terminated string for the object's read-only data.
-pub fn c_string(name: &str, text: &str) -> GlobalInfo {
+pub(crate) fn c_string(name: &str, text: &str) -> GlobalInfo {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(0);
     GlobalInfo {

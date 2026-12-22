@@ -96,7 +96,7 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                     let canon_addr = egraph.unionfind.find_immutable(addr.class());
                     if let Some(fwd_val) = mem.lookup(canon_addr, ty, alias, egraph) {
                         // Forward: union the load result with the stored value.
-                        if crate::trace::is_enabled("alias") {
+                        if crate::trace::enabled_for("alias", &func.name) {
                             eprintln!(
                                 "[alias] forward bb{b} load-at-idx={i} result={} -> val={}",
                                 result.class().0,
@@ -125,7 +125,7 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
 
                 // Call-barrier axiom: any call may read/write any memory.
                 EffectfulOp::Call { .. } => {
-                    if crate::trace::is_enabled("alias") {
+                    if crate::trace::enabled_for("alias", &func.name) {
                         eprintln!("[alias] forward bb{b} call-barrier clears PendingMem");
                     }
                     mem.clear();
@@ -186,23 +186,16 @@ mod tests {
     use crate::ir::op::PureOp;
     use crate::ir::types::Type;
 
-    fn add_node(eg: &mut EGraph, op: Op, children: &[ClassId]) -> ClassId {
-        eg.add(ENode {
-            op,
-            children: children.iter().copied().collect(),
-        })
-    }
-
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::StackAddr(n)), &[])
+        eg.add_op(PseudoOp::StackAddr(n), &[])
     }
 
     fn iconst_i64(eg: &mut EGraph, v: i64) -> ClassId {
-        add_node(eg, Op::Pure(PureOp::Iconst(v, Type::I64)), &[])
+        eg.add_op(PureOp::Iconst(v, Type::I64), &[])
     }
 
     fn load_result_class(eg: &mut EGraph, uid: u32, ty: Type) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::LoadResult(uid, ty)), &[])
+        eg.add_op(PseudoOp::LoadResult(uid, ty), &[])
     }
 
     fn make_func_with_block(ops: Vec<EffectfulOp>) -> Function {

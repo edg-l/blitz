@@ -60,7 +60,7 @@ pub(super) struct BlockScan<'a> {
 }
 
 impl<'a> BlockScan<'a> {
-    pub fn new(round: &Round<'a>, idx: usize) -> Self {
+    pub(super) fn new(round: &Round<'a>, idx: usize) -> Self {
         let req = round.req;
         let schedule: &[ScheduledInst] = &req.schedules[idx];
         let live = live_before(schedule, &req.liveness.live_out[idx], req.arg_locs);

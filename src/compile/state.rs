@@ -46,7 +46,7 @@ pub(super) struct FnState<'a> {
 
 impl<'a> FnState<'a> {
     /// Takes over a linearized function, with its blocks not yet scheduled.
-    pub fn new(
+    pub(super) fn new(
         func: &'a Function,
         egraph: &'a EGraph,
         opts: &'a CompileOptions,
@@ -70,7 +70,7 @@ impl<'a> FnState<'a> {
         }
     }
 
-    pub fn fresh_vreg(&mut self) -> VReg {
+    pub(super) fn fresh_vreg(&mut self) -> VReg {
         let vreg = VReg(self.next_vreg);
         self.next_vreg += 1;
         vreg
@@ -88,7 +88,7 @@ pub(super) struct LowerCtx<'a> {
 
 impl LowerCtx<'_> {
     /// An error in lowering this function.
-    pub fn error(&self, phase: &str, message: impl Into<String>) -> CompileError {
+    pub(super) fn error(&self, phase: &str, message: impl Into<String>) -> CompileError {
         CompileError::new(phase, &self.st.func.name, message)
     }
 }

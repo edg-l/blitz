@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use coalesce::CoalesceAliases;
 
 use crate::egraph::extract::VReg;
-use crate::ir::op::{Op, PseudoOp, PureOp};
+use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::ArgLoc;
@@ -147,9 +147,11 @@ impl Allocation {
     }
 }
 
-/// Check whether a VReg is in the XMM register class.
-pub fn is_xmm_vreg(vreg: VReg, vreg_classes: &BTreeMap<VReg, RegClass>) -> bool {
-    vreg_classes.get(&vreg).copied() == Some(RegClass::XMM)
+/// Returns the register class of `v`. `build_vreg_classes_from_insts` gives every
+/// VReg the schedules name a class, so one the map lacks is in no schedule yet:
+/// it is `GPR`, the class that function falls back to.
+pub(crate) fn class_of(classes: &BTreeMap<VReg, RegClass>, v: VReg) -> RegClass {
+    classes.get(&v).copied().unwrap_or(RegClass::GPR)
 }
 
 /// How many bytes a VReg needs in a frame slot.
@@ -214,40 +216,21 @@ pub fn build_vreg_classes_from_all_blocks(
     map
 }
 
-/// Build a VReg class map: FP ops (X86Addsd etc.) use XMM; everything else uses GPR.
-///
-/// Propagates XMM class to operands of FP instructions (excluding barrier ops
-/// whose operands are call/store args of mixed types).
+/// Returns the class of every VReg `insts` name, `GPR` for one used here with
+/// nothing to say otherwise.
 pub fn build_vreg_classes_from_insts(insts: &[ScheduledInst]) -> BTreeMap<VReg, RegClass> {
     let mut map: BTreeMap<VReg, RegClass> = BTreeMap::new();
     for inst in insts {
-        let class = if inst.op.is_fp_op() {
-            RegClass::XMM
-        } else {
-            RegClass::GPR
-        };
-        map.insert(inst.dst, class);
+        map.insert(inst.dst, inst.op.result_reg_class());
         for &op in &inst.operands {
             map.entry(op).or_insert(RegClass::GPR);
         }
     }
+    // A value defined in another block is classed by what reads it here.
     for inst in insts {
-        // Barrier pseudo-ops carry call/store arguments of every class, so
-        // their operand list says nothing about register class.
-        if inst.op.is_call() || matches!(inst.op, Op::Pseudo(PseudoOp::StoreBarrier)) {
-            continue;
-        }
-        // Force the operand class for ops that know it. This is what fixes
-        // cross-block live-ins, whose def is in another block and would
-        // otherwise keep the GPR default from the loop above.
-        //
-        // `operand_reg_class` rather than `is_fp_op`: the latter describes the
-        // result, and cvtsi2sd/cvttsd2si/movq read the opposite class from the
-        // one they write.
-        if inst.op.is_fp_op() || inst.op.has_cross_class_operands() {
-            let class = inst.op.operand_reg_class();
+        if inst.op.operand_reg_class() == Some(RegClass::XMM) {
             for &op in &inst.operands {
-                map.insert(op, class);
+                map.insert(op, RegClass::XMM);
             }
         }
     }

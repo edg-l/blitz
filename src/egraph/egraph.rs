@@ -158,6 +158,14 @@ impl EGraph {
         }
     }
 
+    /// Adds the node `op` over `children`, returning its class.
+    pub(crate) fn add_op(&mut self, op: impl Into<Op>, children: &[ClassId]) -> ClassId {
+        self.add(ENode {
+            op: op.into(),
+            children: SmallVec::from_slice(children),
+        })
+    }
+
     /// Add an e-node to the e-graph, returning its e-class id.
     ///
     /// Canonicalizes children, checks the memo, and either returns the existing
@@ -655,34 +663,24 @@ impl EGraph {
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::ir::op::Op;
+
     use crate::ir::types::Type;
 
     fn make_iconst(g: &mut EGraph, val: i64, ty: Type) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(val, ty)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Iconst(val, ty), &[])
     }
 
     /// A leaf that carries no constant, for tests of the union-find and of
     /// congruence: merging two different constants is an unsound merge, which
     /// `merge` rejects.
     fn make_param(g: &mut EGraph, idx: u32) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Param(idx, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Param(idx, Type::I64), &[])
     }
 
     fn make_add(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        })
+        g.add_op(PureOp::Add, &[a, b])
     }
 
     // 3.9 tests

@@ -1,7 +1,4 @@
-use smallvec::smallvec;
-
 use crate::egraph::egraph::{EGraph, NodeSnap};
-use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
@@ -40,14 +37,8 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     .class(egraph.unionfind.find_immutable(class_id))
                     .ty
                     .clone();
-                let n_class = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(n, ty.clone())),
-                    children: smallvec![],
-                });
-                let shl = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Shl),
-                    children: smallvec![non_const, n_class],
-                });
+                let n_class = egraph.add_op(PureOp::Iconst(n, ty), &[]);
+                let shl = egraph.add_op(PureOp::Shl, &[non_const, n_class]);
                 equal.push(shl);
             }
 
@@ -67,18 +58,9 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     .class(egraph.unionfind.find_immutable(class_id))
                     .ty
                     .clone();
-                let n_class = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(n, ty)),
-                    children: smallvec![],
-                });
-                let shl = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Shl),
-                    children: smallvec![non_const, n_class],
-                });
-                let sum = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Add),
-                    children: smallvec![non_const, shl],
-                });
+                let n_class = egraph.add_op(PureOp::Iconst(n, ty), &[]);
+                let shl = egraph.add_op(PureOp::Shl, &[non_const, n_class]);
+                let sum = egraph.add_op(PureOp::Add, &[non_const, shl]);
                 equal.push(sum);
             }
         }
@@ -96,14 +78,8 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     .class(egraph.unionfind.find_immutable(class_id))
                     .ty
                     .clone();
-                let n_class = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(n, ty)),
-                    children: smallvec![],
-                });
-                let shr = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Shr),
-                    children: smallvec![a, n_class],
-                });
+                let n_class = egraph.add_op(PureOp::Iconst(n, ty), &[]);
+                let shr = egraph.add_op(PureOp::Shr, &[a, n_class]);
                 equal.push(shr);
             }
         }
@@ -121,14 +97,8 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     .class(egraph.unionfind.find_immutable(class_id))
                     .ty
                     .clone();
-                let mask_class = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(mask, ty)),
-                    children: smallvec![],
-                });
-                let and = egraph.add(ENode {
-                    op: Op::Pure(PureOp::And),
-                    children: smallvec![a, mask_class],
-                });
+                let mask_class = egraph.add_op(PureOp::Iconst(mask, ty), &[]);
+                let and = egraph.add_op(PureOp::And, &[a, mask_class]);
                 equal.push(and);
             }
         }
@@ -143,38 +113,17 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             // val == 1 would produce Shr(_, 64) which is UB on x86-64 (shift masked to 63).
             if ty == Type::I64 && val > 1 && val.count_ones() == 1 {
                 let n = val.trailing_zeros() as i64;
-                let c63 = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(63, Type::I64)),
-                    children: smallvec![],
-                });
-                let c64_minus_n = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(64 - n, Type::I64)),
-                    children: smallvec![],
-                });
-                let cn = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(n, Type::I64)),
-                    children: smallvec![],
-                });
+                let c63 = egraph.add_op(PureOp::Iconst(63, Type::I64), &[]);
+                let c64_minus_n = egraph.add_op(PureOp::Iconst(64 - n, Type::I64), &[]);
+                let cn = egraph.add_op(PureOp::Iconst(n, Type::I64), &[]);
                 // Sar(a, 63)
-                let sar63 = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Sar),
-                    children: smallvec![a, c63],
-                });
+                let sar63 = egraph.add_op(PureOp::Sar, &[a, c63]);
                 // Shr(Sar(a, 63), 64-n)
-                let shr_adj = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Shr),
-                    children: smallvec![sar63, c64_minus_n],
-                });
+                let shr_adj = egraph.add_op(PureOp::Shr, &[sar63, c64_minus_n]);
                 // Add(a, Shr(...))
-                let adj_add = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Add),
-                    children: smallvec![a, shr_adj],
-                });
+                let adj_add = egraph.add_op(PureOp::Add, &[a, shr_adj]);
                 // Sar(Add(...), n)
-                let result = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Sar),
-                    children: smallvec![adj_add, cn],
-                });
+                let result = egraph.add_op(PureOp::Sar, &[adj_add, cn]);
                 equal.push(result);
             }
         }
@@ -230,28 +179,16 @@ fn decompose_const_mul(
     let shift_ok = |n: i64| n > 0 && n < width;
 
     let shl = |egraph: &mut EGraph, val: ClassId, n: i64| {
-        let n_class = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(n, ty.clone())),
-            children: smallvec![],
-        });
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, n_class],
-        })
+        let n_class = egraph.add_op(PureOp::Iconst(n, ty.clone()), &[]);
+        egraph.add_op(PureOp::Shl, &[val, n_class])
     };
 
     // k = m << n, m in {3,5,9}: the inner multiply becomes a `lea` on its own.
     let n = k.trailing_zeros() as i64;
     let odd = k >> n;
     if shift_ok(n) && matches!(odd, 3 | 5 | 9) {
-        let m = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(odd, ty.clone())),
-            children: smallvec![],
-        });
-        let inner = egraph.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![x, m],
-        });
+        let m = egraph.add_op(PureOp::Iconst(odd, ty.clone()), &[]);
+        let inner = egraph.add_op(PureOp::Mul, &[x, m]);
         return Some(shl(egraph, inner, n));
     }
 
@@ -264,10 +201,7 @@ fn decompose_const_mul(
             let n = pow.trailing_zeros() as i64;
             if shift_ok(n) {
                 let shifted = shl(egraph, x, n);
-                return Some(egraph.add(ENode {
-                    op: Op::Pure(op),
-                    children: smallvec![shifted, x],
-                }));
+                return Some(egraph.add_op(op, &[shifted, x]));
             }
         }
     }
@@ -277,128 +211,78 @@ fn decompose_const_mul(
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
 
     fn iconst(g: &mut EGraph, v: i64, ty: Type) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, ty)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Iconst(v, ty), &[])
     }
 
-    // 4.11: Mul(a, 8) => Shl(a, 3)
+    // Mul(a, 8) => Shl(a, 3)
     #[test]
     fn mul_pow2_becomes_shl() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(99, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Iconst(99, Type::I64), &[]);
         let eight = iconst(&mut g, 8, Type::I64);
-        let mul = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, eight],
-        });
+        let mul = g.add_op(PureOp::Mul, &[a, eight]);
         g.rebuild();
 
         // Shl(a, 3) should be in same class as mul
         let three = iconst(&mut g, 3, Type::I64);
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, three],
-        });
+        let shl = g.add_op(PureOp::Shl, &[a, three]);
         assert_eq!(g.find(mul), g.find(shl));
     }
 
-    // 4.11: UDiv(a, 4) => Shr(a, 2)
+    // UDiv(a, 4) => Shr(a, 2)
     #[test]
     fn udiv_pow2_becomes_shr() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(100, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Iconst(100, Type::I64), &[]);
         let four = iconst(&mut g, 4, Type::I64);
-        let udiv = g.add(ENode {
-            op: Op::Pure(PureOp::UDiv),
-            children: smallvec![a, four],
-        });
+        let udiv = g.add_op(PureOp::UDiv, &[a, four]);
         g.rebuild();
 
         let two = iconst(&mut g, 2, Type::I64);
-        let shr = g.add(ENode {
-            op: Op::Pure(PureOp::Shr),
-            children: smallvec![a, two],
-        });
+        let shr = g.add_op(PureOp::Shr, &[a, two]);
         assert_eq!(g.find(udiv), g.find(shr));
     }
 
-    // 4.11: URem(a, 8) => And(a, 7)
+    // URem(a, 8) => And(a, 7)
     #[test]
     fn urem_pow2_becomes_and() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(200, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Iconst(200, Type::I64), &[]);
         let eight = iconst(&mut g, 8, Type::I64);
-        let urem = g.add(ENode {
-            op: Op::Pure(PureOp::URem),
-            children: smallvec![a, eight],
-        });
+        let urem = g.add_op(PureOp::URem, &[a, eight]);
         g.rebuild();
 
         let seven = iconst(&mut g, 7, Type::I64);
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, seven],
-        });
+        let and = g.add_op(PureOp::And, &[a, seven]);
         assert_eq!(g.find(urem), g.find(and));
     }
 
-    // 4.11: Mul(a, 3) => Add(a, Shl(a, 1))
+    // Mul(a, 3) => Add(a, Shl(a, 1))
     #[test]
     fn mul_by_3_lea_form() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(7, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Iconst(7, Type::I64), &[]);
         let three = iconst(&mut g, 3, Type::I64);
-        let mul = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, three],
-        });
+        let mul = g.add_op(PureOp::Mul, &[a, three]);
         g.rebuild();
 
         let one = iconst(&mut g, 1, Type::I64);
-        let shl1 = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, one],
-        });
-        let sum = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, shl1],
-        });
+        let shl1 = g.add_op(PureOp::Shl, &[a, one]);
+        let sum = g.add_op(PureOp::Add, &[a, shl1]);
         assert_eq!(g.find(mul), g.find(sum));
     }
 
-    // 4.11: SDiv(a, 4, I64) produces the signed div pattern
+    // SDiv(a, 4, I64) produces the signed div pattern
     #[test]
     fn sdiv_pow2_signed_pattern() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
         let four = iconst(&mut g, 4, Type::I64);
-        let sdiv = g.add(ENode {
-            op: Op::Pure(PureOp::SDiv),
-            children: smallvec![a, four],
-        });
+        let sdiv = g.add_op(PureOp::SDiv, &[a, four]);
         g.rebuild();
 
         // Just verify the sdiv class gained nodes (it merged with the pattern)

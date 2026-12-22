@@ -1,7 +1,6 @@
 use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
-use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
@@ -391,10 +390,7 @@ fn known_bits_rewrite(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             if egraph.get_known_bits(child).known_zeros & sign_bit == 0 {
                 return smallvec![];
             }
-            smallvec![egraph.add(ENode {
-                op: Op::Pure(PureOp::Zext(to.clone())),
-                children: smallvec![child],
-            })]
+            smallvec![egraph.add_op(PureOp::Zext(to.clone()), &[child])]
         }
         _ => smallvec![],
     }
@@ -408,10 +404,7 @@ fn known_constant(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return smallvec![];
     }
     match egraph.classes[canon.0 as usize].known_bits.is_constant(&ty) {
-        Some(val) => smallvec![egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(val, ty)),
-            children: smallvec![],
-        })],
+        Some(val) => smallvec![egraph.add_op(PureOp::Iconst(val, ty), &[])],
         None => smallvec![],
     }
 }
@@ -532,15 +525,9 @@ mod tests {
     #[test]
     fn egraph_iconst_has_known_bits() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let id = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(42, Type::I64)),
-            children: smallvec![],
-        });
+        let id = g.add_op(PureOp::Iconst(42, Type::I64), &[]);
         let kb = g.get_known_bits(id);
         assert_eq!(kb.known_ones, 42);
         assert_eq!(kb.known_zeros, !42u64);
@@ -549,15 +536,9 @@ mod tests {
     #[test]
     fn egraph_param_has_unknown_bits() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let id = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
+        let id = g.add_op(PureOp::Param(0, Type::I64), &[]);
         let kb = g.get_known_bits(id);
         assert!(!kb.has_info());
     }
@@ -565,23 +546,11 @@ mod tests {
     #[test]
     fn propagate_and_with_constant_mask() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let mask = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![param, mask],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I64), &[]);
+        let mask = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let and = g.add_op(PureOp::And, &[param, mask]);
         let kb = g.get_known_bits(and);
         // Upper 56 bits should be known-zero (from the mask constant having those bits as 0)
         assert_eq!(kb.known_zeros & !0xFFu64, !0xFFu64);
@@ -592,23 +561,11 @@ mod tests {
     #[test]
     fn propagate_or_known_ones() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xF0, Type::I64)),
-            children: smallvec![],
-        });
-        let or = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![param, val],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I64), &[]);
+        let val = g.add_op(PureOp::Iconst(0xF0, Type::I64), &[]);
+        let or = g.add_op(PureOp::Or, &[param, val]);
         let kb = g.get_known_bits(or);
         // Bits 4-7 should be known-one (from the constant)
         assert_eq!(kb.known_ones & 0xF0, 0xF0);
@@ -617,23 +574,11 @@ mod tests {
     #[test]
     fn propagate_xor_fully_known() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let b = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0x0F, Type::I64)),
-            children: smallvec![],
-        });
-        let xor = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, b],
-        });
+        let a = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let b = g.add_op(PureOp::Iconst(0x0F, Type::I64), &[]);
+        let xor = g.add_op(PureOp::Xor, &[a, b]);
         let kb = g.get_known_bits(xor);
         // 0xFF ^ 0x0F = 0xF0
         assert_eq!(kb.known_ones, 0xF0);
@@ -643,23 +588,11 @@ mod tests {
     #[test]
     fn propagate_shl_constant_shift() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let shift = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(3, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, shift],
-        });
+        let val = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let shift = g.add_op(PureOp::Iconst(3, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[val, shift]);
         let kb = g.get_known_bits(shl);
         // 1 << 3 = 8 = 0b1000
         assert_eq!(kb.known_ones, 8);
@@ -670,19 +603,10 @@ mod tests {
     #[test]
     fn propagate_zext_upper_bits_zero() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I8)),
-            children: smallvec![],
-        });
-        let zext = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I64)),
-            children: smallvec![param],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I8), &[]);
+        let zext = g.add_op(PureOp::Zext(Type::I64), &[param]);
         let kb = g.get_known_bits(zext);
         // Upper 56 bits should be known-zero
         assert_eq!(kb.known_zeros & !0xFFu64, !0xFFu64);
@@ -693,19 +617,10 @@ mod tests {
     #[test]
     fn propagate_trunc_preserves_lower() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0x1FF, Type::I32)),
-            children: smallvec![],
-        });
-        let trunc = g.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I8)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(0x1FF, Type::I32), &[]);
+        let trunc = g.add_op(PureOp::Trunc(Type::I8), &[val]);
         let kb = g.get_known_bits(trunc);
         // 0x1FF truncated to I8 = 0xFF: all 8 lower bits are known-one
         assert_eq!(kb.known_ones, 0xFF);
@@ -715,20 +630,11 @@ mod tests {
     #[test]
     fn propagate_sext_sign_bit_known_zero() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // Iconst(42, I8): 42 = 0x2A, sign bit (bit 7) is 0
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(42, Type::I8)),
-            children: smallvec![],
-        });
-        let sext = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I32)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(42, Type::I8), &[]);
+        let sext = g.add_op(PureOp::Sext(Type::I32), &[val]);
         let kb = g.get_known_bits(sext);
         // Sign bit of I8 (bit 7) is known-zero, so upper bits 8-31 are known-zero
         let upper_mask = 0xFFFF_FF00u64;
@@ -739,20 +645,11 @@ mod tests {
     #[test]
     fn propagate_sext_sign_bit_known_one() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // Iconst(-1, I8): 0xFF, sign bit (bit 7) is 1
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(-1, Type::I8)),
-            children: smallvec![],
-        });
-        let sext = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I32)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(-1, Type::I8), &[]);
+        let sext = g.add_op(PureOp::Sext(Type::I32), &[val]);
         let kb = g.get_known_bits(sext);
         // Sign bit is known-one, so upper bits 8-31 are known-one
         let upper_mask = 0xFFFF_FF00u64;
@@ -764,27 +661,12 @@ mod tests {
     #[test]
     fn redundant_and_after_zext() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I8)),
-            children: smallvec![],
-        });
-        let zext = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I64)),
-            children: smallvec![param],
-        });
-        let mask = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![zext, mask],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I8), &[]);
+        let zext = g.add_op(PureOp::Zext(Type::I64), &[param]);
+        let mask = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let and = g.add_op(PureOp::And, &[zext, mask]);
 
         // Run full saturation to propagate known bits and apply rules
 
@@ -800,30 +682,15 @@ mod tests {
     #[test]
     fn known_constant_from_or_chain() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // Build: Shl(Iconst(1), Iconst(3)) -- this is 8
-        let one = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let three = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(3, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![one, three],
-        });
+        let one = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let three = g.add_op(PureOp::Iconst(3, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[one, three]);
 
         // After propagation + constant promotion, Shl(1, 3) should be in same class as Iconst(8)
-        let eight = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(8, Type::I64)),
-            children: smallvec![],
-        });
+        let eight = g.add_op(PureOp::Iconst(8, Type::I64), &[]);
         assert_eq!(
             g.find(shl),
             g.find(eight),
@@ -834,32 +701,14 @@ mod tests {
     #[test]
     fn dead_mask_elimination() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // And(Shl(1, 4), 0xFF) -- Shl(1,4) = 0x10, And with 0xFF doesn't change it
-        let one = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let four = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![one, four],
-        });
-        let mask = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![shl, mask],
-        });
+        let one = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let four = g.add_op(PureOp::Iconst(4, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[one, four]);
+        let mask = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let and = g.add_op(PureOp::And, &[shl, mask]);
 
         // Shl(1,4) = 0x10, And(0x10, 0xFF) = 0x10, so And should merge with Shl
         // (or both merge with Iconst(16))
@@ -875,23 +724,11 @@ mod tests {
     #[test]
     fn propagate_shl_by_zero() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let zero = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, zero],
-        });
+        let val = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let zero = g.add_op(PureOp::Iconst(0, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[val, zero]);
         let kb = g.get_known_bits(shl);
         // Shl(0xFF, 0) = 0xFF
         assert_eq!(kb.known_ones, 0xFF);
@@ -900,23 +737,11 @@ mod tests {
     #[test]
     fn propagate_shl_negative_amount_skipped() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let neg = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(-1, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, neg],
-        });
+        let val = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let neg = g.add_op(PureOp::Iconst(-1, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[val, neg]);
         let kb = g.get_known_bits(shl);
         // Out-of-range shift: no bits should be derived
         assert!(!kb.has_info());
@@ -925,23 +750,11 @@ mod tests {
     #[test]
     fn propagate_shl_overshift_skipped() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let big = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(64, Type::I64)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, big],
-        });
+        let val = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let big = g.add_op(PureOp::Iconst(64, Type::I64), &[]);
+        let shl = g.add_op(PureOp::Shl, &[val, big]);
         let kb = g.get_known_bits(shl);
         // Shift by width: out of range, no known bits
         assert!(!kb.has_info());
@@ -950,23 +763,11 @@ mod tests {
     #[test]
     fn propagate_shr_negative_amount_skipped() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let neg = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(-1, Type::I64)),
-            children: smallvec![],
-        });
-        let shr = g.add(ENode {
-            op: Op::Pure(PureOp::Shr),
-            children: smallvec![val, neg],
-        });
+        let val = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let neg = g.add_op(PureOp::Iconst(-1, Type::I64), &[]);
+        let shr = g.add_op(PureOp::Shr, &[val, neg]);
         let kb = g.get_known_bits(shr);
         assert!(!kb.has_info());
     }
@@ -976,24 +777,12 @@ mod tests {
     #[test]
     fn propagate_sar_sign_bit_known_one() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // 0xF000 in I16: sign bit (bit 15) is 1
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xF000u16 as i16 as i64, Type::I16)),
-            children: smallvec![],
-        });
-        let shift = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4, Type::I16)),
-            children: smallvec![],
-        });
-        let sar = g.add(ENode {
-            op: Op::Pure(PureOp::Sar),
-            children: smallvec![val, shift],
-        });
+        let val = g.add_op(PureOp::Iconst(0xF000u16 as i16 as i64, Type::I16), &[]);
+        let shift = g.add_op(PureOp::Iconst(4, Type::I16), &[]);
+        let sar = g.add_op(PureOp::Sar, &[val, shift]);
         let kb = g.get_known_bits(sar);
         // Sar(0xF000, 4) in I16 = 0xFF00 (sign bit replicates into high 4 bits)
         let expected = 0xFF00u64 & 0xFFFF;
@@ -1003,24 +792,12 @@ mod tests {
     #[test]
     fn propagate_sar_sign_bit_known_zero() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // 0x0F00 in I16: sign bit (bit 15) is 0
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0x0F00, Type::I16)),
-            children: smallvec![],
-        });
-        let shift = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4, Type::I16)),
-            children: smallvec![],
-        });
-        let sar = g.add(ENode {
-            op: Op::Pure(PureOp::Sar),
-            children: smallvec![val, shift],
-        });
+        let val = g.add_op(PureOp::Iconst(0x0F00, Type::I16), &[]);
+        let shift = g.add_op(PureOp::Iconst(4, Type::I16), &[]);
+        let sar = g.add_op(PureOp::Sar, &[val, shift]);
         let kb = g.get_known_bits(sar);
         // Sar(0x0F00, 4) in I16 = 0x00F0 (zero-extend since sign bit is 0)
         assert_eq!(kb.known_ones & 0xFFFF, 0x00F0);
@@ -1031,23 +808,11 @@ mod tests {
     #[test]
     fn propagate_sar_negative_amount_skipped() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF, Type::I64)),
-            children: smallvec![],
-        });
-        let neg = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(-1, Type::I64)),
-            children: smallvec![],
-        });
-        let sar = g.add(ENode {
-            op: Op::Pure(PureOp::Sar),
-            children: smallvec![val, neg],
-        });
+        let val = g.add_op(PureOp::Iconst(0xFF, Type::I64), &[]);
+        let neg = g.add_op(PureOp::Iconst(-1, Type::I64), &[]);
+        let sar = g.add_op(PureOp::Sar, &[val, neg]);
         let kb = g.get_known_bits(sar);
         assert!(!kb.has_info());
     }
@@ -1057,23 +822,11 @@ mod tests {
     #[test]
     fn propagate_and_i32() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I32)),
-            children: smallvec![],
-        });
-        let mask = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xF, Type::I32)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![param, mask],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I32), &[]);
+        let mask = g.add_op(PureOp::Iconst(0xF, Type::I32), &[]);
+        let and = g.add_op(PureOp::And, &[param, mask]);
         let kb = g.get_known_bits(and);
         // Upper 28 bits should be known-zero (I32 mask 0xF)
         assert_eq!(kb.known_zeros & 0xFFFF_FFF0, 0xFFFF_FFF0);
@@ -1082,23 +835,11 @@ mod tests {
     #[test]
     fn propagate_shl_i8() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I8)),
-            children: smallvec![],
-        });
-        let shift = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4, Type::I8)),
-            children: smallvec![],
-        });
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![val, shift],
-        });
+        let val = g.add_op(PureOp::Iconst(1, Type::I8), &[]);
+        let shift = g.add_op(PureOp::Iconst(4, Type::I8), &[]);
+        let shl = g.add_op(PureOp::Shl, &[val, shift]);
         let kb = g.get_known_bits(shl);
         // 1 << 4 in I8 = 0x10
         assert_eq!(kb.known_ones, 0x10);
@@ -1111,27 +852,12 @@ mod tests {
     #[test]
     fn propagate_chain_zext_then_and() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
-        let param = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I8)),
-            children: smallvec![],
-        });
-        let zext = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I32)),
-            children: smallvec![param],
-        });
-        let mask = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFFFF, Type::I32)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![zext, mask],
-        });
+        let param = g.add_op(PureOp::Param(0, Type::I8), &[]);
+        let zext = g.add_op(PureOp::Zext(Type::I32), &[param]);
+        let mask = g.add_op(PureOp::Iconst(0xFFFF, Type::I32), &[]);
+        let and = g.add_op(PureOp::And, &[zext, mask]);
 
         // Zext(I32, param_i8) has bits 8-31 known-zero.
         // And(zext, 0xFFFF) clears bits 16-31 which are already zero.
@@ -1144,30 +870,15 @@ mod tests {
     #[test]
     fn constant_promotion_i8() {
         use crate::egraph::egraph::EGraph;
-        use crate::egraph::enode::ENode;
-        use crate::ir::op::Op;
-        use smallvec::smallvec;
 
         let mut g = EGraph::with_rules();
         // And(0xFF, 0x0F) in I8 = 0x0F
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(-1, Type::I8)),
-            children: smallvec![],
-        });
-        let b = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0x0F, Type::I8)),
-            children: smallvec![],
-        });
-        let and = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, b],
-        });
+        let a = g.add_op(PureOp::Iconst(-1, Type::I8), &[]);
+        let b = g.add_op(PureOp::Iconst(0x0F, Type::I8), &[]);
+        let and = g.add_op(PureOp::And, &[a, b]);
 
         // Should fold to Iconst(0x0F, I8)
-        let expected = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0x0F, Type::I8)),
-            children: smallvec![],
-        });
+        let expected = g.add_op(PureOp::Iconst(0x0F, Type::I8), &[]);
         assert_eq!(g.find(and), g.find(expected));
     }
 }

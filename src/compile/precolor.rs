@@ -132,13 +132,9 @@ pub(super) fn add_call_precolors_for_block(
         {
             let locs = assign_args(arg_tys);
             for (arg, loc) in args.iter().zip(locs.iter()) {
-                // The VReg the CFG states. This pass and
-                // `populate_effectful_operands` used to derive that answer
-                // separately, from the function-wide map at the block's entry
-                // and from the block's own snapshot at the barrier -- and a
-                // per-block question answered through the function-wide map is
-                // the shape most wrong-code bugs here have had. One derivation
-                // now, made by linearization and committed into the CFG.
+                // The VReg the CFG states, which linearization chose for this
+                // block. `populate_effectful_operands` reads the same one. The
+                // function-wide map may name another block's VReg for the class.
                 if let Some(vreg) = arg.vreg() {
                     match loc {
                         ArgLoc::Reg(reg) => {

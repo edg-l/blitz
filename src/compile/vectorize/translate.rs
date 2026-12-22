@@ -60,10 +60,7 @@ pub(super) struct Translator<'a> {
 
 impl Translator<'_> {
     pub(super) fn vec(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Vec(op)),
-            children: children.iter().copied().collect(),
-        })
+        egraph.add_op(PureOp::Vec(op), children)
     }
 
     /// `c` in the vector header's terms, for a value the vector body names
@@ -91,10 +88,7 @@ impl Translator<'_> {
             .map(|j| {
                 let addr = offset(egraph, start, 16 * j as i64);
                 let uid = egraph.fresh_effect_uid();
-                let result = egraph.add(ENode {
-                    op: Op::Pseudo(PseudoOp::LoadResult(uid, Type::V128)),
-                    children: smallvec![],
-                });
+                let result = egraph.add_op(PseudoOp::LoadResult(uid, Type::V128), &[]);
                 self.effects.push((
                     (position, j),
                     EffectfulOp::Load {
@@ -224,12 +218,6 @@ pub(super) fn offset(egraph: &mut EGraph, addr: ClassId, bytes: i64) -> ClassId 
         return addr;
     }
     let ty = egraph.class(addr).ty.clone();
-    let k = egraph.add(ENode {
-        op: Op::Pure(PureOp::Iconst(bytes, ty)),
-        children: smallvec![],
-    });
-    egraph.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![addr, k],
-    })
+    let k = egraph.add_op(PureOp::Iconst(bytes, ty), &[]);
+    egraph.add_op(PureOp::Add, &[addr, k])
 }

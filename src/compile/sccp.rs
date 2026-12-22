@@ -56,10 +56,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use smallvec::smallvec;
-
 use crate::egraph::EGraph;
-use crate::egraph::enode::ENode;
 use crate::ir::Type;
 use crate::ir::effectful::BlockId;
 use crate::ir::function::Function;
@@ -334,10 +331,7 @@ fn apply(func: &mut Function, egraph: &mut EGraph, found: &[ProvedParam]) {
     egraph.under_rule("sccp", |egraph| {
         for p in found {
             let value = match p.value {
-                Proved::Const(k) => egraph.add(ENode {
-                    op: Op::Pure(PureOp::Iconst(k, p.ty.clone())),
-                    children: smallvec![],
-                }),
+                Proved::Const(k) => egraph.add_op(PureOp::Iconst(k, p.ty.clone()), &[]),
                 Proved::Copy(c) => c,
             };
             if let Some(&param) = block_param_map.get(&(p.block, p.pidx)) {

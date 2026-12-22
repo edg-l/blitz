@@ -122,7 +122,7 @@ use reduce::{Reduction, ReductionKind, horizontal, reductions_of};
 use translate::Translator;
 
 /// Vectorize every loop that has the shape. Returns how many were.
-pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
+pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     let trace = crate::trace::enabled_for("vectorize", &func.name);
     let alias = AliasInfo::new();
     let mut count = 0usize;
@@ -856,25 +856,18 @@ fn splice(
     let vec_header_id = func.fresh_block_id();
     let vec_body_id = func.fresh_block_id();
     let param = |egraph: &mut EGraph, block: BlockId, idx: usize, ty: &Type| {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(block, idx as u32, ty.clone())),
-            children: smallvec![],
-        })
+        egraph.add_op(PureOp::BlockParam(block, idx as u32, ty.clone()), &[])
     };
 
-    let mut param_types = scalar_types.clone();
+    let mut param_types = scalar_types;
     param_types.extend(reductions.iter().map(|_| Type::V128));
     let mut vec_params: Vec<ClassId> = param_types
         .iter()
         .enumerate()
         .map(|(idx, ty)| param(egraph, vec_header_id, idx, ty))
         .collect();
-    let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, ty.clone())),
-            children: smallvec![],
-        })
-    };
+    let constant =
+        |egraph: &mut EGraph, v: i64, ty: &Type| egraph.add_op(PureOp::Iconst(v, ty.clone()), &[]);
     // A vector covers `L` elements from the lowest, and an address is the
     // lowest one's: the counter itself counting up, `L - 1` below it counting
     // down.
@@ -883,10 +876,7 @@ fn splice(
         vec_i
     } else {
         let back = constant(egraph, -(per_vector - 1), &counter.ty);
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![vec_i, back],
-        })
+        egraph.add_op(PureOp::Add, &[vec_i, back])
     };
     let substitution: BTreeMap<ClassId, ClassId> = (0..scalar_arity)
         .filter_map(|idx| {
@@ -1029,15 +1019,9 @@ fn splice(
 
     // Leaving for the scalar loop when the test does not hold.
     let keep_going = counter.vector_test();
-    let cond = egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(keep_going)),
-        children: smallvec![vec_i, bound],
-    });
+    let cond = egraph.add_op(PureOp::Icmp(keep_going), &[vec_i, bound]);
     let stride = constant(egraph, counter.step * per_vector, &counter.ty);
-    let next = egraph.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![vec_i, stride],
-    });
+    let next = egraph.add_op(PureOp::Add, &[vec_i, stride]);
     let mut back_args = vec_params.clone();
     back_args[counter.param_idx] = next;
     for (k, next_acc) in next_accs.into_iter().enumerate() {
@@ -1111,23 +1095,14 @@ fn splice(
             let total = if egraph.class(total).ty == r.ty {
                 total
             } else {
-                egraph.add(ENode {
-                    op: Op::Pure(PureOp::Trunc(r.ty.clone())),
-                    children: smallvec![total],
-                })
+                egraph.add_op(PureOp::Trunc(r.ty.clone()), &[total])
             };
-            let combined = egraph.add(ENode {
-                op: Op::Pure(r.combine.scalar()),
-                children: smallvec![exit_params[r.param_idx], total],
-            });
+            let combined = egraph.add_op(r.combine.scalar(), &[exit_params[r.param_idx], total]);
             let Some(mask) = r.mask else {
                 to_scalar[r.param_idx] = combined;
                 continue;
             };
-            let masked = egraph.add(ENode {
-                op: Op::Pure(PureOp::And),
-                children: smallvec![combined, mask],
-            });
+            let masked = egraph.add_op(PureOp::And, &[combined, mask]);
             // The mask is a step's, and a loop that may run none leaves a start
             // the mask would change as it was. One of constant length runs some,
             // here or in the scalar loop when an overlap check fails.
@@ -1139,14 +1114,14 @@ fn splice(
             to_scalar[r.param_idx] = if counter.range().is_some() || fits {
                 masked
             } else {
-                let ran = egraph.add(ENode {
-                    op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-                    children: smallvec![exit_params[counter.param_idx], entry[counter.param_idx]],
-                });
-                egraph.add(ENode {
-                    op: Op::Pure(PureOp::Select(CondCode::Ne)),
-                    children: smallvec![ran, masked, exit_params[r.param_idx]],
-                })
+                let ran = egraph.add_op(
+                    PureOp::Icmp(CondCode::Ne),
+                    &[exit_params[counter.param_idx], entry[counter.param_idx]],
+                );
+                egraph.add_op(
+                    PureOp::Select(CondCode::Ne),
+                    &[ran, masked, exit_params[r.param_idx]],
+                )
             };
         }
         let mut vec_exit = BasicBlock::new(vec_exit_id, param_types.clone());

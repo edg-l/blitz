@@ -11,7 +11,6 @@
 use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
-use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::vector::{Lanes, SseOp, VecOp};
@@ -26,17 +25,11 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
 ];
 
 fn vec_node(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
-    egraph.add(ENode {
-        op: Op::Pure(PureOp::Vec(op)),
-        children: children.iter().copied().collect(),
-    })
+    egraph.add_op(PureOp::Vec(op), children)
 }
 
 fn sse_node(egraph: &mut EGraph, op: SseOp, children: &[ClassId]) -> ClassId {
-    egraph.add(ENode {
-        op: Op::Mach(MachOp::X86Sse(op)),
-        children: children.iter().copied().collect(),
-    })
+    egraph.add_op(MachOp::X86Sse(op), children)
 }
 
 /// The one value every lane of `class` holds, if it is a constant whose lanes

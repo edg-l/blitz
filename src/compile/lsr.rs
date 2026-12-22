@@ -61,9 +61,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use smallvec::smallvec;
-
-use crate::egraph::{EGraph, ENode};
+use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
@@ -84,7 +82,7 @@ use super::licm::{ExtraRoots, LoopInfo, collect_loop_defined_classes, detect_loo
 /// A loop whose exit test is moved onto a pointer needs the pointer's limit
 /// computed once, in the preheader; it is added to `extra_roots` there, which
 /// is how LICM places what it hoists.
-pub fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mut ExtraRoots) {
+pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mut ExtraRoots) {
     let loops = detect_loops(func);
     if loops.is_empty() {
         return;
@@ -210,19 +208,10 @@ fn reduce_loop(
         func.blocks[loop_info.header_idx]
             .param_types
             .push(Type::I64);
-        let pointer = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(header_id, param_idx, Type::I64)),
-            children: smallvec![],
-        });
+        let pointer = egraph.add_op(PureOp::BlockParam(header_id, param_idx, Type::I64), &[]);
 
-        let stepped = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(step, Type::I64)),
-            children: smallvec![],
-        });
-        let next = egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![pointer, stepped],
-        });
+        let stepped = egraph.add_op(PureOp::Iconst(step, Type::I64), &[]);
+        let next = egraph.add_op(PureOp::Add, &[pointer, stepped]);
 
         push_header_arg(func, edges.preheader_idx, header_id, entry_value);
         for &latch_idx in &edges.latch_indices {
@@ -238,14 +227,8 @@ fn reduce_loop(
                 let at = if offset == 0 {
                     pointer
                 } else {
-                    let k = egraph.add(ENode {
-                        op: Op::Pure(PureOp::Iconst(offset, Type::I64)),
-                        children: smallvec![],
-                    });
-                    egraph.add(ENode {
-                        op: Op::Pure(PureOp::Add),
-                        children: smallvec![pointer, k],
-                    })
+                    let k = egraph.add_op(PureOp::Iconst(offset, Type::I64), &[]);
+                    egraph.add_op(PureOp::Add, &[pointer, k])
                 };
                 (member, at)
             })
@@ -348,20 +331,11 @@ fn reduce_multiples(
         let ty = egraph.class(multiple).ty.clone();
         let param_idx = func.blocks[header_idx].param_types.len() as u32;
         func.blocks[header_idx].param_types.push(ty.clone());
-        let sum = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(header_id, param_idx, ty.clone())),
-            children: smallvec![],
-        });
+        let sum = egraph.add_op(PureOp::BlockParam(header_id, param_idx, ty.clone()), &[]);
         // An `Iconst` holds its value sign-extended from the type's width.
         let unused = 64 - ty.bit_width();
-        let stepped = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst((step << unused) >> unused, ty)),
-            children: smallvec![],
-        });
-        let next = egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![sum, stepped],
-        });
+        let stepped = egraph.add_op(PureOp::Iconst((step << unused) >> unused, ty), &[]);
+        let next = egraph.add_op(PureOp::Add, &[sum, stepped]);
         push_header_arg(func, edges.preheader_idx, header_id, entry_value);
         for &latch_idx in &edges.latch_indices {
             push_header_arg(func, latch_idx, header_id, next);
@@ -584,10 +558,7 @@ fn replace_exit_test(
     )
     .ok_or("the address at the bound is not computable on entry")?;
 
-    let new_test = egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(pointer_cc)),
-        children: smallvec![pointer.class, limit],
-    });
+    let new_test = egraph.add_op(PureOp::Icmp(pointer_cc), &[pointer.class, limit]);
     if let Some(EffectfulOp::Branch { cond, cc, .. }) = func.blocks[header_idx].ops.last_mut() {
         *cond = EffOperand::Class(new_test);
         *cc = pointer_cc;
@@ -721,10 +692,7 @@ fn safe_bound(
             if from == last {
                 return Err(TOO_FAR);
             }
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::Iconst(from + back, ty.clone())),
-                children: smallvec![],
-            })
+            egraph.add_op(PureOp::Iconst(from + back, ty), &[])
         }
     };
     // Already no lower than a start at zero or just before it.
@@ -733,14 +701,8 @@ fn safe_bound(
     }
     crate::trace::fired("lsr-bound-clamped");
     let cc = if up { CondCode::Slt } else { CondCode::Sgt };
-    let beyond = egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(cc)),
-        children: smallvec![bound, nearest],
-    });
-    Ok(egraph.add(ENode {
-        op: Op::Pure(PureOp::Select(cc)),
-        children: smallvec![beyond, nearest, bound],
-    }))
+    let beyond = egraph.add_op(PureOp::Icmp(cc), &[bound, nearest]);
+    Ok(egraph.add_op(PureOp::Select(cc), &[beyond, nearest, bound]))
 }
 
 /// Whether anything but `header_idx`'s branch condition and the back edges'

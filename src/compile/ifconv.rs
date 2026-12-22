@@ -60,8 +60,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use smallvec::smallvec;
-
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
 use crate::ir::condcode::CondCode;
@@ -109,10 +107,7 @@ pub(super) fn run_ifconv(func: &mut Function, egraph: &mut EGraph) -> bool {
                 if egraph.unionfind.find_immutable(t) == egraph.unionfind.find_immutable(f) {
                     t
                 } else {
-                    egraph.add(ENode {
-                        op: Op::Pure(PureOp::Select(c.cc)),
-                        children: smallvec![c.flags, t, f],
-                    })
+                    egraph.add_op(PureOp::Select(c.cc), &[c.flags, t, f])
                 }
             })
             .collect();
@@ -408,14 +403,8 @@ fn flags_of(egraph: &mut EGraph, cond: ClassId) -> ClassId {
     if ty == Type::Flags {
         return cond;
     }
-    let zero = egraph.add(ENode {
-        op: Op::Pure(PureOp::Iconst(0, ty.clone())),
-        children: smallvec![],
-    });
-    egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-        children: smallvec![cond, zero],
-    })
+    let zero = egraph.add_op(PureOp::Iconst(0, ty), &[]);
+    egraph.add_op(PureOp::Icmp(CondCode::Ne), &[cond, zero])
 }
 
 #[cfg(test)]

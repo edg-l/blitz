@@ -72,7 +72,7 @@ pub(super) struct Removal {
 }
 
 impl Removal {
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.removed == 0
     }
 }
@@ -417,7 +417,7 @@ impl Removal {
     /// without it keeps what the rest of the function had earned: on a
     /// pressure-shaped program the all-or-nothing version put back all thirteen
     /// removals because of one.
-    pub fn without(&self, func: &Function, blocks: &BTreeSet<BlockId>) -> Removal {
+    pub(super) fn without(&self, func: &Function, blocks: &BTreeSet<BlockId>) -> Removal {
         let mut keep = self.keep.clone();
         let mut removed = 0usize;
         for (&bid, survivors) in &self.keep {
@@ -458,7 +458,7 @@ impl Removal {
 
     /// `roots` with every removed parameter's source added to the block that
     /// emitted it, canonical in `egraph` as [`apply`] left it.
-    pub fn pinned_roots(&self, egraph: &EGraph, roots: &ExtraRoots) -> ExtraRoots {
+    pub(super) fn pinned_roots(&self, egraph: &EGraph, roots: &ExtraRoots) -> ExtraRoots {
         let mut pinned = roots.clone();
         for &(emitter, src) in self.pins.values().flatten() {
             let class = egraph.unionfind.find_immutable(src);

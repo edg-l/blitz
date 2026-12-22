@@ -6,7 +6,7 @@ use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 
 use super::slots::{SlotAllocator, SlotOwner};
-use super::{carry_vreg_type, slot_bytes};
+use super::{carry_vreg_type, class_of, slot_bytes};
 
 pub(crate) const LOOP_DEPTH_PENALTY_BASE: u64 = 10;
 
@@ -24,33 +24,7 @@ pub(crate) const LOOP_DEPTH_PENALTY_BASE: u64 = 10;
 // so every reload VReg minted here carries the type of the value it stands for,
 // and a value spilled again in a later round is stored at the width it needs.
 
-pub fn is_spill_store(inst: &ScheduledInst) -> bool {
-    matches!(&inst.op, Op::Pseudo(PseudoOp::SpillStore(_)))
-}
-
-pub fn is_spill_load(inst: &ScheduledInst) -> bool {
-    matches!(&inst.op, Op::Pseudo(PseudoOp::SpillLoad(_)))
-}
-
-pub fn is_xmm_spill_store(inst: &ScheduledInst) -> bool {
-    matches!(&inst.op, Op::Pseudo(PseudoOp::XmmSpillStore(_)))
-}
-
-pub fn is_xmm_spill_load(inst: &ScheduledInst) -> bool {
-    matches!(&inst.op, Op::Pseudo(PseudoOp::XmmSpillLoad(_)))
-}
-
-pub fn spill_slot_of(inst: &ScheduledInst) -> u32 {
-    match &inst.op {
-        Op::Pseudo(PseudoOp::SpillStore(slot))
-        | Op::Pseudo(PseudoOp::SpillLoad(slot))
-        | Op::Pseudo(PseudoOp::XmmSpillStore(slot))
-        | Op::Pseudo(PseudoOp::XmmSpillLoad(slot)) => *slot as u32,
-        _ => unreachable!("spill_slot_of called on non-spill inst"),
-    }
-}
-
-// ── Spill selection (10.9) ────────────────────────────────────────────────────
+// ── Spill selection ────────────────────────────────────────────────────
 
 /// Compute the live range length (definition to last use) for each VReg.
 ///
@@ -108,7 +82,7 @@ pub fn collect_call_arg_vregs(insts: &[ScheduledInst]) -> BTreeSet<usize> {
     call_args
 }
 
-// ── Spill code insertion (10.10) ──────────────────────────────────────────────
+// ── Spill code insertion ──────────────────────────────────────────────
 
 /// Insert spill/reload code for the given set of spilled VReg indices.
 ///
@@ -241,12 +215,8 @@ pub fn route_call_args_to_slots(
             new_insts.push(inst);
             if let Some(slot) = def_slot {
                 let stored = new_insts.last().expect("just pushed").dst;
-                let is_xmm = super::is_xmm_vreg(stored, vreg_classes);
-                let store_op = if is_xmm {
-                    Op::Pseudo(PseudoOp::XmmSpillStore(slot as i64))
-                } else {
-                    Op::Pseudo(PseudoOp::SpillStore(slot as i64))
-                };
+                let class = class_of(vreg_classes, stored);
+                let store_op = Op::Pseudo(PseudoOp::spill_store(slot, class));
                 let sink = VReg(*next_vreg);
                 *next_vreg += 1;
                 new_insts.push(ScheduledInst {
@@ -413,16 +383,15 @@ impl SpillPlacement<'_> {
                         // to cover this one adds no pressure at any point.
                         held.insert(op_idx, (held_vreg, inst_idx));
                         held_vreg
-                    } else if let Some(&slot) = vreg_to_slot.get(&op_idx) {
+                    } else {
+                        let slot = *vreg_to_slot.get(&op_idx).unwrap_or_else(|| {
+                            panic!("{op:?} is spilled with no slot and cannot be recomputed")
+                        });
                         let new_vreg = VReg(*next_vreg);
                         *next_vreg += 1;
                         carry_vreg_type(vreg_types, op, new_vreg);
-                        let is_xmm = super::is_xmm_vreg(op, vreg_classes);
-                        let load_op = if is_xmm {
-                            Op::Pseudo(PseudoOp::XmmSpillLoad(slot as i64))
-                        } else {
-                            Op::Pseudo(PseudoOp::SpillLoad(slot as i64))
-                        };
+                        let class = class_of(vreg_classes, op);
+                        let load_op = Op::Pseudo(PseudoOp::spill_load(slot, class));
                         let load_inst = ScheduledInst {
                             op: load_op,
                             dst: new_vreg,
@@ -432,9 +401,6 @@ impl SpillPlacement<'_> {
                         reload_map.entry(op).or_default().push(new_vreg);
                         held.insert(op_idx, (new_vreg, inst_idx));
                         new_vreg
-                    } else {
-                        // Should not happen: spilled but no slot and not remat.
-                        op
                     };
                     reloaded_here.insert(op_idx, reload_vreg);
                     new_operands.push(reload_vreg);
@@ -455,12 +421,8 @@ impl SpillPlacement<'_> {
             // After the def of a spilled VReg, insert a SpillStore (if not remat).
             if is_spill_def && let Some(&slot) = vreg_to_slot.get(&dst_idx) {
                 let spilled_vreg = VReg(dst_idx as u32);
-                let is_xmm = super::is_xmm_vreg(spilled_vreg, vreg_classes);
-                let store_op = if is_xmm {
-                    Op::Pseudo(PseudoOp::XmmSpillStore(slot as i64))
-                } else {
-                    Op::Pseudo(PseudoOp::SpillStore(slot as i64))
-                };
+                let class = class_of(vreg_classes, spilled_vreg);
+                let store_op = Op::Pseudo(PseudoOp::spill_store(slot, class));
                 let dummy_dst = VReg(*next_vreg);
                 *next_vreg += 1;
                 let store_inst = ScheduledInst {
@@ -564,7 +526,7 @@ mod tests {
             use_inst(2, 0),
         ];
 
-        let mut insts = insts_base.clone();
+        let mut insts = insts_base;
         let mut spilled = BTreeSet::new();
         spilled.insert(0usize); // spill v0
         let mut slots = SlotAllocator::new();
@@ -584,7 +546,7 @@ mod tests {
         // There should be a SpillStore after inst 0.
         let store_pos = insts
             .iter()
-            .position(is_spill_store)
+            .position(|i| i.op.is_spill_store())
             .expect("SpillStore must be present");
         let def_pos = insts
             .iter()
@@ -598,7 +560,10 @@ mod tests {
         // One SpillLoad, not one per use: the two uses are at consecutive
         // instructions, so one reload spanning them holds a register at exactly
         // the points two reloads would have.
-        let load_count = insts.iter().filter(|i| is_spill_load(i)).count();
+        let load_count = insts
+            .iter()
+            .filter(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillLoad(_))))
+            .count();
         assert_eq!(load_count, 1, "contiguous uses share one SpillLoad");
     }
 
@@ -637,7 +602,10 @@ mod tests {
             &mut BTreeMap::new(),
         );
 
-        let load_count = insts.iter().filter(|i| is_spill_load(i)).count();
+        let load_count = insts
+            .iter()
+            .filter(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillLoad(_))))
+            .count();
         assert_eq!(
             load_count, 2,
             "a gap ends the run, so the second use reloads"
@@ -673,12 +641,16 @@ mod tests {
 
         // No SpillStore: constants are rematerializable.
         assert!(
-            !insts.iter().any(is_spill_store),
+            !insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillStore(_)))),
             "no SpillStore for rematerializable Iconst"
         );
         // No SpillLoad either: replaced by re-emitted Iconst.
         assert!(
-            !insts.iter().any(is_spill_load),
+            !insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillLoad(_)))),
             "no SpillLoad for rematerializable Iconst"
         );
         assert_eq!(slots.count(), 0);
@@ -725,20 +697,29 @@ mod tests {
 
         // There should be an XMM SpillStore (not a GPR SpillStore).
         assert!(
-            insts.iter().any(is_xmm_spill_store),
+            insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Pseudo(PseudoOp::XmmSpillStore(_)))),
             "XMM VReg spill must produce XMM_SPILL_STORE_TYPE marker"
         );
         assert!(
-            !insts.iter().any(is_spill_store),
+            !insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillStore(_)))),
             "XMM VReg spill must NOT produce GPR SPILL_STORE_TYPE marker"
         );
 
         // One XMM SpillLoad: the uses are contiguous, so they share the reload.
         // What this test is for is the marker being the XMM one, not the count.
-        let xmm_load_count = insts.iter().filter(|i| is_xmm_spill_load(i)).count();
+        let xmm_load_count = insts
+            .iter()
+            .filter(|i| matches!(i.op, Op::Pseudo(PseudoOp::XmmSpillLoad(_))))
+            .count();
         assert_eq!(xmm_load_count, 1, "contiguous uses share one XMM SpillLoad");
         assert!(
-            !insts.iter().any(is_spill_load),
+            !insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Pseudo(PseudoOp::SpillLoad(_)))),
             "XMM VReg spill must NOT produce GPR SPILL_LOAD_TYPE marker"
         );
     }

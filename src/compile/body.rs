@@ -53,7 +53,11 @@ struct Flat {
 
 impl<'a> Body<'a> {
     /// Settles which jumps the blocks end in.
-    pub fn new(ctx: &LowerCtx<'a>, layout_order: &'a [usize], lowered: LoweredBlocks) -> Self {
+    pub(super) fn new(
+        ctx: &LowerCtx<'a>,
+        layout_order: &'a [usize],
+        lowered: LoweredBlocks,
+    ) -> Self {
         let mut body = Body {
             func: ctx.st.func,
             frame: ctx.frame,
@@ -125,7 +129,7 @@ impl<'a> Body<'a> {
     /// to put `[base + idx*4]` in its addressing mode, and once all of them have,
     /// nothing reads the `lea`. Memory updates fold second, since a dead `lea`
     /// would count as a use of a loaded register.
-    pub fn drop_dead_insts(&mut self) {
+    pub(super) fn drop_dead_insts(&mut self) {
         let mut flat = self.flatten();
         let frame_pointer = self.frame.uses_frame_pointer;
         let mut dead: BTreeSet<usize> = BTreeSet::new();
@@ -178,7 +182,7 @@ impl<'a> Body<'a> {
     /// Before branch relaxation, which only ever widens a jump, so that it counts
     /// these bytes. Widening can move a header off its boundary, which
     /// `loop_header_pads` iterates against.
-    pub fn align_loops(&mut self) {
+    pub(super) fn align_loops(&mut self) {
         let flat = self.flatten();
         let pads = loop_header_pads(
             &flat.insts,
@@ -261,7 +265,7 @@ impl<'a> Body<'a> {
     }
 
     /// Encodes the function into an object of its own.
-    pub fn encode(self) -> ObjectFile {
+    pub(super) fn encode(self) -> ObjectFile {
         let flat = self.flatten();
         let (insts, is_short) =
             relax_branches(&flat.insts, &flat.labels, &|inst| self.inst_size(inst));

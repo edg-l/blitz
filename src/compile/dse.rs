@@ -38,7 +38,7 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
                     pending.retain(|(idx, paddr, pty)| {
                         if alias.must_alias(*paddr, canon, egraph) && later_covers_earlier(pty, ty)
                         {
-                            if crate::trace::is_enabled("alias") {
+                            if crate::trace::enabled_for("alias", &func.name) {
                                 eprintln!(
                                     "[alias] dse bb-op{idx} store killed by later store at op{i}"
                                 );
@@ -98,29 +98,22 @@ fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
 mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::effectful::{EffOperand, EffectfulOp};
     use crate::ir::function::{BasicBlock, Function};
-    use crate::ir::op::{Op, PseudoOp, PureOp};
+    use crate::ir::op::{PseudoOp, PureOp};
     use crate::ir::types::Type;
 
-    fn add_node(eg: &mut EGraph, op: Op, children: &[ClassId]) -> ClassId {
-        eg.add(ENode {
-            op,
-            children: children.iter().copied().collect(),
-        })
-    }
-
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::StackAddr(n)), &[])
+        eg.add_op(PseudoOp::StackAddr(n), &[])
     }
 
     fn iconst(eg: &mut EGraph, v: i64) -> ClassId {
-        add_node(eg, Op::Pure(PureOp::Iconst(v, Type::I64)), &[])
+        eg.add_op(PureOp::Iconst(v, Type::I64), &[])
     }
 
     fn load_result_class(eg: &mut EGraph, uid: u32, ty: Type) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::LoadResult(uid, ty)), &[])
+        eg.add_op(PseudoOp::LoadResult(uid, ty), &[])
     }
 
     fn make_func(ops: Vec<EffectfulOp>) -> Function {
@@ -324,8 +317,8 @@ mod tests {
         let base = stack_addr(&mut eg, 0);
         let c0 = iconst(&mut eg, 0);
         let c8 = iconst(&mut eg, 8);
-        let a0 = add_node(&mut eg, Op::Pure(PureOp::Add), &[base, c0]);
-        let a8 = add_node(&mut eg, Op::Pure(PureOp::Add), &[base, c8]);
+        let a0 = eg.add_op(PureOp::Add, &[base, c0]);
+        let a8 = eg.add_op(PureOp::Add, &[base, c8]);
         let val = iconst(&mut eg, 42);
         let mut func = make_func(vec![
             EffectfulOp::Store {
@@ -431,7 +424,7 @@ mod tests {
     #[test]
     fn param_based_address_self_kill() {
         let mut eg = EGraph::new();
-        let p = add_node(&mut eg, Op::Pure(PureOp::Param(0, Type::I64)), &[]);
+        let p = eg.add_op(PureOp::Param(0, Type::I64), &[]);
         let a = iconst(&mut eg, 10);
         let b = iconst(&mut eg, 20);
         let mut func = make_func(vec![

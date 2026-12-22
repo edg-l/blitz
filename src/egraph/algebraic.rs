@@ -11,10 +11,7 @@ use crate::ir::types::Type;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn make_iconst(egraph: &mut EGraph, val: i64, ty: Type) -> ClassId {
-    egraph.add(ENode {
-        op: Op::Pure(PureOp::Iconst(val, ty)),
-        children: smallvec![],
-    })
+    egraph.add_op(PureOp::Iconst(val, ty), &[])
 }
 
 /// Mask a constant value to the type's bit width and sign-extend from the top bit,
@@ -138,10 +135,7 @@ pub(crate) fn zero_test(egraph: &mut EGraph, flags: ClassId, cc: CondCode) -> Op
     if is_constant(egraph, a, 0) || is_constant(egraph, b, 0) {
         return None;
     }
-    Some(egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(cc)),
-        children: smallvec![a, b],
-    }))
+    Some(egraph.add_op(PureOp::Icmp(cc), &[a, b]))
 }
 
 /// `Select(Eq/Ne, flags, t, f)` on the comparison [`zero_test`] finds.
@@ -323,10 +317,7 @@ fn commutativity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     if a.0 <= b.0 {
         return smallvec![];
     }
-    smallvec![egraph.add(ENode {
-        op: snap.op.clone(),
-        children: smallvec![b, a],
-    })]
+    smallvec![egraph.add_op(snap.op.clone(), &[b, a])]
 }
 
 // ── Reassociation rules ───────────────────────────────────────────────────────
@@ -371,14 +362,8 @@ fn reassociation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             continue;
         }
 
-        let bc = egraph.add(ENode {
-            op: snap.op.clone(),
-            children: smallvec![b, c],
-        });
-        equal.push(egraph.add(ENode {
-            op: snap.op.clone(),
-            children: smallvec![a, bc],
-        }));
+        let bc = egraph.add_op(snap.op.clone(), &[b, c]);
+        equal.push(egraph.add_op(snap.op.clone(), &[a, bc]));
     }
     equal
 }
@@ -424,10 +409,7 @@ fn shift_combining(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         }
 
         let combined_const = make_iconst(egraph, combined, n_ty);
-        equal.push(egraph.add(ENode {
-            op: snap.op.clone(),
-            children: smallvec![a, combined_const],
-        }));
+        equal.push(egraph.add_op(snap.op.clone(), &[a, combined_const]));
     }
     equal
 }
@@ -481,10 +463,7 @@ fn div_identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         Op::Pure(PureOp::SDiv) if is_constant(egraph, b, -1) => {
             let ty = class_type(egraph, snap.class_id);
             let zero = make_iconst(egraph, 0, ty);
-            smallvec![egraph.add(ENode {
-                op: Op::Pure(PureOp::Sub),
-                children: smallvec![zero, a],
-            })]
+            smallvec![egraph.add_op(PureOp::Sub, &[zero, a])]
         }
         Op::Pure(PureOp::SRem | PureOp::URem) if is_constant(egraph, b, 1) => {
             let ty = class_type(egraph, snap.class_id);
@@ -698,10 +677,7 @@ fn extension_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             continue;
         }
         // The outer op already names the outer type: it is the fold, over `a`.
-        equal.push(egraph.add(ENode {
-            op: snap.op.clone(),
-            children: smallvec![inner.children[0]],
-        }));
+        equal.push(egraph.add_op(snap.op.clone(), &[inner.children[0]]));
     }
     equal
 }
@@ -769,18 +745,9 @@ fn demorgan(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             Op::Pure(PureOp::Or) => Op::Pure(PureOp::And),
             _ => continue,
         };
-        let not_a = egraph.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![inner_node.children[0], neg_child],
-        });
-        let not_b = egraph.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![inner_node.children[1], neg_child],
-        });
-        equal.push(egraph.add(ENode {
-            op: target_op,
-            children: smallvec![not_a, not_b],
-        }));
+        let not_a = egraph.add_op(PureOp::Xor, &[inner_node.children[0], neg_child]);
+        let not_b = egraph.add_op(PureOp::Xor, &[inner_node.children[1], neg_child]);
+        equal.push(egraph.add_op(target_op, &[not_a, not_b]));
     }
     equal
 }
@@ -802,18 +769,9 @@ fn negation_distribution(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         if inner.op != Op::Pure(PureOp::Add) || inner.children.len() != 2 {
             continue;
         }
-        let neg_a = egraph.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, inner.children[0]],
-        });
-        let neg_b = egraph.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, inner.children[1]],
-        });
-        equal.push(egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![neg_a, neg_b],
-        }));
+        let neg_a = egraph.add_op(PureOp::Sub, &[zero, inner.children[0]]);
+        let neg_b = egraph.add_op(PureOp::Sub, &[zero, inner.children[1]]);
+        equal.push(egraph.add_op(PureOp::Add, &[neg_a, neg_b]));
     }
     equal
 }
@@ -828,34 +786,22 @@ mod tests {
     use crate::egraph::enode::ENode;
 
     fn iconst(g: &mut EGraph, v: i64, ty: Type) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, ty)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Iconst(v, ty), &[])
     }
 
     fn add(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        })
+        g.add_op(PureOp::Add, &[a, b])
     }
 
     fn mul(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        })
+        g.add_op(PureOp::Mul, &[a, b])
     }
 
     fn xor(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, b],
-        })
+        g.add_op(PureOp::Xor, &[a, b])
     }
 
-    // 4.9: Add(x, 0) merges with x
+    // Add(x, 0) merges with x
     #[test]
     fn add_identity_zero() {
         let mut g = EGraph::with_rules();
@@ -866,7 +812,7 @@ mod tests {
         assert_eq!(g.find(result), g.find(x));
     }
 
-    // 4.9: Mul(x, 0) merges with Iconst(0)
+    // Mul(x, 0) merges with Iconst(0)
     #[test]
     fn mul_annihilation_zero() {
         let mut g = EGraph::with_rules();
@@ -877,7 +823,7 @@ mod tests {
         assert_eq!(g.find(result), g.find(zero));
     }
 
-    // 4.9: Xor(x, x) merges with Iconst(0)
+    // Xor(x, x) merges with Iconst(0)
     #[test]
     fn xor_inverse() {
         let mut g = EGraph::with_rules();
@@ -888,7 +834,7 @@ mod tests {
         assert_eq!(g.find(result), g.find(zero));
     }
 
-    // 4.9: constant fold Add(Iconst(3), Iconst(7)) => Iconst(10)
+    // constant fold Add(Iconst(3), Iconst(7)) => Iconst(10)
     #[test]
     fn constant_fold_add() {
         let mut g = EGraph::with_rules();
@@ -927,10 +873,7 @@ mod tests {
             let mut g = EGraph::with_rules();
             let l = iconst(&mut g, lhs, ty.clone());
             let r = iconst(&mut g, rhs, ty.clone());
-            let result = g.add(ENode {
-                op: Op::Pure(op.clone()),
-                children: smallvec![l, r],
-            });
+            let result = g.add_op(op.clone(), &[l, r]);
             g.rebuild();
             let expected = iconst(&mut g, want, ty.clone());
             assert_eq!(
@@ -941,26 +884,17 @@ mod tests {
         }
     }
 
-    // 4.7a: commutativity spike — Add chain of depth 10 stays reasonable
+    // commutativity spike — Add chain of depth 10 stays reasonable
     // With canonical-ordering guard each Add(a,b) class gets at most 1 extra node,
     // so total classes <= 2*nodes, never approaches 50k for small programs.
     #[test]
     fn commutativity_spike_depth10() {
         let mut g = EGraph::with_rules();
-        let base = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
+        let base = g.add_op(PureOp::Iconst(1, Type::I64), &[]);
         let mut cur = base;
         for i in 2..=11i64 {
-            let c = g.add(ENode {
-                op: Op::Pure(PureOp::Iconst(i, Type::I64)),
-                children: smallvec![],
-            });
-            cur = g.add(ENode {
-                op: Op::Pure(PureOp::Add),
-                children: smallvec![cur, c],
-            });
+            let c = g.add_op(PureOp::Iconst(i, Type::I64), &[]);
+            cur = g.add_op(PureOp::Add, &[cur, c]);
         }
         g.rebuild();
         let count = g.class_count();
@@ -974,10 +908,7 @@ mod tests {
     #[test]
     fn reassociate_add_constants() {
         let mut g = EGraph::with_rules();
-        let a = g.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
+        let a = g.add_op(PureOp::Param(0, Type::I64), &[]);
         let c3 = iconst(&mut g, 3, Type::I64);
         let c5 = iconst(&mut g, 5, Type::I64);
         let inner = add(&mut g, a, c3);
@@ -995,20 +926,11 @@ mod tests {
         let a = iconst(&mut g, 42, Type::I64);
         let c2 = iconst(&mut g, 2, Type::I64);
         let c3 = iconst(&mut g, 3, Type::I64);
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, c2],
-        });
-        let outer = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![inner, c3],
-        });
+        let inner = g.add_op(PureOp::Shl, &[a, c2]);
+        let outer = g.add_op(PureOp::Shl, &[inner, c3]);
         g.rebuild();
         let c5 = iconst(&mut g, 5, Type::I64);
-        let combined = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, c5],
-        });
+        let combined = g.add_op(PureOp::Shl, &[a, c5]);
         assert_eq!(g.find(outer), g.find(combined));
     }
 
@@ -1018,20 +940,11 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 1, Type::I64);
         let c32 = iconst(&mut g, 32, Type::I64);
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, c32],
-        });
-        let outer = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![inner, c32],
-        });
+        let inner = g.add_op(PureOp::Shl, &[a, c32]);
+        let outer = g.add_op(PureOp::Shl, &[inner, c32]);
         g.rebuild();
         let c64 = iconst(&mut g, 64, Type::I64);
-        let bad_combined = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![a, c64],
-        });
+        let bad_combined = g.add_op(PureOp::Shl, &[a, c64]);
         // Should NOT be merged (64 > 63)
         assert_ne!(g.find(outer), g.find(bad_combined));
     }
@@ -1042,14 +955,8 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 0xFF, Type::I64);
         let b = iconst(&mut g, 0x0F, Type::I64);
-        let or_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![a, b],
-        });
-        let and_result = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, or_ab],
-        });
+        let or_ab = g.add_op(PureOp::Or, &[a, b]);
+        let and_result = g.add_op(PureOp::And, &[a, or_ab]);
         g.rebuild();
         assert_eq!(g.find(and_result), g.find(a));
     }
@@ -1060,14 +967,8 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 0xFF, Type::I64);
         let b = iconst(&mut g, 0x0F, Type::I64);
-        let and_ab = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, b],
-        });
-        let or_result = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![a, and_ab],
-        });
+        let and_ab = g.add_op(PureOp::And, &[a, b]);
+        let or_result = g.add_op(PureOp::Or, &[a, and_ab]);
         g.rebuild();
         assert_eq!(g.find(or_result), g.find(a));
     }
@@ -1079,10 +980,7 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let one = iconst(&mut g, 1, Type::I64);
-        let div = g.add(ENode {
-            op: Op::Pure(PureOp::SDiv),
-            children: smallvec![a, one],
-        });
+        let div = g.add_op(PureOp::SDiv, &[a, one]);
         g.rebuild();
         assert_eq!(g.find(div), g.find(a));
     }
@@ -1092,10 +990,7 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let one = iconst(&mut g, 1, Type::I64);
-        let div = g.add(ENode {
-            op: Op::Pure(PureOp::UDiv),
-            children: smallvec![a, one],
-        });
+        let div = g.add_op(PureOp::UDiv, &[a, one]);
         g.rebuild();
         assert_eq!(g.find(div), g.find(a));
     }
@@ -1105,10 +1000,7 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let one = iconst(&mut g, 1, Type::I64);
-        let rem = g.add(ENode {
-            op: Op::Pure(PureOp::SRem),
-            children: smallvec![a, one],
-        });
+        let rem = g.add_op(PureOp::SRem, &[a, one]);
         g.rebuild();
         let zero = iconst(&mut g, 0, Type::I64);
         assert_eq!(g.find(rem), g.find(zero));
@@ -1119,10 +1011,7 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let one = iconst(&mut g, 1, Type::I64);
-        let rem = g.add(ENode {
-            op: Op::Pure(PureOp::URem),
-            children: smallvec![a, one],
-        });
+        let rem = g.add_op(PureOp::URem, &[a, one]);
         g.rebuild();
         let zero = iconst(&mut g, 0, Type::I64);
         assert_eq!(g.find(rem), g.find(zero));
@@ -1133,17 +1022,11 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let div = g.add(ENode {
-            op: Op::Pure(PureOp::SDiv),
-            children: smallvec![a, neg1],
-        });
+        let div = g.add_op(PureOp::SDiv, &[a, neg1]);
         g.rebuild();
         // SDiv(a, -1) = Sub(0, a) = -42
         let zero = iconst(&mut g, 0, Type::I64);
-        let neg = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, a],
-        });
+        let neg = g.add_op(PureOp::Sub, &[zero, a]);
         assert_eq!(g.find(div), g.find(neg));
     }
 
@@ -1154,15 +1037,9 @@ mod tests {
         let mut g = EGraph::with_rules();
         let c1 = iconst(&mut g, 1, Type::I64);
         let c2 = iconst(&mut g, 2, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(crate::ir::condcode::CondCode::Eq)),
-            children: smallvec![c1, c2],
-        });
+        let cond = g.add_op(PureOp::Icmp(crate::ir::condcode::CondCode::Eq), &[c1, c2]);
         let val = iconst(&mut g, 99, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ne)),
-            children: smallvec![cond, val, val],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ne), &[cond, val, val]);
         g.rebuild();
         assert_eq!(g.find(sel), g.find(val));
     }
@@ -1173,16 +1050,10 @@ mod tests {
     fn icmp_eq_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Eq), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Eq)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Eq), &[cond, t, f]);
         g.rebuild();
         // Eq(a, a) is always true: Select folds to t
         assert_eq!(g.find(sel), g.find(t));
@@ -1192,16 +1063,10 @@ mod tests {
     fn icmp_ne_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Ne), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ne)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ne), &[cond, t, f]);
         g.rebuild();
         // Ne(a, a) is always false: Select folds to f
         assert_eq!(g.find(sel), g.find(f));
@@ -1211,16 +1076,10 @@ mod tests {
     fn icmp_slt_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Slt)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Slt), &[cond, t, f]);
         g.rebuild();
         // Slt(a, a) is always false: Select folds to f
         assert_eq!(g.find(sel), g.find(f));
@@ -1231,16 +1090,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 3, Type::I64);
         let b = iconst(&mut g, 5, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Slt)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Slt), &[cond, t, f]);
         g.rebuild();
         // 3 < 5 is true
         assert_eq!(g.find(sel), g.find(t));
@@ -1251,16 +1104,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 5, Type::I64);
         let b = iconst(&mut g, 3, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Slt)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Slt), &[cond, t, f]);
         g.rebuild();
         // 5 < 3 is false
         assert_eq!(g.find(sel), g.find(f));
@@ -1271,16 +1118,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, -1, Type::I64);
         let b = iconst(&mut g, 1, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ult)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Ult), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ult)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ult), &[cond, t, f]);
         g.rebuild();
         // -1 as u64 is u64::MAX, which is not < 1, so this is false
         assert_eq!(g.find(sel), g.find(f));
@@ -1291,16 +1132,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let b = iconst(&mut g, 42, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Eq), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Eq)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Eq), &[cond, t, f]);
         g.rebuild();
         // 42 == 42 is true
         assert_eq!(g.find(sel), g.find(t));
@@ -1310,16 +1145,10 @@ mod tests {
     fn icmp_sle_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sle)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Sle), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Sle)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Sle), &[cond, t, f]);
         g.rebuild();
         // Sle(a, a) is always true
         assert_eq!(g.find(sel), g.find(t));
@@ -1329,16 +1158,10 @@ mod tests {
     fn icmp_uge_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Uge)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Uge), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Uge)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Uge), &[cond, t, f]);
         g.rebuild();
         // Uge(a, a) is always true
         assert_eq!(g.find(sel), g.find(t));
@@ -1348,16 +1171,10 @@ mod tests {
     fn icmp_ugt_same_operand_folds_select() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ugt)),
-            children: smallvec![a, a],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Ugt), &[a, a]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ugt)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ugt), &[cond, t, f]);
         g.rebuild();
         // Ugt(a, a) is always false
         assert_eq!(g.find(sel), g.find(f));
@@ -1368,16 +1185,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 5, Type::I64);
         let b = iconst(&mut g, 3, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Sge)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Sge), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Sge)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Sge), &[cond, t, f]);
         g.rebuild();
         // 5 >= 3 is true
         assert_eq!(g.find(sel), g.find(t));
@@ -1388,16 +1199,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 7, Type::I64);
         let b = iconst(&mut g, 7, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Ne), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ne)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ne), &[cond, t, f]);
         g.rebuild();
         // 7 != 7 is false
         assert_eq!(g.find(sel), g.find(f));
@@ -1408,16 +1213,10 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 3, Type::I64);
         let b = iconst(&mut g, 3, Type::I64);
-        let cond = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ule)),
-            children: smallvec![a, b],
-        });
+        let cond = g.add_op(PureOp::Icmp(CondCode::Ule), &[a, b]);
         let t = iconst(&mut g, 1, Type::I64);
         let f = iconst(&mut g, 0, Type::I64);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Ule)),
-            children: smallvec![cond, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Ule), &[cond, t, f]);
         g.rebuild();
         // 3 <= 3 (unsigned) is true
         assert_eq!(g.find(sel), g.find(t));
@@ -1429,20 +1228,11 @@ mod tests {
     fn sext_sext_folds() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 5, Type::I8);
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I32)),
-            children: smallvec![a],
-        });
-        let outer = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I64)),
-            children: smallvec![inner],
-        });
+        let inner = g.add_op(PureOp::Sext(Type::I32), &[a]);
+        let outer = g.add_op(PureOp::Sext(Type::I64), &[inner]);
         g.rebuild();
         // Sext(I64, Sext(I32, a)) = Sext(I64, a)
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I64)),
-            children: smallvec![a],
-        });
+        let direct = g.add_op(PureOp::Sext(Type::I64), &[a]);
         assert_eq!(g.find(outer), g.find(direct));
     }
 
@@ -1450,19 +1240,10 @@ mod tests {
     fn zext_zext_folds() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 5, Type::I8);
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I32)),
-            children: smallvec![a],
-        });
-        let outer = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I64)),
-            children: smallvec![inner],
-        });
+        let inner = g.add_op(PureOp::Zext(Type::I32), &[a]);
+        let outer = g.add_op(PureOp::Zext(Type::I64), &[inner]);
         g.rebuild();
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I64)),
-            children: smallvec![a],
-        });
+        let direct = g.add_op(PureOp::Zext(Type::I64), &[a]);
         assert_eq!(g.find(outer), g.find(direct));
     }
 
@@ -1470,19 +1251,10 @@ mod tests {
     fn trunc_trunc_folds() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 1000, Type::I64);
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I32)),
-            children: smallvec![a],
-        });
-        let outer = g.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I8)),
-            children: smallvec![inner],
-        });
+        let inner = g.add_op(PureOp::Trunc(Type::I32), &[a]);
+        let outer = g.add_op(PureOp::Trunc(Type::I8), &[inner]);
         g.rebuild();
-        let direct = g.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I8)),
-            children: smallvec![a],
-        });
+        let direct = g.add_op(PureOp::Trunc(Type::I8), &[a]);
         assert_eq!(g.find(outer), g.find(direct));
     }
 
@@ -1493,14 +1265,8 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 0xFF, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let not_a = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, neg1],
-        });
-        let result = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![a, not_a],
-        });
+        let not_a = g.add_op(PureOp::Xor, &[a, neg1]);
+        let result = g.add_op(PureOp::Or, &[a, not_a]);
         g.rebuild();
         assert_eq!(g.find(result), g.find(neg1));
     }
@@ -1510,14 +1276,8 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 0xFF, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let not_a = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, neg1],
-        });
-        let result = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, not_a],
-        });
+        let not_a = g.add_op(PureOp::Xor, &[a, neg1]);
+        let result = g.add_op(PureOp::And, &[a, not_a]);
         g.rebuild();
         let zero = iconst(&mut g, 0, Type::I64);
         assert_eq!(g.find(result), g.find(zero));
@@ -1530,10 +1290,7 @@ mod tests {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 42, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let result = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![a, neg1],
-        });
+        let result = g.add_op(PureOp::Or, &[a, neg1]);
         g.rebuild();
         assert_eq!(g.find(result), g.find(neg1));
     }
@@ -1546,29 +1303,14 @@ mod tests {
         let a = iconst(&mut g, 0xF0, Type::I64);
         let b = iconst(&mut g, 0x0F, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let and_ab = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![a, b],
-        });
+        let and_ab = g.add_op(PureOp::And, &[a, b]);
         // Not(And(a, b)) = Xor(And(a, b), -1)
-        let not_and = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![and_ab, neg1],
-        });
+        let not_and = g.add_op(PureOp::Xor, &[and_ab, neg1]);
         g.rebuild();
         // Should equal Or(Xor(a, -1), Xor(b, -1))
-        let not_a = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, neg1],
-        });
-        let not_b = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![b, neg1],
-        });
-        let or_not = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![not_a, not_b],
-        });
+        let not_a = g.add_op(PureOp::Xor, &[a, neg1]);
+        let not_b = g.add_op(PureOp::Xor, &[b, neg1]);
+        let or_not = g.add_op(PureOp::Or, &[not_a, not_b]);
         assert_eq!(g.find(not_and), g.find(or_not));
     }
 
@@ -1578,27 +1320,12 @@ mod tests {
         let a = iconst(&mut g, 0xF0, Type::I64);
         let b = iconst(&mut g, 0x0F, Type::I64);
         let neg1 = iconst(&mut g, -1, Type::I64);
-        let or_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Or),
-            children: smallvec![a, b],
-        });
-        let not_or = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![or_ab, neg1],
-        });
+        let or_ab = g.add_op(PureOp::Or, &[a, b]);
+        let not_or = g.add_op(PureOp::Xor, &[or_ab, neg1]);
         g.rebuild();
-        let not_a = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![a, neg1],
-        });
-        let not_b = g.add(ENode {
-            op: Op::Pure(PureOp::Xor),
-            children: smallvec![b, neg1],
-        });
-        let and_not = g.add(ENode {
-            op: Op::Pure(PureOp::And),
-            children: smallvec![not_a, not_b],
-        });
+        let not_a = g.add_op(PureOp::Xor, &[a, neg1]);
+        let not_b = g.add_op(PureOp::Xor, &[b, neg1]);
+        let and_not = g.add_op(PureOp::And, &[not_a, not_b]);
         assert_eq!(g.find(not_or), g.find(and_not));
     }
 
@@ -1613,12 +1340,7 @@ mod tests {
         ty: Type,
     ) -> (EGraph, [ClassId; 2], [ClassId; 2]) {
         let mut g = EGraph::with_rules();
-        let [a, b] = [0, 1].map(|i| {
-            g.add(ENode {
-                op: Op::Pure(PureOp::Param(i, ty.clone())),
-                children: smallvec![],
-            })
-        });
+        let [a, b] = [0, 1].map(|i| g.add_op(PureOp::Param(i, ty.clone()), &[]));
         let zero = iconst(&mut g, 0, ty);
         let (node, direct) = inner(&mut g, a, b);
         let value = g.add(node);
@@ -1630,14 +1352,8 @@ mod tests {
         let mut flags = [ClassId::NONE; 2];
         let mut selects = [ClassId::NONE; 2];
         for (i, (x, y)) in [tested, direct].into_iter().enumerate() {
-            flags[i] = g.add(ENode {
-                op: Op::Pure(PureOp::Icmp(cc)),
-                children: smallvec![x, y],
-            });
-            selects[i] = g.add(ENode {
-                op: Op::Pure(PureOp::Select(cc)),
-                children: smallvec![flags[i], a, b],
-            });
+            flags[i] = g.add_op(PureOp::Icmp(cc), &[x, y]);
+            selects[i] = g.add_op(PureOp::Select(cc), &[flags[i], a, b]);
         }
         g.rebuild();
         (g, flags, selects)
@@ -1706,20 +1422,11 @@ mod tests {
         let b = iconst(&mut g, 5, Type::I64);
         let zero = iconst(&mut g, 0, Type::I64);
         let sum = add(&mut g, a, b);
-        let neg_sum = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, sum],
-        });
+        let neg_sum = g.add_op(PureOp::Sub, &[zero, sum]);
         g.rebuild();
         // Sub(0, Add(a, b)) = Add(Sub(0, a), Sub(0, b))
-        let neg_a = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, a],
-        });
-        let neg_b = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![zero, b],
-        });
+        let neg_a = g.add_op(PureOp::Sub, &[zero, a]);
+        let neg_b = g.add_op(PureOp::Sub, &[zero, b]);
         let distributed = add(&mut g, neg_a, neg_b);
         assert_eq!(g.find(neg_sum), g.find(distributed));
     }

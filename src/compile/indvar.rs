@@ -309,7 +309,7 @@ pub(super) fn record_counter_ranges(func: &Function, egraph: &mut EGraph) {
         for (class, largest) in bounded_induction_vars(func, egraph, &loop_info, &preds) {
             egraph.add_upper_bound(class, largest);
             crate::trace::fired("counter-range");
-            if crate::trace::is_enabled("indvar") {
+            if crate::trace::enabled_for("indvar", &func.name) {
                 eprintln!("[indvar] c{} is in 0..={largest}", class.0);
             }
         }
@@ -393,18 +393,18 @@ impl Linear {
         }
     }
 
-    pub fn leaf(c: ClassId) -> Self {
+    pub(super) fn leaf(c: ClassId) -> Self {
         Linear {
             terms: BTreeMap::from([(c, 1)]),
             constant: 0,
         }
     }
 
-    pub fn coefficient(&self, c: ClassId) -> i64 {
+    pub(super) fn coefficient(&self, c: ClassId) -> i64 {
         self.terms.get(&c).copied().unwrap_or(0)
     }
 
-    pub fn minus(&self, other: &Linear) -> Option<Self> {
+    pub(super) fn minus(&self, other: &Linear) -> Option<Self> {
         self.clone().plus(other, -1)
     }
 
@@ -607,14 +607,16 @@ pub(super) fn rebuild_at_entry(
     }
 
     if !loop_defined.contains(&c)
-        && egraph.class(c).nodes.iter().any(|n| {
-            matches!(n.op, Op::Pure(PureOp::BlockParam(..))) || is_effect_placeholder(&n.op)
-        })
+        && egraph
+            .class(c)
+            .nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::Pure(PureOp::BlockParam(..))) || n.op.is_barrier())
     {
         return Some(c);
     }
     let node = single_node(egraph, c)?.clone();
-    if matches!(node.op, Op::Pure(PureOp::BlockParam(..))) || is_effect_placeholder(&node.op) {
+    if matches!(node.op, Op::Pure(PureOp::BlockParam(..))) || node.op.is_barrier() {
         memo.insert(c, None);
         return None;
     }
@@ -682,7 +684,7 @@ pub(super) fn is_invariant(
         {
             true
         }
-        Some(node) if !is_effect_placeholder(&node.op) => {
+        Some(node) if !node.op.is_barrier() => {
             let children = node.children.clone();
             children.iter().all(|&child| {
                 child == ClassId::NONE
@@ -694,17 +696,7 @@ pub(super) fn is_invariant(
     cache.insert(c, result);
     result
 }
-/// The pure-op stand-ins for an effectful op's result, which no analysis here
-/// may look through.
-pub(super) fn is_effect_placeholder(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Pseudo(PseudoOp::LoadResult(..))
-            | Op::Pseudo(PseudoOp::CallResult(..))
-            | Op::Pseudo(PseudoOp::StoreBarrier)
-            | Op::Pseudo(PseudoOp::VoidCallBarrier)
-    )
-}
+
 /// The class's node, when it holds exactly one.
 ///
 /// The pass runs before saturation, where a class is one expression. A class

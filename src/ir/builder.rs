@@ -98,10 +98,7 @@ macro_rules! binop {
     ($name:ident, $op:expr, $doc:expr) => {
         #[doc = $doc]
         pub fn $name(&mut self, a: Value, b: Value) -> Value {
-            self.add_node(ENode {
-                op: $op,
-                children: smallvec![a.0, b.0],
-            })
+            self.add_op($op, &[a.0, b.0])
         }
     };
 }
@@ -319,9 +316,8 @@ impl FunctionBuilder {
     /// `Op::result_type()` on the node. This panics with a descriptive message
     /// on type mismatches or wrong child counts, satisfying the spec requirement
     /// of "returns an error or panics indicating type mismatch."
-    fn add_node(&mut self, node: ENode) -> Value {
-        let cid = self.egraph.add(node);
-        Value(cid)
+    fn add_op(&mut self, op: impl Into<Op>, children: &[ClassId]) -> Value {
+        Value(self.egraph.add_op(op, children))
     }
 
     // ── Pure op builders ──────────────────────────────────────────────────────
@@ -390,29 +386,17 @@ impl FunctionBuilder {
 
     /// An integer constant of the given width.
     pub fn iconst(&mut self, val: i64, ty: Type) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Iconst(val, ty)),
-            children: smallvec![],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Iconst(val, ty), &[])
     }
 
     /// An `F64` constant.
     pub fn fconst(&mut self, val: f64) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Fconst(val.to_bits(), Type::F64)),
-            children: smallvec![],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Fconst(val.to_bits(), Type::F64), &[])
     }
 
     /// An `F32` constant.
     pub fn fconst_f32(&mut self, val: f32) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Fconst(val.to_bits() as u64, Type::F32)),
-            children: smallvec![],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Fconst(val.to_bits() as u64, Type::F32), &[])
     }
 
     /// Sign-extend an integer to a wider type.
@@ -424,11 +408,7 @@ impl FunctionBuilder {
         if let Some((k, _)) = self.egraph.get_constant(val.0) {
             return self.iconst(k, target);
         }
-        let node = ENode {
-            op: Op::Pure(PureOp::Sext(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Sext(target), &[val.0])
     }
 
     /// Zero-extend an integer to a wider type.
@@ -438,11 +418,7 @@ impl FunctionBuilder {
             let k = ((k as u64) << zeros >> zeros) as i64;
             return self.iconst(mask_to_type(k, &target), target);
         }
-        let node = ENode {
-            op: Op::Pure(PureOp::Zext(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Zext(target), &[val.0])
     }
 
     /// Truncate an integer to a narrower type, discarding the high bits.
@@ -450,30 +426,19 @@ impl FunctionBuilder {
         if let Some((k, _)) = self.egraph.get_constant(val.0) {
             return self.iconst(mask_to_type(k, &target), target);
         }
-        let node = ENode {
-            op: Op::Pure(PureOp::Trunc(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Trunc(target), &[val.0])
     }
 
     /// Reinterpret the bits as another type of the same width, moving between
     /// the integer and floating-point register files without converting.
     pub fn bitcast(&mut self, val: Value, target: Type) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Bitcast(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Bitcast(target), &[val.0])
     }
 
     /// Compare two integers. The result is a flags value: pass it to
     /// [`Self::select`] or to [`Self::branch`], not to arithmetic.
     pub fn icmp(&mut self, cc: CondCode, a: Value, b: Value) -> Value {
-        self.add_node(ENode {
-            op: Op::Pure(PureOp::Icmp(cc)),
-            children: smallvec![a.0, b.0],
-        })
+        self.add_op(PureOp::Icmp(cc), &[a.0, b.0])
     }
 
     /// The flags to read and the condition to read them with, for a reader that
@@ -508,43 +473,24 @@ impl FunctionBuilder {
 
     /// Compare two floats, producing a flags value as [`Self::icmp`] does.
     pub fn fcmp(&mut self, cc: CondCode, a: Value, b: Value) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Fcmp(cc)),
-            children: smallvec![a.0, b.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Fcmp(cc), &[a.0, b.0])
     }
 
     /// Compares two floats, giving 1 or 0 as an `I32`.
     pub fn fcmp_to_int(&mut self, cc: CondCode, a: Value, b: Value) -> Value {
         let flags = self.fcmp(cc, a, b);
-        let setcc = self.add_node(ENode {
-            op: Op::Mach(MachOp::X86Setcc(cc)),
-            children: smallvec![flags.0],
-        });
-        let node = ENode {
-            op: Op::Pure(PureOp::Zext(Type::I32)),
-            children: smallvec![setcc.0],
-        };
-        self.add_node(node)
+        let setcc = self.add_op(MachOp::X86Setcc(cc), &[flags.0]);
+        self.add_op(PureOp::Zext(Type::I32), &[setcc.0])
     }
 
     /// Convert a signed integer to `F32` or `F64`.
     pub fn int_to_float(&mut self, val: Value, target: Type) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::IntToFloat(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::IntToFloat(target), &[val.0])
     }
 
     /// Convert a float to a signed integer, truncating toward zero.
     pub fn float_to_int(&mut self, val: Value, target: Type) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::FloatToInt(target)),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::FloatToInt(target), &[val.0])
     }
 
     /// Convert an unsigned integer to `F32` or `F64`, rounding to nearest.
@@ -613,39 +559,24 @@ impl FunctionBuilder {
 
     /// Widen `F32` to `F64`.
     pub fn float_ext(&mut self, val: Value) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::FloatExt),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::FloatExt, &[val.0])
     }
 
     /// Narrow `F64` to `F32`.
     pub fn float_trunc(&mut self, val: Value) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::FloatTrunc),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::FloatTrunc, &[val.0])
     }
 
     /// A lane-wise operation on `V128` values (`ir::vector::VecOp`), with
     /// `args` in the order the op names them.
     pub fn vec(&mut self, op: crate::ir::vector::VecOp, args: &[Value]) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Vec(op)),
-            children: args.iter().map(|v| v.0).collect(),
-        };
-        self.add_node(node)
+        let children: Vec<ClassId> = args.iter().map(|v| v.0).collect();
+        self.add_op(PureOp::Vec(op), &children)
     }
 
     /// Square root of a float.
     pub fn fsqrt(&mut self, val: Value) -> Value {
-        let node = ENode {
-            op: Op::Pure(PureOp::Fsqrt),
-            children: smallvec![val.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Fsqrt, &[val.0])
     }
 
     /// `if flags { t } else { f }`, where `flags` comes from [`Self::icmp`] or
@@ -656,11 +587,7 @@ impl FunctionBuilder {
     /// they were given to it.
     pub fn select(&mut self, cc: CondCode, flags: Value, t: Value, f: Value) -> Value {
         let (flags, cc) = self.canonical_flags(cc, flags);
-        let node = ENode {
-            op: Op::Pure(PureOp::Select(cc)),
-            children: smallvec![flags.0, t.0, f.0],
-        };
-        self.add_node(node)
+        self.add_op(PureOp::Select(cc), &[flags.0, t.0, f.0])
     }
 
     // ── Address arithmetic ────────────────────────────────────────────────────
@@ -745,18 +672,12 @@ impl FunctionBuilder {
 
     /// Return the address of a stack slot as an I64 value.
     pub fn stack_addr(&mut self, slot: StackSlot) -> Value {
-        self.add_node(ENode {
-            op: Op::Pseudo(PseudoOp::StackAddr(slot.0)),
-            children: smallvec![],
-        })
+        self.add_op(PseudoOp::StackAddr(slot.0), &[])
     }
 
     /// Return the address of a global variable as an I64 value.
     pub fn global_addr(&mut self, name: &str) -> Value {
-        self.add_node(ENode {
-            op: Op::Pseudo(PseudoOp::GlobalAddr(name.to_string())),
-            children: smallvec![],
-        })
+        self.add_op(PseudoOp::GlobalAddr(name.to_string()), &[])
     }
 
     // ── Effectful op builders ─────────────────────────────────────────────────
@@ -1097,7 +1018,7 @@ mod tests {
     use super::*;
     use crate::ir::types::Type;
 
-    // 13.6: Build add(a, b) function, finalize succeeds.
+    // Build add(a, b) function, finalize succeeds.
     #[test]
     fn build_add_function() {
         let mut builder = FunctionBuilder::new("add", &[Type::I64, Type::I64], &[Type::I64]);
@@ -1120,7 +1041,7 @@ mod tests {
         assert!(func.is_well_formed());
     }
 
-    // 13.6: Build function with conditional branch and block params.
+    // Build function with conditional branch and block params.
     #[test]
     fn build_conditional_branch() {
         let mut builder = FunctionBuilder::new("max", &[Type::I64, Type::I64], &[Type::I64]);
@@ -1151,7 +1072,7 @@ mod tests {
         assert_eq!(func.blocks.len(), 2);
     }
 
-    // 13.6: Build invalid function (no terminator) -> error.
+    // Build invalid function (no terminator) -> error.
     #[test]
     fn no_terminator_returns_error() {
         let builder = FunctionBuilder::new("broken", &[Type::I64], &[]);

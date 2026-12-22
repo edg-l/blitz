@@ -95,7 +95,7 @@ pub fn phi_copies(copies: &[(Reg, Reg, OpSize)], temp: Reg) -> Vec<MachInst> {
                     .copied()
                     .or_else(|| reg_size.get(&src).copied())
                     .or_else(|| reg_size.get(&dst).copied())
-                    .unwrap_or(OpSize::S64),
+                    .unwrap_or_else(|| panic!("{src:?} -> {dst:?} moves neither end of a copy")),
                 CopyStep::Swap(..) => OpSize::S64,
             };
             copy_step_insts(step, size)

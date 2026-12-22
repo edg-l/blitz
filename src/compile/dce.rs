@@ -104,7 +104,7 @@ pub(super) fn fold_constant_branches(
                 continue;
             };
 
-            if crate::trace::is_enabled("dce") {
+            if crate::trace::enabled_for("dce", &func.name) {
                 eprintln!(
                     "[dce] fold branch in bb{}: cc={:?} -> {}",
                     block.id,
@@ -256,7 +256,7 @@ pub(super) fn eliminate_dead_loads(
             if let EffectfulOp::Load { result, .. } = &block.ops[i] {
                 let canon_result = egraph.unionfind.find_immutable(result.class());
                 if !consumed.contains(&canon_result) {
-                    if crate::trace::is_enabled("dce") {
+                    if crate::trace::enabled_for("dce", &func.name) {
                         eprintln!(
                             "[dce] eliminate dead load in bb{}: result class {}",
                             block.id, canon_result.0
@@ -423,7 +423,7 @@ pub(super) fn eliminate_dead_pure_calls(
 
     let mut removed = 0;
     for &(bi, oi) in dead.iter().rev() {
-        if crate::trace::is_enabled("dce") {
+        if crate::trace::enabled_for("dce", &func.name) {
             eprintln!(
                 "[dce] eliminate dead pure call in bb{}: {:?}",
                 func.blocks[bi].id, func.blocks[bi].ops[oi]

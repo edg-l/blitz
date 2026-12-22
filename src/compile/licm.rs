@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use smallvec::smallvec;
-
-use crate::egraph::{EGraph, ENode};
+use crate::egraph::EGraph;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
@@ -14,7 +12,7 @@ use super::cfg::{compute_rpo, natural_loops, predecessor_indices};
 
 /// Extra roots to add to specific blocks during linearization.
 /// Maps block_index -> Vec<ClassId> of invariant classes to emit there.
-pub type ExtraRoots = BTreeMap<usize, Vec<ClassId>>;
+pub(super) type ExtraRoots = BTreeMap<usize, Vec<ClassId>>;
 
 /// Information about a single natural loop detected in the CFG.
 ///
@@ -158,14 +156,10 @@ pub(super) fn insert_preheader(
         .iter()
         .enumerate()
         .map(|(param_idx, ty)| {
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::BlockParam(
-                    preheader_id,
-                    param_idx as u32,
-                    ty.clone(),
-                )),
-                children: smallvec![],
-            })
+            egraph.add_op(
+                PureOp::BlockParam(preheader_id, param_idx as u32, ty.clone()),
+                &[],
+            )
         })
         .collect();
 
@@ -466,7 +460,7 @@ fn within_budget(
 
 /// Run LICM: detect loops, insert preheaders, identify invariant classes.
 /// Returns extra roots that the linearization phase should include.
-pub fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
+pub(super) fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
     let loops = detect_loops(func);
 
     if loops.is_empty() {
@@ -1037,9 +1031,7 @@ mod tests {
     /// Helper: build a simple while loop function where bb1 is the header and
     /// bb2 is the body. Returns (func, loop_info).
     fn build_while_with_egraph() -> (Function, crate::egraph::EGraph, LoopInfo) {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let mut f = make_func();
         let mut egraph = crate::egraph::EGraph::new();
@@ -1052,10 +1044,7 @@ mod tests {
         // bb1: loop header; branches on a condition
         let mut bb1 = BasicBlock::new(1, vec![]);
         // Add a BlockParam for bb1 so it shows up as loop-defined.
-        let header_param = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(1, 0, Type::I64)),
-            children: smallvec![],
-        });
+        let header_param = egraph.add_op(PureOp::BlockParam(1, 0, Type::I64), &[]);
         bb1.ops.push(branch(header_param, 2, 3));
         f.blocks.push(bb1);
 
@@ -1082,15 +1071,10 @@ mod tests {
     /// An Iconst is not in loop_defined and has no children, so it is invariant.
     #[test]
     fn test_iconst_is_invariant() {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
-        let iconst = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(42, Type::I64)),
-            children: smallvec![],
-        });
+        let iconst = egraph.add_op(PureOp::Iconst(42, Type::I64), &[]);
         let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
         let mut cache = HashMap::new();
         assert!(is_class_loop_invariant(
@@ -1105,23 +1089,12 @@ mod tests {
     /// is invariant.
     #[test]
     fn test_add_of_param_and_iconst_is_invariant() {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
-        let param = egraph.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        });
-        let iconst = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I64)),
-            children: smallvec![],
-        });
-        let add_node = egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![param, iconst],
-        });
+        let param = egraph.add_op(PureOp::Param(0, Type::I64), &[]);
+        let iconst = egraph.add_op(PureOp::Iconst(1, Type::I64), &[]);
+        let add_node = egraph.add_op(PureOp::Add, &[param, iconst]);
         let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
         let mut cache = HashMap::new();
         assert!(is_class_loop_invariant(
@@ -1136,17 +1109,12 @@ mod tests {
     /// NOT invariant.
     #[test]
     fn test_loop_header_block_param_is_not_invariant() {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
         // Add a BlockParam for the loop header (bb1, index 1).
         let header_id = f.blocks[loop_info.header_idx].id;
-        let bp = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(header_id, 1, Type::I64)),
-            children: smallvec![],
-        });
+        let bp = egraph.add_op(PureOp::BlockParam(header_id, 1, Type::I64), &[]);
         let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
         let mut cache = HashMap::new();
         assert!(!is_class_loop_invariant(
@@ -1161,15 +1129,10 @@ mod tests {
     /// invariant; one the loop makes is not.
     #[test]
     fn a_load_result_is_invariant_unless_the_loop_loads_it() {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
-        let lr = egraph.add(ENode {
-            op: Op::Pseudo(PseudoOp::LoadResult(99, Type::I64)),
-            children: smallvec![],
-        });
+        let lr = egraph.add_op(PseudoOp::LoadResult(99, Type::I64), &[]);
         let mut loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
         let invariant = |loop_defined: &BTreeSet<ClassId>| {
             is_class_loop_invariant(lr, &egraph, loop_defined, &mut HashMap::new())
@@ -1183,25 +1146,14 @@ mod tests {
     /// so the whole expression is NOT invariant.
     #[test]
     fn test_add_with_loop_defined_child_is_not_invariant() {
-        use crate::egraph::ENode;
         use crate::ir::types::Type;
-        use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
         // BlockParam for the loop body block (bb2, index 2).
         let body_id = f.blocks[2].id;
-        let body_bp = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(body_id, 0, Type::I64)),
-            children: smallvec![],
-        });
-        let iconst = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(5, Type::I64)),
-            children: smallvec![],
-        });
-        let add_node = egraph.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![body_bp, iconst],
-        });
+        let body_bp = egraph.add_op(PureOp::BlockParam(body_id, 0, Type::I64), &[]);
+        let iconst = egraph.add_op(PureOp::Iconst(5, Type::I64), &[]);
+        let add_node = egraph.add_op(PureOp::Add, &[body_bp, iconst]);
         let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
         let mut cache = HashMap::new();
         assert!(!is_class_loop_invariant(

@@ -76,18 +76,11 @@ impl CoalesceAliases {
 /// and George, which admit a merge only when the merged node provably cannot be
 /// what makes the graph uncolourable.
 ///
-/// **Both were in, and measurement retired them.** Over the `live` kernels they
-/// refused 986 of 2476 candidate copies while only 5 pairs genuinely interfered:
-/// the refusals were almost entirely the conservative tests declining to
-/// predict, not merges that were unsafe. Merging anyway and undoing what does
-/// not colour is Park & Moon's optimistic coalescing, and it is worth `-28%`
-/// copies and `-7%` instructions across the corpora.
-///
-/// So the colourability question moved to where the answer is known.
-/// `deny` is how the caller states it: a pair in that set is not merged, and
-/// `allocate_global` grows it from the VRegs a failed colouring names. This
-/// function no longer guesses, and does not need to be conservative, because a
-/// wrong guess is now retried rather than emitted.
+/// This function uses neither, because they refuse many merges that would have
+/// coloured. It merges anyway and the caller undoes what does not colour, which
+/// is Park & Moon's optimistic coalescing. `deny` is how the caller states it: a
+/// pair in that set is not merged, and `allocate_global` grows it from the VRegs
+/// a failed colouring names.
 ///
 /// Must be run on the original SSA graph BEFORE spill code insertion.
 /// After spill insertion the graph may not be chordal, so coalescing
@@ -253,9 +246,8 @@ pub fn coalesce(
         }
     }
 
-    // What was declined and why. The trace named only the merges it made, so a
-    // copy surviving into the emitted code had no explanation anywhere -- and
-    // copies are a third of what this backend emits.
+    // What was declined and why, which explains a copy that survives into the
+    // emitted code.
     if crate::trace::is_enabled("coalesce") {
         tracing::debug!(
             target: "blitz::coalesce",
@@ -335,7 +327,7 @@ mod tests {
     #[test]
     fn a_merge_that_raises_degree_is_taken_anyway() {
         // v0 and v1 do not interfere. v0's neighbour v2 and v1's neighbour v3
-        // both have degree 3, which is what the Briggs test used to refuse on.
+        // both have degree 3, which the Briggs test would refuse.
         let graph = make_graph(6, &[(0, 2), (1, 3), (2, 4), (2, 5), (3, 4), (3, 5)]);
         let pairs = [(0, 1)];
         assert_eq!(

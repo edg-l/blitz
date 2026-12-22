@@ -2,21 +2,15 @@
 //! [`EGraph::with_rules`], so every node is rewritten as it is added, checked
 //! for the forms the families only reach in combination.
 
-use smallvec::smallvec;
-
 use crate::egraph::egraph::EGraph;
-use crate::egraph::enode::ENode;
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
 fn iconst(g: &mut EGraph, v: i64) -> ClassId {
-    g.add(ENode {
-        op: Op::Pure(PureOp::Iconst(v, Type::I64)),
-        children: smallvec![],
-    })
+    g.add_op(PureOp::Iconst(v, Type::I64), &[])
 }
 
-// 4.19: Integration test — a[i] = a[i] + 1 style IR
+// Integration test — a[i] = a[i] + 1 style IR
 // Build: Add(base_ptr, Mul(i, 8)) + Iconst(1) chain, run all phases,
 // verify fused addressing form exists in the e-graph.
 #[test]
@@ -25,42 +19,24 @@ fn integration_array_index_plus_one() {
 
     // Represent: base + i * 8 + 1
     // (a[i] address = base + i*8, value = *(base+i*8) + 1)
-    let base = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
-    let i = g.add(ENode {
-        op: Op::Pure(PureOp::Param(1, Type::I64)),
-        children: smallvec![],
-    });
+    let base = g.add_op(PureOp::Param(0, Type::I64), &[]);
+    let i = g.add_op(PureOp::Param(1, Type::I64), &[]);
 
     let eight = iconst(&mut g, 8);
     let one = iconst(&mut g, 1);
 
     // i * 8
-    let i_times_8 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![i, eight],
-    });
+    let i_times_8 = g.add_op(PureOp::Mul, &[i, eight]);
 
     // base + i*8
-    let addr = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![base, i_times_8],
-    });
+    let addr = g.add_op(PureOp::Add, &[base, i_times_8]);
 
     // (base + i*8) + 1
-    let val_plus_one = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![addr, one],
-    });
+    let val_plus_one = g.add_op(PureOp::Add, &[addr, one]);
 
     // After phases, i*8 should be equivalent to Shl(i, 3)
     let three = iconst(&mut g, 3);
-    let shl3 = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![i, three],
-    });
+    let shl3 = g.add_op(PureOp::Shl, &[i, three]);
     assert_eq!(
         g.find(i_times_8),
         g.find(shl3),
@@ -82,7 +58,7 @@ fn integration_array_index_plus_one() {
     );
 }
 
-// 4.18: Unified saturation — all rules fire every iteration
+// Unified saturation — all rules fire every iteration
 #[test]
 fn unified_saturation() {
     let mut g = EGraph::with_rules();
@@ -92,26 +68,17 @@ fn unified_saturation() {
     let two = iconst(&mut g, 2);
 
     // Add(a, 0) => a (algebraic)
-    let add_zero = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![a, zero],
-    });
+    let add_zero = g.add_op(PureOp::Add, &[a, zero]);
 
     // Mul(a, 4) => Shl(a, 2) (strength reduction)
     let four = iconst(&mut g, 4);
-    let mul4 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![a, four],
-    });
+    let mul4 = g.add_op(PureOp::Mul, &[a, four]);
 
     // Algebraic: Add(a,0) = a
     assert_eq!(g.find(add_zero), g.find(a));
 
     // Strength: Mul(a,4) = Shl(a,2)
-    let shl2 = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![a, two],
-    });
+    let shl2 = g.add_op(PureOp::Shl, &[a, two]);
     assert_eq!(g.find(mul4), g.find(shl2));
 }
 
@@ -123,30 +90,18 @@ fn unified_saturation() {
 fn cross_category_algebraic_strength_isel() {
     let mut g = EGraph::with_rules();
 
-    let a = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let a = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let four = iconst(&mut g, 4);
     let zero = iconst(&mut g, 0);
-    let mul = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![a, four],
-    });
-    let add_zero = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![mul, zero],
-    });
+    let mul = g.add_op(PureOp::Mul, &[a, four]);
+    let add_zero = g.add_op(PureOp::Add, &[mul, zero]);
 
     // add_zero should equal mul (identity removal)
     assert_eq!(g.find(add_zero), g.find(mul));
 
     // mul class should contain Shl(a, 2) from strength reduction
     let two = iconst(&mut g, 2);
-    let shl = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![a, two],
-    });
+    let shl = g.add_op(PureOp::Shl, &[a, two]);
     assert_eq!(g.find(mul), g.find(shl));
 
     // And isel should have produced X86Shl somewhere reachable
@@ -186,27 +141,15 @@ fn cross_category_algebraic_strength_isel() {
 fn unified_proof_strength_feeds_shift_combining() {
     let mut g = EGraph::with_rules();
 
-    let param = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let param = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let two = iconst(&mut g, 2);
     let three = iconst(&mut g, 3);
 
-    let mul2 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![param, two],
-    });
-    let shl_outer = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![mul2, three],
-    });
+    let mul2 = g.add_op(PureOp::Mul, &[param, two]);
+    let shl_outer = g.add_op(PureOp::Shl, &[mul2, three]);
 
     let four = iconst(&mut g, 4);
-    let expected = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![param, four],
-    });
+    let expected = g.add_op(PureOp::Shl, &[param, four]);
     assert_eq!(
         g.find(shl_outer),
         g.find(expected),
@@ -227,36 +170,21 @@ fn unified_proof_strength_feeds_shift_combining() {
 fn three_category_chain_identity_strength_shift() {
     let mut g = EGraph::with_rules();
 
-    let param = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let param = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let zero = iconst(&mut g, 0);
     let two = iconst(&mut g, 2);
     let three = iconst(&mut g, 3);
 
     // Add(param, 0)
-    let add_zero = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![param, zero],
-    });
+    let add_zero = g.add_op(PureOp::Add, &[param, zero]);
     // Mul(Add(param, 0), 2)
-    let mul2 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![add_zero, two],
-    });
+    let mul2 = g.add_op(PureOp::Mul, &[add_zero, two]);
     // Shl(Mul(...), 3)
-    let outer = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![mul2, three],
-    });
+    let outer = g.add_op(PureOp::Shl, &[mul2, three]);
 
     // Full chain should produce Shl(param, 4)
     let four = iconst(&mut g, 4);
-    let expected = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![param, four],
-    });
+    let expected = g.add_op(PureOp::Shl, &[param, four]);
     assert_eq!(
         g.find(outer),
         g.find(expected),
@@ -277,32 +205,17 @@ fn three_category_chain_identity_strength_shift() {
 fn strength_shift_combine_enables_addr_mode() {
     let mut g = EGraph::with_rules();
 
-    let base = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
-    let idx = g.add(ENode {
-        op: Op::Pure(PureOp::Param(1, Type::I64)),
-        children: smallvec![],
-    });
+    let base = g.add_op(PureOp::Param(0, Type::I64), &[]);
+    let idx = g.add_op(PureOp::Param(1, Type::I64), &[]);
     let two = iconst(&mut g, 2);
     let one = iconst(&mut g, 1);
 
     // Mul(idx, 2)
-    let mul2 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![idx, two],
-    });
+    let mul2 = g.add_op(PureOp::Mul, &[idx, two]);
     // Shl(Mul(idx, 2), 1)
-    let shl1 = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![mul2, one],
-    });
+    let shl1 = g.add_op(PureOp::Shl, &[mul2, one]);
     // Add(base, Shl(Mul(idx, 2), 1))
-    let add = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![base, shl1],
-    });
+    let add = g.add_op(PureOp::Add, &[base, shl1]);
 
     // After unified: Shl(Mul(idx,2), 1) -> Shl(Shl(idx,1), 1) -> Shl(idx, 2)
     // This enables Addr{scale:4} formation
@@ -326,27 +239,15 @@ fn strength_shift_combine_enables_addr_mode() {
 fn reassociation_enables_folding() {
     let mut g = EGraph::with_rules();
 
-    let param = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let param = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let c3 = iconst(&mut g, 3);
     let c5 = iconst(&mut g, 5);
-    let inner = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![param, c3],
-    });
-    let outer = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![inner, c5],
-    });
+    let inner = g.add_op(PureOp::Add, &[param, c3]);
+    let outer = g.add_op(PureOp::Add, &[inner, c5]);
 
     // Should find param + 8 in the same class
     let c8 = iconst(&mut g, 8);
-    let folded = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![param, c8],
-    });
+    let folded = g.add_op(PureOp::Add, &[param, c8]);
     assert_eq!(
         g.find(outer),
         g.find(folded),
@@ -366,32 +267,17 @@ fn reassociation_enables_folding() {
 fn factoring_feeds_strength_reduction() {
     let mut g = EGraph::with_rules();
 
-    let a = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let a = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let c4 = iconst(&mut g, 4);
     let c8 = iconst(&mut g, 8);
 
-    let mul4 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![a, c4],
-    });
-    let mul8 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![a, c8],
-    });
-    let add = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![mul4, mul8],
-    });
+    let mul4 = g.add_op(PureOp::Mul, &[a, c4]);
+    let mul8 = g.add_op(PureOp::Mul, &[a, c8]);
+    let add = g.add_op(PureOp::Add, &[mul4, mul8]);
 
     // Factoring: Mul(a,4) + Mul(a,8) = Mul(a, 12)
     let c12 = iconst(&mut g, 12);
-    let mul12 = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![a, c12],
-    });
+    let mul12 = g.add_op(PureOp::Mul, &[a, c12]);
     assert_eq!(
         g.find(add),
         g.find(mul12),
@@ -407,29 +293,14 @@ fn comparison_fold_exposes_algebraic() {
 
     let mut g = EGraph::with_rules();
 
-    let x = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
-    let a = g.add(ENode {
-        op: Op::Pure(PureOp::Param(1, Type::I64)),
-        children: smallvec![],
-    });
+    let x = g.add_op(PureOp::Param(0, Type::I64), &[]);
+    let a = g.add_op(PureOp::Param(1, Type::I64), &[]);
     let zero = iconst(&mut g, 0);
     let garbage = iconst(&mut g, 999);
 
-    let cond = g.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-        children: smallvec![x, x],
-    });
-    let add_zero = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![a, zero],
-    });
-    let sel = g.add(ENode {
-        op: Op::Pure(PureOp::Select(CondCode::Eq)),
-        children: smallvec![cond, add_zero, garbage],
-    });
+    let cond = g.add_op(PureOp::Icmp(CondCode::Eq), &[x, x]);
+    let add_zero = g.add_op(PureOp::Add, &[a, zero]);
+    let sel = g.add_op(PureOp::Select(CondCode::Eq), &[cond, add_zero, garbage]);
 
     // Comparison fold: Icmp(Eq, x, x) always true → Select = Add(a, 0)
     // Algebraic identity: Add(a, 0) = a
@@ -452,18 +323,9 @@ fn known_bits_promotion_feeds_constant_folding() {
     let c3 = iconst(&mut g, 3);
     let c2 = iconst(&mut g, 2);
 
-    let shl3 = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![c1, c3],
-    });
-    let shl2 = g.add(ENode {
-        op: Op::Pure(PureOp::Shl),
-        children: smallvec![c1, c2],
-    });
-    let add = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![shl3, shl2],
-    });
+    let shl3 = g.add_op(PureOp::Shl, &[c1, c3]);
+    let shl2 = g.add_op(PureOp::Shl, &[c1, c2]);
+    let add = g.add_op(PureOp::Add, &[shl3, shl2]);
 
     // known-bits promotes Shl(1,3)=8 and Shl(1,2)=4 to constants
     // then constant folding: 8 + 4 = 12
@@ -484,10 +346,7 @@ fn div_strength_feeds_known_bits_promotion() {
     let c16 = iconst(&mut g, 16);
     let c4 = iconst(&mut g, 4);
 
-    let udiv = g.add(ENode {
-        op: Op::Pure(PureOp::UDiv),
-        children: smallvec![c16, c4],
-    });
+    let udiv = g.add_op(PureOp::UDiv, &[c16, c4]);
 
     // Strength: UDiv(16, 4) → Shr(16, 2)
     // Known-bits: Shr(Iconst(16), Iconst(2)) → all bits known → Iconst(4)
@@ -510,10 +369,7 @@ fn nested_select_cascade_fold() {
 
     let mut g = EGraph::with_rules();
 
-    let a = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
+    let a = g.add_op(PureOp::Param(0, Type::I64), &[]);
     let x = iconst(&mut g, 42);
     let y = iconst(&mut g, 99);
     let z = iconst(&mut g, 0);
@@ -522,24 +378,12 @@ fn nested_select_cascade_fold() {
     let c5 = iconst(&mut g, 5);
 
     // Inner: Select(Icmp(Slt, 3, 5), x, y) → x (since 3 < 5 is true)
-    let inner_cond = g.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-        children: smallvec![c3, c5],
-    });
-    let inner_sel = g.add(ENode {
-        op: Op::Pure(PureOp::Select(CondCode::Slt)),
-        children: smallvec![inner_cond, x, y],
-    });
+    let inner_cond = g.add_op(PureOp::Icmp(CondCode::Slt), &[c3, c5]);
+    let inner_sel = g.add_op(PureOp::Select(CondCode::Slt), &[inner_cond, x, y]);
 
     // Outer: Select(Icmp(Eq, a, a), inner_sel, z) → inner_sel (since a==a)
-    let outer_cond = g.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-        children: smallvec![a, a],
-    });
-    let outer_sel = g.add(ENode {
-        op: Op::Pure(PureOp::Select(CondCode::Eq)),
-        children: smallvec![outer_cond, inner_sel, z],
-    });
+    let outer_cond = g.add_op(PureOp::Icmp(CondCode::Eq), &[a, a]);
+    let outer_sel = g.add_op(PureOp::Select(CondCode::Eq), &[outer_cond, inner_sel, z]);
 
     // Outer fold: Select(true, inner, z) = inner
     // Inner fold: Select(true, x, y) = x = Iconst(42)
@@ -556,32 +400,14 @@ fn nested_select_cascade_fold() {
 fn factoring_to_strength_to_addr_mode() {
     let mut g = EGraph::with_rules();
 
-    let base = g.add(ENode {
-        op: Op::Pure(PureOp::Param(0, Type::I64)),
-        children: smallvec![],
-    });
-    let idx = g.add(ENode {
-        op: Op::Pure(PureOp::Param(1, Type::I64)),
-        children: smallvec![],
-    });
+    let base = g.add_op(PureOp::Param(0, Type::I64), &[]);
+    let idx = g.add_op(PureOp::Param(1, Type::I64), &[]);
     let c2 = iconst(&mut g, 2);
 
-    let mul_a = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![idx, c2],
-    });
-    let mul_b = g.add(ENode {
-        op: Op::Pure(PureOp::Mul),
-        children: smallvec![idx, c2],
-    });
-    let inner_add = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![mul_a, mul_b],
-    });
-    let outer_add = g.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![base, inner_add],
-    });
+    let mul_a = g.add_op(PureOp::Mul, &[idx, c2]);
+    let mul_b = g.add_op(PureOp::Mul, &[idx, c2]);
+    let inner_add = g.add_op(PureOp::Add, &[mul_a, mul_b]);
+    let outer_add = g.add_op(PureOp::Add, &[base, inner_add]);
 
     // Factoring: Mul(idx,2) + Mul(idx,2) = Mul(idx, 4)
     // Strength: Mul(idx, 4) = Shl(idx, 2)

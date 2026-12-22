@@ -304,7 +304,7 @@ impl Compiler<'_> {
     }
 }
 
-pub fn main() {
+pub(crate) fn main() {
     let mut tokens = Tokens {
         list: tokenize(SOURCE),
         at: 0,

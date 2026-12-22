@@ -50,9 +50,8 @@ impl Type {
     /// Which register file a value of this type lives in.
     ///
     /// **This is the question the allocator, the splitter and the ABI ask**, and
-    /// they used to ask `is_float` instead -- true of every XMM type there was.
-    /// A vector is not a float and lives in the same registers, so the two
-    /// questions had to come apart.
+    /// it is not `is_float`: a vector is not a float and lives in the same
+    /// registers.
     ///
     /// `Flags` answers `GPR` because EFLAGS is in neither file and the callers
     /// that reach it with one are counting pressure, where a flags value takes

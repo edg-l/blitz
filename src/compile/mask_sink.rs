@@ -77,7 +77,7 @@ pub(super) fn run_mask_sink(func: &mut Function, egraph: &mut EGraph) -> bool {
             return false;
         }
     }
-    if crate::trace::is_enabled("mask-sink") {
+    if crate::trace::enabled_for("mask-sink", &func.name) {
         for web in &webs {
             eprintln!(
                 "[mask-sink] {}: {} low bits of {:?}{}",
@@ -499,14 +499,8 @@ impl Sink<'_> {
             }
             debug_assert!(exact, "a member read whole was masked on every edge");
             let ty = egraph.class(c).ty.clone();
-            let mask = egraph.add(ENode {
-                op: Op::Pure(PureOp::Iconst(((1u64 << kept) - 1) as i64, ty)),
-                children: smallvec![],
-            });
-            return egraph.add(ENode {
-                op: Op::Pure(PureOp::And),
-                children: smallvec![c, mask],
-            });
+            let mask = egraph.add_op(PureOp::Iconst(((1u64 << kept) - 1) as i64, ty), &[]);
+            return egraph.add_op(PureOp::And, &[c, mask]);
         }
         let is_member = |c| self.members.classes.contains_key(&c);
         if !reads(egraph, c, &is_member, &mut self.touches) {

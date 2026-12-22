@@ -151,7 +151,7 @@ pub(super) fn linearize(
     block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
     extra_roots: &ExtraRoots,
 ) -> Linearized {
-    // Phase 3: Build per-block VRegInst lists with a shared class_to_vreg map.
+    // Build per-block VRegInst lists with a shared class_to_vreg map.
     //
     // We process blocks in RPO order so that loop headers come before loop
     // bodies and dominant definitions are visited before their uses.

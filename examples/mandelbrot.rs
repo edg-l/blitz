@@ -139,7 +139,7 @@ fn expected() -> String {
     picture
 }
 
-pub fn main() {
+pub(crate) fn main() {
     let obj = compile_module(vec![escape_time(), render()], &CompileOptions::default())
         .expect("compiles");
     assert_eq!(support::run("mandelbrot", &obj, None), expected());

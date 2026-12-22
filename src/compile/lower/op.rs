@@ -64,7 +64,7 @@ impl PlacedOp<'_> {
         (i < self.srcs.len()).then(|| self.src(i)).transpose()
     }
 
-    pub fn lower(&self) -> Lowered {
+    pub(super) fn lower(&self) -> Lowered {
         match self.op {
             Op::Pure(op) => self.pure(op),
             Op::Mach(op) => self.mach(op),

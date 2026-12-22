@@ -102,7 +102,7 @@ fn checksum() -> Function {
     b.finalize().expect("valid IR")
 }
 
-pub fn main() {
+pub(crate) fn main() {
     let obj = compile(checksum(), &CompileOptions::default(), None).expect("compiles");
     // The C program exits with 1 if the two checksums ever disagree.
     support::run("checksum", &obj, Some(C));

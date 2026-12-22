@@ -300,13 +300,7 @@ pub fn print_function_ir(func: &Function, blocks: &[PrintableBlock], names: &Val
         for (k, group) in block.groups.iter().enumerate() {
             // Pure ops (skip barrier pseudo-ops)
             for inst in &group.pure_ops {
-                if matches!(
-                    inst.op,
-                    Op::Pseudo(PseudoOp::StoreBarrier)
-                        | Op::Pseudo(PseudoOp::VoidCallBarrier)
-                        | Op::Pseudo(PseudoOp::TerminatorArgs(_))
-                        | Op::Pseudo(PseudoOp::BranchCond)
-                ) {
+                if inst.op.has_no_result() && !inst.op.is_spill_store() {
                     continue;
                 }
                 let op_text = fmt_op(&inst.op);

@@ -6,7 +6,7 @@ use crate::x86::reg::{Reg, RegClass};
 
 use super::interference::InterferenceGraph;
 
-// ── MCS ordering (10.4) ───────────────────────────────────────────────────────
+// ── MCS ordering ───────────────────────────────────────────────────────
 
 /// Maximum Cardinality Search: process vertices in order of maximum
 /// already-processed neighbors. Returns a simplicial elimination ordering.
@@ -65,7 +65,7 @@ pub fn mcs_ordering(graph: &InterferenceGraph) -> Vec<usize> {
     ordering
 }
 
-// ── Greedy coloring (10.5) ────────────────────────────────────────────────────
+// ── Greedy coloring ────────────────────────────────────────────────────
 
 pub struct ColoringResult {
     /// The color of each VReg, by index.
@@ -175,8 +175,18 @@ pub fn greedy_color(
         }));
     }
 
-    // A node with no edges may be missing from the ordering, and any color does.
-    let colors: Vec<u32> = colors.into_iter().map(|c| c.unwrap_or(0)).collect();
+    let colors: Vec<u32> = colors
+        .into_iter()
+        .enumerate()
+        .map(|(v, color)| {
+            // Any color does for a node nothing interferes with.
+            assert!(
+                color.is_some() || graph.adj[v].is_empty(),
+                "v{v} interferes with others and is missing from the ordering"
+            );
+            color.unwrap_or(0)
+        })
+        .collect();
     let chromatic_number = colors.iter().max().map_or(0, |&highest| highest + 1);
 
     ColoringResult {
@@ -238,7 +248,7 @@ mod tests {
         g
     }
 
-    // 10.6: No interference -> each gets color 0.
+    // No interference -> each gets color 0.
     #[test]
     fn no_interference_all_color_zero() {
         let graph = make_graph(4, &[]);
@@ -251,7 +261,7 @@ mod tests {
         assert_eq!(result.chromatic_number, 1);
     }
 
-    // 10.6: Chain of interferences -> 2 colors.
+    // Chain of interferences -> 2 colors.
     // v0 -- v1 -- v2: need 2 colors (alternating).
     #[test]
     fn chain_two_colors() {
@@ -266,7 +276,7 @@ mod tests {
         assert!(result.chromatic_number <= 2, "chain needs at most 2 colors");
     }
 
-    // 10.6: Clique of size 4 -> 4 colors.
+    // Clique of size 4 -> 4 colors.
     #[test]
     fn clique_four_colors() {
         let edges = &[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
@@ -276,14 +286,14 @@ mod tests {
 
         // All nodes in a clique must have distinct colors.
         let c: Vec<u32> = result.colors.clone();
-        let mut unique = c.clone();
+        let mut unique = c;
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), 4, "K4 needs exactly 4 colors");
         assert_eq!(result.chromatic_number, 4);
     }
 
-    // 10.7: Pre-coloring: first parameter gets RDI (color fixed).
+    // Pre-coloring: first parameter gets RDI (color fixed).
     #[test]
     fn pre_coloring_respected() {
         // Two nodes with no interference; v0 pre-colored to color 5.

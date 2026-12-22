@@ -31,7 +31,7 @@ impl Pins {
     ///
     /// A VReg wanted in two registers keeps the first: its place as a parameter,
     /// then as a shift count, then as a call's argument or result.
-    pub fn new(
+    pub(super) fn new(
         request: &AllocRequest,
         schedules: &[Vec<ScheduledInst>],
         aliases: &CoalesceAliases,
@@ -59,14 +59,14 @@ impl Pins {
         }
     }
 
-    pub fn registers(&self) -> &BTreeMap<usize, Reg> {
+    pub(super) fn registers(&self) -> &BTreeMap<usize, Reg> {
         &self.registers
     }
 
     /// The colours to fix before colouring: `phantoms`, and the pins that agree with
     /// them and with each other. Also returns the parameters whose pin was dropped,
     /// with the register each arrives in.
-    pub fn into_colours(
+    pub(super) fn into_colours(
         self,
         graph: &InterferenceGraph,
         phantoms: BTreeMap<usize, u32>,

@@ -1,3 +1,4 @@
+mod classes;
 mod typing;
 
 use crate::ir::condcode::CondCode;
@@ -479,13 +480,32 @@ pub enum Op {
     Pseudo(PseudoOp),
 }
 
+impl From<PureOp> for Op {
+    fn from(op: PureOp) -> Self {
+        Op::Pure(op)
+    }
+}
+
+impl From<MachOp> for Op {
+    fn from(op: MachOp) -> Self {
+        Op::Mach(op)
+    }
+}
+
+impl From<PseudoOp> for Op {
+    fn from(op: PseudoOp) -> Self {
+        Op::Pseudo(op)
+    }
+}
+
 impl PseudoOp {
     /// The store of a register of class `class` into frame slot `slot`.
     ///
     /// # Panics
     ///
     /// On `RegClass::Flags`, which no store can reach.
-    pub fn spill_store(slot: i64, class: RegClass) -> Self {
+    pub fn spill_store(slot: impl Into<i64>, class: RegClass) -> Self {
+        let slot = slot.into();
         match class {
             RegClass::GPR => PseudoOp::SpillStore(slot),
             RegClass::XMM => PseudoOp::XmmSpillStore(slot),
@@ -498,7 +518,8 @@ impl PseudoOp {
     /// # Panics
     ///
     /// On `RegClass::Flags`, which no load can fill.
-    pub fn spill_load(slot: i64, class: RegClass) -> Self {
+    pub fn spill_load(slot: impl Into<i64>, class: RegClass) -> Self {
+        let slot = slot.into();
         match class {
             RegClass::GPR => PseudoOp::SpillLoad(slot),
             RegClass::XMM => PseudoOp::XmmSpillLoad(slot),
@@ -556,6 +577,20 @@ impl Op {
             ) => Some(slot),
             _ => None,
         }
+    }
+
+    pub fn is_spill_store(&self) -> bool {
+        matches!(
+            self,
+            Op::Pseudo(PseudoOp::SpillStore(_) | PseudoOp::XmmSpillStore(_))
+        )
+    }
+
+    pub fn is_spill_load(&self) -> bool {
+        matches!(
+            self,
+            Op::Pseudo(PseudoOp::SpillLoad(_) | PseudoOp::XmmSpillLoad(_))
+        )
     }
 
     /// Whether this stands in the schedule for a call.
@@ -749,110 +784,6 @@ impl Op {
                 | Op::Mach(MachOp::X86UcomisdCc(_))
                 | Op::Mach(MachOp::X86UcomissCc(_))
         )
-    }
-
-    /// Returns true if this op produces a value that lives in an XMM register.
-    ///
-    /// The type-carrying arms ask [`Type::reg_class`] rather than
-    /// `Type::is_float`: a vector is not a float and lives in the same file.
-    pub fn is_fp_op(&self) -> bool {
-        match self {
-            // F64 arithmetic
-            Op::Mach(MachOp::X86Addsd)
-            | Op::Mach(MachOp::X86Subsd)
-            | Op::Mach(MachOp::X86Mulsd)
-            | Op::Mach(MachOp::X86Divsd)
-            | Op::Mach(MachOp::X86Sqrtsd)
-            // F32 arithmetic
-            | Op::Mach(MachOp::X86Addss)
-            | Op::Mach(MachOp::X86Subss)
-            | Op::Mach(MachOp::X86Mulss)
-            | Op::Mach(MachOp::X86Divss)
-            | Op::Mach(MachOp::X86Sqrtss)
-            // Conversions that produce XMM results
-            | Op::Mach(MachOp::X86Cvtsi2sd(_))
-            | Op::Mach(MachOp::X86Cvtsi2ss(_))
-            | Op::Mach(MachOp::X86Cvtsd2ss)
-            | Op::Mach(MachOp::X86Cvtss2sd)
-            // FP constants
-            | Op::Pure(PureOp::Fconst(_, _))
-            // XMM spill reloads produce XMM values
-            | Op::Pseudo(PseudoOp::XmmSpillLoad(_)) => true,
-            // A vector op's result is a vector unless it extracts a lane.
-            Op::Pure(PureOp::Vec(v)) => !matches!(v, VecOp::Extract0(_)),
-            Op::Mach(MachOp::X86Sse(sse)) => sse.result_type() == Type::V128,
-            // Block parameters (phi destinations) with float types
-            Op::Pure(PureOp::BlockParam(_, _, ty)) => ty.reg_class() == RegClass::XMM,
-            // Call results with float return types
-            Op::Pseudo(PseudoOp::CallResult(_, ty)) => ty.reg_class() == RegClass::XMM,
-            // Load results with float types
-            Op::Pseudo(PseudoOp::LoadResult(_, ty)) => ty.reg_class() == RegClass::XMM,
-            // Function parameters with float types
-            Op::Pure(PureOp::Param(_, ty)) => ty.reg_class() == RegClass::XMM,
-            Op::Mach(MachOp::X86Bitcast { to, .. }) => to.reg_class() == RegClass::XMM,
-            // X86Cvttsd2si / X86Cvttss2si produce GPR (not XMM)
-            // X86Ucomisd / X86Ucomiss produce flags (not XMM)
-            _ => false,
-        }
-    }
-
-    /// Returns true if this op reads its operands from a different register
-    /// class than the one it writes.
-    ///
-    /// x86-64 has exactly two of these shapes and both are conversions:
-    /// `cvtsi2sd/ss` and a GPR-to-XMM `movq` write XMM from a GPR, while
-    /// `cvttsd2si/cvttss2si`, `ucomisd/ucomiss` and an XMM-to-GPR `movq` read
-    /// XMM and write a GPR or flags. Every other op keeps both sides in one
-    /// class.
-    ///
-    /// Inferring operand class from [`Self::is_fp_op`] (which describes the
-    /// *result*) puts an integer value in an XMM register for these ops.
-    pub fn has_cross_class_operands(&self) -> bool {
-        matches!(
-            self,
-            Op::Mach(MachOp::X86Cvtsi2sd(_))
-                | Op::Mach(MachOp::X86Cvtsi2ss(_))
-                | Op::Mach(MachOp::X86Cvttsd2si(_))
-                | Op::Mach(MachOp::X86Cvttss2si(_))
-                | Op::Mach(MachOp::X86Ucomisd)
-                | Op::Mach(MachOp::X86Ucomiss)
-                | Op::Mach(MachOp::X86UcomisdCc(_))
-                | Op::Mach(MachOp::X86UcomissCc(_))
-                | Op::Mach(MachOp::X86Bitcast { .. })
-                | Op::Pure(PureOp::Vec(VecOp::Splat(_) | VecOp::Extract0(_)))
-                | Op::Mach(MachOp::X86Sse(SseOp::FromGpr(_) | SseOp::ToGpr(_)))
-        )
-    }
-
-    /// The register class this op reads its operands from.
-    ///
-    /// For the cross-class ops above this is the opposite of the result class;
-    /// for everything else it matches.
-    pub fn operand_reg_class(&self) -> RegClass {
-        match self {
-            // XMM result, GPR source.
-            Op::Mach(MachOp::X86Cvtsi2sd(_)) | Op::Mach(MachOp::X86Cvtsi2ss(_)) => RegClass::GPR,
-            // GPR or flags result, XMM source.
-            Op::Mach(MachOp::X86Cvttsd2si(_))
-            | Op::Mach(MachOp::X86Cvttss2si(_))
-            | Op::Mach(MachOp::X86Ucomisd)
-            | Op::Mach(MachOp::X86Ucomiss)
-            | Op::Mach(MachOp::X86UcomisdCc(_))
-            | Op::Mach(MachOp::X86UcomissCc(_)) => RegClass::XMM,
-            // movq between the classes: the source is whichever side `from` is.
-            Op::Mach(MachOp::X86Bitcast { from, .. }) => from.reg_class(),
-            // A splat reads a scalar; a lane extract reads the vector.
-            Op::Pure(PureOp::Vec(VecOp::Splat(_)))
-            | Op::Mach(MachOp::X86Sse(SseOp::FromGpr(_))) => RegClass::GPR,
-            Op::Pure(PureOp::Vec(_)) | Op::Mach(MachOp::X86Sse(_)) => RegClass::XMM,
-            // A load's operands are its address -- the folded `Addr`, and the
-            // base and index the barrier repeats for liveness -- so they are
-            // GPR however the loaded value is classed. This is the one op whose
-            // result is FP while no operand of it is.
-            Op::Pseudo(PseudoOp::LoadResult(_, _)) => RegClass::GPR,
-            _ if self.is_fp_op() => RegClass::XMM,
-            _ => RegClass::GPR,
-        }
     }
 
     /// Returns true if this op can be cheaply recomputed instead of spilled.

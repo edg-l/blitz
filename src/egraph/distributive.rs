@@ -1,7 +1,6 @@
 use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
-use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
 
@@ -29,14 +28,8 @@ fn factor(egraph: &mut EGraph, snap: &NodeSnap, target_op: Op) -> Equivalents {
     for &(la, lb) in &lhs_muls {
         for &(ra, rb) in &rhs_muls {
             if let Some((factor, other_lhs, other_rhs)) = find_common_factor(la, lb, ra, rb) {
-                let inner = egraph.add(ENode {
-                    op: target_op,
-                    children: smallvec![other_lhs, other_rhs],
-                });
-                return smallvec![egraph.add(ENode {
-                    op: Op::Pure(PureOp::Mul),
-                    children: smallvec![factor, inner],
-                })];
+                let inner = egraph.add_op(target_op, &[other_lhs, other_rhs]);
+                return smallvec![egraph.add_op(PureOp::Mul, &[factor, inner])];
             }
         }
     }
@@ -86,18 +79,14 @@ fn find_common_factor(
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::op::Op;
     use crate::ir::types::Type;
 
     fn param(g: &mut EGraph, idx: u32) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Param(idx, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Param(idx, Type::I64), &[])
     }
 
     // Factor a on the left: Add(Mul(a, b), Mul(a, c)) => Mul(a, Add(b, c))
@@ -108,30 +97,15 @@ mod tests {
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
 
-        let mul_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        });
-        let mul_ac = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, c],
-        });
-        let add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![mul_ab, mul_ac],
-        });
+        let mul_ab = g.add_op(PureOp::Mul, &[a, b]);
+        let mul_ac = g.add_op(PureOp::Mul, &[a, c]);
+        let add = g.add_op(PureOp::Add, &[mul_ab, mul_ac]);
 
         g.rebuild();
 
         // Verify Add(Mul(a,b), Mul(a,c)) equals Mul(a, Add(b,c))
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![b, c],
-        });
-        let factored = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, inner],
-        });
+        let inner = g.add_op(PureOp::Add, &[b, c]);
+        let factored = g.add_op(PureOp::Mul, &[a, inner]);
         assert_eq!(
             g.find(add),
             g.find(factored),
@@ -147,30 +121,15 @@ mod tests {
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
 
-        let mul_ba = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![b, a],
-        });
-        let mul_ca = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![c, a],
-        });
-        let add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![mul_ba, mul_ca],
-        });
+        let mul_ba = g.add_op(PureOp::Mul, &[b, a]);
+        let mul_ca = g.add_op(PureOp::Mul, &[c, a]);
+        let add = g.add_op(PureOp::Add, &[mul_ba, mul_ca]);
 
         g.rebuild();
 
         // Verify equivalence: the Add class contains Mul(a, Add(b, c))
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![b, c],
-        });
-        let factored = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, inner],
-        });
+        let inner = g.add_op(PureOp::Add, &[b, c]);
+        let factored = g.add_op(PureOp::Mul, &[a, inner]);
         assert_eq!(
             g.find(add),
             g.find(factored),
@@ -186,29 +145,14 @@ mod tests {
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
 
-        let mul_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        });
-        let mul_ac = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, c],
-        });
-        let sub = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![mul_ab, mul_ac],
-        });
+        let mul_ab = g.add_op(PureOp::Mul, &[a, b]);
+        let mul_ac = g.add_op(PureOp::Mul, &[a, c]);
+        let sub = g.add_op(PureOp::Sub, &[mul_ab, mul_ac]);
 
         g.rebuild();
 
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![b, c],
-        });
-        let factored = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, inner],
-        });
+        let inner = g.add_op(PureOp::Sub, &[b, c]);
+        let factored = g.add_op(PureOp::Mul, &[a, inner]);
         assert_eq!(
             g.find(sub),
             g.find(factored),
@@ -225,18 +169,9 @@ mod tests {
         let c = param(&mut g, 2);
         let d = param(&mut g, 3);
 
-        let mul_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        });
-        let mul_cd = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![c, d],
-        });
-        let add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![mul_ab, mul_cd],
-        });
+        let mul_ab = g.add_op(PureOp::Mul, &[a, b]);
+        let mul_cd = g.add_op(PureOp::Mul, &[c, d]);
+        let add = g.add_op(PureOp::Add, &[mul_ab, mul_cd]);
 
         let add = g.find(add);
         assert!(
@@ -256,29 +191,14 @@ mod tests {
         let b = param(&mut g, 1);
         let c = param(&mut g, 2);
 
-        let mul_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        });
-        let mul_ca = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![c, a],
-        });
-        let add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![mul_ab, mul_ca],
-        });
+        let mul_ab = g.add_op(PureOp::Mul, &[a, b]);
+        let mul_ca = g.add_op(PureOp::Mul, &[c, a]);
+        let add = g.add_op(PureOp::Add, &[mul_ab, mul_ca]);
 
         g.rebuild();
 
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![b, c],
-        });
-        let factored = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, inner],
-        });
+        let inner = g.add_op(PureOp::Add, &[b, c]);
+        let factored = g.add_op(PureOp::Mul, &[a, inner]);
         assert_eq!(
             g.find(add),
             g.find(factored),
@@ -293,30 +213,15 @@ mod tests {
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
 
-        let mul_aa = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, a],
-        });
-        let mul_ab = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, b],
-        });
-        let add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![mul_aa, mul_ab],
-        });
+        let mul_aa = g.add_op(PureOp::Mul, &[a, a]);
+        let mul_ab = g.add_op(PureOp::Mul, &[a, b]);
+        let add = g.add_op(PureOp::Add, &[mul_aa, mul_ab]);
 
         g.rebuild();
 
         // a*a + a*b = a*(a+b)
-        let inner = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        });
-        let factored = g.add(ENode {
-            op: Op::Pure(PureOp::Mul),
-            children: smallvec![a, inner],
-        });
+        let inner = g.add_op(PureOp::Add, &[a, b]);
+        let factored = g.add_op(PureOp::Mul, &[a, inner]);
         assert_eq!(
             g.find(add),
             g.find(factored),

@@ -355,8 +355,7 @@ pub(super) fn run_ir_passes(
     // The CFG half runs at every level. It is not an optimization the level
     // buys: a block no path reaches costs the scheduler, the splitter and the
     // allocator their full price for code that cannot run, and compile time
-    // here is `~(blocks * classes)^0.86`. On a 6048-line input it is 2519 of
-    // 3763 blocks, which is the whole of why `-O0` used to cost 2.6x `-O1`.
+    // grows with blocks times classes.
     // Only the dead-load half is gated, because only that one takes a read
     // away from a value someone might want to look at.
     let extra_roots = {

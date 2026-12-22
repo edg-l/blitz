@@ -33,20 +33,16 @@
 //!
 //! # Why canonicality is a separate level
 //!
-//! Passes that merge e-classes used to leave pre-merge `ClassId`s in the CFG,
-//! with every consumer compensating via `find_immutable` on read. That is
-//! soundness-neutral until one consumer forgets, which is what `ca2e400` (a
-//! LICM miscompile) was. `compile::canon::canonicalize_class_refs` now runs
-//! after each merging pass, so strict mode passes; keeping it a distinct level
-//! means a pass that reintroduces stale ids is caught immediately rather than
-//! waiting for a consumer to mishandle one.
+//! A stale `ClassId` in the CFG is harmless while every reader resolves it with
+//! `find_immutable`, and a wrong answer in the first one that forgets.
+//! `compile::canon::canonicalize_class_refs` runs after each merging pass, and
+//! strict mode catches a pass that leaves stale ids before a reader does.
 //!
 //! # Machine level
 //!
 //! [`verify_machinsts`] checks the emitted instruction stream: no virtual
 //! register survives, and nothing reads a physical register that was never
-//! written. Every wrong-code bug found by the random generator was an instance
-//! of the second one -- a folded addressing mode using the array base as its
+//! written. The second one shows up as a folded addressing mode using the array base as its
 //! own index, a load reading a register whose value had been spilled away, a
 //! store through a register the following `lea` had not written yet.
 //!
@@ -370,10 +366,9 @@ impl Verifier<'_> {
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::builder::FunctionBuilder;
     use crate::ir::effectful::{EffOperand, EffectfulOp};
     use crate::ir::function::BasicBlock;
@@ -605,10 +600,7 @@ mod tests {
         };
         // Merge the returned class with a fresh one; whichever of the two loses
         // union-find is now a stale id that still resolves. Point the CFG at it.
-        let other = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4242, Type::I64)),
-            children: smallvec![],
-        });
+        let other = egraph.add_op(PureOp::Iconst(4242, Type::I64), &[]);
         egraph.merge(returned.class(), other);
         egraph.rebuild();
         let stale = if egraph.find_immutable(returned.class()) != returned.class() {
@@ -716,7 +708,7 @@ pub fn verify_machinsts(
 
     let mut entry_state: Vec<Option<BTreeSet<Reg>>> = vec![None; blocks.len()];
     if !blocks.is_empty() {
-        entry_state[0] = Some(live_in.clone());
+        entry_state[0] = Some(live_in);
     }
     let mut changed = true;
     while changed {
@@ -776,8 +768,8 @@ pub fn verify_machinsts(
 /// the final assignment. What it catches is precisely a divergence between the
 /// liveness the allocator colored and the code that came out:
 ///
-/// - a value emitted somewhere its interference was never measured, which is one
-///   of the two shapes nearly every wrong-code bug in this backend has had;
+/// - a value emitted somewhere its interference was never measured, so the
+///   allocator never knew the two overlap;
 /// - a VReg whose live range has a *hole* -- the splitter truncates a segment at
 ///   its SpillStore -- coalesced with a later VReg, so the merged value is valid
 ///   over only part of its own range while the allocator fills the hole with

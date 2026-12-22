@@ -32,13 +32,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use smallvec::smallvec;
-
-use crate::egraph::{EGraph, ENode};
+use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
@@ -479,17 +477,10 @@ fn splice_outer(
     let ids: [BlockId; 5] = std::array::from_fn(|_| func.fresh_block_id());
     let [vec_outer, vec_pre, vec_inner, vec_body, vec_post] = ids;
     let param = |egraph: &mut EGraph, block: BlockId, idx: usize, ty: &Type| {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(block, idx as u32, ty.clone())),
-            children: smallvec![],
-        })
+        egraph.add_op(PureOp::BlockParam(block, idx as u32, ty.clone()), &[])
     };
-    let constant = |egraph: &mut EGraph, v: i64, ty: &Type| {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, ty.clone())),
-            children: smallvec![],
-        })
-    };
+    let constant =
+        |egraph: &mut EGraph, v: i64, ty: &Type| egraph.add_op(PureOp::Iconst(v, ty.clone()), &[]);
 
     let arity = shape.outer_types.len();
     let mut outer_params: Vec<ClassId> = shape
@@ -558,10 +549,7 @@ fn splice_outer(
             .scalar(egraph, addr.class())
             .ok_or("a uniform address not in the vector nest's terms")?;
         let uid = egraph.fresh_effect_uid();
-        let new = egraph.add(ENode {
-            op: Op::Pseudo(PseudoOp::LoadResult(uid, ty.clone())),
-            children: smallvec![],
-        });
+        let new = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
         tr.substitution
             .insert(egraph.unionfind.find_immutable(result.class()), new);
         placed.push((
@@ -613,16 +601,10 @@ fn splice_outer(
     let counter_ty = shape.outer_types[shape.counter_idx].clone();
     let vec_j = outer_params[shape.counter_idx];
     let bound = constant(egraph, shape.vec_bound, &counter_ty);
-    let keep_going = egraph.add(ENode {
-        op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-        children: smallvec![vec_j, bound],
-    });
+    let keep_going = egraph.add_op(PureOp::Icmp(CondCode::Slt), &[vec_j, bound]);
     let step = constant(egraph, shape.per_vector, &counter_ty);
     let mut next = outer_params.clone();
-    next[shape.counter_idx] = egraph.add(ENode {
-        op: Op::Pure(PureOp::Add),
-        children: smallvec![vec_j, step],
-    });
+    next[shape.counter_idx] = egraph.add_op(PureOp::Add, &[vec_j, step]);
     let mut entry_extra = Vec::new();
     let mut outer_types = shape.outer_types.clone();
     if let Some(induction) = induction {

@@ -67,7 +67,7 @@ fn sum_to() -> Function {
     b.finalize().expect("valid IR")
 }
 
-pub fn main() {
+pub(crate) fn main() {
     let functions = vec![add(), max(), sum_to()];
     let obj = compile_module(functions, &CompileOptions::default()).expect("compiles");
     assert_eq!(

@@ -12,3 +12,6 @@ path = "src/main.rs"
 [dependencies]
 blitzgen = { path = "../.." }
 regex = "1"
+
+[lints]
+workspace = true

@@ -486,31 +486,23 @@ fn types_overlap(a: Type, b: Type) -> bool {
 mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
-    use crate::egraph::enode::ENode;
-    use crate::ir::op::Op;
+
     use crate::ir::types::Type;
 
-    fn add_node(eg: &mut EGraph, op: Op, children: &[ClassId]) -> ClassId {
-        eg.add(ENode {
-            op,
-            children: children.iter().copied().collect(),
-        })
-    }
-
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::StackAddr(n)), &[])
+        eg.add_op(PseudoOp::StackAddr(n), &[])
     }
 
     fn global_addr(eg: &mut EGraph, name: &str) -> ClassId {
-        add_node(eg, Op::Pseudo(PseudoOp::GlobalAddr(name.to_string())), &[])
+        eg.add_op(PseudoOp::GlobalAddr(name.to_string()), &[])
     }
 
     fn iconst(eg: &mut EGraph, v: i64) -> ClassId {
-        add_node(eg, Op::Pure(PureOp::Iconst(v, Type::I64)), &[])
+        eg.add_op(PureOp::Iconst(v, Type::I64), &[])
     }
 
     fn param(eg: &mut EGraph, idx: u32) -> ClassId {
-        add_node(eg, Op::Pure(PureOp::Param(idx, Type::I64)), &[])
+        eg.add_op(PureOp::Param(idx, Type::I64), &[])
     }
 
     #[test]
@@ -572,7 +564,7 @@ mod tests {
         let mut eg = EGraph::new();
         let s2 = stack_addr(&mut eg, 2);
         let c8 = iconst(&mut eg, 8);
-        let s2_plus_8 = add_node(&mut eg, Op::Pure(PureOp::Add), &[s2, c8]);
+        let s2_plus_8 = eg.add_op(PureOp::Add, &[s2, c8]);
         let s0 = stack_addr(&mut eg, 0);
         let ai = AliasInfo::new();
         assert!(!ai.may_alias(s2_plus_8, s0, &eg));
@@ -585,7 +577,7 @@ mod tests {
         let mut eg = EGraph::new();
         let p0 = param(&mut eg, 0);
         let c8 = iconst(&mut eg, 8);
-        let p0_plus_8 = add_node(&mut eg, Op::Pure(PureOp::Add), &[p0, c8]);
+        let p0_plus_8 = eg.add_op(PureOp::Add, &[p0, c8]);
         let s0 = stack_addr(&mut eg, 0);
         let ai = AliasInfo::new();
         assert!(ai.may_alias(p0_plus_8, s0, &eg));
@@ -597,7 +589,7 @@ mod tests {
         let mut eg = EGraph::new();
         let s2 = stack_addr(&mut eg, 2);
         let c8 = iconst(&mut eg, 8);
-        let s2_plus_8 = add_node(&mut eg, Op::Pure(PureOp::Add), &[s2, c8]);
+        let s2_plus_8 = eg.add_op(PureOp::Add, &[s2, c8]);
         let s2b = stack_addr(&mut eg, 2);
         let ai = AliasInfo::new();
         assert!(ai.may_alias(s2_plus_8, s2b, &eg));
@@ -633,8 +625,8 @@ mod tests {
         let s0 = stack_addr(&mut eg, 0);
         let c0 = iconst(&mut eg, 0);
         let c8 = iconst(&mut eg, 8);
-        let a0 = add_node(&mut eg, Op::Pure(PureOp::Add), &[s0, c0]);
-        let a8 = add_node(&mut eg, Op::Pure(PureOp::Add), &[s0, c8]);
+        let a0 = eg.add_op(PureOp::Add, &[s0, c0]);
+        let a8 = eg.add_op(PureOp::Add, &[s0, c8]);
         let ai = AliasInfo::new();
         assert!(ai.may_alias(a0, a8, &eg));
         assert!(!ai.must_alias(a0, a8, &eg));
@@ -656,11 +648,7 @@ mod tests {
         let mut eg = EGraph::new();
         let s2 = stack_addr(&mut eg, 2);
         let c4 = iconst(&mut eg, 4);
-        let addr_node = add_node(
-            &mut eg,
-            Op::Pure(PureOp::Addr { scale: 1, disp: 0 }),
-            &[s2, c4],
-        );
+        let addr_node = eg.add_op(PureOp::Addr { scale: 1, disp: 0 }, &[s2, c4]);
         let s2b = stack_addr(&mut eg, 2);
         let s3 = stack_addr(&mut eg, 3);
         let ai = AliasInfo::new();
@@ -677,7 +665,7 @@ mod tests {
         let mut eg = EGraph::new();
         let s = stack_addr(&mut eg, 0);
         let g = global_addr(&mut eg, "g");
-        let sum = add_node(&mut eg, Op::Pure(PureOp::Add), &[s, g]);
+        let sum = eg.add_op(PureOp::Add, &[s, g]);
         let ai = AliasInfo::new();
         assert_eq!(ai.classify(sum, &eg), AddrBase::Unknown);
     }
@@ -690,7 +678,7 @@ mod tests {
         let mut cur = stack_addr(&mut eg, 0);
         for _ in 0..32 {
             let c = iconst(&mut eg, 1);
-            cur = add_node(&mut eg, Op::Pure(PureOp::Add), &[cur, c]);
+            cur = eg.add_op(PureOp::Add, &[cur, c]);
         }
         let ai = AliasInfo::new();
         // Depth cap kicks in; conservative Unknown is acceptable (and the
@@ -707,7 +695,7 @@ mod tests {
         let mut eg = EGraph::new();
         let s = stack_addr(&mut eg, 7);
         let c = iconst(&mut eg, 16);
-        let add = add_node(&mut eg, Op::Pure(PureOp::Add), &[s, c]);
+        let add = eg.add_op(PureOp::Add, &[s, c]);
         let ai = AliasInfo::new();
         assert_eq!(ai.classify(add, &eg), AddrBase::StackSlot(7));
         // Second call should hit the memo cache — just verify same answer.

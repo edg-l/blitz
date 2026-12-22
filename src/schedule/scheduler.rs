@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use crate::egraph::extract::{VReg, VRegInst};
 use crate::ir::op::{Op, PureOp};
 
-// ── DAG representation (9.1) ──────────────────────────────────────────────────
+// ── DAG representation ──────────────────────────────────────────────────
 
 /// A node in the scheduling DAG.
 pub struct DagNode {
@@ -154,7 +154,7 @@ fn is_effectful(_op: &Op) -> bool {
     false
 }
 
-// ── Priority computation (9.2) ────────────────────────────────────────────────
+// ── Priority computation ────────────────────────────────────────────────
 
 /// Scheduling priority data per node.
 struct Priority {
@@ -229,7 +229,7 @@ fn compute_priorities(dag: &ScheduleDag) -> Vec<Priority> {
         .collect()
 }
 
-// ── List scheduler (9.3) ──────────────────────────────────────────────────────
+// ── List scheduler ──────────────────────────────────────────────────────
 
 /// A single scheduled instruction.
 #[derive(Clone, Debug)]
@@ -547,7 +547,7 @@ mod tests {
         peak
     }
 
-    // ── 9.5: Straight-line arithmetic - verify topological order ─────────────
+    // ── Straight-line arithmetic - verify topological order ─────────────
 
     /// Chain: v0 = iconst, v1 = iconst, v2 = x86add(v0,v1), v3 = proj0(v2)
     #[test]
@@ -564,7 +564,7 @@ mod tests {
         assert_topo_order(&scheduled);
     }
 
-    // ── 9.5: Diamond DAG - verify register pressure heuristic ────────────────
+    // ── Diamond DAG - verify register pressure heuristic ────────────────
 
     /// Diamond shape:
     ///   v0 = iconst 1
@@ -595,7 +595,7 @@ mod tests {
         assert_topo_order(&scheduled);
     }
 
-    // ── 9.5: Effectful ops stay in order ─────────────────────────────────────
+    // ── Effectful ops stay in order ─────────────────────────────────────
 
     /// Two effectful ops in original order must appear in that order.
     /// We simulate effectful ops by building a DAG manually and injecting
@@ -649,7 +649,7 @@ mod tests {
         );
     }
 
-    // ── 9.5: effectful ordering via DAG builder ───────────────────────────────
+    // ── effectful ordering via DAG builder ───────────────────────────────
 
     /// Verify that ScheduleDag::build inserts effectful ordering edges.
     /// We cannot test this with the current Op set (all pure), so we verify
@@ -667,7 +667,7 @@ mod tests {
         assert!(!dag.succs[1].contains(&0));
     }
 
-    // ── 9.6: SPIKE - Register pressure measurement ────────────────────────────
+    // ── SPIKE - Register pressure measurement ────────────────────────────
 
     /// DAG shape: chain
     ///   v0 -> v1 -> v2 -> v3 -> v4

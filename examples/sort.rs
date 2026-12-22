@@ -19,7 +19,7 @@ int main(void) {
 }
 "#;
 
-pub fn main() {
+pub(crate) fn main() {
     // for i in 1..n {
     //     let value = a[i];
     //     let mut j = i;

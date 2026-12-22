@@ -418,7 +418,7 @@ pub(super) fn collect_block_roots(block: &BasicBlock, egraph: &EGraph) -> Vec<Cl
 /// Each `Jump`/`Branch` argument list goes from [`TermArgs::Classes`] to
 /// [`TermArgs::Committed`]. After this, "which register carries this argument" is a
 /// fact the CFG states rather than a question every later pass answers against a
-/// position-keyed map -- the seam that produced seven wrong-code bugs.
+/// position-keyed map.
 ///
 /// Resolved through the *block's own* snapshot, not the function-wide map: a
 /// class re-emitted per block has one VReg per block, and the function-wide map
@@ -433,16 +433,9 @@ pub(super) fn collect_block_roots(block: &BasicBlock, egraph: &EGraph) -> Vec<Cl
 ///   self-copy: the parameter is the value's storage for the whole loop and the
 ///   latch has no VReg of its own for it.
 ///
-/// **Neither changes an answer at this point, measured**: over the lit suite and
-/// 90 generated programs at both levels, the override and the snapshot never
-/// disagree. They existed because the resolution used to happen after the
-/// splitter, where the snapshot no longer covers the point -- a header that
-/// spills its parameter truncates the class's segment, the value looks dead over
-/// the loop body, and the header re-spills a register the latch has since reused.
-/// Resolving before the splitter, where every segment is still full-range, is
-/// what made them inert. They stay because which answer is right where the two
-/// *would* differ is unproven, and the shape is unreached rather than
-/// unreachable.
+/// The override and the snapshot agree on every test program, because every
+/// segment is still full-range here. The overrides stay because no proof says
+/// the two must agree.
 ///
 /// Must run after extraction and DCE2, and before the splitter -- the splitter's
 /// operand rewriting is what makes a pressure decision stick, and it works on
@@ -514,8 +507,7 @@ pub(super) fn commit_terminator_arg_vregs(
                 let canon = egraph.unionfind.find_immutable(cid);
                 // An argument with no VReg at the block exit has nothing for the
                 // copy to read, wherever the question is asked. Reporting it here
-                // names the argument; skipping it silently is how the old
-                // derivations came to disagree about which argument was which.
+                // names the argument.
                 let vreg = overrides
                     .get(&canon)
                     .copied()
@@ -743,11 +735,6 @@ pub(super) fn commit_block_param_vregs(
 ///    so once the splitter cross-block-spills that definition and truncates its
 ///    segment to the defining block, nothing else names the value here -- 9 of 40
 ///    generated programs failed to compile at -O1 on exactly that.
-///
-/// A fourth source was here and is gone: the override linearization minted for a
-/// parameter whose class an earlier non-dominating block emitted. It answered
-/// **0 of 123595** resolutions, because linearization gives such a parameter a
-/// `BlockParam` instruction of its own and source 1 then answers first.
 pub(super) fn resolve_block_param_vreg(
     target_block: &BasicBlock,
     pidx: u32,
@@ -1279,9 +1266,8 @@ mod tests {
     ///
     /// `licm::insert_preheader` appends preheaders past the end of
     /// `func.blocks`, so a loop's blocks can carry higher indices than the code
-    /// after it. The back-edge-by-index rule this used to be scored the body 0
-    /// here and `block_layout_order` followed the exit, which puts the header's
-    /// conditional back on the taken side.
+    /// after it. A rule that read back edges off the indices would score
+    /// the body 0 here, and `block_layout_order` would follow the exit.
     #[test]
     fn loop_depth_survives_blocks_being_out_of_loop_order() {
         // 0 -> 1 header, 1 -> {3 body, 2 exit}, 3 -> 1, 2 returns. The body's
@@ -1331,7 +1317,7 @@ mod tests {
         let func = unreachable_cycle();
         let order = block_layout_order(&func);
         assert_eq!(order[0], 0);
-        let mut sorted = order.clone();
+        let mut sorted = order;
         sorted.sort_unstable();
         assert_eq!(sorted, (0..func.blocks.len()).collect::<Vec<_>>());
     }

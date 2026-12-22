@@ -40,12 +40,10 @@ Emitted code stays identical (`tests/run_identity.sh` against
 `~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
 otherwise. In order:
 
-1. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
-   the forwarding and dead-store walks, known-bits and algebraic rules.
-2. Defensive code: silent fallbacks become errors that name the function and the value.
-3. Comments that tell history, and test scripts that repeat each other.
-4. Lints in the gates that keep functions and parameter lists from growing back.
-5. Profile compile time.
+1. Functions over 150 lines split, and `clippy::too_many_lines` on at that length so they
+   do not grow back.
+2. Test scripts that repeat each other.
+3. Profile compile time.
 
 ## Roadmap
 

@@ -12,7 +12,7 @@ use super::graph::Interference;
 
 impl Colouring {
     /// The class to relieve first.
-    pub fn overfull_class(&self) -> RegClass {
+    pub(super) fn overfull_class(&self) -> RegClass {
         if self.gpr_overshoot > 0 {
             RegClass::GPR
         } else {
@@ -35,7 +35,7 @@ impl Attempt<'_> {
     /// verdict on the program and not on which point this one relieved. Cheapest
     /// first, by Chaitin's ratio: the references, weighted by loop depth, over the
     /// number of uncovered points the value crosses.
-    pub fn choose_spills(
+    pub(super) fn choose_spills(
         &self,
         interference: &Interference,
         colouring: &Colouring,

@@ -78,7 +78,7 @@ fn translate(source: &str) -> Function {
     b.finalize().expect("valid IR")
 }
 
-pub fn main() {
+pub(crate) fn main() {
     let obj = compile(translate(HELLO), &CompileOptions::default(), None).expect("compiles");
     assert_eq!(support::run("brainfuck", &obj, Some(C)), "Hello World!\n");
 }

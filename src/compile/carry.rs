@@ -27,9 +27,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use smallvec::smallvec;
-
-use crate::egraph::{EGraph, ENode};
+use crate::egraph::EGraph;
 use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
@@ -207,10 +205,7 @@ fn carry_loop(
 
         // The first iteration's value, read where the loop is entered.
         let uid = egraph.fresh_effect_uid();
-        let seed = egraph.add(ENode {
-            op: Op::Pseudo(PseudoOp::LoadResult(uid, load.ty.clone())),
-            children: smallvec![],
-        });
+        let seed = egraph.add_op(PseudoOp::LoadResult(uid, load.ty.clone()), &[]);
         let preheader = &mut func.blocks[edges.preheader_idx].ops;
         let at = preheader.len() - 1;
         preheader.insert(
@@ -226,10 +221,10 @@ fn carry_loop(
         func.blocks[loop_info.header_idx]
             .param_types
             .push(load.ty.clone());
-        let carried = egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(header_id, param_idx, load.ty.clone())),
-            children: smallvec![],
-        });
+        let carried = egraph.add_op(
+            PureOp::BlockParam(header_id, param_idx, load.ty.clone()),
+            &[],
+        );
         push_header_arg(func, edges.preheader_idx, header_id, seed);
         for &latch in &edges.latch_indices {
             push_header_arg(func, latch, header_id, store.value);

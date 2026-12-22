@@ -28,7 +28,7 @@ int main(void) {
 }
 "#;
 
-pub fn main() {
+pub(crate) fn main() {
     let shape = Layout::c(&[Type::I64, Type::F64, Type::F64]);
     const TAG: usize = 0;
     const A: usize = 1;

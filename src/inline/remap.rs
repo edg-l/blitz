@@ -242,8 +242,7 @@ impl RemapContext {
     }
 }
 
-/// Find the maximum UID used in LoadResult/CallResult ops across a function's e-graph
-/// and effectful ops (for merged-away classes whose UIDs may not appear in live e-nodes).
+/// Returns the highest UID a `LoadResult` or `CallResult` of `func` carries.
 fn max_uid_in_function(func: &Function) -> u32 {
     let mut max_uid = 0u32;
 
@@ -257,34 +256,6 @@ fn max_uid_in_function(func: &Function) -> u32 {
                         max_uid = max_uid.max(*uid);
                     }
                     _ => {}
-                }
-            }
-        }
-
-        // Scan effectful ops for result ClassIds, then look up their UIDs in the egraph.
-        // This catches UIDs from merged-away classes that no longer have live e-nodes.
-        for block in &func.blocks {
-            for op in &block.ops {
-                let result_ids: Vec<ClassId> = match op {
-                    EffectfulOp::Load { result, .. } => vec![result.class()],
-                    EffectfulOp::Call { results, .. } => {
-                        results.iter().map(EffOperand::class).collect()
-                    }
-                    _ => continue,
-                };
-                for cid in result_ids {
-                    let canon = egraph.unionfind.find_immutable(cid);
-                    if (canon.0 as usize) < egraph.classes.len() {
-                        for enode in &egraph.classes[canon.0 as usize].nodes {
-                            match &enode.op {
-                                Op::Pseudo(PseudoOp::LoadResult(uid, _))
-                                | Op::Pseudo(PseudoOp::CallResult(uid, _)) => {
-                                    max_uid = max_uid.max(*uid);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
                 }
             }
         }

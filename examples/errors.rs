@@ -5,7 +5,7 @@
 use blitzgen::ir::builder::{BuildError, FunctionBuilder};
 use blitzgen::ir::types::Type;
 
-pub fn main() {
+pub(crate) fn main() {
     // A block that never ends.
     let b = FunctionBuilder::new("no_return", &[], &[]);
     let error = b.finalize().expect_err("the block has no terminator");

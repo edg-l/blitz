@@ -41,13 +41,12 @@ pub(super) fn canonicalize_class_refs(func: &mut Function, egraph: &EGraph) -> u
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::builder::FunctionBuilder;
     use crate::ir::effectful::{EffOperand, EffectfulOp};
-    use crate::ir::op::{Op, PureOp};
+    use crate::ir::op::PureOp;
     use crate::ir::types::Type;
     use crate::verify::{VerifyLevel, verify_function_at};
 
@@ -69,10 +68,7 @@ mod tests {
             other => panic!("expected Ret, got {other:?}"),
         };
 
-        let other = egraph.add(ENode {
-            op: Op::Pure(PureOp::Iconst(4242, Type::I64)),
-            children: smallvec![],
-        });
+        let other = egraph.add_op(PureOp::Iconst(4242, Type::I64), &[]);
         egraph.merge(returned.class(), other);
         egraph.rebuild();
 

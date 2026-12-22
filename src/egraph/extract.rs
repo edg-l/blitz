@@ -31,7 +31,7 @@ fn nests(inner: &Segment, outer: &Segment) -> bool {
 /// Range-keyed map from e-class IDs to virtual registers.
 ///
 /// Each class may have multiple non-overlapping segments once the pressure
-/// splitter (Phase 5) inserts new VRegs for split live ranges. Before the
+/// splitter inserts new VRegs for split live ranges. Before the
 /// splitter runs all classes have a single full-range segment spanning
 /// `BLOCK_ENTRY(0)..=BLOCK_EXIT(last_block)`.
 ///
@@ -41,7 +41,7 @@ fn nests(inner: &Segment, outer: &Segment) -> bool {
 /// tree: linearization moves a class in and out of the map once per block whose
 /// emitter's scope changes, and each such move touched the index too.
 ///
-/// `split_generation` is bumped by `apply_plan_to` (Phase 5) whenever splitter
+/// `split_generation` is bumped by `apply_plan_to` whenever splitter
 /// output is committed. Consumers that must run AFTER the splitter can assert
 /// `split_generation > 0` to detect ordering mistakes.
 #[derive(Debug, Clone, Default)]
@@ -96,7 +96,7 @@ impl ClassVRegMap {
     ///
     /// Full-range means `BLOCK_ENTRY(0)..=BLOCK_EXIT(u32::MAX as usize)`,
     /// covering all program points in the function. Used during VReg
-    /// linearization (Phase 3 of the pipeline) when no splitting has occurred.
+    /// linearization, before any splitting.
     pub fn insert_full_range(&mut self, class: ClassId, vreg: VReg) {
         let start = ProgramPoint::block_entry(0);
         let end = ProgramPoint {
@@ -164,10 +164,8 @@ impl ClassVRegMap {
             .push(Segment { vreg, start, end });
     }
 
-    /// Legacy shim: insert a single (class, vreg) mapping, replacing any existing entry.
-    ///
-    /// Implemented as `insert_full_range`. Retained for construction sites that
-    /// haven't been migrated to `insert_full_range` yet.
+    /// Maps `class` to `vreg` at every point, replacing the segments it had and
+    /// taking `vreg` from any other class.
     pub fn insert_single(&mut self, class: ClassId, vreg: VReg) {
         // One `entry` for the class rather than a get, a remove and an insert:
         // linearize's scope restore calls this once per class per block, so each
@@ -497,7 +495,7 @@ pub fn extract_with_policy(
     // makes progress extracts at least one new class (increasing memo.len()), so
     // the loop terminates after at most |order| rounds, or earlier if no progress
     // is made (stuck on unresolvable cycles).
-    let mut remaining: Vec<ClassId> = order.clone();
+    let mut remaining: Vec<ClassId> = order;
     loop {
         let prev_len = memo.len();
         let mut still_remaining = Vec::new();
@@ -1058,45 +1056,32 @@ fn vreg_dfs(
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::op::MachOp;
     use crate::ir::types::Type;
 
     fn iconst(g: &mut EGraph, v: i64) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Iconst(v, Type::I64), &[])
     }
 
     /// An opaque I64 value. A constant is not a stand-in for one: the cost model
     /// charges a constant read by an address computation for the `mov` that puts
     /// it in a register.
     fn param(g: &mut EGraph, idx: u32) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Param(idx, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Param(idx, Type::I64), &[])
     }
 
     fn x86add(g: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Mach(MachOp::X86Add),
-            children: smallvec![a, b],
-        })
+        g.add_op(MachOp::X86Add, &[a, b])
     }
 
     fn proj0(g: &mut EGraph, pair: ClassId) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Proj0),
-            children: smallvec![pair],
-        })
+        g.add_op(PureOp::Proj0, &[pair])
     }
 
-    // 5.4: E-class with one machine node extracts it.
+    // E-class with one machine node extracts it.
     #[test]
     fn single_machine_node_extracts() {
         let mut g = EGraph::new();
@@ -1114,7 +1099,7 @@ mod tests {
         );
     }
 
-    // 5.4: E-class with generic + machine picks machine (finite cost).
+    // E-class with generic + machine picks machine (finite cost).
     #[test]
     fn generic_and_machine_picks_machine() {
         let mut g = EGraph::new();
@@ -1122,10 +1107,7 @@ mod tests {
         let b = iconst(&mut g, 20);
 
         // IR-level Add
-        let ir_add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        });
+        let ir_add = g.add_op(PureOp::Add, &[a, b]);
 
         // Machine X86Add + Proj0
         let pair = x86add(&mut g, a, b);
@@ -1148,16 +1130,13 @@ mod tests {
         );
     }
 
-    // 5.4: E-class with only generic nodes fails with diagnostic.
+    // E-class with only generic nodes fails with diagnostic.
     #[test]
     fn only_generic_nodes_fails() {
         let mut g = EGraph::new();
         let a = iconst(&mut g, 1);
         let b = iconst(&mut g, 2);
-        let ir_add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        });
+        let ir_add = g.add_op(PureOp::Add, &[a, b]);
 
         let cm = CostModel::new();
         let err = extract(&g, &[ir_add], &cm).expect_err("should fail");
@@ -1165,7 +1144,7 @@ mod tests {
         assert!(err.ops.contains(&Op::Pure(PureOp::Add)));
     }
 
-    // 5.6: VReg linearization produces instructions in def-before-use order.
+    // VReg linearization produces instructions in def-before-use order.
     #[test]
     fn vreg_insts_def_before_use() {
         let mut g = EGraph::new();
@@ -1193,7 +1172,7 @@ mod tests {
         }
     }
 
-    // 5.7: Load with addressing mode — Addr node is extracted.
+    // Load with addressing mode — Addr node is extracted.
     // The e-graph contains Addr{scale:4,disp:0}(base, Proj0(X86Shl(idx, two)))
     // Extraction should pick the Addr node (cost 0) over a plain address.
     #[test]
@@ -1204,16 +1183,10 @@ mod tests {
         let two = iconst(&mut g, 2);
 
         // idx << 2  (= idx * 4)
-        let shl = g.add(ENode {
-            op: Op::Pure(PureOp::Shl),
-            children: smallvec![idx, two],
-        });
+        let shl = g.add_op(PureOp::Shl, &[idx, two]);
 
         // base + (idx << 2)
-        let addr = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![base, shl],
-        });
+        let addr = g.add_op(PureOp::Add, &[base, shl]);
 
         let cm = CostModel::new();
         let addr_canon = g.unionfind.find_immutable(addr);
@@ -1237,7 +1210,7 @@ mod tests {
         );
     }
 
-    // 5.8: Correctness — 5 small IR programs, no infinite-cost nodes, def-before-use.
+    // Correctness — 5 small IR programs, no infinite-cost nodes, def-before-use.
     #[test]
     fn extraction_correctness_five_programs() {
         use crate::ir::condcode::CondCode;
@@ -1294,10 +1267,7 @@ mod tests {
             let mut g = EGraph::with_rules();
             let a = iconst(&mut g, 10);
             let b = iconst(&mut g, 5);
-            let flags = g.add(ENode {
-                op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-                children: smallvec![a, b],
-            });
+            let flags = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, b]);
             g.rebuild();
             let flags_canon = g.unionfind.find_immutable(flags);
             let result = extract(&g, &[flags_canon], &cm).expect("p4 ok");
@@ -1403,7 +1373,7 @@ mod tests {
 
     // ── extract_at tests ──────────────────────────────────────────────────────
 
-    // 3.2a: Iconst is selectable even when not in live_classes.
+    // Iconst is selectable even when not in live_classes.
     #[test]
     fn extract_at_prefers_free_remat() {
         let mut g = EGraph::new();
@@ -1424,7 +1394,7 @@ mod tests {
         );
     }
 
-    // 3.2b: X86Add where both children are live: picks X86Add.
+    // X86Add where both children are live: picks X86Add.
     #[test]
     fn extract_at_uses_live_child() {
         let mut g = EGraph::new();
@@ -1451,7 +1421,7 @@ mod tests {
         assert!(ext.is_some(), "should extract when children are live");
     }
 
-    // 3.2c: A deep tree where no internals are live and internals are expensive:
+    // A deep tree where no internals are live and internals are expensive:
     // the class can still be extracted (children have memo entries).
     #[test]
     fn extract_at_rejects_nonlive_expensive_children() {
@@ -1482,7 +1452,7 @@ mod tests {
         );
     }
 
-    // 3.2d: extract_at agrees with extract when everything is live.
+    // extract_at agrees with extract when everything is live.
     #[test]
     fn extract_at_matches_extract_when_all_live() {
         let mut g = EGraph::new();
@@ -1508,20 +1478,14 @@ mod tests {
         );
     }
 
-    // 3.2e: A class containing only a generic Add (infinite cost) returns None.
+    // A class containing only a generic Add (infinite cost) returns None.
     #[test]
     fn extract_at_returns_none_on_truly_infeasible() {
-        use crate::egraph::enode::ENode;
-        use smallvec::smallvec;
-
         let mut g = EGraph::new();
         let a = iconst(&mut g, 1);
         let b = iconst(&mut g, 2);
         // Only a generic Add — no machine node.
-        let ir_add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        });
+        let ir_add = g.add_op(PureOp::Add, &[a, b]);
 
         let cm = CostModel::new();
         let ir_add_canon = g.unionfind.find_immutable(ir_add);
@@ -1548,7 +1512,7 @@ mod tests {
         ProgramPoint { block, inst }
     }
 
-    // 4.7a: insert two segments for different classes, lookup at various points.
+    // insert two segments for different classes, lookup at various points.
     #[test]
     fn multi_segment_insert_and_lookup() {
         let mut map = ClassVRegMap::new();
@@ -1568,7 +1532,7 @@ mod tests {
         assert_eq!(map.lookup(c1, pp(0, 0)), None); // out of c1's range
     }
 
-    // 4.7b: lookup respects range boundaries.
+    // lookup respects range boundaries.
     #[test]
     fn lookup_respects_range_boundaries() {
         let mut map = ClassVRegMap::new();
@@ -1589,7 +1553,7 @@ mod tests {
         assert_eq!(map.lookup(c0, pp(0, 11)), None); // past end
     }
 
-    // 4.7c: debug_assert fires if two segments overlap at the same point.
+    // debug_assert fires if two segments overlap at the same point.
     // Only testable in debug builds.
     #[test]
     #[cfg(debug_assertions)]
@@ -1621,7 +1585,7 @@ mod tests {
         );
     }
 
-    // 4.7d: empty class returns None for lookup.
+    // empty class returns None for lookup.
     #[test]
     fn empty_class_returns_none() {
         let map = ClassVRegMap::new();
@@ -1629,7 +1593,7 @@ mod tests {
         assert_eq!(map.lookup_any(ClassId(0)), None);
     }
 
-    // 4.7e: lookup_any picks the first segment's VReg.
+    // lookup_any picks the first segment's VReg.
     #[test]
     fn lookup_any_picks_first_segment() {
         let mut map = ClassVRegMap::new();
@@ -1644,7 +1608,7 @@ mod tests {
         assert_eq!(map.lookup_any(c0), Some(v0));
     }
 
-    // 4.7f: iter_segments yields all segments.
+    // iter_segments yields all segments.
     #[test]
     fn iter_segments_yields_all() {
         let mut map = ClassVRegMap::new();
@@ -1666,7 +1630,7 @@ mod tests {
         assert!(segs.iter().any(|&(c, v, _, _)| c == c1 && v == v2));
     }
 
-    // 4.7g: truncate_segment_start updates both forward and inverse index.
+    // truncate_segment_start updates both forward and inverse index.
     #[test]
     fn truncate_segment_start_updates_inverse() {
         let mut map = ClassVRegMap::new();

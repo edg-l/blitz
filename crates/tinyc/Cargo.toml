@@ -12,3 +12,6 @@ path = "src/main.rs"
 [dependencies]
 blitzgen = { path = "../.." }
 tracing = "0.1"
+
+[lints]
+workspace = true

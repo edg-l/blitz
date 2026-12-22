@@ -24,7 +24,7 @@ fn build_add() -> Function {
     builder.finalize().expect("add finalize")
 }
 
-// 14.3: DiagnosticSink test.
+// DiagnosticSink test.
 #[test]
 fn diagnostic_sink_receives_stats() {
     struct VecSink(Vec<String>);
@@ -50,7 +50,7 @@ fn diagnostic_sink_receives_stats() {
     assert!(all.contains("egraph:"), "should have egraph stats");
 }
 
-// 14.4: identity(x) -> x
+// identity(x) -> x
 #[test]
 fn e2e_identity() {
     if !has_tool("cc") {
@@ -103,7 +103,7 @@ fn e2e_identity() {
     let _ = std::fs::remove_file(&bin_path);
 }
 
-// 14.5: add(a, b) -> a + b
+// add(a, b) -> a + b
 #[test]
 fn e2e_add() {
     if !has_tool("cc") {
@@ -156,7 +156,7 @@ fn e2e_add() {
     let _ = std::fs::remove_file(&bin_path);
 }
 
-// 14.2: Multi-function compilation.
+// Multi-function compilation.
 #[test]
 fn compile_module_two_functions() {
     if !has_tool("cc") {
@@ -246,7 +246,7 @@ fn link_and_run_obj(
     link_and_run(test_name, &bytes, c_main)
 }
 
-// 14.6: Conditional branch — max(a, b) using select/cmov (single-block).
+// Conditional branch — max(a, b) using select/cmov (single-block).
 //
 // Build: icmp(Sgt, a, b) -> flags; select(flags, a, b) -> result; ret(result)
 // After isel, Select becomes X86Cmov; stays single-block, no branch needed.
@@ -281,7 +281,7 @@ int main(void) {
     }
 }
 
-// 14.7: Loop — sum 1..=n using multi-block with back-edge.
+// Loop — sum 1..=n using multi-block with back-edge.
 //
 // IR structure:
 //   BB0 (entry): jump(BB1, [0, 1])
@@ -344,7 +344,7 @@ int main(void) {
     }
 }
 
-// 14.8: Function call — call an external C function.
+// Function call — call an external C function.
 //
 // Build: abs(x) = x >= 0 ? x : -x  using select + icmp + sub(0, x)
 // Alternatively: call abs() from libc.
@@ -378,7 +378,7 @@ int main(void) {
     }
 }
 
-// 14.9: Addressing modes — compile a function using scaled-index addressing.
+// Addressing modes — compile a function using scaled-index addressing.
 //
 // Build: stride_offset(base, idx) = base + idx * 4
 // After isel + addr-mode rules, this should compile to a LEA with scale.
@@ -432,7 +432,7 @@ int main(void) {
     }
 }
 
-// 14.10: Register pressure — 20+ simultaneously live values.
+// Register pressure — 20+ simultaneously live values.
 //
 // Build a function that uses more than 15 live values simultaneously
 // to exercise spilling. The function computes the sum of 20 constants
@@ -471,7 +471,7 @@ int main(void) {
     }
 }
 
-// 14.11: Flag fusion — if (a - b > 0) return a - b, else return 0.
+// Flag fusion — if (a - b > 0) return a - b, else return 0.
 //
 // The optimizer should fuse the subtraction that produces the value
 // with the comparison, emitting a single SUB instruction (no CMP needed).
@@ -530,7 +530,7 @@ int main(void) {
     }
 }
 
-// 14.12: Snapshot — compile identity + add, store reference disassembly.
+// Snapshot — compile identity + add, store reference disassembly.
 //
 // Compiles both functions and verifies the disassembly matches a known
 // reference. If objdump is unavailable, just verify compilation succeeds.
@@ -579,7 +579,7 @@ fn e2e_snapshot() {
     }
 }
 
-// 14.9: Branch relaxation -- short-form jumps.
+// Branch relaxation -- short-form jumps.
 //
 // Compile a simple conditional (two blocks) and verify that the jump bytes
 // use the short form (EB for JMP, 7x for Jcc) since the blocks are close
@@ -2010,7 +2010,7 @@ fn codegen_optimizer_reduces_code_size() {
 
 // ── Division e2e tests ───────────────────────────────────────────────
 
-// 9.1a: Signed division — sdiv(17, 3) == 5
+// Signed division — sdiv(17, 3) == 5
 #[test]
 fn e2e_sdiv() {
     let mut builder = FunctionBuilder::new("blitz_sdiv", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2037,7 +2037,7 @@ int main(void) {
     }
 }
 
-// 9.1b: Signed remainder — srem(17, 3) == 2
+// Signed remainder — srem(17, 3) == 2
 #[test]
 fn e2e_srem() {
     let mut builder = FunctionBuilder::new("blitz_srem", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2064,7 +2064,7 @@ int main(void) {
     }
 }
 
-// 9.1c: Signed division negative — sdiv(-7, 2) == -3 (truncation toward zero)
+// Signed division negative — sdiv(-7, 2) == -3 (truncation toward zero)
 #[test]
 fn e2e_sdiv_negative() {
     let mut builder = FunctionBuilder::new("blitz_sdiv_neg", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2091,7 +2091,7 @@ int main(void) {
     }
 }
 
-// 9.1d: Signed remainder negative — srem(-7, 2) == -1 (sign follows dividend)
+// Signed remainder negative — srem(-7, 2) == -1 (sign follows dividend)
 #[test]
 fn e2e_srem_negative() {
     let mut builder = FunctionBuilder::new("blitz_srem_neg", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2118,7 +2118,7 @@ int main(void) {
     }
 }
 
-// 9.1e: Unsigned division — udiv(17, 3) == 5
+// Unsigned division — udiv(17, 3) == 5
 #[test]
 fn e2e_udiv() {
     let mut builder = FunctionBuilder::new("blitz_udiv", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2146,7 +2146,7 @@ int main(void) {
     }
 }
 
-// 9.1f: Unsigned remainder — urem(17, 3) == 2
+// Unsigned remainder — urem(17, 3) == 2
 #[test]
 fn e2e_urem() {
     let mut builder = FunctionBuilder::new("blitz_urem", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2232,7 +2232,7 @@ fn e2e_select_with_floats() {
         let mut calls = String::new();
         for (name, cc, test) in &cases {
             for (ty, c_ty, suffix) in [(Type::F64, "double", "d"), (Type::F32, "float", "s")] {
-                let types = [ty.clone(), ty.clone(), Type::I64, Type::I64];
+                let types = [ty.clone(), ty, Type::I64, Type::I64];
                 let name = format!("{name}_{suffix}");
                 let mut b = FunctionBuilder::new(&name, &types, &[Type::I64]);
                 let p = b.params().to_vec();
@@ -2273,7 +2273,7 @@ fn e2e_select_with_floats() {
     }
 }
 
-// 9.1g: Shared operands — sdiv(a,b) and srem(a,b) in the same function.
+// Shared operands — sdiv(a,b) and srem(a,b) in the same function.
 //
 // Both operations on the same (a,b) should share one X86Idiv node via egraph
 // memoization, so the function emits a single IDIV instruction.
@@ -2320,7 +2320,7 @@ int main(void) {
     }
 }
 
-// 9.1h: Division inside a loop — tests regalloc with division in a back-edge.
+// Division inside a loop — tests regalloc with division in a back-edge.
 //
 // Implements: sum_of_remainders(n) = sum of (i % 3) for i in 1..=n
 #[test]

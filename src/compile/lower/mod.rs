@@ -36,7 +36,7 @@ pub(super) struct BlockFacts {
 }
 
 impl BlockFacts {
-    pub fn of(schedule: &[ScheduledInst]) -> Self {
+    pub(super) fn of(schedule: &[ScheduledInst]) -> Self {
         BlockFacts {
             div_results: division_results(schedule),
             value_read: schedule

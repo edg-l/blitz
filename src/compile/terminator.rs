@@ -379,10 +379,8 @@ pub(super) fn lower_terminator(
                     imm: value,
                 }));
             } else if let Some(&ret_cid) = val.as_ref() {
-                // A returned value that resolves to no register used to emit no
-                // move at all, so the function returned whatever the ABI register
-                // happened to hold -- a wrong answer with nothing downstream able
-                // to see it. There is no correct code to emit here, so say so.
+                // Without a move the function would return whatever the ABI
+                // register happened to hold, and nothing downstream could see it.
                 let ret_reg = ret_value_reg(site.args, ctx.regs).ok_or_else(|| {
                     ctx.error(
                         "lowering",
@@ -568,7 +566,8 @@ pub(super) fn lower_terminator(
 /// - If the param VReg has a register in `regalloc`, emit `PhiCopy::Reg`.
 /// - If the param VReg has NO register BUT `slot_spilled_params` has an entry
 ///   for `(target, param_idx)`, emit `PhiCopy::Slot` (store arg reg to slot).
-/// - Otherwise skip (legacy: "flow through cross-block spill slots" path).
+/// - A param in neither place is an error unless the argument is the param's
+///   own class, which needs no copy.
 ///
 /// `arg_base` is where this edge's arguments start among the terminator's: 0, or
 /// the true edge's argument count for a branch's false edge.
@@ -645,11 +644,9 @@ fn build_phi_copies(
         }
 
         let canon_arg = egraph.unionfind.find_immutable(arg.class);
-        // The operand the schedule carries is the answer, not a hint. It is the
-        // one the splitter rewrote and coalescing renamed, so it names the VReg
-        // that actually holds the value at this point; re-resolving the class
-        // through a map those passes mutated is what produced the wrong answers
-        // this op exists to stop.
+        // The operand the schedule carries is the one the splitter rewrote and
+        // coalescing renamed, so it names the VReg that holds the value at this
+        // point. The class map does not follow those rewrites.
         //
         // No operand means the argument travels through a stack slot, and the
         // slot store the splitter placed in this block already wrote it -- which
@@ -690,11 +687,6 @@ fn build_phi_copies(
                 // placed nowhere means the copy would read a register nothing
                 // wrote, and on a back edge a dropped copy is a loop that does
                 // not terminate.
-                //
-                // The comment this replaces claimed XMM values flowing through
-                // cross-block spill slots reach here. Nothing does: with this as
-                // a hard error, lit, the differential harness, the saved corpus
-                // and 600 generated programs are all green.
                 return Err(ctx.error(
                     "phi-elim",
                     format!(

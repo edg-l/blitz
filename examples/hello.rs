@@ -8,7 +8,7 @@ use blitzgen::ir::types::Type;
 
 mod support;
 
-pub fn main() {
+pub(crate) fn main() {
     let mut b = FunctionBuilder::new("main", &[], &[Type::I32]);
     let text = b.global_addr("greeting");
     b.call("puts", &[text], &[Type::I32]);

@@ -32,6 +32,9 @@ exclude = [
     "docs/",
 ]
 
+[lints]
+workspace = true
+
 [dependencies]
 smallvec = "1"
 tracing = "0.1"
@@ -42,6 +45,15 @@ blitztest = { path = "crates/blitztest" }
 
 [workspace]
 members = ["crates/tinyc", "crates/blitztest"]
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+redundant_clone = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 # Optimized, with the assertions kept. What every test harness runs.
 #

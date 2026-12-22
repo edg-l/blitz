@@ -59,7 +59,7 @@ pub(super) struct Access {
 
 impl Access {
     /// How far the address moves per iteration, in bytes.
-    pub fn per_iteration(&self, iv: &InductionVar) -> Option<i64> {
+    pub(super) fn per_iteration(&self, iv: &InductionVar) -> Option<i64> {
         self.form
             .as_ref()?
             .coefficient(iv.class)
@@ -306,10 +306,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    use smallvec::smallvec;
-
-    use crate::egraph::ENode;
-    use crate::ir::op::{Op, PureOp};
+    use crate::ir::op::PureOp;
     use crate::ir::types::Type;
 
     /// An access at `base + per_iteration * i + constant`, with the counter
@@ -334,17 +331,11 @@ mod tests {
     }
 
     fn counter(egraph: &mut EGraph) -> ClassId {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::BlockParam(1, 0, Type::I64)),
-            children: smallvec![],
-        })
+        egraph.add_op(PureOp::BlockParam(1, 0, Type::I64), &[])
     }
 
     fn base(egraph: &mut EGraph) -> ClassId {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Param(0, Type::I64)),
-            children: smallvec![],
-        })
+        egraph.add_op(PureOp::Param(0, Type::I64), &[])
     }
 
     fn check(build: impl Fn(&mut EGraph, ClassId) -> Vec<Access>) -> Option<Conflict> {
@@ -419,12 +410,7 @@ mod tests {
             param_idx: 0,
             step: 1,
         };
-        let bases = [0, 1].map(|param| {
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::Param(param, Type::I64)),
-                children: smallvec![],
-            })
-        });
+        let bases = [0, 1].map(|param| egraph.add_op(PureOp::Param(param, Type::I64), &[]));
         let accesses: Vec<Access> = accesses
             .iter()
             .map(|&(base, per_iteration, constant, is_store)| {

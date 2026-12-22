@@ -446,13 +446,9 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 /// in ABI order. Anything after them (the children of a folded `Addr`) is there
 /// only to keep liveness honest.
 ///
-/// This order is never disturbed. It used to be: operands were sorted by VReg
-/// index and deduped, which made the list a *set* and left Phase 7 to work out
-/// which member was the address. Every heuristic that did so was a wrong-code
-/// bug -- most recently a Load resolving its address to the register holding its
-/// own index, `mov ecx,0x7` then `mov esi,[rcx]`. Position survives what
-/// reconstruction cannot: the splitter rewrites operands by index, and
-/// coalescing renames them in place, so both preserve roles for free.
+/// This order is never disturbed, because lowering cannot work out from a set of
+/// VRegs which one is the address. The splitter rewrites operands by index and
+/// coalescing renames them in place, so both preserve roles.
 ///
 /// Duplicates are removed only from the trailing liveness operands. A role
 /// operand keeps its slot even when the same VReg fills two roles, as in
@@ -527,7 +523,7 @@ pub(super) fn populate_effectful_operands(
             let mut roles = Vec::with_capacity(ops.len());
             for op in ops {
                 // Dropping a role shifts every later one down an index, and
-                // Phase 7 reads roles by index.
+                // Lowering reads roles by index.
                 debug_assert!(
                     !matches!(op, EffOperand::Class(_)),
                     "effectful operand {op:?} has no committed VReg; \
@@ -558,12 +554,7 @@ pub(super) fn populate_effectful_operands(
                 }
                 // The LoadResult instruction is the one defining the result's
                 // VReg, which the CFG states.
-                let Some(result_vreg) = result.vreg() else {
-                    continue;
-                };
-                if let Some(inst) = schedule.iter_mut().find(|i| i.dst == result_vreg) {
-                    append_operands(inst, vregs);
-                }
+                append_operands(defining_inst(schedule, result), vregs);
             }
             EffectfulOp::Call { args, results, .. } => {
                 let vregs = committed_roles(&args.iter().collect::<Vec<_>>());
@@ -572,12 +563,7 @@ pub(super) fn populate_effectful_operands(
                     if vregs.is_empty() {
                         continue;
                     }
-                    let Some(result_vreg) = first_result.vreg() else {
-                        continue;
-                    };
-                    if let Some(inst) = schedule.iter_mut().find(|i| i.dst == result_vreg) {
-                        append_operands(inst, vregs);
-                    }
+                    append_operands(defining_inst(schedule, first_result), vregs);
                 } else {
                     // Void call: always insert VoidCallBarrier, even with no
                     // arg VRegs. The barrier is needed as a call-clobber marker
@@ -629,6 +615,22 @@ pub(super) fn populate_effectful_operands(
         vreg_group.insert(marker.dst, barrier_k);
         schedule.insert(insert_pos, marker);
     }
+}
+
+/// Returns the instruction defining an effectful op's result. Without it the op
+/// would lose its operands, and the registers they are in could be reused before
+/// the op reads them.
+fn defining_inst<'a>(
+    schedule: &'a mut [ScheduledInst],
+    result: &EffOperand,
+) -> &'a mut ScheduledInst {
+    let vreg = result
+        .vreg()
+        .unwrap_or_else(|| panic!("result {result:?} has no committed VReg"));
+    schedule
+        .iter_mut()
+        .find(|i| i.dst == vreg)
+        .unwrap_or_else(|| panic!("no instruction defines {vreg:?}, the result {result:?}"))
 }
 
 /// The successor edges a terminator has, each with the arguments it passes.

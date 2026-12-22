@@ -44,7 +44,7 @@ impl Stuck {
 }
 
 impl Attempt<'_> {
-    pub fn failure_message(
+    pub(super) fn failure_message(
         &self,
         stuck: Stuck,
         round: usize,
@@ -76,7 +76,12 @@ impl Attempt<'_> {
 
     /// Traces what a round is about to spill. A round that raises the overshoot is
     /// this choice going wrong.
-    pub fn trace_spills(&self, round: usize, colouring: &Colouring, chosen: &BTreeSet<usize>) {
+    pub(super) fn trace_spills(
+        &self,
+        round: usize,
+        colouring: &Colouring,
+        chosen: &BTreeSet<usize>,
+    ) {
         let name = self.request.func_name;
         if trace::enabled_for("regalloc", name) {
             tracing::debug!(

@@ -61,10 +61,7 @@ fn div(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             _ => PureOp::Zext(Type::I32),
         };
         for operand in [&mut a, &mut b] {
-            *operand = egraph.add(ENode {
-                op: Op::Pure(widen.clone()),
-                children: smallvec![*operand],
-            });
+            *operand = egraph.add_op(widen.clone(), &[*operand]);
         }
     }
     let (x86_op, use_proj0) = match &snap.op {
@@ -76,25 +73,19 @@ fn div(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
 
     // Create (or reuse) X86Idiv/X86Div(a, b) — memo dedup handles sharing.
-    let div_node = egraph.add(ENode {
-        op: x86_op,
-        children: smallvec![a, b],
-    });
+    let div_node = egraph.add_op(x86_op, &[a, b]);
 
-    let proj = egraph.add(ENode {
-        op: if use_proj0 {
+    let proj = egraph.add_op(
+        if use_proj0 {
             Op::Pure(PureOp::Proj0)
         } else {
             Op::Pure(PureOp::Proj1)
         },
-        children: smallvec![div_node],
-    });
+        &[div_node],
+    );
 
     equal.push(if is_byte {
-        egraph.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I8)),
-            children: smallvec![proj],
-        })
+        egraph.add_op(PureOp::Trunc(Type::I8), &[proj])
     } else {
         proj
     });
@@ -131,28 +122,16 @@ fn alu(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let b = snap.children[1];
 
     // Create X86Op(a, b)
-    let x86_node = egraph.add(ENode {
-        op: x86_op,
-        children: smallvec![a, b],
-    });
+    let x86_node = egraph.add_op(x86_op, &[a, b]);
 
     // Proj0 extracts the value result
-    let proj0 = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![x86_node],
-    });
+    let proj0 = egraph.add_op(PureOp::Proj0, &[x86_node]);
 
     equal.push(proj0);
 
     if snap.op == Op::Pure(PureOp::Sub) && egraph.get_constant(a).is_some_and(|(v, _)| v == 0) {
-        let neg = egraph.add(ENode {
-            op: Op::Mach(MachOp::X86Neg),
-            children: smallvec![b],
-        });
-        equal.push(egraph.add(ENode {
-            op: Op::Pure(PureOp::Proj0),
-            children: smallvec![neg],
-        }));
+        let neg = egraph.add_op(MachOp::X86Neg, &[b]);
+        equal.push(egraph.add_op(PureOp::Proj0, &[neg]));
     }
     equal
 }
@@ -173,14 +152,8 @@ fn shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let a = snap.children[0];
     let b = snap.children[1];
 
-    let x86_node = egraph.add(ENode {
-        op: x86_op,
-        children: smallvec![a, b],
-    });
-    let proj0 = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![x86_node],
-    });
+    let x86_node = egraph.add_op(x86_op, &[a, b]);
+    let proj0 = egraph.add_op(PureOp::Proj0, &[x86_node]);
 
     equal.push(proj0);
     equal
@@ -274,14 +247,8 @@ fn alu_imm(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return equal;
     };
 
-    let imm_node = egraph.add(ENode {
-        op: mk(imm),
-        children: smallvec![reg_operand],
-    });
-    let proj0_imm = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![imm_node],
-    });
+    let imm_node = egraph.add_op(mk(imm), &[reg_operand]);
+    let proj0_imm = egraph.add_op(PureOp::Proj0, &[imm_node]);
 
     equal.push(proj0_imm);
     equal
@@ -335,14 +302,8 @@ fn shift_imm(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let n = val as u8;
 
     // Create X86ShlImm(n)(a), then Proj0 of it.
-    let imm_node = egraph.add(ENode {
-        op: mk_imm_op(n),
-        children: smallvec![a],
-    });
-    let proj0_imm = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![imm_node],
-    });
+    let imm_node = egraph.add_op(mk_imm_op(n), &[a]);
+    let proj0_imm = egraph.add_op(PureOp::Proj0, &[imm_node]);
 
     // Merge the existing Proj0(X86Shl) class with Proj0(X86ShlImm).
     equal.push(proj0_imm);
@@ -441,10 +402,7 @@ fn funnel_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
 
     let funnel = egraph.add(node);
-    let proj0 = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![funnel],
-    });
+    let proj0 = egraph.add_op(PureOp::Proj0, &[funnel]);
 
     equal.push(proj0);
     equal
@@ -608,10 +566,7 @@ fn bit(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
 
     let bit = egraph.add(ENode { op, children });
-    let proj0 = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj0),
-        children: smallvec![bit],
-    });
+    let proj0 = egraph.add_op(PureOp::Proj0, &[bit]);
 
     equal.push(proj0);
     equal
@@ -637,16 +592,10 @@ fn icmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let b = snap.children[1];
 
     // Create (or reuse) X86Sub(a, b) — memo dedup handles reuse
-    let x86sub = egraph.add(ENode {
-        op: Op::Mach(MachOp::X86Sub),
-        children: smallvec![a, b],
-    });
+    let x86sub = egraph.add_op(MachOp::X86Sub, &[a, b]);
 
     // Proj1 is the FLAGS output
-    let proj1 = egraph.add(ENode {
-        op: Op::Pure(PureOp::Proj1),
-        children: smallvec![x86sub],
-    });
+    let proj1 = egraph.add_op(PureOp::Proj1, &[x86sub]);
 
     equal.push(proj1);
 
@@ -661,10 +610,7 @@ fn icmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         let a_canon = egraph.unionfind.find_immutable(a);
         let a_ty = egraph.class(a_canon).ty.clone();
         if a_ty.is_integer() {
-            let x86cmpi = egraph.add(ENode {
-                op: Op::Mach(MachOp::X86CmpI { imm, ty: a_ty }),
-                children: smallvec![a],
-            });
+            let x86cmpi = egraph.add_op(MachOp::X86CmpI { imm, ty: a_ty }, &[a]);
             equal.push(x86cmpi);
         }
     }
@@ -707,10 +653,7 @@ fn fcmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         (false, false) => Op::Mach(MachOp::X86Ucomisd),
     };
 
-    let ucomis = egraph.add(ENode {
-        op: x86_op,
-        children: smallvec![a, b],
-    });
+    let ucomis = egraph.add_op(x86_op, &[a, b]);
 
     equal.push(ucomis);
     equal
@@ -746,18 +689,10 @@ fn select(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         _ => None,
     };
     if let Some(bits) = bits {
-        let mut cast = |to: &Type, v| {
-            egraph.add(ENode {
-                op: Op::Pure(PureOp::Bitcast(to.clone())),
-                children: smallvec![v],
-            })
-        };
+        let mut cast = |to: &Type, v| egraph.add_op(PureOp::Bitcast(to.clone()), &[v]);
         let (t, f) = (cast(&bits, t), cast(&bits, f));
         let chosen = choose(egraph, cc, flags, t, f);
-        equal.push(egraph.add(ENode {
-            op: Op::Pure(PureOp::Bitcast(ty)),
-            children: smallvec![chosen],
-        }));
+        equal.push(egraph.add_op(PureOp::Bitcast(ty), &[chosen]));
         return equal;
     }
     if !ty.is_integer() {
@@ -767,17 +702,11 @@ fn select(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let is = |v, want| egraph.get_constant(v).is_some_and(|(c, _)| c == want);
     equal.push(match cc {
         CondCode::OrdEq | CondCode::UnordNe if is(t, 1) && is(f, 0) => {
-            let bit = egraph.add(ENode {
-                op: Op::Mach(MachOp::X86Setcc(cc)),
-                children: smallvec![flags],
-            });
+            let bit = egraph.add_op(MachOp::X86Setcc(cc), &[flags]);
             if ty == Type::I8 {
                 bit
             } else {
-                egraph.add(ENode {
-                    op: Op::Pure(PureOp::Zext(ty)),
-                    children: smallvec![bit],
-                })
+                egraph.add_op(PureOp::Zext(ty), &[bit])
             }
         }
         CondCode::OrdEq => {
@@ -788,19 +717,13 @@ fn select(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
             let if_ordered = choose(egraph, CondCode::Ne, flags, t, f);
             choose(egraph, CondCode::Parity, flags, t, if_ordered)
         }
-        _ => egraph.add(ENode {
-            op: Op::Mach(MachOp::X86Cmov(cc)),
-            children: smallvec![flags, t, f],
-        }),
+        _ => egraph.add_op(MachOp::X86Cmov(cc), &[flags, t, f]),
     });
     equal
 }
 
 fn choose(egraph: &mut EGraph, cc: CondCode, flags: ClassId, t: ClassId, f: ClassId) -> ClassId {
-    egraph.add(ENode {
-        op: Op::Pure(PureOp::Select(cc)),
-        children: smallvec![flags, t, f],
-    })
+    egraph.add_op(PureOp::Select(cc), &[flags, t, f])
 }
 
 /// `Sub(0, Select(flags, 1, 0))` -> `X86SbbSelf(flags)` when the flags come
@@ -875,10 +798,7 @@ fn carry_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return equal;
     }
 
-    let sbb = egraph.add(ENode {
-        op: Op::Mach(MachOp::X86SbbSelf(ty)),
-        children: smallvec![flags],
-    });
+    let sbb = egraph.add_op(MachOp::X86SbbSelf(ty), &[flags]);
 
     equal.push(sbb);
     equal
@@ -929,10 +849,7 @@ fn sext_zext_trunc(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         _ => return equal,
     };
 
-    let machine_node = egraph.add(ENode {
-        op: machine_op,
-        children: smallvec![child],
-    });
+    let machine_node = egraph.add_op(machine_op, &[child]);
 
     equal.push(machine_node);
     equal
@@ -953,13 +870,13 @@ fn bitcast(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return equal;
     };
 
-    let machine_node = egraph.add(ENode {
-        op: Op::Mach(MachOp::X86Bitcast {
+    let machine_node = egraph.add_op(
+        MachOp::X86Bitcast {
             from: from_ty,
             to: to.clone(),
-        }),
-        children: smallvec![child],
-    });
+        },
+        &[child],
+    );
 
     equal.push(machine_node);
     equal
@@ -1056,13 +973,13 @@ fn conv(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                     // isel, so a generic node added here would still need
                     // its own lowering alternative and extraction would
                     // find the class has none.
-                    child = egraph.add(ENode {
-                        op: Op::Mach(MachOp::X86Movsx {
+                    child = egraph.add_op(
+                        MachOp::X86Movsx {
                             from: narrow,
                             to: Type::I32,
-                        }),
-                        children: smallvec![child],
-                    });
+                        },
+                        &[child],
+                    );
                     Type::I32
                 }
             };
@@ -1088,10 +1005,7 @@ fn conv(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         _ => return equal,
     };
 
-    let machine_node = egraph.add(ENode {
-        op: machine_op,
-        children: smallvec![child],
-    });
+    let machine_node = egraph.add_op(machine_op, &[child]);
 
     equal.push(machine_node);
     equal
@@ -1119,134 +1033,82 @@ pub(crate) fn find_cc_in_class(egraph: &EGraph, flags_class: ClassId) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use smallvec::smallvec;
 
     use super::*;
-    use crate::egraph::enode::ENode;
+
     use crate::ir::types::Type;
 
     fn iconst(g: &mut EGraph, v: i64) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(v, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Iconst(v, Type::I64), &[])
     }
 
     /// An opaque `I64` value, which no rule folds the way it folds a constant.
     fn param(g: &mut EGraph, idx: u32) -> ClassId {
-        g.add(ENode {
-            op: Op::Pure(PureOp::Param(idx, Type::I64)),
-            children: smallvec![],
-        })
+        g.add_op(PureOp::Param(idx, Type::I64), &[])
     }
 
-    // 4.14: Add(a,b) -> merges with Proj0(X86Add(a,b))
+    // Add(a,b) -> merges with Proj0(X86Add(a,b))
     #[test]
     fn add_isel_to_x86add() {
         let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
-        let ir_add = g.add(ENode {
-            op: Op::Pure(PureOp::Add),
-            children: smallvec![a, b],
-        });
+        let ir_add = g.add_op(PureOp::Add, &[a, b]);
         g.rebuild();
 
-        let x86add = g.add(ENode {
-            op: Op::Mach(MachOp::X86Add),
-            children: smallvec![a, b],
-        });
-        let proj0 = g.add(ENode {
-            op: Op::Pure(PureOp::Proj0),
-            children: smallvec![x86add],
-        });
+        let x86add = g.add_op(MachOp::X86Add, &[a, b]);
+        let proj0 = g.add_op(PureOp::Proj0, &[x86add]);
         assert_eq!(g.find(ir_add), g.find(proj0));
     }
 
-    // 4.14: Sub(a,b) and Icmp(Slt,a,b) share X86Sub
+    // Sub(a,b) and Icmp(Slt,a,b) share X86Sub
     #[test]
     fn sub_and_icmp_share_x86sub() {
         let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
-        let ir_sub = g.add(ENode {
-            op: Op::Pure(PureOp::Sub),
-            children: smallvec![a, b],
-        });
-        let icmp = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-            children: smallvec![a, b],
-        });
+        let ir_sub = g.add_op(PureOp::Sub, &[a, b]);
+        let icmp = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, b]);
         g.rebuild();
 
         // Both should reference the same X86Sub
-        let x86sub = g.add(ENode {
-            op: Op::Mach(MachOp::X86Sub),
-            children: smallvec![a, b],
-        });
-        let proj0 = g.add(ENode {
-            op: Op::Pure(PureOp::Proj0),
-            children: smallvec![x86sub],
-        });
-        let proj1 = g.add(ENode {
-            op: Op::Pure(PureOp::Proj1),
-            children: smallvec![x86sub],
-        });
+        let x86sub = g.add_op(MachOp::X86Sub, &[a, b]);
+        let proj0 = g.add_op(PureOp::Proj0, &[x86sub]);
+        let proj1 = g.add_op(PureOp::Proj1, &[x86sub]);
         assert_eq!(g.find(ir_sub), g.find(proj0));
         assert_eq!(g.find(icmp), g.find(proj1));
     }
 
-    // 4.14: Two Icmp with different cc on same operands share one X86Sub
+    // Two Icmp with different cc on same operands share one X86Sub
     #[test]
     fn two_icmps_share_x86sub() {
         let mut g = EGraph::with_rules();
         let a = iconst(&mut g, 10);
         let b = iconst(&mut g, 5);
-        let icmp_slt = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
-            children: smallvec![a, b],
-        });
-        let icmp_ult = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Ult)),
-            children: smallvec![a, b],
-        });
+        let icmp_slt = g.add_op(PureOp::Icmp(CondCode::Slt), &[a, b]);
+        let icmp_ult = g.add_op(PureOp::Icmp(CondCode::Ult), &[a, b]);
         g.rebuild();
 
-        let x86sub = g.add(ENode {
-            op: Op::Mach(MachOp::X86Sub),
-            children: smallvec![a, b],
-        });
-        let proj1 = g.add(ENode {
-            op: Op::Pure(PureOp::Proj1),
-            children: smallvec![x86sub],
-        });
+        let x86sub = g.add_op(MachOp::X86Sub, &[a, b]);
+        let proj1 = g.add_op(PureOp::Proj1, &[x86sub]);
         // Both icmp classes merge with the same Proj1(X86Sub)
         assert_eq!(g.find(icmp_slt), g.find(proj1));
         assert_eq!(g.find(icmp_ult), g.find(proj1));
     }
 
-    // 4.14: Select(flags, t, f) -> X86Cmov
+    // Select(flags, t, f) -> X86Cmov
     #[test]
     fn select_isel_to_cmov() {
         let mut g = EGraph::with_rules();
         let a = param(&mut g, 0);
         let b = param(&mut g, 1);
-        let flags = g.add(ENode {
-            op: Op::Pure(PureOp::Icmp(CondCode::Eq)),
-            children: smallvec![a, b],
-        });
+        let flags = g.add_op(PureOp::Icmp(CondCode::Eq), &[a, b]);
         let t = iconst(&mut g, 1);
         let f = iconst(&mut g, 0);
-        let sel = g.add(ENode {
-            op: Op::Pure(PureOp::Select(CondCode::Eq)),
-            children: smallvec![flags, t, f],
-        });
+        let sel = g.add_op(PureOp::Select(CondCode::Eq), &[flags, t, f]);
         g.rebuild();
 
-        let cmov = g.add(ENode {
-            op: Op::Mach(MachOp::X86Cmov(CondCode::Eq)),
-            children: smallvec![flags, t, f],
-        });
+        let cmov = g.add_op(MachOp::X86Cmov(CondCode::Eq), &[flags, t, f]);
         assert_eq!(g.find(sel), g.find(cmov));
     }
 
@@ -1254,23 +1116,17 @@ mod tests {
     #[test]
     fn sext_i32_to_i64_isel() {
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(42, Type::I32)),
-            children: smallvec![],
-        });
-        let sext = g.add(ENode {
-            op: Op::Pure(PureOp::Sext(Type::I64)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(42, Type::I32), &[]);
+        let sext = g.add_op(PureOp::Sext(Type::I64), &[val]);
         g.rebuild();
 
-        let movsx = g.add(ENode {
-            op: Op::Mach(MachOp::X86Movsx {
+        let movsx = g.add_op(
+            MachOp::X86Movsx {
                 from: Type::I32,
                 to: Type::I64,
-            }),
-            children: smallvec![val],
-        });
+            },
+            &[val],
+        );
         assert_eq!(g.find(sext), g.find(movsx));
     }
 
@@ -1278,23 +1134,17 @@ mod tests {
     #[test]
     fn zext_i8_to_i64_isel() {
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(1, Type::I8)),
-            children: smallvec![],
-        });
-        let zext = g.add(ENode {
-            op: Op::Pure(PureOp::Zext(Type::I64)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(1, Type::I8), &[]);
+        let zext = g.add_op(PureOp::Zext(Type::I64), &[val]);
         g.rebuild();
 
-        let movzx = g.add(ENode {
-            op: Op::Mach(MachOp::X86Movzx {
+        let movzx = g.add_op(
+            MachOp::X86Movzx {
                 from: Type::I8,
                 to: Type::I64,
-            }),
-            children: smallvec![val],
-        });
+            },
+            &[val],
+        );
         assert_eq!(g.find(zext), g.find(movzx));
     }
 
@@ -1302,23 +1152,17 @@ mod tests {
     #[test]
     fn trunc_i64_to_i32_isel() {
         let mut g = EGraph::with_rules();
-        let val = g.add(ENode {
-            op: Op::Pure(PureOp::Iconst(0xFF_FFFF_FFFFi64, Type::I64)),
-            children: smallvec![],
-        });
-        let trunc = g.add(ENode {
-            op: Op::Pure(PureOp::Trunc(Type::I32)),
-            children: smallvec![val],
-        });
+        let val = g.add_op(PureOp::Iconst(0xFF_FFFF_FFFFi64, Type::I64), &[]);
+        let trunc = g.add_op(PureOp::Trunc(Type::I32), &[val]);
         g.rebuild();
 
-        let x86trunc = g.add(ENode {
-            op: Op::Mach(MachOp::X86Trunc {
+        let x86trunc = g.add_op(
+            MachOp::X86Trunc {
                 from: Type::I64,
                 to: Type::I32,
-            }),
-            children: smallvec![val],
-        });
+            },
+            &[val],
+        );
         assert_eq!(g.find(trunc), g.find(x86trunc));
     }
 }

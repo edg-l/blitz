@@ -189,6 +189,9 @@ fn config() -> &'static BlitzDebugConfig {
 }
 
 /// Returns true if the given debug category is enabled via `BLITZ_DEBUG`.
+///
+/// Ignores `BLITZ_DEBUG_FN`. Use [`enabled_for`] wherever the function's name is
+/// at hand.
 pub fn is_enabled(category: &str) -> bool {
     config().categories.contains(category)
 }
@@ -356,9 +359,7 @@ pub fn format_assignment(map: &BTreeMap<VReg, crate::regalloc::Assignment>) -> S
 
 /// Format every access to every spill slot in the final instruction stream.
 ///
-/// A slot's traffic is the one thing the register-level dumps cannot show, and
-/// three separate wrong-code bugs came down to reading it out of a disassembly
-/// by hand. Each line is one slot: its frame displacement, the pass that owns it,
+/// A slot's traffic is the one thing the register-level dumps cannot show. Each line is one slot: its frame displacement, the pass that owns it,
 /// then every load and store against it in instruction order with the register
 /// moved. A displacement inside the slot region that no pass owns is reported as
 /// `UNOWNED` -- the frame does not reserve it.

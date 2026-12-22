@@ -75,7 +75,7 @@ These do not expire.
   machine form, so the isel rules run on every node, past the rewrite depth cap too.
 - **A constant has one spelling**: an `Iconst` is sign-extended from its type's width.
 - **Operand register class comes from `Op::operand_reg_class()`**, never
-  `is_fp_op()`, which describes the result: `cvtsi2sd`, `ucomisd` and `movq` read
+  `result_reg_class()`: `cvtsi2sd`, `ucomisd` and `movq` read
   the other class.
 - **A conversion's source width rides on the op**, since a reload VReg has no type yet
   when it would be asked.

@@ -118,7 +118,7 @@ mod tests {
         }
     }
 
-    // 10.2: Straight-line: VReg live from def to last use.
+    // Straight-line: VReg live from def to last use.
     //
     // v0 = iconst  (inst 0)
     // v1 = iconst  (inst 1)
@@ -158,7 +158,7 @@ mod tests {
         );
     }
 
-    // 10.2: Cross-block: VReg in live_out propagated correctly.
+    // Cross-block: VReg in live_out propagated correctly.
     //
     // If v0 is in live_out (used by a successor), it should be live throughout.
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         );
     }
 
-    // 10.2: Block parameter liveness.
+    // Block parameter liveness.
     //
     // A VReg that appears only in live_out (used as a block param) should be
     // live_in if it's defined outside this block.

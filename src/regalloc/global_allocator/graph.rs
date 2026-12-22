@@ -31,7 +31,7 @@ impl Interference {
     /// Builds the graph of `schedules`, which name VRegs as `block_params` does.
     ///
     /// The VRegs in `in_slots` hold no register anywhere.
-    pub fn build(
+    pub(super) fn build(
         request: &AllocRequest,
         schedules: &[Vec<ScheduledInst>],
         block_params: &[VRegSet],
@@ -75,7 +75,7 @@ impl Interference {
 
     /// Adds a node for each register an instruction overwrites, with an edge to
     /// every value that cannot be in it there. Returns the colour of each node.
-    pub fn add_clobber_phantoms(
+    pub(super) fn add_clobber_phantoms(
         &mut self,
         schedules: &[Vec<ScheduledInst>],
         uses_frame_pointer: bool,

@@ -9,7 +9,8 @@
 #
 # Gates run one after another, never concurrently: each harness already uses
 # every core. A failing gate does not stop the run, so one pass shows every
-# gate that is red, and the exit status is non-zero if any was. Each gate's full
+# gate that is red, and the exit status is non-zero if any was. The exception is
+# `build`: everything after it runs the binary it makes. Each gate's full
 # output is kept under $CACHE_DIR/blitz-gates/<time>/<gate>.log (default
 # ~/.cache), whose path is printed first -- read the log rather than re-running
 # a gate to see why it failed.
@@ -55,6 +56,10 @@ gate clippy "grep -cE '^(warning|error)' | sed 's/\$/ diagnostics/'" -- \
 gate unit "awk '/^test result/ {p += \$4; f += \$6} END {print p \" passed, \" f \" failed\"}'" -- \
     $CARGO test --all-targets --workspace
 gate build 'tail -1' -- $CARGO build --profile checked -p tinyc -p blitztest
+if [ "$verdict" = FAIL ]; then
+    echo "stopped: the remaining gates would test the previous binary"
+    exit 1
+fi
 gate lit 'tail -1' -- bash tests/lit/run_tests.sh
 gate diff "tail -2" -- bash tests/lit/run_diff.sh
 gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh

@@ -24,7 +24,7 @@ int main(void) {
 }
 "#;
 
-pub fn main() {
+pub(crate) fn main() {
     let mut b = FunctionBuilder::new("darken", &[Type::I64], &[]);
     let row = b.params()[0];
     let (header, i) = b.create_block_with_params(&[Type::I64]);
