@@ -40,13 +40,12 @@ Emitted code stays identical (`tests/run_identity.sh` against
 `~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
 otherwise. In order:
 
-1. `lower_op`, `result_type`, `lower_effectful_op` and `encode_inst` by family.
-2. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
+1. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
    the forwarding and dead-store walks, known-bits and algebraic rules.
-3. Defensive code: silent fallbacks become errors that name the function and the value.
-4. Comments that tell history, and test scripts that repeat each other.
-5. Lints in the gates that keep functions and parameter lists from growing back.
-6. Profile compile time.
+2. Defensive code: silent fallbacks become errors that name the function and the value.
+3. Comments that tell history, and test scripts that repeat each other.
+4. Lints in the gates that keep functions and parameter lists from growing back.
+5. Profile compile time.
 
 ## Roadmap
 

@@ -14,7 +14,7 @@ use crate::x86::reg::{Reg, RegClass};
 
 use super::barrier::terminator_arg_operands;
 use super::cfg;
-use super::effectful::lower_effectful_op;
+use super::effectful::{SchedulePos, lower_effectful_op};
 use super::lower::{BlockFacts, lower_block_pure_ops};
 use super::state::LowerCtx;
 use super::tail_call::TailCall;
@@ -131,7 +131,12 @@ fn lower_body(
             .in_block(block.id)
         })?;
         let tail_call = tail_call.filter(|_| barriers + 1 == effectful.len());
-        out.extend(lower_effectful_op(ctx, op, block_idx, pos, tail_call)?);
+        out.extend(lower_effectful_op(
+            ctx,
+            op,
+            SchedulePos { block_idx, pos },
+            tail_call,
+        )?);
         barriers += 1;
     }
     lower_block_pure_ops(ctx, &schedule[run_start..], &facts, out)?;

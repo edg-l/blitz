@@ -455,7 +455,7 @@ impl CostModel {
 
             // ── Generic IR ops: must be lowered before extraction ─────────────────
             //
-            // One arm for the whole type, with no exceptions. This and `lower.rs`'s
+            // One arm for the whole type, with no exceptions. This and `lower`'s
             // rejection used to be two hand-written lists of the same 30 variants,
             // and they had drifted: this one priced `Fcmp(OrdEq)` and
             // `Fcmp(UnordNe)` finitely because those two skipped isel and were

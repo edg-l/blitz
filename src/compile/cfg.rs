@@ -8,6 +8,7 @@ use crate::ir::effectful::{
 };
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PureOp};
+use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
 use super::linearize::{AddrFold, FoldBase};
@@ -852,7 +853,7 @@ fn compute_copy_pairs_from_schedules(
 /// `mov` for.
 ///
 /// **A pair-producing x86 op keeps its result in the pair VReg and `Proj0` reads
-/// it out**, so `lower.rs` emits `mov proj, pair` whenever the two got different
+/// it out**, so `lower` emits `mov proj, pair` whenever the two got different
 /// registers -- and nothing offered that pair to coalescing, because
 /// `compute_copy_pairs_from_schedules` collects phi copies and only those. On
 /// `bench` this is the single largest group of surviving copies: an `X86Add`
@@ -866,7 +867,7 @@ fn compute_copy_pairs_from_schedules(
 fn projection_copy_pairs(block_schedules: &[Vec<ScheduledInst>]) -> Vec<CopyAt> {
     let mut pairs: Vec<CopyAt> = Vec::new();
     for (block, schedule) in block_schedules.iter().enumerate() {
-        let div_dsts = super::lower::division_dst_vregs(schedule);
+        let div_dsts = division_results(schedule);
         for inst in schedule {
             if !matches!(inst.op, Op::Pure(PureOp::Proj0)) {
                 continue;

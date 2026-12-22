@@ -435,7 +435,7 @@ pub fn count_slot_traffic(
 /// a run that already happens.
 ///
 /// The split is between the two sources that need different fixes. x86 arithmetic
-/// is two-address, so `lower.rs` emits `mov dst, src_a` before the op whenever the
+/// is two-address, so `lower` emits `mov dst, src_a` before the op whenever the
 /// result did not get its first operand's register -- that copy is the colourer's
 /// to avoid, through [`super::regalloc::coloring::ColorHints`]. Everything else is
 /// a *parallel* copy: a phi on an edge, an entry parameter, an argument into its

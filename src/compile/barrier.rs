@@ -4,8 +4,9 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::BasicBlock;
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::regalloc::interference::VRegSet;
+use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
@@ -214,8 +215,7 @@ pub(super) fn sink_terminator_values(
             _ => None,
         };
         let Some(inst) = computed_by else { continue };
-        if !matches!(inst.op, Op::Mach(_) | Op::Pure(PureOp::Addr { .. }))
-            || matches!(inst.op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)))
+        if !matches!(inst.op, Op::Mach(_) | Op::Pure(PureOp::Addr { .. })) || inst.op.is_division()
         {
             continue;
         }
@@ -290,16 +290,7 @@ pub(super) fn assign_barrier_groups(
     // separates two groups is a barrier, a call is a barrier, and a call destroys
     // both registers -- a quotient consumed after the next call read whatever that
     // call left in RAX.
-    let div_dsts: BTreeSet<VReg> = sched
-        .iter()
-        .filter(|i| {
-            matches!(
-                i.op,
-                Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..))
-            )
-        })
-        .map(|i| i.dst)
-        .collect();
+    let div_dsts = division_results(sched);
     let div_proj_source = |inst: &ScheduledInst| -> Option<VReg> {
         if !matches!(inst.op, Op::Pure(PureOp::Proj0) | Op::Pure(PureOp::Proj1)) {
             return None;

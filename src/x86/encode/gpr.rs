@@ -8,8 +8,7 @@ impl Encoder {
         let d = dst.hw_enc();
         let s = src.hw_enc();
         self.emit_prefix_and_rex(size, s, 0, d);
-        let opcode = if size == OpSize::S8 { 0x88 } else { 0x89 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0x89);
         self.emit_modrm(0b11, s, d);
     }
 
@@ -52,22 +51,18 @@ impl Encoder {
     /// MOV r, r/m  (load from memory).
     pub fn encode_mov_rm(&mut self, size: OpSize, dst: Reg, addr: &Addr) {
         let d = dst.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_prefix_and_rex(size, d, idx, base);
-        let opcode = if size == OpSize::S8 { 0x8A } else { 0x8B };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0x8B);
         self.emit_addr(d, addr);
     }
 
     /// MOV r/m, r  (store to memory).
     pub fn encode_mov_mr(&mut self, size: OpSize, addr: &Addr, src: Reg) {
         let s = src.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_prefix_and_rex(size, s, idx, base);
-        let opcode = if size == OpSize::S8 { 0x88 } else { 0x89 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0x89);
         self.emit_addr(s, addr);
     }
 
@@ -76,17 +71,11 @@ impl Encoder {
     /// The immediate is sign-extended to the operand size, so a 64-bit store
     /// takes only what fits in `imm32`; the caller checks that.
     pub fn encode_mov_mi(&mut self, size: OpSize, addr: &Addr, imm: i32) {
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_prefix_and_rex(size, 0, idx, base);
-        let opcode = if size == OpSize::S8 { 0xC6 } else { 0xC7 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0xC7);
         self.emit_addr(0, addr);
-        match size {
-            OpSize::S8 => self.emit_byte(imm as u8),
-            OpSize::S16 => self.emit_le16(imm as u16),
-            OpSize::S32 | OpSize::S64 => self.emit_le32(imm),
-        }
+        self.emit_imm(size, imm);
     }
 
     // ── ALU helpers ───────────────────────────────────────────────────────
@@ -97,92 +86,45 @@ impl Encoder {
         let d = dst.hw_enc();
         let s = src.hw_enc();
         self.emit_prefix_and_rex(size, s, 0, d);
-        let op = if size == OpSize::S8 {
-            opcode & !1
-        } else {
-            opcode
-        };
-        self.emit_byte(op);
+        self.emit_sized_opcode(size, opcode);
         self.emit_modrm(0b11, s, d);
     }
 
-    /// Encode reg-imm ALU op (ADD/SUB/AND/OR/XOR/CMP).
-    /// `/n` is the ModRM /n value.
-    /// `rax_shortcut` is the opcode for the RAX+imm32 shortcut.
+    /// `op r/m, imm`, for ADD, SUB, AND, OR, XOR and CMP. `slash_n` is the
+    /// ModRM extension that names the operation, and `rax_op` the opcode of the
+    /// form that has RAX built in.
     fn encode_alu_ri(&mut self, size: OpSize, slash_n: u8, rax_op: u8, dst: Reg, imm: i32) {
         let d = dst.hw_enc();
-
-        if size == OpSize::S8 {
-            // S8 ALWAYS uses 0x80 /n ib. Never 0x83.
-            self.emit_rex_for_size(size, 0, 0, d);
-            self.emit_byte(0x80);
+        self.emit_prefix_and_rex(size, 0, 0, d);
+        if size != OpSize::S8 && Self::fits_i8(imm) {
+            // Sign-extended to the operand's width.
+            self.emit_byte(0x83);
             self.emit_modrm(0b11, slash_n, d);
             self.emit_byte(imm as u8);
             return;
         }
-
-        // S16, S32, S64: emit operand-size prefix (0x66 for S16) and REX as needed.
-        let needs_rex_w = size == OpSize::S64;
-        self.emit_size_prefix(size);
-
-        // Helper closure to emit the appropriate REX prefix.
-        let emit_rex = |enc: &mut Self, reg_field: u8, rm_field: u8| {
-            if needs_rex_w {
-                enc.emit_rex(true, reg_field, 0, rm_field);
-            } else {
-                enc.maybe_emit_rex(false, reg_field, 0, rm_field);
-            }
-        };
-
-        let imm_width = if size == OpSize::S16 { 2 } else { 4 };
-
-        if Self::fits_i8(imm) {
-            // Sign-extended imm8: 0x83 /n ib
-            emit_rex(self, 0, d);
-            self.emit_byte(0x83);
-            self.emit_modrm(0b11, slash_n, d);
-            self.emit_byte(imm as i8 as u8);
-        } else if dst == Reg::RAX {
-            // RAX short form: rax_op + imm16/imm32
-            emit_rex(self, 0, 0);
+        if size != OpSize::S8 && dst == Reg::RAX {
             self.emit_byte(rax_op);
-            if imm_width == 2 {
-                self.emit_le16(imm as u16);
-            } else {
-                self.emit_le32(imm);
-            }
         } else {
-            // General form: 0x81 /n + imm16/imm32
-            emit_rex(self, 0, d);
-            self.emit_byte(0x81);
+            self.emit_sized_opcode(size, 0x81);
             self.emit_modrm(0b11, slash_n, d);
-            if imm_width == 2 {
-                self.emit_le16(imm as u16);
-            } else {
-                self.emit_le32(imm);
-            }
         }
+        self.emit_imm(size, imm);
     }
 
     /// `op r/m, r`.
     pub fn encode_alu_mr(&mut self, op: AluOp, size: OpSize, addr: &Addr, src: Reg) {
         let opcode = op.mr_opcode();
         let s = src.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_prefix_and_rex(size, s, idx, base);
-        self.emit_byte(if size == OpSize::S8 {
-            opcode & !1
-        } else {
-            opcode
-        });
+        self.emit_sized_opcode(size, opcode);
         self.emit_addr(s, addr);
     }
 
     /// `op r/m, imm`, sign-extended from eight bits where that holds the value.
     pub fn encode_alu_mi(&mut self, op: AluOp, size: OpSize, addr: &Addr, imm: i32) {
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_prefix_and_rex(size, 0, idx, base);
         let short = Self::fits_i8(imm);
         self.emit_byte(match size {
@@ -191,11 +133,10 @@ impl Encoder {
             _ => 0x81,
         });
         self.emit_addr(op.imm_extension(), addr);
-        match size {
-            OpSize::S8 => self.emit_byte(imm as u8),
-            _ if short => self.emit_byte(imm as u8),
-            OpSize::S16 => self.emit_le16(imm as u16),
-            OpSize::S32 | OpSize::S64 => self.emit_le32(imm),
+        if short {
+            self.emit_byte(imm as u8);
+        } else {
+            self.emit_imm(size, imm);
         }
     }
 
@@ -255,52 +196,20 @@ impl Encoder {
         let d = dst.hw_enc();
         let s = src.hw_enc();
         self.emit_prefix_and_rex(size, s, 0, d);
-        let opcode = if size == OpSize::S8 { 0x84 } else { 0x85 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0x85);
         self.emit_modrm(0b11, s, d);
     }
 
     pub fn encode_test_ri(&mut self, size: OpSize, dst: Reg, imm: i32) {
         let d = dst.hw_enc();
-        let w = size == OpSize::S64;
-        match size {
-            OpSize::S64 | OpSize::S32 | OpSize::S16 => {
-                self.emit_size_prefix(size);
-                if dst == Reg::RAX {
-                    if w {
-                        self.emit_rex(true, 0, 0, 0);
-                    } else {
-                        self.maybe_emit_rex(false, 0, 0, 0);
-                    }
-                    self.emit_byte(0xA9);
-                    if size == OpSize::S16 {
-                        self.emit_le16(imm as u16);
-                    } else {
-                        self.emit_le32(imm);
-                    }
-                } else {
-                    if w {
-                        self.emit_rex(true, 0, 0, d);
-                    } else {
-                        self.maybe_emit_rex(false, 0, 0, d);
-                    }
-                    self.emit_byte(0xF7);
-                    self.emit_modrm(0b11, 0, d);
-                    if size == OpSize::S16 {
-                        self.emit_le16(imm as u16);
-                    } else {
-                        self.emit_le32(imm);
-                    }
-                }
-            }
-            OpSize::S8 => {
-                // S8: 0xF6 /0 ib
-                self.emit_rex_for_size(size, 0, 0, d);
-                self.emit_byte(0xF6);
-                self.emit_modrm(0b11, 0, d);
-                self.emit_byte(imm as u8);
-            }
+        self.emit_prefix_and_rex(size, 0, 0, d);
+        if size != OpSize::S8 && dst == Reg::RAX {
+            self.emit_byte(0xA9);
+        } else {
+            self.emit_sized_opcode(size, 0xF7);
+            self.emit_modrm(0b11, 0, d);
         }
+        self.emit_imm(size, imm);
     }
 
     // ── Shifts ────────────────────────────────────────────────────────────
@@ -309,12 +218,10 @@ impl Encoder {
         let d = dst.hw_enc();
         self.emit_prefix_and_rex(size, 0, 0, d);
         if imm == 1 {
-            let opcode = if size == OpSize::S8 { 0xD0 } else { 0xD1 };
-            self.emit_byte(opcode);
+            self.emit_sized_opcode(size, 0xD1);
             self.emit_modrm(0b11, slash_n, d);
         } else {
-            let opcode = if size == OpSize::S8 { 0xC0 } else { 0xC1 };
-            self.emit_byte(opcode);
+            self.emit_sized_opcode(size, 0xC1);
             self.emit_modrm(0b11, slash_n, d);
             self.emit_byte(imm);
         }
@@ -323,8 +230,7 @@ impl Encoder {
     fn encode_shift_cl(&mut self, size: OpSize, slash_n: u8, dst: Reg) {
         let d = dst.hw_enc();
         self.emit_prefix_and_rex(size, 0, 0, d);
-        let opcode = if size == OpSize::S8 { 0xD2 } else { 0xD3 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0xD3);
         self.emit_modrm(0b11, slash_n, d);
     }
 
@@ -447,11 +353,7 @@ impl Encoder {
         } else {
             self.emit_byte(0x69);
             self.emit_modrm(0b11, d, s);
-            if size == OpSize::S16 {
-                self.emit_le16(imm as u16);
-            } else {
-                self.emit_le32(imm);
-            }
+            self.emit_imm(size, imm);
         }
     }
 
@@ -475,16 +377,14 @@ impl Encoder {
     fn encode_unary_group(&mut self, size: OpSize, slash_n: u8, src: Reg) {
         let s = src.hw_enc();
         self.emit_prefix_and_rex(size, 0, 0, s);
-        let opcode = if size == OpSize::S8 { 0xF6 } else { 0xF7 };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0xF7);
         self.emit_modrm(0b11, slash_n, s);
     }
 
     fn encode_incdec(&mut self, size: OpSize, slash_n: u8, dst: Reg) {
         let d = dst.hw_enc();
         self.emit_prefix_and_rex(size, 0, 0, d);
-        let opcode = if size == OpSize::S8 { 0xFE } else { 0xFF };
-        self.emit_byte(opcode);
+        self.emit_sized_opcode(size, 0xFF);
         self.emit_modrm(0b11, slash_n, d);
     }
 
@@ -542,26 +442,24 @@ impl Encoder {
         self.encode_0f_rr(0xBF, dst, src);
     }
 
-    /// `MOVZX r64, byte ptr [addr]`: REX.W + 0F B6 /r with memory operand.
-    pub fn encode_movzx_brm(&mut self, dst: Reg, addr: &Addr) {
+    /// REX.W + 0F + opcode with a memory operand.
+    fn encode_0f_rm(&mut self, opcode: u8, dst: Reg, addr: &Addr) {
         let d = dst.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_rex(true, d, idx, base);
         self.emit_byte(0x0F);
-        self.emit_byte(0xB6);
+        self.emit_byte(opcode);
         self.emit_addr(d, addr);
     }
 
-    /// `MOVZX r64, word ptr [addr]`: REX.W + 0F B7 /r with memory operand.
+    /// `movzx r64, byte ptr [addr]`.
+    pub fn encode_movzx_brm(&mut self, dst: Reg, addr: &Addr) {
+        self.encode_0f_rm(0xB6, dst, addr);
+    }
+
+    /// `movzx r64, word ptr [addr]`.
     pub fn encode_movzx_wrm(&mut self, dst: Reg, addr: &Addr) {
-        let d = dst.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
-        self.emit_rex(true, d, idx, base);
-        self.emit_byte(0x0F);
-        self.emit_byte(0xB7);
-        self.emit_addr(d, addr);
+        self.encode_0f_rm(0xB7, dst, addr);
     }
 
     pub fn encode_movsx_dr(&mut self, dst: Reg, src: Reg) {

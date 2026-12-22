@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::egraph::extract::{VReg, VRegInst};
-use crate::ir::op::{MachOp, Op, PureOp};
+use crate::ir::op::{Op, PureOp};
 
 // ── DAG representation (9.1) ──────────────────────────────────────────────────
 
@@ -253,11 +253,10 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
         dst: inst.dst,
         operands: inst.operands.iter().flatten().copied().collect(),
     };
-    let is_division = |op: &Op| matches!(op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)));
     let is_projection = |op: &Op| matches!(op, Op::Pure(PureOp::Proj0 | PureOp::Proj1));
     let divisions: BTreeSet<VReg> = insts
         .iter()
-        .filter(|inst| is_division(&inst.op))
+        .filter(|inst| inst.op.is_division())
         .map(|inst| inst.dst)
         .collect();
     let projects_division = |inst: &VRegInst| {
@@ -276,7 +275,7 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
             continue;
         }
         out.push(to_scheduled(inst));
-        if is_division(&inst.op) {
+        if inst.op.is_division() {
             out.extend(
                 insts
                     .iter()
@@ -416,7 +415,7 @@ pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
         // `Proj0`, holding the pair VReg live across a copy that could otherwise
         // take its register -- and it reads no register itself.
         let node = &dag.nodes[node_idx];
-        let is_division = matches!(node.op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)));
+        let is_division = node.op.is_division();
         let goes_with = |p: &usize| match dag.nodes[*p].op {
             Op::Pure(PureOp::Proj1) => true,
             Op::Pure(PureOp::Proj0) => is_division,
@@ -459,6 +458,7 @@ pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::op::MachOp;
     use crate::ir::types::Type;
 
     fn iconst_inst(dst: u32) -> VRegInst {

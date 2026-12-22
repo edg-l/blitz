@@ -156,7 +156,7 @@ Source (C via tinyc)
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
     on the emitted item lists after allocation, so nothing in the e-graph or the
     block parameters moves
-  - `lower.rs` -- Op -> x86 MachInst
+  - `lower/` -- Pure ops to machine instructions. `mod.rs`: a run of a block, its markers, spill moves and divisions; `op.rs`: `PlacedOp`, one op given its registers, by family; `memory.rs`: typed loads and stores, and frame slots
 - `src/regalloc/` -- Register allocator
   - `mod.rs` -- What both allocators take and return (`AllocRequest`, `Allocation`)
   - `global_allocator/` -- The -O1 allocator: function-scope Chaitin-Briggs colouring with a spill loop. `mod.rs`: `allocate_global`, which takes merges back when a colouring blames them, and `Attempt`, the round loop; `graph.rs`: the interference graph and the clobber phantoms; `pins.rs`: values the ABI wants in one register; `copies.rs`: the copies two-address instructions would need; `colour.rs`: colouring and what did not fit; `spill_choice.rs`: what a round spills; `report.rs`: failure messages and traces

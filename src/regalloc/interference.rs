@@ -198,7 +198,7 @@ impl InterferenceGraph {
 /// Two shapes qualify and they are the same shape from different directions.
 ///
 /// **A two-address op**: `add dst, src` reads and writes `dst`, so the result
-/// and `operands[0]` want one register and `lower.rs` emits `mov dst,
+/// and `operands[0]` want one register and `lower` emits `mov dst,
 /// operands[0]` when they do not get it. `Op::two_address_src` names those.
 ///
 /// **A `Proj0`**: a pair-producing x86 op keeps its result in the pair VReg and
@@ -242,7 +242,7 @@ pub fn build_interference_into(
     //
     // x86 arithmetic is two-address: `add dst, src` reads and writes `dst`, so
     // the result and `operands[0]` of every op `result_shares_operand` names are
-    // meant to be one register, and `lower.rs` emits `mov dst, operands[0]`
+    // meant to be one register, and `lower` emits `mov dst, operands[0]`
     // when they are not. `live_at[i]` is the set live *before* instruction i,
     // which contains that operand, so the blanket rule gave the def an edge to
     // the very value it wants to reuse -- making the two-address form
@@ -274,7 +274,7 @@ pub fn build_interference_into(
     // to every operand that dies here, since no copy into `dst` precedes the
     // read. Two of them dying together still interfere with each other, so
     // the colourer gives the result at most one of their registers.
-    let div_dsts = crate::compile::lower::division_dst_vregs(insts);
+    let div_dsts = division_results(insts);
     for (i, inst) in insts.iter().enumerate() {
         if inst.op.has_no_result() {
             continue;
@@ -326,7 +326,7 @@ pub fn build_interference_into(
 /// handled with its own phantoms.
 pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
     match op {
-        Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => &[Reg::RAX, Reg::RDX],
+        op if op.is_division() => &[Reg::RAX, Reg::RDX],
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
             &[Reg::RCX]
         }
@@ -389,7 +389,7 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
     };
     match inst.op {
         ref op if op.is_call() => dying(&inst.operands),
-        Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => {
+        ref op if op.is_division() => {
             // `x / x` names one VReg as both, and as the divisor it may not be
             // in RAX.
             match inst.operands[..] {
@@ -463,6 +463,19 @@ pub fn resolve_precoloring_conflicts(
     }
 
     dropped.into_iter().collect()
+}
+
+/// The VRegs a division defines.
+///
+/// A division leaves its quotient in RAX and its remainder in RDX whatever the
+/// allocator says, so a projection of one is a copy out of a fixed register and
+/// shares nothing with its operand, whose VReg names no register at all.
+pub(crate) fn division_results(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
+    insts
+        .iter()
+        .filter(|i| i.op.is_division())
+        .map(|i| i.dst)
+        .collect()
 }
 
 #[cfg(test)]

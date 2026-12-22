@@ -466,7 +466,7 @@ O0 codesize: 131 rows changed, every one better (spills -1.75%)
 
 ## Two-address results coalesced with their operand
 
-`lower.rs` emits `mov dst, operand` before every two-address op whose result
+`lower` emits `mov dst, operand` before every two-address op whose result
 did not get its first operand's register. The colourer was asked for that
 register by a hint, which it can take only from a VReg already coloured; its
 order is the graph's elimination order, so whether the copy existed came down
@@ -630,7 +630,7 @@ element past the array). `array_stride` `-9.5%`, the rest within 1%.
 ## A two-address cost model
 
 **Reverted, and the reason generalizes past this change.** x86-64 arithmetic is
-two-address, so `lower.rs` emits `mov dst, src` whenever the result did not get
+two-address, so `lower` emits `mov dst, src` whenever the result did not get
 its first operand's register: **239 of the 4953 instructions over `bench` and
 `live`, 4.8%**. Extraction cannot see that copy, so it prices `add` below `lea`
 and prices `PureOp::Addr` at 0 even where nothing folds it. Teaching it to see

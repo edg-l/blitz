@@ -19,8 +19,7 @@ impl Encoder {
     /// Emit SSE load: prefix + REX + 0F opcode + addr.
     fn encode_sse_rm(&mut self, prefix: u8, opcode: u8, dst: Reg, addr: &Addr) {
         let d = dst.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_byte(prefix);
         self.maybe_emit_rex(false, d, idx, base);
         self.emit_byte(0x0F);
@@ -31,8 +30,7 @@ impl Encoder {
     /// Emit SSE store: prefix + REX + 0F opcode + addr (src in reg field).
     fn encode_sse_mr(&mut self, prefix: u8, opcode: u8, addr: &Addr, src: Reg) {
         let s = src.hw_enc();
-        let idx = addr.index.map_or(0u8, |r| r.hw_enc());
-        let base = addr.base.map_or(0u8, |r| r.hw_enc());
+        let (idx, base) = Self::addr_regs(addr);
         self.emit_byte(prefix);
         self.maybe_emit_rex(false, s, idx, base);
         self.emit_byte(0x0F);
@@ -146,14 +144,7 @@ impl Encoder {
         self.emit_byte(0x0F);
         self.emit_byte(0x6F);
         self.emit_modrm(0b00, d, 5);
-        let offset = self.buf.len();
-        self.emit_le32(0);
-        self.relocations.push(super::Reloc {
-            offset,
-            kind: super::RelocKind::PC32,
-            symbol: symbol.to_string(),
-            addend: -4,
-        });
+        self.emit_symbol(RelocKind::PC32, symbol);
     }
 
     /// `pxor xmm, xmm`: `66 0F EF /r`.

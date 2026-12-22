@@ -280,7 +280,7 @@ csurface/bitwise.c	O0	194	908	45	44	48	33
 csurface/bitwise.c	O1	80	333	0	0	25	11
 csurface/block_scope.c	O0	156	731	33	49	26	25
 csurface/block_scope.c	O1	74	309	0	0	24	4
-csurface/call_arguments.c	O0	396	2136	107	107	69	52
+csurface/call_arguments.c	O0	396	2137	107	107	69	52
 csurface/call_arguments.c	O1	74	336	0	0	9	5
 csurface/call_conversions.c	O0	517	2971	136	139	65	45
 csurface/call_conversions.c	O1	153	701	8	15	19	6
@@ -659,7 +659,7 @@ operators/comma_ternary.c	O1	2	3	0	0	0	0
 operators/lvalues.c	O0	630	3510	135	190	127	102
 operators/lvalues.c	O1	208	837	3	13	54	28
 operators/ternary_result_type.c	O0	261	1530	70	78	27	27
-operators/ternary_result_type.c	O1	88	394	0	0	17	7
+operators/ternary_result_type.c	O1	88	392	0	0	17	7
 optimization/branch_on_materialized_condition.c	O0	82	343	20	21	17	13
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11	4
 optimization/carry_stored_value.c	O0	789	4483	182	263	160	169

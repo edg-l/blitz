@@ -258,7 +258,7 @@ pub fn build_vreg_classes_from_insts(insts: &[ScheduledInst]) -> BTreeMap<VReg, 
     // a pair whose second element is flags -- which is every pair-producing op
     // except a division, whose `Proj1` is the remainder and a real register
     // value. That distinction cannot be made from the projection alone, so it
-    // is made from the op defining its operand, the same way `lower.rs` makes
+    // is made from the op defining its operand, the same way `lower` makes
     // it.
     let def_op: BTreeMap<VReg, &Op> = insts.iter().map(|i| (i.dst, &i.op)).collect();
     for inst in insts {

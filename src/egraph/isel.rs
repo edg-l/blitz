@@ -697,7 +697,7 @@ fn fcmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     // plain `X86Ucomisd` node with the one-test codes: hashconsing would give
     // every comparison of the same pair one class and the code would be lost.
     // Carrying it on the node keeps them distinct, which is what lets these
-    // reach `lower_op` like any other machine op instead of being lowered by
+    // reach `compile::lower` like any other machine op instead of being lowered by
     // a separate path that bypasses isel.
     let composite = matches!(cc, CondCode::OrdEq | CondCode::UnordNe);
     let x86_op = match (composite, is_f32) {

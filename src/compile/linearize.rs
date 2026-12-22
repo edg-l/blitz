@@ -20,7 +20,7 @@ use crate::egraph::extract::{
 };
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
@@ -228,7 +228,7 @@ pub(super) fn linearize(
     let div_classes: BTreeSet<ClassId> = extraction
         .choices
         .iter()
-        .filter(|(_, node)| matches!(node.op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..))))
+        .filter(|(_, node)| node.op.is_division())
         .map(|(cid, _)| *cid)
         .collect();
 

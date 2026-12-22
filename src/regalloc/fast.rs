@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
 use crate::x86::reg::{Reg, RegClass};
@@ -341,13 +341,6 @@ fn class_of(classes: &BTreeMap<VReg, RegClass>, v: VReg) -> RegClass {
     classes.get(&v).copied().unwrap_or(RegClass::GPR)
 }
 
-fn is_division(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Mach(MachOp::X86Idiv(_)) | Op::Mach(MachOp::X86Div(_))
-    )
-}
-
 /// Which half of a pair a projection names, and where that half is kept.
 struct Projected {
     half: PureOp,
@@ -368,7 +361,7 @@ struct Pairs {
 /// RAX and its remainder in RDX; an ALU pair's value is in the register the op
 /// wrote and its flags are in EFLAGS. A slot round trip between the op and its
 /// projection loses all of that -- the register is reallocated by the next
-/// instruction, and `lower.rs` reads the *adjacency* of a projection to decide
+/// instruction, and `lower` reads the *adjacency* of a projection to decide
 /// what the op means, so a subtraction whose difference is projected through a
 /// slot is emitted as a flags-only `cmp` and the difference is never computed.
 ///
@@ -426,7 +419,7 @@ fn plan_pairs(
         projections.insert(inst.dst);
     }
     // `Proj0` before `Proj1`: taking a division's two results out of RAX and RDX
-    // is one parallel copy, and `lower.rs` builds it from the order it finds.
+    // is one parallel copy, and `lower` builds it from the order it finds.
     for list in halves.values_mut() {
         list.sort_by_key(|p| u8::from(p.half == PureOp::Proj1));
     }
@@ -580,7 +573,7 @@ fn expand(
         return Ok(());
     }
 
-    let division = is_division(&inst.op);
+    let division = inst.op.is_division();
     // An ABI register is where a value has to be *at a call*, not a property it
     // carries everywhere. A call's own barrier honours it; any other instruction
     // reads the value out of its slot into whatever register is free, because

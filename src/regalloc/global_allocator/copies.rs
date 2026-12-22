@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::compile::lower::division_dst_vregs;
 use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PureOp};
 use crate::regalloc::coalesce::CoalesceAliases;
 use crate::regalloc::coloring::ColorHints;
+use crate::regalloc::interference::division_results;
 use crate::regalloc::interference::result_shares_operand;
 use crate::schedule::scheduler::ScheduledInst;
 
@@ -41,7 +41,7 @@ pub(super) fn two_address_pairs(schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, 
         .collect();
     let mut pairs = Vec::new();
     for sched in schedules {
-        let div_dsts = division_dst_vregs(sched);
+        let div_dsts = division_results(sched);
         for inst in sched.iter().filter(|inst| read.contains(&inst.dst)) {
             if let Some(first) = result_shares_operand(inst, &div_dsts) {
                 pairs.extend(reuse_pairs(inst, first));

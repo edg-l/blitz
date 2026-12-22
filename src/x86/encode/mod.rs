@@ -164,10 +164,57 @@ impl Encoder {
     /// general-purpose instruction encoders.
     pub(super) fn emit_prefix_and_rex(&mut self, size: OpSize, reg: u8, index: u8, base: u8) {
         self.emit_size_prefix(size);
+        self.emit_rex_for_size(size, reg, index, base);
+    }
+
+    /// The hardware numbers of an address's index and base, 0 for one it does
+    /// not have, as a REX prefix takes them.
+    pub(super) fn addr_regs(addr: &Addr) -> (u8, u8) {
+        let number = |r: Option<Reg>| r.map_or(0, |r| r.hw_enc());
+        (number(addr.index), number(addr.base))
+    }
+
+    /// Emits an opcode that comes in a byte form, which is one less.
+    pub(super) fn emit_sized_opcode(&mut self, size: OpSize, opcode: u8) {
+        self.emit_byte(if size == OpSize::S8 {
+            opcode & !1
+        } else {
+            opcode
+        });
+    }
+
+    /// Emits an immediate of the operand's width. A 64-bit operand takes 32 bits,
+    /// which the instruction sign-extends.
+    pub(super) fn emit_imm(&mut self, size: OpSize, imm: i32) {
         match size {
-            OpSize::S64 => self.emit_rex(true, reg, index, base),
-            OpSize::S32 | OpSize::S16 => self.maybe_emit_rex(false, reg, index, base),
-            OpSize::S8 => self.emit_rex_for_size(size, reg, index, base),
+            OpSize::S8 => self.emit_byte(imm as u8),
+            OpSize::S16 => self.emit_le16(imm as u16),
+            OpSize::S32 | OpSize::S64 => self.emit_le32(imm),
+        }
+    }
+
+    /// Emits a 32-bit PC-relative field for the linker to fill. It counts from
+    /// the end of the field, which is where the -4 comes from.
+    pub(super) fn emit_symbol(&mut self, kind: RelocKind, symbol: &str) {
+        self.relocations.push(Reloc {
+            offset: self.buf.len(),
+            kind,
+            symbol: symbol.to_string(),
+            addend: -4,
+        });
+        self.emit_le32(0);
+    }
+
+    /// Emits a jump's displacement field, which `resolve_fixups` fills.
+    fn emit_label(&mut self, kind: FixupKind, target: LabelId) {
+        self.fixups.push(Fixup {
+            offset: self.buf.len(),
+            target,
+            kind,
+        });
+        match kind {
+            FixupKind::Rel8 => self.emit_byte(0),
+            FixupKind::Rel32 => self.emit_le32(0),
         }
     }
 
@@ -188,114 +235,47 @@ impl Encoder {
         self.emit_byte((ss << 6) | ((index & 7) << 3) | (base & 7));
     }
 
-    /// Encode memory addressing after the opcode: emits ModRM (+ optional SIB
-    /// + optional displacement).
+    /// Encodes a memory operand after the opcode: ModRM, then a SIB byte and a
+    /// displacement where the address needs them (Intel SDM vol. 2, 2.1.5).
     ///
     /// `reg_field` is the reg/opcode field in bits [5:3] of ModRM.
     pub(super) fn emit_addr(&mut self, reg_field: u8, addr: &Addr) {
-        let disp = addr.disp;
-        let has_disp = disp != 0;
+        // In the r/m field, "a SIB byte follows". In a SIB index, "no index".
+        const SIB: u8 = 4;
+        // In a SIB base with mod 00, "no base, 32-bit displacement".
+        const NO_BASE: u8 = 5;
 
-        match (addr.base, addr.index) {
-            // ── No base, no index: disp32 only (mod=00, rm=5 = RBP sentinel,
-            //    SIB with base=5/index=4 means no-base + no-index).
-            (None, None) => {
-                // mod=00, rm=4 (SIB escape)
-                self.emit_modrm(0b00, reg_field, 4);
-                // SIB: scale=1, index=4 (none), base=5 (no base)
-                self.emit_sib(1, 4, 5);
-                self.emit_le32(disp);
-            }
-
-            // ── No base, with index: SIB with base=5 + disp32.
-            (None, Some(idx)) => {
-                let idx_enc = idx.hw_enc();
-                // mod=00, rm=4 (SIB escape)
-                self.emit_modrm(0b00, reg_field, 4);
-                self.emit_sib(addr.scale, idx_enc, 5);
-                self.emit_le32(disp);
-            }
-
-            // ── Base only (no index).
-            (Some(base), None) => {
-                let base_enc = base.hw_enc();
-
-                if base_enc & 7 == 4 {
-                    // RSP/R12: must use SIB even without an index.
-                    let mod_ = if !has_disp {
-                        0b00
-                    } else if Self::fits_i8(disp) {
-                        0b01
-                    } else {
-                        0b10
-                    };
-                    self.emit_modrm(mod_, reg_field, 4); // rm=4 = SIB escape
-                    self.emit_sib(1, 4, base_enc); // index=4 = no index
-                    match mod_ {
-                        0b01 => self.emit_byte(disp as i8 as u8),
-                        0b10 => self.emit_le32(disp),
-                        _ => {}
-                    }
-                } else if base_enc & 7 == 5 {
-                    // RBP/R13: mod=00 means RIP-relative; force mod=01 even with disp=0.
-                    let mod_ = if has_disp && !Self::fits_i8(disp) {
-                        0b10
-                    } else {
-                        0b01
-                    };
-                    self.emit_modrm(mod_, reg_field, base_enc);
-                    match mod_ {
-                        0b01 => self.emit_byte(disp as i8 as u8),
-                        0b10 => self.emit_le32(disp),
-                        _ => unreachable!(),
-                    }
-                } else {
-                    // Normal base.
-                    let mod_ = if !has_disp {
-                        0b00
-                    } else if Self::fits_i8(disp) {
-                        0b01
-                    } else {
-                        0b10
-                    };
-                    self.emit_modrm(mod_, reg_field, base_enc);
-                    match mod_ {
-                        0b01 => self.emit_byte(disp as i8 as u8),
-                        0b10 => self.emit_le32(disp),
-                        _ => {}
-                    }
-                }
-            }
-
-            // ── Base + index.
-            (Some(base), Some(idx)) => {
-                let base_enc = base.hw_enc();
-                let idx_enc = idx.hw_enc();
-
-                let mod_ = if base_enc & 7 == 5 {
-                    // RBP/R13 base with SIB: mod=00 still encodes disp32.
-                    // But to encode zero displacement with RBP/R13 base we need mod=01.
-                    if has_disp && !Self::fits_i8(disp) {
-                        0b10
-                    } else {
-                        0b01
-                    }
-                } else if !has_disp {
-                    0b00
-                } else if Self::fits_i8(disp) {
-                    0b01
-                } else {
-                    0b10
-                };
-
-                self.emit_modrm(mod_, reg_field, 4); // rm=4 = SIB escape
-                self.emit_sib(addr.scale, idx_enc, base_enc);
-                match mod_ {
-                    0b01 => self.emit_byte(disp as i8 as u8),
-                    0b10 => self.emit_le32(disp),
-                    _ => {}
-                }
-            }
+        assert!(
+            addr.index != Some(Reg::RSP),
+            "RSP cannot be an index: its number means there is none"
+        );
+        let (scale, index) = addr.index.map_or((1, SIB), |r| (addr.scale, r.hw_enc()));
+        let Some(base) = addr.base.map(|r| r.hw_enc()) else {
+            self.emit_modrm(0b00, reg_field, SIB);
+            self.emit_sib(scale, index, NO_BASE);
+            self.emit_le32(addr.disp);
+            return;
+        };
+        // RBP and R13 share a number with the forms that have no base, so with
+        // them even a zero displacement is written out.
+        let mod_ = if addr.disp == 0 && base & 7 != NO_BASE {
+            0b00
+        } else if Self::fits_i8(addr.disp) {
+            0b01
+        } else {
+            0b10
+        };
+        // RSP and R12 share a number with the SIB escape.
+        if addr.index.is_none() && base & 7 != SIB {
+            self.emit_modrm(mod_, reg_field, base);
+        } else {
+            self.emit_modrm(mod_, reg_field, SIB);
+            self.emit_sib(scale, index, base);
+        }
+        match mod_ {
+            0b00 => {}
+            0b01 => self.emit_byte(addr.disp as u8),
+            _ => self.emit_le32(addr.disp),
         }
     }
 
@@ -401,349 +381,149 @@ impl Encoder {
     // ── Top-level dispatch ────────────────────────────────────────────────
 
     pub fn encode_inst(&mut self, inst: &MachInst) {
+        let reg = Self::expect_reg;
         match inst {
-            MachInst::MovRR { size, dst, src } => {
-                self.encode_mov_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovRI { size, dst, imm } => {
-                self.encode_mov_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::MovRM { size, dst, addr } => {
-                self.encode_mov_rm(*size, Self::expect_reg(dst), addr);
-            }
-            MachInst::MovMR { size, addr, src } => {
-                self.encode_mov_mr(*size, addr, Self::expect_reg(src));
-            }
-            MachInst::MovMI { size, addr, imm } => {
-                self.encode_mov_mi(*size, addr, *imm);
-            }
-            MachInst::AddRR { size, dst, src } => {
-                self.encode_add_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::AddRI { size, dst, imm } => {
-                self.encode_add_ri(*size, Self::expect_reg(dst), *imm);
-            }
+            MachInst::MovRR { size, dst, src } => self.encode_mov_rr(*size, reg(dst), reg(src)),
+            MachInst::MovRI { size, dst, imm } => self.encode_mov_ri(*size, reg(dst), *imm),
+            MachInst::MovRM { size, dst, addr } => self.encode_mov_rm(*size, reg(dst), addr),
+            MachInst::MovMR { size, addr, src } => self.encode_mov_mr(*size, addr, reg(src)),
+            MachInst::MovMI { size, addr, imm } => self.encode_mov_mi(*size, addr, *imm),
+            MachInst::AddRR { size, dst, src } => self.encode_add_rr(*size, reg(dst), reg(src)),
+            MachInst::AddRI { size, dst, imm } => self.encode_add_ri(*size, reg(dst), *imm),
             MachInst::AluMR {
                 op,
                 size,
                 addr,
                 src,
-            } => {
-                self.encode_alu_mr(*op, *size, addr, Self::expect_reg(src));
-            }
+            } => self.encode_alu_mr(*op, *size, addr, reg(src)),
             MachInst::AluMI {
                 op,
                 size,
                 addr,
                 imm,
-            } => {
-                self.encode_alu_mi(*op, *size, addr, *imm);
-            }
-            MachInst::SubRR { size, dst, src } => {
-                self.encode_sub_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SubRI { size, dst, imm } => {
-                self.encode_sub_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::AndRR { size, dst, src } => {
-                self.encode_and_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::AndRI { size, dst, imm } => {
-                self.encode_and_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::OrRR { size, dst, src } => {
-                self.encode_or_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::OrRI { size, dst, imm } => {
-                self.encode_or_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::XorRR { size, dst, src } => {
-                self.encode_xor_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::XorRI { size, dst, imm } => {
-                self.encode_xor_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::ShlRI { size, dst, imm } => {
-                self.encode_shl_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::ShrRI { size, dst, imm } => {
-                self.encode_shr_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::SarRI { size, dst, imm } => {
-                self.encode_sar_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::RolRI { size, dst, imm } => {
-                self.encode_rol_ri(*size, Self::expect_reg(dst), *imm);
-            }
+            } => self.encode_alu_mi(*op, *size, addr, *imm),
+            MachInst::SubRR { size, dst, src } => self.encode_sub_rr(*size, reg(dst), reg(src)),
+            MachInst::SubRI { size, dst, imm } => self.encode_sub_ri(*size, reg(dst), *imm),
+            MachInst::AndRR { size, dst, src } => self.encode_and_rr(*size, reg(dst), reg(src)),
+            MachInst::AndRI { size, dst, imm } => self.encode_and_ri(*size, reg(dst), *imm),
+            MachInst::OrRR { size, dst, src } => self.encode_or_rr(*size, reg(dst), reg(src)),
+            MachInst::OrRI { size, dst, imm } => self.encode_or_ri(*size, reg(dst), *imm),
+            MachInst::XorRR { size, dst, src } => self.encode_xor_rr(*size, reg(dst), reg(src)),
+            MachInst::XorRI { size, dst, imm } => self.encode_xor_ri(*size, reg(dst), *imm),
+            MachInst::ShlRI { size, dst, imm } => self.encode_shl_ri(*size, reg(dst), *imm),
+            MachInst::ShrRI { size, dst, imm } => self.encode_shr_ri(*size, reg(dst), *imm),
+            MachInst::SarRI { size, dst, imm } => self.encode_sar_ri(*size, reg(dst), *imm),
+            MachInst::RolRI { size, dst, imm } => self.encode_rol_ri(*size, reg(dst), *imm),
             MachInst::ShldRRI {
                 size,
                 dst,
                 src,
                 imm,
-            } => {
-                self.encode_shld_rri(*size, Self::expect_reg(dst), Self::expect_reg(src), *imm);
-            }
-            MachInst::BtsRR { size, dst, src } => {
-                self.encode_bts_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::BtrRR { size, dst, src } => {
-                self.encode_btr_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::BtcRR { size, dst, src } => {
-                self.encode_btc_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::BtsRI { size, dst, imm } => {
-                self.encode_bts_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::BtrRI { size, dst, imm } => {
-                self.encode_btr_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::BtcRI { size, dst, imm } => {
-                self.encode_btc_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::ShlRCL { size, dst } => {
-                self.encode_shl_rcl(*size, Self::expect_reg(dst));
-            }
-            MachInst::ShrRCL { size, dst } => {
-                self.encode_shr_rcl(*size, Self::expect_reg(dst));
-            }
-            MachInst::SarRCL { size, dst } => {
-                self.encode_sar_rcl(*size, Self::expect_reg(dst));
-            }
-            MachInst::Imul2RR { size, dst, src } => {
-                self.encode_imul2_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
+            } => self.encode_shld_rri(*size, reg(dst), reg(src), *imm),
+            MachInst::BtsRR { size, dst, src } => self.encode_bts_rr(*size, reg(dst), reg(src)),
+            MachInst::BtrRR { size, dst, src } => self.encode_btr_rr(*size, reg(dst), reg(src)),
+            MachInst::BtcRR { size, dst, src } => self.encode_btc_rr(*size, reg(dst), reg(src)),
+            MachInst::BtsRI { size, dst, imm } => self.encode_bts_ri(*size, reg(dst), *imm),
+            MachInst::BtrRI { size, dst, imm } => self.encode_btr_ri(*size, reg(dst), *imm),
+            MachInst::BtcRI { size, dst, imm } => self.encode_btc_ri(*size, reg(dst), *imm),
+            MachInst::ShlRCL { size, dst } => self.encode_shl_rcl(*size, reg(dst)),
+            MachInst::ShrRCL { size, dst } => self.encode_shr_rcl(*size, reg(dst)),
+            MachInst::SarRCL { size, dst } => self.encode_sar_rcl(*size, reg(dst)),
+            MachInst::Imul2RR { size, dst, src } => self.encode_imul2_rr(*size, reg(dst), reg(src)),
             MachInst::Imul3RRI {
                 size,
                 dst,
                 src,
                 imm,
-            } => {
-                self.encode_imul3_rri(*size, Self::expect_reg(dst), Self::expect_reg(src), *imm);
-            }
-            MachInst::Lea { size, dst, addr } => {
-                self.encode_lea(*size, Self::expect_reg(dst), addr);
-            }
-            MachInst::CmpRR { size, dst, src } => {
-                self.encode_cmp_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::CmpRI { size, dst, imm } => {
-                self.encode_cmp_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::TestRR { size, dst, src } => {
-                self.encode_test_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::TestRI { size, dst, imm } => {
-                self.encode_test_ri(*size, Self::expect_reg(dst), *imm);
-            }
-            MachInst::Push { src } => {
-                self.encode_push(Self::expect_reg(src));
-            }
-            MachInst::Pop { dst } => {
-                self.encode_pop(Self::expect_reg(dst));
-            }
-            MachInst::CallDirect { target, .. } => {
-                self.encode_call_direct(target);
-            }
-            MachInst::CallIndirect { target, .. } => {
-                self.encode_call_indirect(Self::expect_reg(target));
-            }
-            MachInst::Ret => {
-                self.encode_ret();
-            }
-            MachInst::Jmp { target } => {
-                self.encode_jmp(*target);
-            }
+            } => self.encode_imul3_rri(*size, reg(dst), reg(src), *imm),
+            MachInst::Lea { size, dst, addr } => self.encode_lea(*size, reg(dst), addr),
+            MachInst::CmpRR { size, dst, src } => self.encode_cmp_rr(*size, reg(dst), reg(src)),
+            MachInst::CmpRI { size, dst, imm } => self.encode_cmp_ri(*size, reg(dst), *imm),
+            MachInst::TestRR { size, dst, src } => self.encode_test_rr(*size, reg(dst), reg(src)),
+            MachInst::TestRI { size, dst, imm } => self.encode_test_ri(*size, reg(dst), *imm),
+            MachInst::Push { src } => self.encode_push(reg(src)),
+            MachInst::Pop { dst } => self.encode_pop(reg(dst)),
+            MachInst::CallDirect { target, .. } => self.encode_call_direct(target),
+            MachInst::CallIndirect { target, .. } => self.encode_call_indirect(reg(target)),
+            MachInst::Ret => self.encode_ret(),
+            MachInst::Jmp { target } => self.encode_jmp(*target),
             // The epilogue is emitted by the caller of `encode_inst`, which is the
             // only place that has the frame layout -- see `compile::mod`'s encode
             // loop, which treats this the same way it treats `Ret`.
-            MachInst::TailCallDirect { target, .. } => {
-                self.encode_jmp_direct(target);
-            }
-            MachInst::Jcc { cc, target } => {
-                self.encode_jcc(*cc, *target);
-            }
-            MachInst::Setcc { cc, dst } => {
-                self.encode_setcc(*cc, Self::expect_reg(dst));
-            }
-            MachInst::SbbSelf { size, dst } => {
-                self.encode_sbb_rr(*size, Self::expect_reg(dst), Self::expect_reg(dst));
-            }
+            MachInst::TailCallDirect { target, .. } => self.encode_jmp_direct(target),
+            MachInst::Jcc { cc, target } => self.encode_jcc(*cc, *target),
+            MachInst::Setcc { cc, dst } => self.encode_setcc(*cc, reg(dst)),
+            MachInst::SbbSelf { size, dst } => self.encode_sbb_rr(*size, reg(dst), reg(dst)),
             MachInst::Cmov { size, cc, dst, src } => {
-                self.encode_cmov(*size, *cc, Self::expect_reg(dst), Self::expect_reg(src));
+                self.encode_cmov(*size, *cc, reg(dst), reg(src))
             }
-            MachInst::Cdq => {
-                self.encode_cdq();
-            }
-            MachInst::Cqo => {
-                self.encode_cqo();
-            }
-            MachInst::Cwd => {
-                self.encode_cwd();
-            }
-            MachInst::Idiv { size, src } => {
-                self.encode_idiv(*size, Self::expect_reg(src));
-            }
-            MachInst::Div { size, src } => {
-                self.encode_div(*size, Self::expect_reg(src));
-            }
-            MachInst::Neg { size, dst } => {
-                self.encode_neg(*size, Self::expect_reg(dst));
-            }
-            MachInst::Not { size, dst } => {
-                self.encode_not(*size, Self::expect_reg(dst));
-            }
-            MachInst::Inc { size, dst } => {
-                self.encode_inc(*size, Self::expect_reg(dst));
-            }
-            MachInst::Dec { size, dst } => {
-                self.encode_dec(*size, Self::expect_reg(dst));
-            }
-            MachInst::Nop { size } => {
-                self.encode_nop(*size);
-            }
-            MachInst::MovzxBR { dst, src } => {
-                self.encode_movzx_br(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovsxBR { dst, src } => {
-                self.encode_movsx_br(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovzxWR { dst, src } => {
-                self.encode_movzx_wr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovsxWR { dst, src } => {
-                self.encode_movsx_wr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovzxBRM { dst, addr } => {
-                self.encode_movzx_brm(Self::expect_reg(dst), addr);
-            }
-            MachInst::MovzxWRM { dst, addr } => {
-                self.encode_movzx_wrm(Self::expect_reg(dst), addr);
-            }
-            MachInst::MovsxDR { dst, src } => {
-                self.encode_movsx_dr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovdquRR { dst, src } => {
-                self.encode_movdqu_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovdquRM { dst, addr } => {
-                self.encode_movdqu_rm(Self::expect_reg(dst), addr);
-            }
-            MachInst::MovdquMR { addr, src } => {
-                self.encode_movdqu_mr(addr, Self::expect_reg(src));
-            }
-            MachInst::MovapsRR { dst, src } => {
-                self.encode_movaps_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::PxorRR { dst, src } => {
-                self.encode_pxor_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SseRR { op, dst, src } => {
-                self.encode_sse_binary(*op, Self::expect_reg(dst), Self::expect_reg(src));
-            }
+            MachInst::Cdq => self.encode_cdq(),
+            MachInst::Cqo => self.encode_cqo(),
+            MachInst::Cwd => self.encode_cwd(),
+            MachInst::Idiv { size, src } => self.encode_idiv(*size, reg(src)),
+            MachInst::Div { size, src } => self.encode_div(*size, reg(src)),
+            MachInst::Neg { size, dst } => self.encode_neg(*size, reg(dst)),
+            MachInst::Not { size, dst } => self.encode_not(*size, reg(dst)),
+            MachInst::Inc { size, dst } => self.encode_inc(*size, reg(dst)),
+            MachInst::Dec { size, dst } => self.encode_dec(*size, reg(dst)),
+            MachInst::Nop { size } => self.encode_nop(*size),
+            MachInst::MovzxBR { dst, src } => self.encode_movzx_br(reg(dst), reg(src)),
+            MachInst::MovsxBR { dst, src } => self.encode_movsx_br(reg(dst), reg(src)),
+            MachInst::MovzxWR { dst, src } => self.encode_movzx_wr(reg(dst), reg(src)),
+            MachInst::MovsxWR { dst, src } => self.encode_movsx_wr(reg(dst), reg(src)),
+            MachInst::MovzxBRM { dst, addr } => self.encode_movzx_brm(reg(dst), addr),
+            MachInst::MovzxWRM { dst, addr } => self.encode_movzx_wrm(reg(dst), addr),
+            MachInst::MovsxDR { dst, src } => self.encode_movsx_dr(reg(dst), reg(src)),
+            MachInst::MovdquRR { dst, src } => self.encode_movdqu_rr(reg(dst), reg(src)),
+            MachInst::MovdquRM { dst, addr } => self.encode_movdqu_rm(reg(dst), addr),
+            MachInst::MovdquMR { addr, src } => self.encode_movdqu_mr(addr, reg(src)),
+            MachInst::MovapsRR { dst, src } => self.encode_movaps_rr(reg(dst), reg(src)),
+            MachInst::PxorRR { dst, src } => self.encode_pxor_rr(reg(dst), reg(src)),
+            MachInst::SseRR { op, dst, src } => self.encode_sse_binary(*op, reg(dst), reg(src)),
             MachInst::SseShiftI {
                 op,
                 lanes,
                 dst,
                 imm,
-            } => {
-                self.encode_sse_shift_imm(*op, *lanes, Self::expect_reg(dst), *imm);
-            }
-            MachInst::Pshufd { dst, src, imm } => {
-                self.encode_pshufd(Self::expect_reg(dst), Self::expect_reg(src), *imm);
-            }
-            MachInst::MovdToXmm { dst, src } => {
-                self.encode_movd_to_xmm(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovdFromXmm { dst, src } => {
-                self.encode_movd_from_xmm(Self::expect_reg(dst), Self::expect_reg(src));
-            }
+            } => self.encode_sse_shift_imm(*op, *lanes, reg(dst), *imm),
+            MachInst::Pshufd { dst, src, imm } => self.encode_pshufd(reg(dst), reg(src), *imm),
+            MachInst::MovdToXmm { dst, src } => self.encode_movd_to_xmm(reg(dst), reg(src)),
+            MachInst::MovdFromXmm { dst, src } => self.encode_movd_from_xmm(reg(dst), reg(src)),
             MachInst::MovdquConst { dst, bits } => {
-                self.encode_movdqu_rip(
-                    Self::expect_reg(dst),
-                    &crate::x86::inst::vconst_symbol(*bits),
-                );
+                self.encode_movdqu_rip(reg(dst), &crate::x86::inst::vconst_symbol(*bits))
             }
-            MachInst::MovsdRR { dst, src } => {
-                self.encode_movsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovsdRM { dst, addr } => {
-                self.encode_movsd_rm(Self::expect_reg(dst), addr);
-            }
-            MachInst::MovsdMR { addr, src } => {
-                self.encode_movsd_mr(addr, Self::expect_reg(src));
-            }
-            MachInst::MovssRR { dst, src } => {
-                self.encode_movss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovssRM { dst, addr } => {
-                self.encode_movss_rm(Self::expect_reg(dst), addr);
-            }
-            MachInst::MovssMR { addr, src } => {
-                self.encode_movss_mr(addr, Self::expect_reg(src));
-            }
-            MachInst::AddsdRR { dst, src } => {
-                self.encode_addsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SubsdRR { dst, src } => {
-                self.encode_subsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MulsdRR { dst, src } => {
-                self.encode_mulsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::DivsdRR { dst, src } => {
-                self.encode_divsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SqrtsdRR { dst, src } => {
-                self.encode_sqrtsd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::AddssRR { dst, src } => {
-                self.encode_addss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SubssRR { dst, src } => {
-                self.encode_subss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MulssRR { dst, src } => {
-                self.encode_mulss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::DivssRR { dst, src } => {
-                self.encode_divss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::SqrtssRR { dst, src } => {
-                self.encode_sqrtss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::UcomisdRR { src1, src2 } => {
-                self.encode_ucomisd_rr(Self::expect_reg(src1), Self::expect_reg(src2));
-            }
-            MachInst::UcomissRR { src1, src2 } => {
-                self.encode_ucomiss_rr(Self::expect_reg(src1), Self::expect_reg(src2));
-            }
+            MachInst::MovsdRR { dst, src } => self.encode_movsd_rr(reg(dst), reg(src)),
+            MachInst::MovsdRM { dst, addr } => self.encode_movsd_rm(reg(dst), addr),
+            MachInst::MovsdMR { addr, src } => self.encode_movsd_mr(addr, reg(src)),
+            MachInst::MovssRR { dst, src } => self.encode_movss_rr(reg(dst), reg(src)),
+            MachInst::MovssRM { dst, addr } => self.encode_movss_rm(reg(dst), addr),
+            MachInst::MovssMR { addr, src } => self.encode_movss_mr(addr, reg(src)),
+            MachInst::AddsdRR { dst, src } => self.encode_addsd_rr(reg(dst), reg(src)),
+            MachInst::SubsdRR { dst, src } => self.encode_subsd_rr(reg(dst), reg(src)),
+            MachInst::MulsdRR { dst, src } => self.encode_mulsd_rr(reg(dst), reg(src)),
+            MachInst::DivsdRR { dst, src } => self.encode_divsd_rr(reg(dst), reg(src)),
+            MachInst::SqrtsdRR { dst, src } => self.encode_sqrtsd_rr(reg(dst), reg(src)),
+            MachInst::AddssRR { dst, src } => self.encode_addss_rr(reg(dst), reg(src)),
+            MachInst::SubssRR { dst, src } => self.encode_subss_rr(reg(dst), reg(src)),
+            MachInst::MulssRR { dst, src } => self.encode_mulss_rr(reg(dst), reg(src)),
+            MachInst::DivssRR { dst, src } => self.encode_divss_rr(reg(dst), reg(src)),
+            MachInst::SqrtssRR { dst, src } => self.encode_sqrtss_rr(reg(dst), reg(src)),
+            MachInst::UcomisdRR { src1, src2 } => self.encode_ucomisd_rr(reg(src1), reg(src2)),
+            MachInst::UcomissRR { src1, src2 } => self.encode_ucomiss_rr(reg(src1), reg(src2)),
             MachInst::Cvtsi2sdRR { size, dst, src } => {
-                self.encode_cvtsi2sd_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
+                self.encode_cvtsi2sd_rr(*size, reg(dst), reg(src))
             }
             MachInst::Cvtsi2ssRR { size, dst, src } => {
-                self.encode_cvtsi2ss_rr(*size, Self::expect_reg(dst), Self::expect_reg(src));
+                self.encode_cvtsi2ss_rr(*size, reg(dst), reg(src))
             }
-            MachInst::Cvttsd2siRR { dst, src } => {
-                self.encode_cvttsd2si_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::Cvttss2siRR { dst, src } => {
-                self.encode_cvttss2si_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::Cvtsd2ssRR { dst, src } => {
-                self.encode_cvtsd2ss_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::Cvtss2sdRR { dst, src } => {
-                self.encode_cvtss2sd_rr(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovqToXmm { dst, src } => {
-                self.encode_movq_to_xmm(Self::expect_reg(dst), Self::expect_reg(src));
-            }
-            MachInst::MovqFromXmm { dst, src } => {
-                self.encode_movq_from_xmm(Self::expect_reg(dst), Self::expect_reg(src));
-            }
+            MachInst::Cvttsd2siRR { dst, src } => self.encode_cvttsd2si_rr(reg(dst), reg(src)),
+            MachInst::Cvttss2siRR { dst, src } => self.encode_cvttss2si_rr(reg(dst), reg(src)),
+            MachInst::Cvtsd2ssRR { dst, src } => self.encode_cvtsd2ss_rr(reg(dst), reg(src)),
+            MachInst::Cvtss2sdRR { dst, src } => self.encode_cvtss2sd_rr(reg(dst), reg(src)),
+            MachInst::MovqToXmm { dst, src } => self.encode_movq_to_xmm(reg(dst), reg(src)),
+            MachInst::MovqFromXmm { dst, src } => self.encode_movq_from_xmm(reg(dst), reg(src)),
             MachInst::LeaRipRelative { dst, symbol } => {
-                self.encode_lea_rip_relative(Self::expect_reg(dst), symbol);
+                self.encode_lea_rip_relative(reg(dst), symbol)
             }
         }
     }
