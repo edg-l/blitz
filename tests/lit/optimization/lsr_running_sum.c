@@ -7,6 +7,7 @@
 // loop left early, and a multiplier whose step itself does not fit 32 bits.
 // The unsigned masks keep every signed result defined.
 
+// PASSES: -vectorize
 // RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # sum
 // CHECK-NOT: imul

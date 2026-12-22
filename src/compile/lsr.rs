@@ -71,10 +71,11 @@ use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
 use super::barrier::terminator_edges_mut;
+use super::cfg::predecessor_indices;
 use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, entry_values, header_edges, induction_vars, is_invariant,
-    loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
+    largest_value, loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
 };
 use super::licm::{ExtraRoots, LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -477,10 +478,10 @@ struct Pointer {
 /// stepped pointers in `transpose`. The pointer is `addr(i)`, an affine
 /// function of the index with a non-zero coefficient, so `cc(i, bound)` holds
 /// exactly when the matching unsigned order holds of `addr(i)` and
-/// `addr(bound)` -- reversed when the coefficient is negative. That rests on
-/// the same assumption the reduction does (see the module's sign-extension
-/// note): no address between the two wraps, which a program can only tell
-/// apart from the recomputation by addressing outside its objects.
+/// `addr(bound)` -- reversed when the coefficient is negative -- as long as no
+/// address between the two wraps. The loop addressing them all is no argument
+/// for that: it may run no iteration, or leave early. [`safe_bound`] is where
+/// it is made true.
 ///
 /// Refused, with the reason, when the test is not `icmp` of the index against
 /// a loop-invariant bound, when another counter steps in the loop (the pointer
@@ -553,6 +554,19 @@ fn replace_exit_test(
         .ok_or("the preheader does not jump to the header")?;
     let bound_on_entry = rebuild_at_entry(egraph, bound, &entry, loop_defined, &mut HashMap::new())
         .ok_or("the bound is not computable on entry")?;
+    let init = *entry
+        .get(&iv.class)
+        .ok_or("the counter has no value on entry")?;
+    let coefficient = pointer.step / iv.step;
+    let bound_on_entry = safe_bound(
+        func,
+        egraph,
+        loop_info,
+        init,
+        bound_on_entry,
+        index_cc,
+        coefficient,
+    )?;
     entry.insert(iv.class, bound_on_entry);
     let limit = rebuild_at_entry(
         egraph,
@@ -593,6 +607,130 @@ fn replace_exit_test(
         }
     }
     Ok(())
+}
+
+/// `bound`, or a value the loop's test cannot tell from it, whose address is
+/// ordered against `addr(init)` the way `bound` is against `init`.
+///
+/// A user address is below `2^47` and at least `2^16` (`mmap_min_addr`), so
+/// from an address the program may use, up to `2^46` bytes upwards and `2^16`
+/// downwards stay clear of both ends of the address space. Further down is safe
+/// only when the pointer descends and nothing but the test ends the loop: the
+/// loop then addresses everything down to its bound.
+///
+/// Constants are checked. A runtime bound has two ways out of that range. On
+/// the wrong side of `init` the loop runs no iteration, and any other bound
+/// that runs none does as well, so it is clamped to the nearest one. On the
+/// right side it is as far as its type or its known range lets it be, and a
+/// 64-bit bound with neither is refused: a search told to stop at `i64::MAX` is
+/// a program that means it.
+fn safe_bound(
+    func: &Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    init: ClassId,
+    bound: ClassId,
+    index_cc: CondCode,
+    coefficient: i64,
+) -> Result<ClassId, &'static str> {
+    const UP: i128 = 1 << 46;
+    const DOWN: i128 = 1 << 16;
+    const TOO_FAR: &str = "the address at the bound may wrap";
+
+    let ends_only_at_the_test = loop_info
+        .body
+        .iter()
+        .filter(|&&idx| idx != loop_info.header_idx)
+        .all(|&idx| {
+            func.blocks[idx].ops.last().is_some_and(|term| {
+                let inside = |id: BlockId| loop_info.body.iter().any(|&i| func.blocks[i].id == id);
+                match term {
+                    EffectfulOp::Jump { target, .. } => inside(*target),
+                    EffectfulOp::Branch {
+                        bb_true, bb_false, ..
+                    } => inside(*bb_true) && inside(*bb_false),
+                    _ => false,
+                }
+            })
+        });
+    let reaches = |distance: i128| {
+        let bytes = distance * i128::from(coefficient);
+        (-DOWN < bytes && bytes < UP) || (-UP < bytes && bytes < 0 && ends_only_at_the_test)
+    };
+
+    let up = matches!(index_cc, CondCode::Slt | CondCode::Sle);
+    let init_const = egraph.get_constant(init).map(|(k, _)| k);
+    let bound_const = egraph.get_constant(bound).map(|(k, _)| k);
+    let ty = egraph.class(bound).ty.clone();
+    if matches!(index_cc, CondCode::Eq | CondCode::Ne) {
+        // Wrapping keeps unequal addresses unequal until they are `2^64` bytes
+        // apart.
+        let farthest = match (init_const, bound_const) {
+            (Some(from), Some(to)) => (i128::from(to) - i128::from(from)).abs(),
+            _ => 1i128 << ty.bit_width(),
+        };
+        return if farthest * i128::from(coefficient).abs() < 1 << 64 {
+            Ok(bound)
+        } else {
+            Err(TOO_FAR)
+        };
+    }
+    if let (Some(from), Some(to)) = (init_const, bound_const) {
+        let distance = i128::from(to) - i128::from(from);
+        // The wrong side: no iteration runs, so nothing is addressed.
+        let runs = if up { distance >= 0 } else { distance <= 0 };
+        let bytes = distance * i128::from(coefficient);
+        return if (runs && reaches(distance)) || bytes.abs() < DOWN {
+            Ok(bound)
+        } else {
+            Err(TOO_FAR)
+        };
+    }
+
+    // How far the bound can be from `init` on the side the loop runs towards.
+    let preds = predecessor_indices(func);
+    let largest = largest_value(func, egraph, &preds, bound, &mut BTreeMap::new())
+        .filter(|&most| most < 1 << (ty.bit_width() - 1));
+    let span = 1i128 << ty.bit_width();
+    let farthest = match (largest, init_const) {
+        // Both ends known not to be negative.
+        (Some(most), Some(0..)) if up => i128::from(most),
+        _ => span,
+    };
+    if !reaches(if up { farthest } else { -farthest }) {
+        return Err(TOO_FAR);
+    }
+
+    // The nearest bound that runs no iteration: `init` for a strict order, one
+    // short of it for the others, which needs a constant to step back from.
+    let min = -1i64 << (ty.bit_width() - 1);
+    let nearest = match index_cc {
+        CondCode::Slt | CondCode::Sgt => init,
+        _ => {
+            let from = init_const.ok_or("an inclusive bound with a runtime start")?;
+            let (last, back) = if up { (min, -1) } else { (!min, 1) };
+            if from == last {
+                return Err(TOO_FAR);
+            }
+            egraph.add(ENode {
+                op: Op::Pure(PureOp::Iconst(from + back, ty.clone())),
+                children: smallvec![],
+            })
+        }
+    };
+    // Already no lower than a start at zero or just before it.
+    if up && largest.is_some() && egraph.get_constant(nearest).is_some_and(|(k, _)| k <= 0) {
+        return Ok(bound);
+    }
+    let cc = if up { CondCode::Slt } else { CondCode::Sgt };
+    let beyond = egraph.add(ENode {
+        op: Op::Pure(PureOp::Icmp(cc)),
+        children: smallvec![bound, nearest],
+    });
+    Ok(egraph.add(ENode {
+        op: Op::Pure(PureOp::Select(cc)),
+        children: smallvec![beyond, nearest, bound],
+    }))
 }
 
 /// Whether anything but `header_idx`'s branch condition and the back edges'

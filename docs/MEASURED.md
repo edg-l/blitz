@@ -36,6 +36,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **Vectorizer**
 
+- [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
 - [Outer-loop vectorization](#outer-loop-vectorization)
 - [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
 - [Records: interleaved loads and stores](#records-interleaved-loads-and-stores)
@@ -199,6 +200,31 @@ be 16-byte aligned.
 A label no branch targets does not start a block in `verify::block_leaders`.
 Every IR block binds one, and splitting there hid loads from the arithmetic
 right after them.
+
+## Loops whose length is known only at run time
+
+The vector loop runs while the counter is below `max(n, init) - (lanes - 1) * step`, computed
+in the preheader. The `max` is needed: `n - 3` wraps for an `n` near the type's minimum.
+TSC ticks over 4096 bytes, best of 3000 runs, on the Ryzen 5 5600:
+
+```
+                              before   after   gcc -O2   gcc -O3   clang -O2
+s = (s + bytes[i]) & 65535      3255     245      6440      6440        3220
+s = s + ints[i]                 3535     840      3325       840         490
+s = s + a[i] * b[i] (2048)      2064    1050      1645      1085        1050
+```
+
+`live` has two loops of the shape, both in `state_machine`: -10.3%. The other 23 kernels have
+constant bounds and are unchanged.
+
+Three defects came out with it, each hidden because no generator made a runtime bound:
+
+- A mask applied once on the way out of the vector loop changed the total when no vector ran.
+- `compile::lsr` moved an exit test onto a pointer whose limit could wrap. A loop with a length
+  near `i64::MIN` ran instead of being skipped. It is older than this change: 79 of 4000
+  programs failed on the compiler before it. `lsr::safe_bound` states the ranges that hold.
+- A value loaded before a loop did not count as invariant in it, in `indvar::is_invariant` and
+  in LICM's own copy of the question. A length read from a struct blocked both passes.
 
 ## Outer-loop vectorization
 

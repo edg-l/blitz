@@ -65,9 +65,9 @@ arrays/large_array.c	O1	51	177	0	0	12
 arrays/multidim.c	O0	130	656	31	40	26
 arrays/multidim.c	O1	26	119	0	0	5
 arrays/param_decay_bracket.c	O0	108	476	28	35	15
-arrays/param_decay_bracket.c	O1	23	86	0	0	5
+arrays/param_decay_bracket.c	O1	42	170	0	0	5
 arrays/param_decay.c	O0	106	515	28	35	16
-arrays/param_decay.c	O1	28	111	0	0	8
+arrays/param_decay.c	O1	63	255	0	0	9
 arrays/sizeof.c	O0	4	16	1	1	0
 arrays/sizeof.c	O1	2	6	0	0	0
 arrays/struct_array.c	O0	136	700	32	44	23
@@ -135,7 +135,7 @@ basic/hex_literals.c	O1	2	3	0	0	0
 basic/return_42.c	O0	4	16	1	1	0
 basic/return_42.c	O1	2	6	0	0	0
 basic/sum.c	O0	36	146	10	12	5
-basic/sum.c	O1	11	28	0	0	1
+basic/sum.c	O1	25	106	0	0	0
 basic/ternary.c	O0	124	679	33	41	10
 basic/ternary.c	O1	12	35	0	0	0
 bitwise/and.c	O0	4	16	1	1	0
@@ -183,7 +183,7 @@ control/cmp_ne.c	O1	2	6	0	0	0
 control/cmp_negative_values.c	O0	90	393	20	28	8
 control/cmp_negative_values.c	O1	35	115	0	0	5
 control/compound_assign.c	O0	107	583	28	31	12
-control/compound_assign.c	O1	25	77	0	0	2
+control/compound_assign.c	O1	39	141	0	0	0
 control/compound_assign_complex.c	O0	235	1295	54	77	30
 control/compound_assign_complex.c	O1	42	153	0	0	2
 control/constant_index_stores_then_call.c	O0	70	310	17	21	10
@@ -217,7 +217,7 @@ control/for_init_scope.c	O1	48	175	0	0	12
 control/for_loop_array.c	O0	100	495	26	32	16
 control/for_loop_array.c	O1	53	226	0	0	10
 control/for_loop_basic.c	O0	36	146	10	12	5
-control/for_loop_basic.c	O1	11	28	0	0	1
+control/for_loop_basic.c	O1	25	106	0	0	0
 control/for_loop_countdown.c	O0	36	146	10	12	5
 control/for_loop_countdown.c	O1	11	27	0	0	1
 control/for_loop_expr_init.c	O0	38	156	11	12	5
@@ -345,7 +345,7 @@ dce/dead_branch_fold.c	O1	6	33	0	0	0
 dce/no_fold_dynamic.c	O0	19	88	4	5	1
 dce/no_fold_dynamic.c	O1	7	33	0	0	0
 dce/preserves_loop.c	O0	36	146	10	12	5
-dce/preserves_loop.c	O1	11	28	0	0	1
+dce/preserves_loop.c	O1	25	106	0	0	0
 dce/unreachable_block.c	O0	4	16	1	1	0
 dce/unreachable_block.c	O1	2	3	0	0	0
 edge/cross_block_flags_reuse.c	O0	46	190	11	14	3
@@ -683,7 +683,7 @@ optimization/ifconv_steering.c	O1	56	275	0	0	16
 optimization/ifconv_triangle.c	O0	68	285	17	17	15
 optimization/ifconv_triangle.c	O1	28	105	0	0	11
 optimization/index_range.c	O0	350	1563	93	106	67
-optimization/index_range.c	O1	120	434	0	0	33
+optimization/index_range.c	O1	202	786	0	0	37
 optimization/known_bits.c	O0	73	323	17	21	8
 optimization/known_bits.c	O1	26	91	0	0	3
 optimization/known_bits_zext.c	O0	135	668	31	39	15
@@ -691,11 +691,11 @@ optimization/known_bits_zext.c	O1	50	231	0	0	8
 optimization/long_counter.c	O0	290	1432	74	86	55
 optimization/long_counter.c	O1	112	456	0	0	23
 optimization/lsr_exit_test.c	O0	835	4792	199	269	162
-optimization/lsr_exit_test.c	O1	197	714	2	8	28
+optimization/lsr_exit_test.c	O1	541	2173	5	37	39
 optimization/lsr_running_sum.c	O0	466	1970	117	137	99
-optimization/lsr_running_sum.c	O1	155	512	0	0	45
+optimization/lsr_running_sum.c	O1	184	640	0	0	47
 optimization/mask_sink.c	O0	619	2777	166	194	119
-optimization/mask_sink.c	O1	182	648	0	0	50
+optimization/mask_sink.c	O1	206	744	0	0	51
 optimization/memory_update.c	O0	363	1814	87	112	66
 optimization/memory_update.c	O1	85	315	0	0	27
 optimization/return_tail_duplicated.c	O0	119	508	28	34	28
@@ -725,11 +725,13 @@ optimization/vectorize_lanes.c	O1	260	1062	0	0	59
 optimization/vectorize_mul32.c	O0	349	1751	87	106	68
 optimization/vectorize_mul32.c	O1	168	714	0	0	40
 optimization/vectorize_outer.c	O0	851	4686	213	271	169
-optimization/vectorize_outer.c	O1	251	1044	0	0	45
+optimization/vectorize_outer.c	O1	274	1096	0	0	47
 optimization/vectorize_records.c	O0	727	3613	177	222	146
-optimization/vectorize_records.c	O1	359	1538	0	0	67
+optimization/vectorize_records.c	O1	374	1579	0	0	70
 optimization/vectorize_reductions.c	O0	606	3039	155	184	115
 optimization/vectorize_reductions.c	O1	257	1201	0	0	46
+optimization/vectorize_runtime.c	O0	757	3683	186	229	163
+optimization/vectorize_runtime.c	O1	402	1611	6	22	102
 optimization/vectorize_stride2.c	O0	196	1066	50	59	37
 optimization/vectorize_stride2.c	O1	106	470	0	0	21
 pointers/cast_and_deref.c	O0	24	102	6	7	1

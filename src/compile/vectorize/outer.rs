@@ -171,7 +171,10 @@ pub(super) fn vectorize_outer(
     // of nothing; the nest is read again after it.
     let nest = nest_of(func, outer, loops)?;
     let counter = counter_of(func, egraph, outer, edges.preheader_idx)
-        .ok_or("no counter stepped by one between constants")?;
+        .ok_or("no counter stepped by one to a limit the loop does not change")?;
+    let (lo, hi) = counter
+        .range()
+        .ok_or("an outer counter whose ends are not constants")?;
     if counter.step != 1 {
         return Err("an outer counter that does not step up by one".into());
     }
@@ -394,7 +397,6 @@ pub(super) fn vectorize_outer(
     }
 
     // At least one whole vector of outer iterations.
-    let (lo, hi) = counter.range();
     let vectorizable = hi - lo - i64::from(groups.iter().any(Group::over_reads));
     if vectorizable < per_vector {
         return Err("fewer iterations than one vector holds".into());
@@ -409,7 +411,7 @@ pub(super) fn vectorize_outer(
         outer_id,
         preheader_idx: edges.preheader_idx,
         counter_idx: counter.param_idx,
-        init: counter.init,
+        init: lo,
         outer_types,
         inner_params,
         cond: cond.class(),

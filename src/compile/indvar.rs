@@ -666,6 +666,15 @@ pub(super) fn is_invariant(
     // what stops the walk.
     cache.insert(c, false);
     let result = match single_node(egraph, c) {
+        // A load or a call the loop does not make was made before it.
+        Some(node)
+            if matches!(
+                node.op,
+                Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..))
+            ) =>
+        {
+            true
+        }
         Some(node) if !is_effect_placeholder(&node.op) => {
             let children = node.children.clone();
             children.iter().all(|&child| {

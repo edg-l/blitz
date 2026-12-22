@@ -236,8 +236,8 @@ pub(super) fn collect_loop_defined_classes(
 ///
 /// A class is loop-invariant if:
 ///   (a) It is NOT in `loop_defined`, and
-///   (b) At least one node in the class has a non-effectful op and all of its
-///       children are also recursively loop-invariant.
+///   (b) All children of at least one node in the class are also recursively
+///       loop-invariant.
 ///
 /// Results are cached in `cache` to avoid redundant work. `class_id` is
 /// canonicalized before any check.
@@ -263,15 +263,12 @@ pub(super) fn is_class_loop_invariant(
     //     all recursively invariant.
     let class = egraph.class(canon);
     let result = class.nodes.iter().any(|node| {
-        // Effectful placeholder ops are not invariant.
-        let is_effectful = matches!(
+        // A load or a call result not in `loop_defined` was made before the
+        // loop, and has no children to vary. The barriers are not values.
+        if matches!(
             node.op,
-            Op::Pseudo(PseudoOp::LoadResult(..))
-                | Op::Pseudo(PseudoOp::CallResult(..))
-                | Op::Pseudo(PseudoOp::StoreBarrier)
-                | Op::Pseudo(PseudoOp::VoidCallBarrier)
-        );
-        if is_effectful {
+            Op::Pseudo(PseudoOp::StoreBarrier | PseudoOp::VoidCallBarrier)
+        ) {
             return false;
         }
         // All children must be loop-invariant. Skip ClassId::NONE sentinels.
@@ -1160,29 +1157,26 @@ mod tests {
         ));
     }
 
-    /// LoadResult is an effectful placeholder and must NOT be invariant even if
-    /// it is not in loop_defined.
+    /// A load the loop does not make was made before it, so its result is
+    /// invariant; one the loop makes is not.
     #[test]
-    fn test_load_result_is_not_invariant() {
+    fn a_load_result_is_invariant_unless_the_loop_loads_it() {
         use crate::egraph::ENode;
         use crate::ir::types::Type;
         use smallvec::smallvec;
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
-        // Add a LoadResult node that is NOT referenced by any loop body op, so
-        // collect_loop_defined_classes won't include it. Still should be rejected.
         let lr = egraph.add(ENode {
             op: Op::Pseudo(PseudoOp::LoadResult(99, Type::I64)),
             children: smallvec![],
         });
-        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
-        let mut cache = HashMap::new();
-        assert!(!is_class_loop_invariant(
-            lr,
-            &egraph,
-            &loop_defined,
-            &mut cache
-        ));
+        let mut loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let invariant = |loop_defined: &BTreeSet<ClassId>| {
+            is_class_loop_invariant(lr, &egraph, loop_defined, &mut HashMap::new())
+        };
+        assert!(invariant(&loop_defined));
+        loop_defined.insert(lr);
+        assert!(!invariant(&loop_defined));
     }
 
     /// Add(loop_body_block_param, iconst) — one child is defined inside the loop,

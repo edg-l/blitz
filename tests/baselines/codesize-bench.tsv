@@ -29,4 +29,4 @@ sort_quick.c	O1	116	445	0	0	29
 strops.c	O0	471	2231	114	150	84
 strops.c	O1	134	567	0	0	26
 struct_walk.c	O0	360	1980	83	113	70
-struct_walk.c	O1	148	652	0	0	24
+struct_walk.c	O1	156	668	0	0	27

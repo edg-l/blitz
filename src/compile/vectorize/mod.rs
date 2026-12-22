@@ -63,7 +63,9 @@
 //! the vector header alone, built once from constants and stepped by one add.
 //! The **scalar tail is free**: the original header still tests `i < limit`
 //! and receives `vec_end`. A trip count **below a vector** needs no case:
-//! `vec_end == init` and control falls into the untouched loop. There is **no
+//! `vec_end == init` and control falls into the untouched loop. A limit or a
+//! start only the running program knows is a value in place of the constant:
+//! see [`Counter::vector_bound`] for the test the vector loop then makes. There is **no
 //! over-read**: the last vector iteration ends where the scalar loop would
 //! have stepped past it. A record whose highest field is not its last reads
 //! those fields in the record after, so for one the vector loop leaves the
@@ -95,7 +97,8 @@ use crate::ir::vector::{Lanes, VecOp};
 use super::alias::AliasInfo;
 use super::dependence::{Access, window_conflict};
 use super::indvar::{
-    HeaderEdges, InductionVar, header_edges, induction_vars, loop_linear_form, single_node,
+    HeaderEdges, InductionVar, header_edges, induction_vars, is_invariant, loop_linear_form,
+    single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -163,8 +166,8 @@ pub fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
 }
 
 /// The loop's counter: the one header parameter that moves, by one either
-/// way, tested against a constant and entered at a constant -- `i < limit`
-/// counting up, `i >= limit` counting down.
+/// way, tested against a value the loop does not change -- `i < limit` or
+/// `i <= limit` counting up, `i >= limit` counting down.
 ///
 /// The others are carried, not counted -- a bound, a base, an invariant. The
 /// vector loop takes the same parameter list so it can hand every one of them
@@ -174,19 +177,111 @@ struct Counter {
     ty: Type,
     /// Which header parameter it is.
     param_idx: usize,
-    init: i64,
-    limit: i64,
-    /// `1` or `-1`.
+    /// What the preheader enters with.
+    init: End,
+    limit: End,
+    /// The test that keeps the loop going, `counter keep_going limit`. A
+    /// constant `<= limit` is stated as `< limit + 1`.
+    keep_going: CondCode,
+    /// `1`, `2` or `-1`.
     step: i64,
 }
 
+/// Where a counter starts or stops.
+#[derive(Clone, Copy)]
+enum End {
+    Const(i64),
+    Value(ClassId),
+}
+
+impl End {
+    fn of(egraph: &EGraph, c: ClassId) -> End {
+        match egraph.get_constant(c) {
+            Some((k, _)) => End::Const(k),
+            None => End::Value(egraph.unionfind.find_immutable(c)),
+        }
+    }
+}
+
+/// What the vector loop compares its counter with.
+enum VecBound {
+    Const(i64),
+    /// `max(limit, floor) - reach`, for a limit known only when the loop runs.
+    Below {
+        limit: ClassId,
+        floor: i64,
+        reach: i64,
+    },
+}
+
 impl Counter {
-    /// The elements the loop visits, as `lo..hi`, in whichever order.
-    fn range(&self) -> (i64, i64) {
-        if self.step > 0 {
-            (self.init, self.limit)
-        } else {
-            (self.limit, self.init + 1)
+    /// The elements the loop visits, as `lo..hi`, in whichever order, when
+    /// both ends are constants.
+    fn range(&self) -> Option<(i64, i64)> {
+        match (self.init, self.limit) {
+            (End::Const(init), End::Const(limit)) if self.step > 0 => Some((init, limit)),
+            (End::Const(init), End::Const(limit)) => Some((limit, init + 1)),
+            _ => None,
+        }
+    }
+
+    /// The bound the vector loop runs while `counter keep_going bound`, for
+    /// vectors of `per_vector` iterations. With `spare` the last iteration is
+    /// left to the scalar loop.
+    ///
+    /// Counting up, a vector at `v` covers `v..v + L*step` and runs while its
+    /// last iteration passes the scalar test, `v + reach < limit` with
+    /// `reach = (L - 1) * step`. Counting down (by one) it covers `v-L+1..=v`
+    /// and runs while `v - reach >= limit`. Either way the counter it leaves
+    /// with is the scalar loop's next `i`.
+    ///
+    /// `limit - reach` wraps for a limit near the type's minimum, to a bound
+    /// every counter is below. So the limit is raised to `floor` first: the
+    /// loop's own start, whose bound the start already fails, or without a
+    /// constant one the lowest limit that does not wrap. The step past a whole
+    /// vector is `v + L*step`, which passes `limit` by no more than the scalar
+    /// loop's own last step does.
+    fn vector_bound(&self, per_vector: i64, spare: bool) -> Result<VecBound, String> {
+        if let Some((lo, hi)) = self.range() {
+            // At least one whole vector, or the vector loop is a test nothing
+            // passes.
+            let stride = self.step.abs();
+            let iterations = (hi - lo + stride - 1) / stride - i64::from(spare);
+            if iterations < per_vector {
+                return Err("fewer iterations than one vector holds".into());
+            }
+            let whole = (iterations / per_vector) * per_vector;
+            return Ok(VecBound::Const(if self.step > 0 {
+                lo + whole * stride
+            } else {
+                hi - whole + per_vector - 1
+            }));
+        }
+        let min = -1i64 << (self.ty.bit_width() - 1);
+        let reach = (per_vector - 1 + i64::from(spare)) * self.step.abs();
+        match self.limit {
+            End::Value(limit) if self.step > 0 => {
+                let lowest = min + reach;
+                let floor = match self.init {
+                    End::Const(init) => init.max(lowest),
+                    End::Value(_) => lowest,
+                };
+                Ok(VecBound::Below {
+                    limit,
+                    floor,
+                    reach,
+                })
+            }
+            // A constant limit with a start that is not one.
+            End::Const(limit) if self.step > 0 && limit >= min + reach => {
+                Ok(VecBound::Const(limit - reach))
+            }
+            End::Const(limit) if self.step < 0 && !spare && limit <= !min - reach => {
+                Ok(VecBound::Const(limit + reach))
+            }
+            _ => {
+                Err("a limit too near the end of its type, or a runtime one counted down to".into())
+            }
         }
     }
 }
@@ -201,9 +296,7 @@ struct Plan {
     reductions: Vec<Reduction>,
     param_steps: BTreeMap<ClassId, i64>,
     loop_defined: BTreeSet<ClassId>,
-    /// The counter value the vector loop runs while it is below (counting up)
-    /// or at or above (counting down).
-    vec_bound: i64,
+    vec_bound: VecBound,
 }
 
 /// The body's effects in the order they run, if the loop has the shape: loads
@@ -309,7 +402,7 @@ fn vectorize_loop(
     body_of(func, loop_info)?;
     let edges = header_edges(func, egraph, loop_info).ok_or("no single preheader")?;
     let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
-        .ok_or("no counter stepped by one between constants")?;
+        .ok_or("no counter stepped by one to a limit the loop does not change")?;
     let effects = body_of(func, loop_info)?;
     let reductions = reductions_of(func, egraph, loop_info)?;
     let store_lanes: Vec<Lanes> = effects
@@ -383,28 +476,11 @@ fn vectorize_loop(
         return Err(format!("{conflict}"));
     }
 
-    // At least one whole vector, or the vector loop is a test nothing passes.
-    let stride = counter.step.abs();
-    let (lo, hi) = counter.range();
-    let iterations = (hi - lo + stride - 1) / stride;
     // A group that reads past its last member reads into the record after the
     // last iteration, which can be past the array: leave that iteration to the
     // scalar loop, whose own accesses then bound everything a vector read.
-    let vectorizable = iterations - i64::from(groups.iter().any(Group::over_reads));
-    if vectorizable < per_vector {
-        return Err("fewer iterations than one vector holds".into());
-    }
-    let whole = (vectorizable / per_vector) * per_vector;
-    // Where the vector loop stops: below this the counter has no whole vector
-    // left. Counting up, a vector at `v` covers `v..v+L*stride` and runs while
-    // `v < lo + whole * stride`. Counting down (by one) it covers `v-L+1..=v`
-    // and runs while `v >= hi - whole + L - 1`. Either way the counter it
-    // leaves with is the scalar loop's next `i`.
-    let vec_bound = if counter.step > 0 {
-        lo + whole * stride
-    } else {
-        hi - whole + per_vector - 1
-    };
+    let over_reads = groups.iter().any(Group::over_reads);
+    let vec_bound = counter.vector_bound(per_vector, over_reads)?;
     let stores = groups
         .iter()
         .filter(|g| g.is_store)
@@ -412,6 +488,10 @@ fn vectorize_loop(
         .sum::<usize>();
     let interleaved = groups.iter().filter(|g| g.fields > 1).count();
     let step = counter.step;
+    let elements = match counter.range() {
+        Some((lo, hi)) => format!("elements {lo}..{hi}"),
+        None => "a runtime trip count".into(),
+    };
     let plan = Plan {
         counter,
         lanes,
@@ -429,8 +509,7 @@ fn vectorize_loop(
         vec![vec_header],
         format!(
             "b{header_id}: {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
-             {interleaved} interleaved record(s), elements {lo}..{hi} stepping {step}, \
-             {whole} iterations vectorized{}",
+             {interleaved} interleaved record(s), {elements} stepping {step}{}",
             plan.reductions.len(),
             if spliced {
                 ", with an induction vector"
@@ -441,8 +520,8 @@ fn vectorize_loop(
     ))
 }
 
-/// The single header parameter the loop counts on, with the constants bounding
-/// it.
+/// The single header parameter the loop counts on, with where it starts and
+/// stops.
 fn counter_of(
     func: &Function,
     egraph: &EGraph,
@@ -460,14 +539,7 @@ fn counter_of(
     let iv = ivs.iter().find(|iv| iv.step.abs() == 1 || iv.step == 2)?;
     let param_idx = iv.param_idx;
     let ty = header.param_types[param_idx].clone();
-    // The test that keeps the loop going, for the direction it counts.
-    let keep_going = if iv.step > 0 {
-        CondCode::Slt
-    } else {
-        CondCode::Sge
-    };
-
-    // `i < limit` or `i >= limit`, with the body on the taken side.
+    // The counter against a limit, with the body on the taken side.
     let EffectfulOp::Branch {
         cond,
         cc,
@@ -479,9 +551,6 @@ fn counter_of(
     else {
         return None;
     };
-    if *cc != keep_going {
-        return None;
-    }
     // The test holds on the way into the loop and fails on the way out, which
     // is what makes `limit` below the end of the range rather than the start.
     let body_idx = func.blocks.iter().position(|b| b.id == *bb_true)?;
@@ -500,21 +569,46 @@ fn counter_of(
     }
 
     let node = single_node(egraph, cond.class())?;
-    if node.op != Op::Pure(PureOp::Icmp(keep_going)) {
+    if node.op != Op::Pure(PureOp::Icmp(*cc)) {
         return None;
     }
-    let lhs = egraph.unionfind.find_immutable(node.children[0]);
-    if lhs != iv.class {
+    // `limit > i` is `i < limit`.
+    let find = |c| egraph.unionfind.find_immutable(c);
+    let (mut keep_going, limit) = if find(node.children[0]) == iv.class {
+        (*cc, node.children[1])
+    } else if find(node.children[1]) == iv.class {
+        (cc.swapped()?, node.children[0])
+    } else {
         return None;
+    };
+    match keep_going {
+        CondCode::Slt | CondCode::Sle if iv.step > 0 => {}
+        CondCode::Sge if iv.step < 0 => {}
+        _ => return None,
     }
-    let (limit, _) = egraph.get_constant(node.children[1])?;
+    let mut limit = End::of(egraph, limit);
+    if let End::Value(limit) = limit {
+        let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+        let steps = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
+        if !is_invariant(egraph, limit, &steps, &loop_defined, &mut HashMap::new()) {
+            return None;
+        }
+    }
+    if let (CondCode::Sle, End::Const(last)) = (keep_going, limit) {
+        // `i <= MAX` never fails, and has no limit to state.
+        if last == !(-1i64 << (ty.bit_width() - 1)) {
+            return None;
+        }
+        limit = End::Const(last + 1);
+        keep_going = CondCode::Slt;
+    }
 
     // The value the loop starts at, which fixes where the vector iterations end.
     let init_class = match func.blocks[preheader_idx].ops.last()? {
         EffectfulOp::Jump { args, .. } => args.class_ids().nth(param_idx)?,
         _ => return None,
     };
-    let (init, _) = egraph.get_constant(init_class)?;
+    let init = End::of(egraph, init_class);
 
     Some(Counter {
         class: iv.class,
@@ -522,6 +616,7 @@ fn counter_of(
         param_idx,
         init,
         limit,
+        keep_going,
         step: iv.step,
     })
 }
@@ -551,7 +646,7 @@ fn splice(
         ref reductions,
         ref param_steps,
         ref loop_defined,
-        vec_bound,
+        ref vec_bound,
     } = *plan;
     let header_id = func.blocks[loop_info.header_idx].id;
     let scalar_types = func.blocks[loop_info.header_idx].param_types.clone();
@@ -665,19 +760,40 @@ fn splice(
     if induction.is_some() && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
     }
+    let bound = match *vec_bound {
+        VecBound::Const(k) => constant(egraph, k, &counter.ty),
+        VecBound::Below {
+            limit,
+            floor,
+            reach,
+        } => {
+            let limit = tr
+                .scalar(egraph, limit)
+                .ok_or("a limit not in the header's terms")?;
+            let floor = constant(egraph, floor, &counter.ty);
+            let below = egraph.add(ENode {
+                op: Op::Pure(PureOp::Icmp(CondCode::Slt)),
+                children: smallvec![limit, floor],
+            });
+            let raised = egraph.add(ENode {
+                op: Op::Pure(PureOp::Select(CondCode::Slt)),
+                children: smallvec![below, floor, limit],
+            });
+            let back = constant(egraph, -reach, &counter.ty);
+            egraph.add(ENode {
+                op: Op::Pure(PureOp::Add),
+                children: smallvec![raised, back],
+            })
+        }
+    };
     let mut placed = tr.effects;
     placed.extend(vec_stores);
     placed.sort_by_key(|&(key, _)| key);
     let body_ops: Vec<EffectfulOp> = placed.into_iter().map(|(_, op)| op).collect();
 
-    // `vec_i < bound` counting up, `vec_i >= bound` counting down, leaving for
-    // the scalar loop when it does not hold.
-    let keep_going = if counter.step > 0 {
-        CondCode::Slt
-    } else {
-        CondCode::Sge
-    };
-    let bound = constant(egraph, vec_bound, &counter.ty);
+    // The scalar loop's own test against the vector bound, leaving for the
+    // scalar loop when it does not hold.
+    let keep_going = counter.keep_going;
     let cond = egraph.add(ENode {
         op: Op::Pure(PureOp::Icmp(keep_going)),
         children: smallvec![vec_i, bound],
@@ -702,13 +818,21 @@ fn splice(
         .collect();
     if let Some(induction) = induction {
         param_types.push(Type::V128);
-        let first = if counter.step > 0 {
-            counter.init
-        } else {
-            counter.init - (per_vector - 1)
+        // The lowest lane's distance from the counter.
+        let first = if counter.step > 0 { 0 } else { 1 - per_vector };
+        let start = |from: i64| {
+            let bits = lanes_add(lanes, lanes.splat_bits(from), lanes.iota_bits());
+            VecOp::Const(bits)
         };
-        let start = lanes_add(lanes, lanes.splat_bits(first), lanes.iota_bits());
-        preheader_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
+        let start = match counter.init {
+            End::Const(init) => Translator::vec(egraph, start(init + first), &[]),
+            End::Value(init) => {
+                let splat = Translator::vec(egraph, VecOp::Splat(lanes), &[init]);
+                let offsets = Translator::vec(egraph, start(first), &[]);
+                Translator::vec(egraph, VecOp::Add(lanes), &[splat, offsets])
+            }
+        };
+        preheader_extra.push(start);
         let step = Translator::vec(
             egraph,
             VecOp::Const(lanes.splat_bits(counter.step * per_vector)),
@@ -721,6 +845,13 @@ fn splice(
         ));
         vec_params.push(induction);
     }
+
+    let entry: Vec<ClassId> = match func.blocks[edges.preheader_idx].ops.last() {
+        Some(EffectfulOp::Jump { target, args }) if *target == header_id => {
+            args.class_ids().collect()
+        }
+        _ => return Err("the preheader does not jump to the header".into()),
+    };
 
     // The way out: straight into the scalar loop, or through `vec_exit` to
     // fold the sums first.
@@ -754,12 +885,32 @@ fn splice(
                 op: Op::Pure(r.combine.scalar()),
                 children: smallvec![exit_params[r.param_idx], total],
             });
-            to_scalar[r.param_idx] = match r.mask {
-                Some(mask) => egraph.add(ENode {
-                    op: Op::Pure(PureOp::And),
-                    children: smallvec![combined, mask],
-                }),
-                None => combined,
+            let Some(mask) = r.mask else {
+                to_scalar[r.param_idx] = combined;
+                continue;
+            };
+            let masked = egraph.add(ENode {
+                op: Op::Pure(PureOp::And),
+                children: smallvec![combined, mask],
+            });
+            // The mask is a step's, and a vector loop that may run none leaves
+            // a start the mask would change as it was.
+            let bits = |egraph: &EGraph, c| egraph.get_constant(c).map(|(k, _)| k);
+            let fits = match (bits(egraph, entry[r.param_idx]), bits(egraph, mask)) {
+                (Some(start), Some(mask)) => start & mask == start,
+                _ => false,
+            };
+            to_scalar[r.param_idx] = if counter.range().is_some() || fits {
+                masked
+            } else {
+                let ran = egraph.add(ENode {
+                    op: Op::Pure(PureOp::Icmp(CondCode::Ne)),
+                    children: smallvec![exit_params[counter.param_idx], entry[counter.param_idx]],
+                });
+                egraph.add(ENode {
+                    op: Op::Pure(PureOp::Select(CondCode::Ne)),
+                    children: smallvec![ran, masked, exit_params[r.param_idx]],
+                })
             };
         }
         let mut vec_exit = BasicBlock::new(vec_exit_id, param_types.clone());
@@ -816,7 +967,7 @@ fn lanes_add(lanes: Lanes, a: u128, b: u128) -> u128 {
     let mask = (1u128 << bits) - 1;
     (0..lanes.count()).fold(0, |acc, i| {
         let shift = i * bits;
-        let lane = ((a >> shift) + (b >> shift)) & mask;
+        let lane = (((a >> shift) & mask) + ((b >> shift) & mask)) & mask;
         acc | (lane << shift)
     })
 }
@@ -835,5 +986,11 @@ mod tests {
             Lanes::I32x4.iota_bits(),
         );
         assert_eq!(start, 0x0000_0008_0000_0007_0000_0006_0000_0005);
+        // Two negative top lanes: the carry out of the vector is dropped too.
+        let minus_one = Lanes::I64x2.splat_bits(-1);
+        assert_eq!(
+            lanes_add(Lanes::I64x2, minus_one, minus_one),
+            Lanes::I64x2.splat_bits(-2)
+        );
     }
 }

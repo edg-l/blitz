@@ -68,10 +68,10 @@ where one target and one e-graph can do what gcc and clang do not.
   add them to the ranking as a separate corpus.
 
 6. **Vectorizer: what is left.** The limit that matters most outside the benchmarks:
-  `counter_of` wants a constant entry and a constant bound. No loop over a pointer and a
-  length is ever vectorized. The kernels all have constant bounds and do not show it. On
-  `int sum(int *p, long n)`, 4096 ints, blitz takes 3535 TSC ticks, `gcc -O3` 840 and
-  `clang -O2` 490. Legality is one rule
+  two pointer parameters may alias, which refuses `d[i] = s[i] * 3`. Only an overlap within
+  one vector reorders anything (`window_conflict`), so a runtime check needs one subtract
+  and one unsigned compare per pair of accesses, whatever the length. A failed check can
+  select a bound that runs no vector instead of adding a branch. Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -87,8 +87,9 @@ where one target and one e-graph can do what gcc and clang do not.
   loop if-converts into a `Select`, which `reduce::step_of` does not read as
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
-  *First*: compute `vec_bound` in the preheader for a bound that is a value, and time
-  that sum.
+  A counter can end at a value known only at run time, but an unsigned test, `i != n` and an
+  outer loop with a runtime bound are refused.
+  *First*: add the overlap check to `Counter::vector_bound`, and time that copy.
 
 ### Small, each measured or seen once
 

@@ -3,7 +3,8 @@
 
 What `gen_c.py` seldom builds and the vectorizer has to get right: arrays read
 and written against the loop's counter as well as with it, at strides, from
-counters of three widths that go up or down, in place and between arrays, as copies and as
+counters of three widths that go up or down between ends that are constants or
+known only when the program runs, in place and between arrays, as copies and as
 reductions. The arrays are locals, and functions hand them on in tail position,
 where the callee must not outlive the frame it was given a pointer into.
 
@@ -33,9 +34,24 @@ class Gen:
         hi = lo + step * r.choice([3, 4, 7, 8, 9, 12, 15, 16, 24])
         hi = min(hi, N)
         ty = r.choice(["int", "int", "int", "long", "long", "short"])
+        # `zero` is a global loaded at the top of the function, so an end that
+        # adds it is a value the compiler cannot know.
+        end = lambda k: f"{k} + zero0" if r.random() < 0.5 else f"{k}"
         if r.random() < 0.65:
-            return (f"for ({ty} i = {lo}; i < {hi}; i = i + {step})", range(lo, hi, step))
-        return (f"for ({ty} i = {hi - 1}; i >= {lo}; i = i - {step})",
+            if r.random() < 0.2:
+                # No iterations, down to a limit where subtracting from it wraps.
+                lowest = {"long": "(0 - 9223372036854775807) - 1"}.get(
+                    ty, "(0 - 2147483647) - 1")
+                hi, limit = lo, r.choice([f"{lo}", "0 - 5", lowest, f"{lowest} + 2"]) + " + zero0"
+            elif r.random() < 0.25:
+                return (f"for ({ty} i = {end(lo)}; i <= {end(hi - 1)}; i = i + {step})",
+                        range(lo, hi, step))
+            else:
+                limit = end(hi)
+            test = f"i < {limit}" if r.random() < 0.7 else f"{limit} > i"
+            return (f"for ({ty} i = {end(lo)}; {test}; i = i + {step})",
+                    range(lo, hi, step))
+        return (f"for ({ty} i = {end(hi - 1)}; i >= {end(lo)}; i = i - {step})",
                 range(hi - 1, lo - 1, -step))
 
     def subscript(self, values):
@@ -91,7 +107,17 @@ class Gen:
         body, run = [], []
         for _ in range(r.choice([1, 1, 1, 2])):
             text, f = self.value(values, arrays)
-            if r.random() < 0.4:
+            if r.random() < 0.25:
+                # Masked every step, from a start that may not fit the mask: the
+                # start is kept whole when no iteration runs.
+                op, keep = r.choice(["+", "^"]), r.choice([63, 255, 4095])
+                body.append(f"s = (s {op} (({text}) & 4095)) & {keep};")
+
+                def fold(i, f=f, op=op, keep=keep):
+                    v = f(i, env) & 4095
+                    env["s"] = (env["s"] + v if op == "+" else env["s"] ^ v) & keep
+                run.append(fold)
+            elif r.random() < 0.4:
                 body.append(f"s = s + (({text}) & 4095);")
                 run.append(lambda i, f=f: env.__setitem__("s", env["s"] + (f(i, env) & 4095)))
             else:
@@ -102,6 +128,8 @@ class Gen:
                 def store(i, a=a, g=g, f=f, mask=mask):
                     env[a][g(i)] = f(i, env) & mask
                 run.append(store)
+        out.append("    s = s + 5000;")
+        env["s"] += 5000
         out.append(f"    {header} {{")
         out.extend("        " + line for line in body)
         out.append("    }")
@@ -132,6 +160,7 @@ class Gen:
             for a in locals_:
                 out.append(f"    {ty} {a}[{N}];")
             out.append("    int s = x;")
+            out.append("    int zero0 = zero;")
             for a in locals_:
                 k, m = r.randrange(1, 9), r.randrange(0, 40)
                 src = "i" if r.random() < 0.5 else f"{N - 1} - i"
@@ -158,7 +187,7 @@ class Gen:
         protos = "".join(f"int f{d}({ty}* p, int x);\n" for d in range(count))
         return (
             f"// OUTPUT: {env['result']}\n// EXIT: 0\n\n"
-            "extern int printf(char* fmt, ...);\n\n" + protos + "\n" + "\n".join(functions)
+            "extern int printf(char* fmt, ...);\n\nint zero = 0;\n" + protos + "\n" + "\n".join(functions)
             + f"\nint main(int argc, char** argv) {{\n    {ty} z[{N}];\n"
             + f"    for (int i = 0; i < {N}; i = i + 1) {{\n"
             + f"        z[i] = (i * {main_mul} + {main_add}) & {mask};\n    }}\n"
