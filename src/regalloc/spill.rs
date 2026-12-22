@@ -199,7 +199,13 @@ pub fn route_call_args_to_slots(
     for insts in block_schedules.iter_mut() {
         let old = std::mem::take(insts);
         let mut new_insts: Vec<ScheduledInst> = Vec::with_capacity(old.len() + slot_of.len());
+        // Stores wait for the projections beside a value to be over: a division's
+        // second result is still in RAX or RDX while the first is taken out.
+        let mut stores: Vec<ScheduledInst> = Vec::new();
         for mut inst in old {
+            if !inst.op.is_projection() {
+                new_insts.append(&mut stores);
+            }
             let is_call = inst.op.is_call();
             if is_call {
                 // One fresh VReg per occurrence: two arguments of one call can
@@ -215,21 +221,21 @@ pub fn route_call_args_to_slots(
                     }
                 }
             }
-            let def_slot = slot_of.get(&inst.dst).copied();
+            let stored = inst.dst;
             new_insts.push(inst);
-            if let Some(slot) = def_slot {
-                let stored = new_insts.last().expect("just pushed").dst;
+            if let Some(&slot) = slot_of.get(&stored) {
                 let class = class_of(vreg_classes, stored);
                 let store_op = Op::Pseudo(PseudoOp::spill_store(slot, class));
                 let sink = VReg(*next_vreg);
                 *next_vreg += 1;
-                new_insts.push(ScheduledInst {
+                stores.push(ScheduledInst {
                     op: store_op,
                     dst: sink,
                     operands: vec![stored],
                 });
             }
         }
+        new_insts.append(&mut stores);
         *insts = new_insts;
     }
     routed
@@ -345,7 +351,15 @@ impl SpillPlacement<'_> {
         // or a second spill.
         let mut held: BTreeMap<usize, (VReg, usize)> = BTreeMap::new();
 
+        // As in `route_call_args_to_slots`, stores wait for the projections to be over.
+        // One that reads a spilled value is about to reload it, so its store goes first.
+        let mut stores: Vec<ScheduledInst> = Vec::new();
+
         for (inst_idx, mut inst) in old_insts.into_iter().enumerate() {
+            let reloads = |v: &VReg| spilled.contains(&(v.0 as usize));
+            if !inst.op.is_projection() || inst.operands.iter().any(reloads) {
+                new_insts.append(&mut stores);
+            }
             // Read before the operands are rewritten, acted on after the
             // instruction is emitted: a call's *own* argument reloads land ahead
             // of it and are live at it rather than across it, so they may still
@@ -434,7 +448,7 @@ impl SpillPlacement<'_> {
                     dst: dummy_dst,
                     operands: vec![spilled_vreg],
                 };
-                new_insts.push(store_inst);
+                stores.push(store_inst);
                 // The slot has a new value and the register holding the old one
                 // is no longer it.
                 held.remove(&dst_idx);
@@ -445,6 +459,7 @@ impl SpillPlacement<'_> {
             }
         }
 
+        new_insts.append(&mut stores);
         *insts = new_insts;
     }
 }
@@ -452,7 +467,7 @@ impl SpillPlacement<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::op::{Op, PureOp};
+    use crate::ir::op::{MachOp, Op, PureOp};
     use crate::ir::types::Type;
 
     fn iconst_inst(dst: u32, val: i64) -> ScheduledInst {
@@ -537,6 +552,79 @@ mod tests {
         };
         assert_eq!(route(0), (0, 3, 0));
         assert_eq!(route(1), (1, 4, 1));
+    }
+
+    /// A division's second result is still in RAX or RDX while the first is taken out,
+    /// so a store of the first may not come between them.
+    #[test]
+    fn a_store_waits_for_the_other_result_of_a_division() {
+        let inst = |op, dst, operands: &[u32]| ScheduledInst {
+            op,
+            dst: VReg(dst),
+            operands: operands.iter().map(|&v| VReg(v)).collect(),
+        };
+        let block = vec![
+            iconst_inst(0, 5),
+            inst(Op::Mach(MachOp::X86Idiv(Type::I32)), 1, &[0, 0]),
+            inst(Op::Pure(PureOp::Proj1), 2, &[1]),
+            inst(Op::Pure(PureOp::Proj0), 3, &[1]),
+            inst(Op::Pseudo(PseudoOp::VoidCallBarrier), 4, &[2, 3]),
+        ];
+        let stores_at = |block: &[ScheduledInst]| -> Vec<usize> {
+            let at = |(i, inst): (usize, &ScheduledInst)| inst.op.is_spill_store().then_some(i);
+            block.iter().enumerate().filter_map(at).collect()
+        };
+
+        let (mut blocks, mut slots) = (vec![block.clone()], SlotAllocator::new());
+        route_call_args_to_slots(
+            &mut blocks,
+            &BTreeSet::from([VReg(2)]),
+            &mut slots,
+            &mut 100,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(stores_at(&blocks[0]), [4]);
+
+        let mut blocks = vec![block];
+        insert_spills_global(
+            &mut blocks,
+            &BTreeSet::from([2]),
+            &mut SlotAllocator::new(),
+            &mut 100,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(stores_at(&blocks[0]), [4]);
+    }
+
+    /// A projection of a spilled pair reloads it, from a slot written by then.
+    #[test]
+    fn a_store_does_not_wait_for_a_projection_that_reloads_it() {
+        let inst = |op, dst, operands: &[u32]| ScheduledInst {
+            op,
+            dst: VReg(dst),
+            operands: operands.iter().map(|&v| VReg(v)).collect(),
+        };
+        let mut blocks = vec![vec![
+            iconst_inst(0, 5),
+            inst(Op::Mach(MachOp::X86Add), 1, &[0, 0]),
+            inst(Op::Pure(PureOp::Proj0), 2, &[1]),
+        ]];
+        insert_spills_global(
+            &mut blocks,
+            &BTreeSet::from([1]),
+            &mut SlotAllocator::new(),
+            &mut 100,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+        );
+        let ops: Vec<&Op> = blocks[0].iter().map(|inst| &inst.op).collect();
+        assert!(ops[2].is_spill_store(), "{ops:?}");
+        assert!(
+            matches!(ops[3], Op::Pseudo(PseudoOp::SpillLoad(_))),
+            "{ops:?}"
+        );
     }
 
     // SpillStore is inserted after def, SpillLoad before each use.

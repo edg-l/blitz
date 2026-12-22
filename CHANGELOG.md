@@ -9,6 +9,8 @@
 - `0.2.1` crashed on some functions with many live values and more call arguments than
   argument registers.
 - A load that only a branch never taken used could stop the function from compiling.
+- A function that passed both the quotient and the remainder of a division on the stack of
+  one call could fail to compile at `-O1`.
 - A debug build of `blitzgen` panicked on a loop counting down from the lowest 64-bit value,
   and on addresses with offsets near the ends of the 64-bit range.
 
