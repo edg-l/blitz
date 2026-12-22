@@ -42,13 +42,21 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **Sum loops with less loop in them.** clang on `array_stride` (`x2.1`) repeats a vector
-  loop's body up to eight times per test of the counter, and gathers strides 3 and 4 into
-  vectors with four loads. A second accumulator, the part that shortens the chain of adds,
-  is the small share: clang's default against `-mllvm -force-vector-interleave=1` is 14%
-  on `array_stride`, 9% on `branchy_filter`, under 1% on `bitscan`.
-  *First*: time `array_stride` with its stride-1 loop's body repeated by hand 2, 4 and 8 times,
-  since code size and alignment are what it costs.
+1. **More than one vector per test of the counter.** clang on `array_stride` (`x2.16`) copies
+  the vector body up to eight times per round and gathers strides 3 and 4 with four loads.
+  What each part is worth there is in `docs/MEASURED.md`. The copying itself is written, for
+  loops of constant length, in `~/.cache/blitz-perf/vec-repeat.patch`, and is not worth
+  having until the code of a copy is right:
+  - The scheduler puts the loads of every copy first. `branchy_filter` then runs out of
+    vector registers and reloads its constants from the stack (+12%). A copy should be
+    finished before the next begins when the values do not fit.
+  - A copy's address is `lea eax, [rcx+4]` and then a load, because the 32-bit counter is
+    extended after the constant is added. The counter's upper bound shows that the sum
+    cannot wrap, so the constant belongs in the displacement.
+  - `i * 7` is computed again for each copy, where `(i + 4) * 7` is `i * 7 + 28`. The last copy
+    even takes `pmuludq` where the others take shifts and adds.
+  *First*: the displacement, which can be checked alone, then the schedule.
+  Gathering strides 3 and 4 (-20% on this kernel) is independent of all three.
 
 2. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on

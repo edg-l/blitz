@@ -38,6 +38,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Loop specialization by state](#loop-specialization-by-state)
 - [A short outer loop unrolled for its stride](#a-short-outer-loop-unrolled-for-its-stride)
 - [A short inner loop unrolled away](#a-short-inner-loop-unrolled-away)
+- [Vector bodies copied behind one test](#vector-bodies-copied-behind-one-test)
 - [Weighting class placement by loop depth](#weighting-class-placement-by-loop-depth)
 
 **Vectorizer**
@@ -2340,6 +2341,27 @@ beside the kernels, millions of cycles
 at a time by `vectorize::outer`, which reads `x[k]` once for all lanes. Unrolled, the flat
 vectorizer met `x[0]`, an address that does not move, and refused the loop. It now reads such
 a load once and splats it, as the outer one does.
+
+## Vector bodies copied behind one test
+
+**Worth 27% and 18% in clang's code, 0.4% in ours.** `array_stride` with its strides written
+out by hand, compiled by clang with one thing changed at a time by `#pragma clang loop`,
+millions of cycles:
+
+```
+one vector per test, strides 3 and 4 scalar        13.0   (blitz 13.3)
+  the fill's body copied 4 times                    9.5   -27%
+  strides 3 and 4 gathered into vectors            10.4   -20%
+  stride 1 and 2 bodies copied 4 times             10.7   -18%   (8 times: -16%)
+  a second accumulator for strides 1 and 2         11.6   -11%   (four: -6%)
+  fill x4, 4 accumulators, 3 and 4 gathered by 2    6.4   -51%   (clang by default: 6.4)
+```
+
+The same copying in blitz, for vector loops of constant length, over the 24 kernels at 3
+rounds: up to 2 copies -0.41%, up to 4 -0.38%, up to 8 +6.5%. `mixed_width` gains 9% at 4,
+`branchy_filter` loses 12% at 2 and at 4. `array_stride` itself gains 3% to 8%. The emitted
+code says why: the copies' loads are all scheduled first and spill the constants, each copy
+computes its address apart, and `i * 7` is redone in every copy.
 
 ## Loop specialization by state
 
