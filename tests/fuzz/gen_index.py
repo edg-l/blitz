@@ -113,6 +113,10 @@ class Gen:
             if r.random() < 0.75:
                 a = r.choice(arrays)
                 text, f = self.subscript(values)
+                if r.random() < 0.15:
+                    # One element for every iteration, which a store may change.
+                    k = r.randrange(N)
+                    text, f = f"{k}", lambda i, k=k: k
                 return f"{a}[{text}]", lambda i, e, a=a, f=f: e[a][f(i)]
             k = r.choice([3, 6, 7, 11, 23])
             return r.choice([

@@ -37,6 +37,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Inner-loop parameters that only forward the outer loop's](#inner-loop-parameters-that-only-forward-the-outer-loops)
 - [Loop specialization by state](#loop-specialization-by-state)
 - [A short outer loop unrolled for its stride](#a-short-outer-loop-unrolled-for-its-stride)
+- [A short inner loop unrolled away](#a-short-inner-loop-unrolled-away)
 - [Weighting class placement by loop depth](#weighting-class-placement-by-loop-depth)
 
 **Vectorizer**
@@ -2318,6 +2319,27 @@ instructions  101M -> 64M; clang 27M, and x2.1 fewer cycles
 An outer loop that only repeats its inner one is left alone: a copy per round would add
 code and tell the inner loop nothing. The pass runs after SCCP because a counter threaded
 through the inner loop's header is not recognized as one before it.
+
+## A short inner loop unrolled away
+
+`compile::unroll` also takes an innermost loop of at most 16 iterations when it is the only
+loop in the one around it. `bitscan`'s `for (b = 0; b < 16; ..) bits += (w >> b) & 1` becomes
+16 terms of one sum and the loop over the words is vectorized, with right shifts in lanes.
+
+```
+cycles    bitscan -53.3% (5 rounds; -50% to -60% at four code positions); the other 23 kernels are the same code
+          against clang -O2 x2.19 -> x1.02
+beside the kernels, millions of cycles
+          a 12-round shift-xor hash per element     317 -> 63
+          a bitwise CRC-32, not vectorized          155 -> 112
+          4 products per element, through pointers  169 -> 149
+          4 products per element, local arrays       52 -> 51
+```
+
+**The last line was 52 -> 94 at first.** Those nests were already done four outer iterations
+at a time by `vectorize::outer`, which reads `x[k]` once for all lanes. Unrolled, the flat
+vectorizer met `x[0]`, an address that does not move, and refused the loop. It now reads such
+a load once and splats it, as the outer one does.
 
 ## Loop specialization by state
 

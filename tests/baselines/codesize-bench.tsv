@@ -5,7 +5,7 @@ binary_search.c	O1	91	419	0	0	20	1
 bitcount.c	O0	285	1390	72	89	58	58
 bitcount.c	O1	67	274	0	0	17	0
 crc32.c	O0	251	1273	67	79	47	50
-crc32.c	O1	61	242	0	0	15	3
+crc32.c	O1	132	509	0	0	35	10
 dot_product.c	O0	297	1789	75	89	46	45
 dot_product.c	O1	95	497	4	4	14	2
 fib_memo.c	O0	327	1522	78	103	65	56

@@ -39,15 +39,7 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A short innermost loop unrolled away.** This is most of clang's `x2.19` on `bitscan`:
-  the 16 rounds of `bits = bits + ((w >> b) & 1)` become 16 terms, and the loop around them,
-  now flat, runs four words at a time. Held to one vector, clang still has `x2.1`.
-  *First*: let `compile::unroll` take a loop with none inside when the loop around it would
-  then be flat, and look at how many of the 24 kernels change.
-  *Then*: the translator says a right shift by a constant (`VecOp::Shr` and `Sar` exist)
-  where the value shifted is exactly a lane wide.
-
-2. **Sum loops with less loop in them.** clang on `array_stride` (`x2.1`) repeats a vector
+1. **Sum loops with less loop in them.** clang on `array_stride` (`x2.1`) repeats a vector
   loop's body up to eight times per test of the counter, and gathers strides 3 and 4 into
   vectors with four loads. A second accumulator, the part that shortens the chain of adds,
   is the small share: clang's default against `-mllvm -force-vector-interleave=1` is 14%
@@ -55,7 +47,7 @@ where one target and one e-graph can do what gcc and clang do not.
   *First*: time `array_stride` with its stride-1 loop's body repeated by hand 2, 4 and 8 times,
   since code size and alignment are what it costs.
 
-3. **A price that sees the critical path.** The one form the search found that is
+2. **A price that sees the critical path.** The one form the search found that is
   explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
   `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
   node cannot tell that chain from any other.
@@ -63,11 +55,11 @@ where one target and one e-graph can do what gcc and clang do not.
   only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
   *Stop if* it does not take each form only where it wins.
 
-4. **Programs that are not ours.** Every number above is from 24 kernels written for this
+3. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-5. **Vectorizer: what is left.** Legality is one rule
+4. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
@@ -94,6 +86,10 @@ where one target and one e-graph can do what gcc and clang do not.
 
 ### Small, each measured or seen once
 
+- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
+  `test c, 1; jne` says it. A bitwise CRC-32 has it eight times per byte once its inner loop
+  is unrolled, and clang is `x1.44` ahead there. *First*: find which use of `and` keeps its
+  value alive beside the flags, with `BLITZ_DEBUG=waste` on `tests/lit/bench/crc32.c`.
 - A formula's trip count reaches its uses as `lea r8d, [rdi]`, a copy that costs a register,
   where the count is the counter's own start (`tail_recursion`'s `main`).
 - `compile::closed_form` refuses `i <= n` with `n` unknown, which never ends for the largest

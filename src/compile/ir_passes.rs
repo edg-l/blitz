@@ -263,10 +263,10 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("sccp", func, egraph);
     }
 
-    // A short outer loop, once per value of its counter. After SCCP: until it runs, a
+    // A short loop, once per value of its counter. After SCCP: until it runs, a
     // counter threaded through the inner loop's header is not one. It runs again on the
     // copies, where what the counter decides is a constant. Before the vectorizer, which
-    // takes the inner loops this gives a constant stride.
+    // takes the inner loops this gives a constant stride and the outer ones it makes flat.
     if opts.enable_unroll && unroll::run_unroll(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("unroll", func, egraph);

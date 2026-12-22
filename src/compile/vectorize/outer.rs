@@ -37,7 +37,7 @@ use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
@@ -50,8 +50,10 @@ use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
 use super::flatten::Joins;
 use super::group::{Group, Member, group_moves, groups_of, store_effects};
-use super::splice::{block_params, constant, enter_instead, lanes_add, loaded_fields};
-use super::translate::{Placed, Translator};
+use super::splice::{
+    block_params, constant, enter_instead, lanes_add, loaded_fields, place_uniform_loads,
+};
+use super::translate::Translator;
 use super::{chain, counter_of, effects_of, header_test};
 
 /// An outer counted loop and the one loop inside it, each a chain of blocks.
@@ -548,7 +550,9 @@ fn splice_outer(
         effects: Vec::new(),
     };
 
-    let mut placed = place_uniform_loads(&mut tr, egraph, shape)?;
+    let uniform = shape.uniform_loads.iter();
+    let uniform = uniform.map(|&at| (at, &shape.effects[at]));
+    let mut placed = place_uniform_loads(&mut tr, egraph, uniform)?;
     // Each inner parameter's way in and way round: a scalar when uniform, a
     // vector otherwise.
     let mut entry_args = Vec::new();
@@ -640,34 +644,4 @@ fn splice_outer(
     block(vec_body, vec![], body_ops, jump(vec_inner, back_args));
     block(vec_post, vec![], post_ops, jump(vec_outer, next));
     Ok(vec![vec_outer, vec_inner])
-}
-
-/// Rebuilds the loads every lane makes from one address, each a scalar load in
-/// its own place, and tells `tr` their results. In body order, since a later
-/// one's address may read an earlier one.
-fn place_uniform_loads(
-    tr: &mut Translator,
-    egraph: &mut EGraph,
-    shape: &Shape,
-) -> Result<Vec<Placed>, String> {
-    let mut placed = Vec::new();
-    for &position in &shape.uniform_loads {
-        let EffectfulOp::Load { addr, ty, result } = &shape.effects[position] else {
-            unreachable!("a uniform load is a load");
-        };
-        let addr = tr
-            .scalar(egraph, addr.class())
-            .ok_or("a uniform address not in the vector nest's terms")?;
-        let uid = egraph.fresh_effect_uid();
-        let new = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
-        tr.substitution
-            .insert(egraph.unionfind.find_immutable(result.class()), new);
-        let load = EffectfulOp::Load {
-            addr: EffOperand::Class(addr),
-            ty: ty.clone(),
-            result: EffOperand::Class(new),
-        };
-        placed.push(((position, 0), load));
-    }
-    Ok(placed)
 }

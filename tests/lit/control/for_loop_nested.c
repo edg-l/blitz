@@ -1,4 +1,4 @@
-// PASSES: -closed-form
+// PASSES: -closed-form,-unroll
 // EXIT: 45
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # main

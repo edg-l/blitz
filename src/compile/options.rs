@@ -95,7 +95,7 @@ pub struct CompileOptions {
     /// Copy a loop's body per value of a parameter that only holds constants;
     /// see `compile::specialize`.
     pub enable_specialize: bool,
-    /// Unroll a short outer loop whose counter an inner loop steps or scales by;
+    /// Copy the body of a short loop once per iteration;
     /// see `compile::unroll`.
     pub enable_unroll: bool,
     /// Mask a running total where it is read rather than on every iteration;

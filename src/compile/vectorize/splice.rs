@@ -9,13 +9,13 @@ use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, PureOp};
+use crate::ir::op::{ClassId, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use super::group::{Group, store_effects};
 use super::reduce::{Reduction, ReductionKind, horizontal};
-use super::translate::Translator;
+use super::translate::{Placed, Translator};
 use super::{Counter, End, Plan, VecBound};
 
 pub(super) const NOT_ENTERED: &str = "the preheader does not jump to the header";
@@ -137,6 +137,8 @@ pub(super) fn splice(
         memo: HashMap::new(),
         effects: Vec::new(),
     };
+    let uniform = plan.uniform_loads.iter().map(|(at, load)| (*at, load));
+    let uniform = place_uniform_loads(&mut tr, egraph, uniform)?;
     let vec_stores = store_effects(&mut tr, egraph, groups)?;
     let mut next_accs = Vec::new();
     for (r, &acc) in reductions.iter().zip(&vec_params[scalar_arity..]) {
@@ -148,6 +150,7 @@ pub(super) fn splice(
     }
     let mut placed = tr.effects;
     placed.extend(vec_stores);
+    placed.extend(uniform);
     placed.sort_by_key(|&(key, _)| key);
 
     let entry_params = entry_values(func, egraph, loop_info, edges).ok_or(NOT_ENTERED)?;
@@ -223,6 +226,37 @@ pub(super) fn splice(
     func.blocks.push(vec_body);
     func.blocks.extend(vec_exit);
     Ok((vec_header_id, induction.is_some()))
+}
+
+/// Rebuilds the loads every lane makes from one address, each a scalar load in
+/// its own place, and tells `tr` their results. `loads` gives each with its place, in
+/// body order, since a later one's address may read an earlier one.
+pub(super) fn place_uniform_loads<'a>(
+    tr: &mut Translator,
+    egraph: &mut EGraph,
+    loads: impl Iterator<Item = (usize, &'a EffectfulOp)>,
+) -> Result<Vec<Placed>, String> {
+    let mut placed = Vec::new();
+    for (position, load) in loads {
+        let EffectfulOp::Load { addr, ty, result } = load else {
+            unreachable!("a uniform load is a load");
+        };
+        let addr = tr
+            .scalar(egraph, addr.class())
+            .ok_or("a uniform address not in the vector loop's terms")?;
+        let uid = egraph.fresh_effect_uid();
+        let new = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
+        let old = egraph.unionfind.find_immutable(result.class());
+        tr.substitution.insert(old, new);
+        tr.uniform.insert(old);
+        let load = EffectfulOp::Load {
+            addr: EffOperand::Class(addr),
+            ty: ty.clone(),
+            result: EffOperand::Class(new),
+        };
+        placed.push(((position, 0), load));
+    }
+    Ok(placed)
 }
 
 /// Returns `acc` with one vector's worth of `r`'s addend combined in, lane by

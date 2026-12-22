@@ -1,6 +1,7 @@
 //! Reductions: a header parameter the loop only combines into, accumulated in
 //! lanes and folded once on the way out.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use crate::egraph::EGraph;
@@ -143,8 +144,9 @@ pub(super) fn step_of(
         p,
         ty,
         combine,
+        visits: Cell::new(0),
     };
-    let terms = chain.around(egraph, c, 0)?;
+    let terms = chain.around(egraph, c)?;
     (!terms.is_empty()).then_some((combine, terms))
 }
 
@@ -171,8 +173,12 @@ fn combine_in(
     }
 }
 
-/// How deep in a step's expression `p` is looked for.
+/// How many choices inside one another are looked through for a step's operation.
 const MAX_DEPTH: u32 = 8;
+
+/// How many values of a step's expression are looked at for `p`. Past it a value is a
+/// term, and a `p` inside it refuses the loop.
+const MAX_VISITS: u32 = 256;
 
 /// The search for `p` in a step, and what is combined into it there.
 struct Chain<'a> {
@@ -180,14 +186,15 @@ struct Chain<'a> {
     p: ClassId,
     ty: Type,
     combine: Combine,
+    visits: Cell<u32>,
 }
 
 impl Chain<'_> {
     /// The terms `c` combines into `p`, if it holds `p` exactly once and does
     /// not subtract it.
-    fn around(&self, egraph: &mut EGraph, c: ClassId, depth: u32) -> Option<Vec<Term>> {
+    fn around(&self, egraph: &mut EGraph, c: ClassId) -> Option<Vec<Term>> {
         let mut terms = Vec::new();
-        let found = self.collect(egraph, c, false, depth, &mut terms)?;
+        let found = self.collect(egraph, c, false, &mut terms)?;
         (found == 1).then_some(terms)
     }
 
@@ -197,15 +204,15 @@ impl Chain<'_> {
         egraph: &mut EGraph,
         c: ClassId,
         negated: bool,
-        depth: u32,
         terms: &mut Vec<Term>,
     ) -> Option<u32> {
+        self.visits.set(self.visits.get() + 1);
         let c = self.joins.resolve(egraph, c);
         if c == self.p {
             return (!negated).then_some(1);
         }
         if let Some(node) = single_node(egraph, c)
-            .filter(|_| depth < MAX_DEPTH)
+            .filter(|_| self.visits.get() < MAX_VISITS)
             .cloned()
         {
             let subtracts = match node.op {
@@ -215,13 +222,13 @@ impl Chain<'_> {
             };
             if let Some(subtracts) = subtracts {
                 let [a, b] = [node.children[0], node.children[1]];
-                let left = self.collect(egraph, a, negated, depth + 1, terms)?;
-                let right = self.collect(egraph, b, negated ^ subtracts, depth + 1, terms)?;
+                let left = self.collect(egraph, a, negated, terms)?;
+                let right = self.collect(egraph, b, negated ^ subtracts, terms)?;
                 return Some(left + right);
             }
             if let Op::Pure(PureOp::Select(cc)) = node.op
-                && let Some(yes) = self.around(egraph, node.children[1], depth + 1)
-                && let Some(no) = self.around(egraph, node.children[2], depth + 1)
+                && let Some(yes) = self.around(egraph, node.children[1])
+                && let Some(no) = self.around(egraph, node.children[2])
             {
                 if negated {
                     return None;

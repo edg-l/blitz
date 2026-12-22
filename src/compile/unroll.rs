@@ -1,4 +1,4 @@
-//! A short outer loop is replaced by one copy of its body per iteration.
+//! A short loop is replaced by one copy of its body per iteration.
 //!
 //! ```text
 //! P: jump H(1, t0)                        P:  jump B1
@@ -13,17 +13,23 @@
 //!
 //! # When it is worth it
 //!
-//! A copy costs code, and most outer loops gain nothing from knowing which iteration
-//! they are in. The one that does has a loop inside that steps by the outer counter or
+//! A copy costs code, and most loops that hold another gain nothing from knowing which
+//! iteration they are in. The one that does has a loop inside that steps by the outer counter or
 //! multiplies by it: `i = i + s`, `a[i * s]`. In a copy the stride is a constant, which
 //! the vectorizer and the addressing modes need.
+//!
+//! An innermost loop is worth it where the loop around it holds no other. That one is
+//! then flat, which is the shape the vectorizer takes, and the counter's own test and
+//! step are gone from its body.
 //!
 //! # What it asks
 //!
 //! - The header only tests the counter, against a constant and from a constant, and is
-//!   the only way out. At most [`MAX_TRIPS`] iterations run.
+//!   the only way out. At most [`MAX_TRIPS`] iterations run, or [`MAX_INNER_TRIPS`] of
+//!   an innermost loop.
 //! - One back edge, a jump.
-//! - The copies hold no more than [`MAX_COPIED_OPS`] accesses, calls and branches.
+//! - The copies hold no more than [`MAX_COPIED_OPS`] accesses, calls and branches,
+//!   counting an innermost loop's computed values too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -42,8 +48,11 @@ use super::indvar::{
 };
 use super::licm::{LoopInfo, detect_loops};
 
-/// The most iterations that become copies.
+/// The most iterations of a loop that holds another that become copies.
 const MAX_TRIPS: usize = 8;
+
+/// The same for an innermost loop: the bits of a 16-bit word.
+const MAX_INNER_TRIPS: usize = 16;
 
 /// Unrolls every loop that qualifies. Returns whether any did.
 pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
@@ -84,9 +93,17 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
     let (&[latch], &[entry]) = (&outer.latches[..], &outer.entries[..]) else {
         return None;
     };
-    if inner.is_empty() || !matches!(func.blocks[latch].ops.last()?, EffectfulOp::Jump { .. }) {
+    if !matches!(func.blocks[latch].ops.last()?, EffectfulOp::Jump { .. }) {
         return None;
     }
+    let max_trips = if inner.is_empty() {
+        if !flattens(outer, loops) {
+            return None;
+        }
+        MAX_INNER_TRIPS
+    } else {
+        MAX_TRIPS
+    };
     let header = &func.blocks[outer.header_idx];
     let [
         EffectfulOp::Branch {
@@ -125,6 +142,10 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
     let iv = induction_vars(func, egraph, outer)
         .into_iter()
         .find(|iv| iv.step != 0 && (iv.class == a || iv.class == b))?;
+    if inner.is_empty() {
+        let next = header_arg(func, latch, header.id, iv.param_idx)?;
+        ops += computed(func, egraph, outer, next)?;
+    }
     let (first, ty) = egraph.get_constant(header_arg(func, entry, header.id, iv.param_idx)?)?;
     let limit = egraph.get_constant(if iv.class == a { b } else { a })?.0;
     let wrap = 64 - ty.bit_width();
@@ -136,12 +157,13 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
         eval_icmp(cc, limit, at)?
     } {
         values.push(at);
-        if values.len() > MAX_TRIPS || values.len() * ops > MAX_COPIED_OPS {
+        if values.len() > max_trips || values.len() * ops > MAX_COPIED_OPS {
             return None;
         }
         at = at.wrapping_add(iv.step) << wrap >> wrap;
     }
-    if values.is_empty() || !inner.iter().any(|l| scales(func, egraph, l, iv.class)) {
+    let worth = inner.is_empty() || inner.iter().any(|l| scales(func, egraph, l, iv.class));
+    if values.is_empty() || !worth {
         return None;
     }
     Some(Plan {
@@ -150,6 +172,71 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
         inside: (*bb_true, true_args.clone()),
         outside: (*bb_false, false_args.clone()),
     })
+}
+
+/// Whether the loop around `inner` holds no other loop, and so none once `inner` is
+/// unrolled.
+fn flattens(inner: &LoopInfo, loops: &[LoopInfo]) -> bool {
+    let holds =
+        |l: &LoopInfo, m: &LoopInfo| l.header_idx != m.header_idx && l.body.contains(&m.header_idx);
+    let around = loops
+        .iter()
+        .filter(|l| holds(l, inner))
+        .min_by_key(|l| l.body.len());
+    around.is_some_and(|l| loops.iter().filter(|m| holds(l, m)).count() == 1)
+}
+
+/// How many values one iteration computes that a copy still has to: neither `next`,
+/// the counter's next value, nor the header's test of it.
+fn computed(func: &Function, egraph: &EGraph, l: &LoopInfo, next: ClassId) -> Option<usize> {
+    let own = definitions(func, egraph, &l.body)?;
+    let mut seen = BTreeSet::from([egraph.find_immutable(next)]);
+    let mut stack: Vec<ClassId> = l
+        .body
+        .iter()
+        .filter(|&&b| b != l.header_idx)
+        .flat_map(|&b| collect_block_roots(&func.blocks[b], egraph))
+        .collect();
+    let mut varies: HashMap<ClassId, bool> = HashMap::new();
+    let mut count = 0;
+    while let Some(c) = stack.pop() {
+        if c == ClassId::NONE {
+            continue;
+        }
+        let c = egraph.find_immutable(c);
+        if !seen.insert(c) || own.contains(&c) || !reaches(egraph, c, &own, &mut varies) {
+            continue;
+        }
+        count += 1;
+        if let Some(node) = single_node(egraph, c) {
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    Some(count)
+}
+
+/// Whether `c` is computed from a class of `own`.
+fn reaches(
+    egraph: &EGraph,
+    c: ClassId,
+    own: &BTreeSet<ClassId>,
+    memo: &mut HashMap<ClassId, bool>,
+) -> bool {
+    if c == ClassId::NONE {
+        return false;
+    }
+    let c = egraph.find_immutable(c);
+    if own.contains(&c) {
+        return true;
+    }
+    if let Some(&known) = memo.get(&c) {
+        return known;
+    }
+    memo.insert(c, false);
+    let found = single_node(egraph, c)
+        .is_some_and(|n| n.children.iter().any(|&k| reaches(egraph, k, own, memo)));
+    memo.insert(c, found);
+    found
 }
 
 /// Whether `inner` steps a parameter by a function of `counter`, or multiplies

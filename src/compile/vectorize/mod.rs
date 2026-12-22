@@ -42,8 +42,11 @@
 //! at least that width -- are the ones whose low bits depend only on their
 //! operands' low bits. So `bytes[i] = (i * 17 + seed) & 255` is computed in
 //! byte lanes from the start, sixteen per instruction, and no lane is ever
-//! widened or narrowed. A right shift or a division would let high bits reach
-//! low ones, and refuses the loop.
+//! widened or narrowed. A right shift lets high bits reach low ones, so it takes a
+//! value exactly a lane wide, or extended from one that is. A division refuses the
+//! loop.
+//!
+//! A load from an address the loop does not move is read once and splatted.
 //!
 //! # Branches
 //!
@@ -426,6 +429,8 @@ struct Plan {
     /// What must not hold on entry for the vector loop to run at all.
     checks: Vec<OverlapCheck>,
     joins: Joins,
+    /// The loads every lane makes from one address, each with its place in the body.
+    uniform_loads: Vec<(usize, EffectfulOp)>,
 }
 
 /// The header's two successors, `(taken, not taken)`, when the header does
@@ -569,7 +574,11 @@ fn vectorize_loop(
         })
         .collect();
 
-    let groups = groups_of(&effects, &accesses, &iv, lanes, &|_| false)?;
+    let uniform = |at: usize| {
+        matches!(&effects[at], EffectfulOp::Load { ty, .. } if ty.is_integer())
+            && accesses[at].per_iteration(&iv) == Some(0)
+    };
+    let groups = groups_of(&effects, &accesses, &iv, lanes, &uniform)?;
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
@@ -603,6 +612,10 @@ fn vectorize_loop(
         vec_bound,
         checks,
         joins,
+        uniform_loads: (0..effects.len())
+            .filter(|&at| uniform(at))
+            .map(|at| (at, effects[at].clone()))
+            .collect(),
     };
 
     let header_id = func.blocks[loop_info.header_idx].id;
@@ -672,6 +685,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
         ("vec-bitwise", reduces(&|r| !adds(r))),
         ("vec-masked", reduces(&|r| r.mask.is_some())),
         ("vec-branches", !plan.joins.is_empty()),
+        ("vec-uniform-load", !plan.uniform_loads.is_empty()),
         ("vec-records-load", records(false)),
         ("vec-records-store", records(true)),
     ];

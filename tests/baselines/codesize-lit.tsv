@@ -65,7 +65,7 @@ arrays/extra_array_store_seed58.c	O1	53	235	0	0	3	0
 arrays/large_array.c	O0	108	547	28	34	18	20
 arrays/large_array.c	O1	49	174	0	0	8	0
 arrays/multidim.c	O0	130	656	31	40	26	28
-arrays/multidim.c	O1	23	62	0	0	4	0
+arrays/multidim.c	O1	18	49	0	0	1	0
 arrays/param_decay_bracket.c	O0	108	476	28	35	15	16
 arrays/param_decay_bracket.c	O1	39	148	0	0	5	0
 arrays/param_decay.c	O0	106	515	28	35	16	18
@@ -229,7 +229,7 @@ control/for_loop_index_update.c	O1	15	51	0	0	0	1
 control/for_loop_infinite.c	O0	26	105	7	8	3	4
 control/for_loop_infinite.c	O1	7	26	0	0	0	1
 control/for_loop_nested.c	O0	86	380	22	29	16	18
-control/for_loop_nested.c	O1	12	33	0	0	1	0
+control/for_loop_nested.c	O1	2	6	0	0	0	0
 control/for_loop_no_init.c	O0	36	146	10	12	5	6
 control/for_loop_no_init.c	O1	2	6	0	0	0	0
 control/for_loop_no_update.c	O0	36	146	10	12	5	6
@@ -259,7 +259,7 @@ control/nested_if.c	O1	2	6	0	0	0	0
 control/nested_while_accum.c	O0	87	399	23	29	13	15
 control/nested_while_accum.c	O1	90	349	0	0	11	0
 control/nested_while.c	O0	62	262	18	21	8	10
-control/nested_while.c	O1	10	27	0	0	1	0
+control/nested_while.c	O1	2	6	0	0	0	0
 control/short_circuit_and.c	O0	4	16	1	1	0	0
 control/short_circuit_and.c	O1	2	3	0	0	0	0
 control/short_circuit_as_branches.c	O0	243	1203	56	75	40	34
@@ -269,13 +269,13 @@ control/short_circuit_or.c	O1	2	3	0	0	0	0
 control/ternary_and_blocks.c	O0	154	787	41	44	20	13
 control/ternary_and_blocks.c	O1	62	237	0	0	20	4
 control/triple_nested_while.c	O0	94	468	29	33	11	14
-control/triple_nested_while.c	O1	19	52	0	0	4	0
+control/triple_nested_while.c	O1	10	27	0	0	1	0
 control/while_countdown.c	O0	26	105	7	8	3	4
 control/while_countdown.c	O1	2	3	0	0	0	0
 control/while_logical_and.c	O0	71	289	18	23	8	9
 control/while_logical_and.c	O1	22	57	0	0	1	1
 csurface/arrays_2d.c	O0	443	2425	107	133	88	88
-csurface/arrays_2d.c	O1	109	429	0	0	22	5
+csurface/arrays_2d.c	O1	83	348	0	0	17	5
 csurface/bitwise.c	O0	193	903	45	44	48	33
 csurface/bitwise.c	O1	80	324	0	0	25	11
 csurface/block_scope.c	O0	155	726	33	49	26	25
@@ -625,7 +625,7 @@ licm/constant_across_call.c	O1	36	110	0	0	9	4
 licm/correctness_sum.c	O0	72	310	21	21	9	10
 licm/correctness_sum.c	O1	9	40	0	0	0	0
 licm/nested_loop.c	O0	62	262	18	21	8	10
-licm/nested_loop.c	O1	23	91	0	0	0	0
+licm/nested_loop.c	O1	2	6	0	0	0	0
 licm/no_hoist_load.c	O0	100	495	26	32	16	18
 licm/no_hoist_load.c	O1	49	194	0	0	7	0
 licm/no_hoist_loop_dep.c	O0	42	170	11	14	7	8
@@ -728,6 +728,8 @@ optimization/string_dedup.c	O0	21	92	5	4	6	3
 optimization/string_dedup.c	O1	10	53	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	28	125	7	5	8	4
 optimization/string_dedup_edge_cases.c	O1	13	69	0	0	4	0
+optimization/unroll_inner.c	O0	979	5108	247	305	190	196
+optimization/unroll_inner.c	O1	569	2349	3	3	106	17
 optimization/unroll_strides.c	O0	404	1964	111	131	68	68
 optimization/unroll_strides.c	O1	221	841	0	0	39	2
 optimization/value_range.c	O0	576	2475	138	162	133	120
@@ -745,7 +747,7 @@ optimization/vectorize_lanes.c	O1	252	1030	0	0	52	4
 optimization/vectorize_mul32.c	O0	348	1746	87	106	68	70
 optimization/vectorize_mul32.c	O1	199	890	0	0	42	5
 optimization/vectorize_outer.c	O0	850	4681	213	271	169	178
-optimization/vectorize_outer.c	O1	267	1093	0	0	42	1
+optimization/vectorize_outer.c	O1	274	1157	0	0	38	1
 optimization/vectorize_overlap.c	O0	702	3438	160	212	164	150
 optimization/vectorize_overlap.c	O1	465	1809	0	0	119	12
 optimization/vectorize_records.c	O0	726	3608	177	222	146	146
@@ -839,7 +841,7 @@ regalloc/mixed_pressure_seed12.c	O1	244	1080	6	18	29	7
 regalloc/multi_block_param_group.c	O0	1681	10498	400	579	305	277
 regalloc/multi_block_param_group.c	O1	338	1997	17	35	20	0
 regalloc/nested_loops_deep_pressure.c	O0	99	447	26	33	15	17
-regalloc/nested_loops_deep_pressure.c	O1	29	141	0	0	4	0
+regalloc/nested_loops_deep_pressure.c	O1	43	148	0	0	9	3
 regalloc/param_shadow_const_v7.c	O0	943	5781	290	332	127	119
 regalloc/param_shadow_const_v7.c	O1	65	287	0	0	6	1
 regalloc/param_shadow_seed13.c	O0	962	5818	220	312	180	172

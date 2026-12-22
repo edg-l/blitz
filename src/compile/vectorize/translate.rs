@@ -188,6 +188,25 @@ impl Translator<'_> {
                 let a = self.of(egraph, child(0))?;
                 Some(Self::vec(egraph, VecOp::Shl(lanes, n as u8), &[a]))
             }
+            Op::Pure(PureOp::Shr | PureOp::Sar) => {
+                let (n, _) = egraph.get_constant(child(1))?;
+                let n = u8::try_from(n)
+                    .ok()
+                    .filter(|&n| u32::from(n) < lanes.lane_bits())?;
+                let (v, fills_with_sign) =
+                    self.shifted_right(egraph, child(0), node.op == Op::Pure(PureOp::Sar))?;
+                let op = if fills_with_sign {
+                    VecOp::Sar(lanes, n)
+                } else {
+                    VecOp::Shr(lanes, n)
+                };
+                let v = self.of(egraph, v)?;
+                Some(if n == 0 {
+                    v
+                } else {
+                    Self::vec(egraph, op, &[v])
+                })
+            }
             // The lane is the low bits of the result, which a truncation or
             // an extension from at least the lane's width leaves alone. A
             // narrower operand fails the width check on the recursion.
@@ -206,6 +225,29 @@ impl Translator<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The value whose lanes a right shift of `c` shifts, and whether it fills with
+    /// the sign. High bits come down into the lane, so what is above it has to be
+    /// known: `c` is exactly a lane wide, or extended from that. SSE2 has no
+    /// arithmetic shift of bytes or of 64-bit lanes.
+    fn shifted_right(&self, egraph: &EGraph, c: ClassId, signed: bool) -> Option<(ClassId, bool)> {
+        let lane = self.lanes.lane_type();
+        let c = self.joins.resolve(egraph, c);
+        let (v, fills_with_sign) = if egraph.class(c).ty == lane {
+            (c, signed)
+        } else {
+            let node = single_node(egraph, c)?;
+            let fills_with_sign = match node.op {
+                Op::Pure(PureOp::Zext(_)) => false,
+                Op::Pure(PureOp::Sext(_)) if signed => true,
+                _ => return None,
+            };
+            let from = node.children[0];
+            (egraph.class(from).ty == lane).then_some((from, fills_with_sign))?
+        };
+        let has_form = !fills_with_sign || matches!(self.lanes, Lanes::I16x8 | Lanes::I32x4);
+        has_form.then_some((v, fills_with_sign))
     }
 
     /// `a cc b` as a comparison of values exactly a lane wide: itself, or for

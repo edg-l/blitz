@@ -7,7 +7,8 @@ wrong first where a comparison's order, sign or width is, or where an arm that
 leaves the total alone is forgotten. So these vary: the element type; every
 comparison, against constants at, around and past the type's ends, another array and the
 counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `?:`;
-one to three totals under add, subtract, and, or, xor; a condition or an arm that
+one to three totals under add, subtract, and, or, xor; right
+shifts, and short loops over an element's bits inside the loop; a condition or an arm that
 reads a value an earlier `if` chose; elements stored from a choice; lengths around a
 vector's; and near misses, which are a total used as a condition, one reset in an
 arm, a store in an arm, a way out, and a division in an arm.
@@ -115,6 +116,11 @@ class Gen:
             options += [("(v & 65535)", lambda e: e["v"] & 65535), ("(w & 4095)", lambda e: e["w"] & 4095)]
         if self.chosen and (BITS[self.ty] < 32 or not signed(self.ty)):
             options.append(("c", lambda e: e["c"]))
+        by = r.randrange(0, BITS[self.ty])
+        # A shifted 32-bit element is masked: one at an end of its type is still large.
+        if BITS[self.ty] < 32:
+            options += [(f"(v >> {by})", lambda e: e["v"] >> by)] * 2
+        options.append((f"((w >> {by}) & 1023)", lambda e: (e["w"] >> by) & 1023))
         text, f = r.choice(options)
         return f"({self.sum})({text})", f
 
@@ -164,6 +170,32 @@ class Gen:
         no = self.r.choice([self.element(), self.constant(False)])
         return (cond[0], yes[0], no[0]), lambda e: fit(self.ty, (yes if cond[1](e) else no)[1](e))
 
+    def bits(self, t):
+        """A short loop over the bits of the element, inside the loop."""
+        r = self.r
+        first, rounds = r.randrange(0, 3), r.choice([1, 2, 4, 8, 15, 16, 17])
+        step = r.choice([1, 1, 1, 2])
+        values = [first + k * step for k in range(rounds) if first + k * step < 32]
+        mask, name = r.choice([1, 1, 3, 255]), f"t{t}"
+        op = r.choice("+-") if self.kind[t] == "+" else self.kind[t]
+        text, f = r.choice([
+            (f"((v >> k) & {mask})", lambda e, k: (e["v"] >> k) & mask),
+            (f"((w >> k) & {mask}) * k", lambda e, k: ((e["w"] >> k) & mask) * k),
+            (f"(((v ^ i) >> k) & {mask})", lambda e, k: (((e["v"] & 0xFFFFFFFF) ^ e["i"]) >> k) & mask
+             if self.ty == "unsigned int" else ((e["v"] ^ e["i"]) >> k) & mask),
+        ])
+        guard = r.random() < 0.3
+
+        def run(e):
+            for k in values:
+                if not guard or e["v"] > k:
+                    e[name] = fit(self.sum, COMBINE[op](e[name], f(e, k)))
+        body = [f"{name} = {name} {op} ({self.sum})({text});"]
+        if guard:
+            body = [f"if (v > ({self.ty})k) {{", f"    {body[0]}", "}"]
+        lines = [f"for (int k = {first}; k < {values[-1] + 1}; k = k + {step}) {{"]
+        return lines + ["    " + x for x in body] + ["}"], run
+
     def near_miss(self):
         r = self.r
         k = r.randrange(0, 60)
@@ -212,27 +244,36 @@ class Gen:
         if totals:
             for _ in range(r.randrange(1, 4)):
                 targets = r.sample(range(totals), r.randrange(1, totals + 1))
-                parts.append(self.choice(targets) if r.random() < 0.8 else self.update(targets[0]))
+                k = r.random()
+                parts.append(self.choice(targets) if k < 0.7 else
+                             self.update(targets[0]) if k < 0.85 else self.bits(targets[0]))
             if r.random() < 0.15:
                 parts.append(self.near_miss())
         if stores:
             (cond, yes, no), stored = self.pick()
+            value = f"{cond} ? {yes} : {no}"
+            if r.random() < 0.5:
+                by, x = r.randrange(0, BITS[self.ty]), r.choice("vw")
+                value, stored = f"{x} >> {by}", lambda e: e[x] >> by
+                if r.random() < 0.3:
+                    value = f"(unsigned int){x} >> {by}"
+                    stored = lambda e: (e[x] & 0xFFFFFFFF) >> by
 
             def store(e):
-                e["b"][e["i"]] = stored(e)
-            parts.append(([f"b[i] = {cond} ? {yes} : {no};"], store))
+                e["b"][e["i"]] = fit(self.ty, stored(e))
+            parts.append(([f"b[i] = {value};"], store))
         body = self.sequence(parts)
 
         top = 1 << (BITS[self.ty] - 1)
         k1, k2, k3 = (r.randrange(1, 60) | 1 for _ in range(3))
-        # Small values, with one in eight at an end of the type.
+        # Small values, with one in eight at an end of the type, the lowest and the highest in turn.
         def cell(i, k):
             if i % 8 == k % 8:
-                return fit(self.ty, top - (i & 1))
+                return fit(self.ty, top - (i // 8 & 1))
             return fit(self.ty, (i * k + k3) % 120 - (50 if signed(self.ty) else 0))
         def fill(name, k):
             low = "- 50" if signed(self.ty) else "+ 0"
-            end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i & 1))"
+            end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i / 8 & 1))"
             return [f"    {name}[i] = (i * {k} + {k3}) % 120 {low};",
                     f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }"]
         a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], [5] * 70
