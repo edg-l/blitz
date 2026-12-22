@@ -14,7 +14,9 @@ is masked, or adds a non-negative value to a total nothing multiplies. A masked
 one is under 2^20 and a step multiplies it by 7 at most or shifts it by 3, so an
 `int` step stays under 2^31. The program is run here to get its answer.
 """
-import argparse, random
+import random
+
+from gen_main import main
 
 WRAP = {"int": None, "long": None, "unsigned int": (1 << 32) - 1}
 
@@ -185,14 +187,5 @@ class Gen:
                 + f"}}\n\nint main(int argc, char** argv) {{\n{calls}    return 0;\n}}\n")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seed", type=int, required=True)
-    ap.add_argument("--out", required=True)
-    args = ap.parse_args()
-    with open(args.out, "w") as f:
-        f.write(Gen(args.seed).program())
-
-
 if __name__ == "__main__":
-    main()
+    main(Gen)

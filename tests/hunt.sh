@@ -39,17 +39,10 @@ case "$WHAT" in
     *) echo "usage: hunt.sh [minutes] [all|programs|passes|ir|bytes]" >&2; exit 2 ;;
 esac
 
-export TINYC="${TINYC:-$ROOT/target/checked/tinyc}"
-if [ ! -x "$TINYC" ]; then
-    echo "error: no $TINYC; build it with 'cargo build --profile checked -p tinyc'" >&2
-    exit 1
-fi
-IRFUZZ="${IRFUZZ:-$ROOT/target/checked/irfuzz}"
-if [ ! -x "$IRFUZZ" ]; then
-    echo "error: no $IRFUZZ; build it with 'cargo build --profile checked -p blitztest'" >&2
-    exit 1
-fi
-JOBS="${JOBS:-$(nproc)}"
+. "$ROOT/tests/lib.sh"
+IRFUZZ="${IRFUZZ:-$ROOT/target/$PROFILE/irfuzz}"
+need "$TINYC" tinyc
+need "$IRFUZZ" blitztest
 # The compiler under test is a copy, so that a build during a long hunt does not swap it.
 mkdir -p "$FOUND" "$STATE/tmp"
 export TMPDIR="$STATE/tmp"
@@ -58,7 +51,7 @@ trap 'rm -rf -- "${RUN:?}"' EXIT
 cp "$TINYC" "$RUN/tinyc"
 TINYC="$RUN/tinyc"
 cp "$IRFUZZ" "$RUN/irfuzz"
-export RUN FOUND TINYC
+export RUN FOUND TINYC ROOT
 
 found=0
 
@@ -102,14 +95,9 @@ hunt_programs() {
 
 # One program of one shape at both levels under the interpreter.
 interpret_one() {
-    local shape=$1 seed=$2 generate src level
+    local shape=$1 seed=$2 src level
     src="$RUN/pass$shape$seed.c"
-    case "$shape" in
-        state|index|mask) generate="gen_$shape.py" ;;
-        *) generate="gen_c.py --shape $shape" ;;
-    esac
-    # shellcheck disable=SC2086 -- a script and its arguments on purpose.
-    python3 "$FUZZ_DIR/"$generate --seed "$seed" --out "$src" 2>/dev/null || return 0
+    generate_program "$shape" "$seed" "$src" || return 0
     for level in -O1 -O0; do
         if ! BLITZ_VERIFY=run BLITZ_VERIFY_SEED=$seed timeout 60 "$TINYC" "$src" "$level" -c \
             -o "$src.o" > "$src.log" 2>&1; then
@@ -123,8 +111,7 @@ interpret_one() {
     done
     rm -f -- "$src" "$src.o" "$src.log"
 }
-export -f interpret_one
-export FUZZ_DIR="$ROOT/tests/fuzz"
+export -f interpret_one generate_program
 
 # `<kind> <deadline> <seeds per job>`: jobs over fresh seeds until the time is up.
 # Findings are counted by what appears in found/.

@@ -17,23 +17,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# The `checked` profile: optimized with `debug_assertions` on. A debug blitz is
-# ~10x slower and the assertions are what catch a broken internal invariant, so
-# neither plain profile is the right one to test against. Build it with
-# `cargo build --profile checked -p tinyc -p blitztest`.
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-BLITZTEST="${BLITZTEST:-$ROOT/target/$PROFILE/blitztest}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
-
-if [ ! -x "$TINYC" ]; then
-    echo "error: tinyc not found at $TINYC (run 'cargo build --profile checked -p tinyc' first)" >&2
-    exit 1
-fi
-if [ ! -x "$BLITZTEST" ]; then
-    echo "error: blitztest not found at $BLITZTEST (run 'cargo build --profile checked -p blitztest' first)" >&2
-    exit 1
-fi
+. "$ROOT/tests/lib.sh"
+need "$TINYC" tinyc
+need "$BLITZTEST" blitztest
 
 # ── Verdict protocol ─────────────────────────────────────────────────────────
 #
@@ -216,29 +202,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 # finish in whatever order they finish.
 find "$SCRIPT_DIR" -name '*.c' | sort > "$WORK/files"
 
-# Each job line is `<verdict file>|<test file>`: one xargs placeholder carries
-# both, and the number fixes the order the parent reads verdicts back in. `|`
-# cannot appear in these paths.
-n=0
-while IFS= read -r f; do
-    n=$((n + 1))
-    printf '%s/%04d.out|%s\n' "$WORK" "$n" "$f"
-done < "$WORK/files" > "$WORK/jobs"
-
-# Absolute, and run through `sh`, so a job does not depend on the cwd it
-# inherited or on this file carrying an execute bit.
-#
-# `|| true` because a failing job makes xargs exit 123, which under `set -e`
-# ends the run before the loop below reads a single verdict: the output was
-# then a wall of dots ending in `F` with no summary and no test named. The
-# verdicts live in files, so the exit status here carries nothing.
-SELF="$SCRIPT_DIR/run_tests.sh"
-export SELF
-xargs -d '\n' -P "$JOBS" -n1 sh -c '
-    out="${1%%|*}"
-    file="${1#*|}"
-    sh "$SELF" --one "$file" > "$out"
-' _ < "$WORK/jobs" || true
+run_per_file "$SCRIPT_DIR/run_tests.sh" "$WORK"
 
 passed=0
 failed=0

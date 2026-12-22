@@ -199,6 +199,7 @@ Source (C via tinyc)
 |---|---|
 | `tests/gates.sh` | Every gate in one command, `--full` adds fuzz |
 | `tests/compare_perf.sh` | Cycles of two compilers, interleaved rounds, min per kernel |
+| `tests/lib.sh` | What the shell harnesses share: finding the binaries, one job per file with verdicts in order, the generator of each program shape |
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
@@ -209,7 +210,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last three) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, for as long as it is given. Run on request, never by a gate |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |
 | `crates/blitztest/src/bin/irfuzz.rs` | Random IR compiled under `BLITZ_VERIFY=run`, reduced to the steps that fail. `bytes` also runs the machine code on every pair of bytes |

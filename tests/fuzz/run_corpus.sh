@@ -33,16 +33,11 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-CC="${CC:-cc}"
+. "$ROOT/tests/lib.sh"
+need "$TINYC" tinyc
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
 CORPUS="${1:-$SCRIPT_DIR/corpus}"
 
-if [ ! -x "$TINYC" ]; then
-    echo "error: tinyc not found at $TINYC (run 'cargo build --profile checked -p tinyc' first)" >&2
-    exit 1
-fi
 if [ ! -d "$CORPUS" ]; then
     echo "error: no corpus directory at $CORPUS" >&2
     exit 1

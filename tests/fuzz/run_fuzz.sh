@@ -76,24 +76,13 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# The `checked` profile: optimized with `debug_assertions` on. A debug blitz is
-# ~10x slower and the assertions are what catch a broken internal invariant, so
-# neither plain profile is the right one to test against. Build it with
-# `cargo build --profile checked -p tinyc -p blitztest`.
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-CC="${CC:-cc}"
+. "$ROOT/tests/lib.sh"
+need "$TINYC" tinyc
 COUNT="${1:-400}"
 SHAPE="${2:-all}"
 FIRST="${FIRST:-1}"
 # Seconds any single compile may take before it counts as a hang.
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
-
-if [ ! -x "$TINYC" ]; then
-    echo "error: tinyc not found at $TINYC (run 'cargo build --profile checked -p tinyc' first)" >&2
-    exit 1
-fi
 
 . "$SCRIPT_DIR/oracles.sh"
 
@@ -116,17 +105,7 @@ if [ "$1" = --one ]; then
         src="$WORK/p$shape$seed.c"
         key="$shape-$seed"
         label="$shape seed $seed"
-        if [ "$shape" = state ]; then
-            generate="gen_state.py"
-        elif [ "$shape" = index ]; then
-            generate="gen_index.py"
-        elif [ "$shape" = mask ]; then
-            generate="gen_mask.py"
-        else
-            generate="gen_c.py --shape $shape"
-        fi
-        # shellcheck disable=SC2086 -- a script and its arguments on purpose.
-        if ! python3 "$SCRIPT_DIR/"$generate --seed "$seed" --out "$src" 2>/dev/null; then
+        if ! generate_program "$shape" "$seed" "$src"; then
             echo skip > "$WORK/verdict"
             exit 0
         fi

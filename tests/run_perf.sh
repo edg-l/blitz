@@ -42,8 +42,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
+. "$ROOT/tests/lib.sh"
+need "$TINYC" tinyc
 export PERF_LEVEL="${PERF_LEVEL:--O1}"
 PERF_CC="${PERF_CC:-gcc clang}"
 PERF_NOVEC="${PERF_NOVEC:-0}"
@@ -65,11 +65,6 @@ ARGS="${ARGS:-100}"
 raw=0
 [ "${1:-}" = "--raw" ] && raw=1
 
-if [ ! -x "$TINYC" ]; then
-    echo "no tinyc at $TINYC" >&2
-    echo "build it with: cargo build --profile $PROFILE -p tinyc" >&2
-    exit 2
-fi
 if ! command -v perf >/dev/null; then
     echo "perf not found; this harness measures hardware counters" >&2
     exit 2

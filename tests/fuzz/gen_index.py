@@ -22,7 +22,9 @@ to 12 bits, so no sum or product of them overflows. No value is negative except
 through `-`, which is only ever masked: `&` on a negative means the same in C's
 two's complement and in Python. The program is run here to get its answer.
 """
-import argparse, random
+import random
+
+from gen_main import main
 
 N = 32
 TYPES = ["int", "int", "int", "long", "short", "unsigned char"]
@@ -427,14 +429,5 @@ class Gen:
             + f'    printf("%d\\n", f0(z, {x0}));\n    return 0;\n}}\n')
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seed", type=int, required=True)
-    ap.add_argument("--out", required=True)
-    args = ap.parse_args()
-    with open(args.out, "w") as f:
-        f.write(Gen(args.seed).program())
-
-
 if __name__ == "__main__":
-    main()
+    main(Gen)

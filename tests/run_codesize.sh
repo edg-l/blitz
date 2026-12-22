@@ -62,9 +62,9 @@
 # trades instructions for calls -- but it is always something to have decided
 # rather than discovered later.
 #
-# THE THREE CORPORA ANSWER DIFFERENT QUESTIONS, and the split is deliberate:
+# THE CORPORA ANSWER DIFFERENT QUESTIONS, and the split is deliberate:
 #
-#   lit    337 checked-in programs, mean 28 lines. Complete and stable: every
+#   lit    the checked-in tests, about 30 lines each. Complete and stable: every
 #          one compiles at both levels, so this table is never partial. Too
 #          small to show much on its own -- prologue and call sequence dominate
 #          -- but it catches a regression anywhere in the language.
@@ -87,9 +87,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BASELINE_DIR="$ROOT/tests/baselines"
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+. "$ROOT/tests/lib.sh"
 LEVELS="${LEVELS:--O0 -O1}"
 # Left empty when unset so the default can depend on the mode; see the dispatch.
 CORPUS="${CORPUS:-}"
@@ -234,11 +232,7 @@ case "$1" in
     *) echo "usage: bash tests/run_codesize.sh [--check|--update|--gap]" >&2; exit 2 ;;
 esac
 
-if [ ! -x "$TINYC" ]; then
-    echo "no tinyc at $TINYC" >&2
-    echo "build it with: cargo build --profile $PROFILE -p tinyc" >&2
-    exit 2
-fi
+need "$TINYC" tinyc
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/blitz_codesize_XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM

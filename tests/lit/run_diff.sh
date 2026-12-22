@@ -41,25 +41,14 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# The `checked` profile: optimized with `debug_assertions` on. A debug blitz is
-# ~10x slower and the assertions are what catch a broken internal invariant, so
-# neither plain profile is the right one to test against. Build it with
-# `cargo build --profile checked -p tinyc -p blitztest`.
-PROFILE="${PROFILE:-checked}"
-TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
-CC="${CC:-cc}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+. "$ROOT/tests/lib.sh"
+need "$TINYC" tinyc
 
 # The reference leg is optional: it needs a working cc, and a test whose C the
 # reference rejects is skipped rather than failed.
 use_oracle=1
 if [ -n "${NO_ORACLE:-}" ] || ! command -v "$CC" > /dev/null 2>&1; then
     use_oracle=0
-fi
-
-if [ ! -x "$TINYC" ]; then
-    echo "error: tinyc not found at $TINYC (run 'cargo build --profile checked -p tinyc' first)" >&2
-    exit 1
 fi
 
 # ── Verdict protocol ─────────────────────────────────────────────────────────
@@ -249,25 +238,7 @@ for file in $(find "$SCRIPT_DIR" -name '*.c' | sort); do
     echo "$file" >> "$WORK/files"
 done
 
-# `<verdict file>|<test file>` per job: one xargs placeholder carries both, and
-# the number fixes the order the parent reads verdicts back in.
-n=0
-while IFS= read -r f; do
-    n=$((n + 1))
-    printf '%s/%04d.out|%s\n' "$WORK" "$n" "$f"
-done < "$WORK/files" > "$WORK/jobs"
-
-# Absolute, and run through `sh`, so a job does not depend on the cwd it
-# inherited or on this file carrying an execute bit.
-SELF="$SCRIPT_DIR/run_diff.sh"
-export SELF
-if [ -s "$WORK/jobs" ]; then
-    xargs -d '\n' -P "$JOBS" -n1 sh -c '
-        out="${1%%|*}"
-        file="${1#*|}"
-        sh "$SELF" --one "$file" > "$out"
-    ' _ < "$WORK/jobs"
-fi
+run_per_file "$SCRIPT_DIR/run_diff.sh" "$WORK"
 
 total=0
 passed=0

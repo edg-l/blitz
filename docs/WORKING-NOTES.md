@@ -40,8 +40,7 @@ Emitted code stays identical (`tests/run_identity.sh` against
 `~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
 otherwise. In order:
 
-1. Test scripts that repeat each other.
-2. Profile compile time.
+1. Profile compile time.
 
 ## Roadmap
 

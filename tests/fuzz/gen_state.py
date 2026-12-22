@@ -14,7 +14,9 @@ every loop has a constant trip count or counts up to one; everything is
 initialized. Because no value is ever negative, each statement means the same in
 C and in Python, and the program is run here to get the answer it predicts.
 """
-import argparse, random
+import random
+
+from gen_main import main
 
 ACCS = ["a", "b", "k"]
 MASK = 65535
@@ -190,14 +192,5 @@ int main(int argc, char** argv) {{
 """
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seed", type=int, required=True)
-    ap.add_argument("--out", required=True)
-    args = ap.parse_args()
-    with open(args.out, "w") as f:
-        f.write(Gen(args.seed).program())
-
-
 if __name__ == "__main__":
-    main()
+    main(Gen)
