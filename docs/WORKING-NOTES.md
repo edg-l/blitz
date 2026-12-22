@@ -11,12 +11,12 @@ wrong.
 
 ## Where it stands
 
-- **`x0.839` against `gcc -O2`, `x1.073` against `clang -O2`**: cycles, geomean over
+- **`x0.814` against `gcc -O2`, `x1.036` against `clang -O2`**: cycles, geomean over
   the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `sort_search` (`x1.18`), `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
-  Worst against clang: `array_stride` (`x2.16`), `tail_recursion` (`x1.83`),
-  `nested_carried` (`x1.68`), `call_in_pressure` (`x1.47`), `early_exit` (`x1.32`).
-  `byte_copy`'s `x0.73` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+  Worst against gcc: `sort_search` (`x1.22`), `struct_fields` (`x1.16`), `float_reduce` (`x1.14`).
+  Worst against clang: `tail_recursion` (`x1.83`), `array_stride` (`x1.73`),
+  `nested_carried` (`x1.67`), `call_in_pressure` (`x1.46`), `early_exit` (`x1.32`).
+  `byte_copy`'s `x0.66` against gcc is partly where its loop landed (`docs/MEASURED.md`).
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
@@ -25,17 +25,15 @@ wrong.
   and are worth 2.0% to 2.2%, under the 3% set for building on it.
 - Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
-  0.28s at `-O1` and 0.18s at `-O0`. **No gate watches it**: a pass that rebuilt the
-  predecessor lists per loop cost 44% and every gate stayed green. *First*: count
-  `instructions:u` of compiling a large generated file against a reference build, in
-  `tests/gates.sh`. Until then time `big.c` by hand after adding a pass. The profile is flat: SCCP, the rewrite,
-  linearization and allocation at about 10% each, no function above about 3% itself.
-  The quadratic sites so far were all one shape, a whole-function structure rebuilt per loop or per candidate
-  (a scan of the e-class arena, every block's predecessor list, every
-  parameter re-evaluated each round), so look for that first. The remaining
-  Theta(B*C) site is the splitter's pressure scan. `bash tests/profile.sh
-  <src> [flags]` is the way in; it symbolizes with `--no-inline`, because the
-  inlined frames perf otherwise reports credit the wrong pass.
+  0.22s at `-O1`. The profile is flat: SCCP, the rewrite, linearization and allocation
+  at about 10% each, no function above about 4% itself. `tests/run_scaling.sh` is the gate:
+  it compiles 100 loops and 200 loops in one function and fails when the second costs more
+  than `x2.3`. It sees a table rebuilt per loop, and not a pass that is slow but linear,
+  so count `perf stat -e instructions:u` on `big.c` after adding a pass.
+  What still grows faster than the function is the allocator: the splitter's pressure
+  scan (`pressure_of`), `route_to_slots` and the interference graph, all over sets as wide
+  as the function. `bash tests/profile.sh <src> [flags]` is the way in; it symbolizes with
+  `--no-inline`, because the inlined frames perf otherwise reports credit the wrong pass.
 
 ## Roadmap
 

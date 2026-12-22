@@ -17,8 +17,8 @@ with blitz's IR and get back an ELF object file that links with `cc` like any ot
 Blitz does the optimizing, the instruction selection and the register allocation. It is
 all Rust, with three direct dependencies and no LLVM to install.
 
-On its own set of 24 small benchmark loops, the code it generates takes **16% fewer cycles
-than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 7% more cycles than it does.
+On its own set of 24 small benchmark loops, the code it generates takes **19% fewer cycles
+than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 4% more cycles than it does.
 
 ## Quick start
 
@@ -140,39 +140,39 @@ Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
 |---|:---:|:---:|
-| **Geometric mean, 24 loops** | **0.84** | **1.07** |
-| Best | 0.40 | 0.40 |
-| Worst | 1.18 | 2.16 |
+| **Geometric mean, 24 loops** | **0.81** | **1.04** |
+| Best | 0.35 | 0.35 |
+| Worst | 1.22 | 1.83 |
 
 <details>
 <summary>All 24 loops</summary>
 
 | Loop | vs gcc | vs clang |
 |---|:---:|:---:|
-| `call_inlinable` | 0.40 | 0.40 |
-| `branchy_filter` | 0.42 | 1.13 |
-| `bitscan` | 0.46 | 1.02 |
-| `early_exit` | 0.57 | 1.32 |
+| `call_inlinable` | 0.35 | 0.35 |
+| `branchy_filter` | 0.38 | 0.99 |
+| `bitscan` | 0.43 | 0.96 |
+| `array_stride` | 0.54 | 1.73 |
+| `early_exit` | 0.58 | 1.32 |
 | `tail_recursion` | 0.58 | 1.83 |
-| `array_stride` | 0.67 | 2.16 |
-| `byte_copy` | 0.73 | 0.48 |
-| `accum_pair` | 0.74 | 1.16 |
-| `state_machine` | 0.90 | 0.73 |
-| `mixed_width` | 0.95 | 1.10 |
-| `pointer_chase` | 0.96 | 1.02 |
-| `nested_carried` | 0.98 | 1.68 |
+| `byte_copy` | 0.66 | 0.44 |
+| `accum_pair` | 0.71 | 1.12 |
+| `state_machine` | 0.86 | 0.70 |
+| `mixed_width` | 0.86 | 1.01 |
+| `nested_carried` | 0.97 | 1.67 |
+| `histogram` | 0.99 | 1.19 |
 | `call_hot` | 1.00 | 1.00 |
 | `funnel_mix` | 1.00 | 1.00 |
-| `call_in_pressure` | 1.01 | 1.47 |
-| `histogram` | 1.01 | 1.22 |
-| `int_divide` | 1.01 | 1.01 |
-| `float_convert` | 1.02 | 1.03 |
-| `hash_mix` | 1.08 | 1.01 |
-| `matmul_rt` | 1.08 | 0.73 |
-| `transpose` | 1.08 | 1.27 |
+| `int_divide` | 1.00 | 1.00 |
+| `float_convert` | 1.01 | 1.03 |
+| `call_in_pressure` | 1.01 | 1.46 |
+| `pointer_chase` | 1.02 | 1.05 |
+| `transpose` | 1.04 | 1.23 |
+| `matmul_rt` | 1.07 | 0.73 |
+| `hash_mix` | 1.07 | 1.01 |
 | `float_reduce` | 1.14 | 1.09 |
 | `struct_fields` | 1.16 | 1.23 |
-| `sort_search` | 1.18 | 1.23 |
+| `sort_search` | 1.22 | 1.24 |
 
 </details>
 
@@ -232,7 +232,7 @@ the IR or a small program that shows it.
 | **Not yet** | Debug info, unwind tables, position-independent code, thread-local storage, atomics, inline assembly |
 | **Not planned** | Other architectures |
 
-Compile time still trails the big compilers: a generated 6,048-line C file takes 0.28 s,
+Compile time still trails the big compilers: a generated 6,048-line C file takes 0.22 s,
 against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
 internal assertions switched on.
 

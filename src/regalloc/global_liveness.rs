@@ -31,7 +31,7 @@ pub struct GlobalLiveness {
 /// Iterate until fixed point.
 pub fn compute_global_liveness(
     block_schedules: &[Vec<ScheduledInst>],
-    successors: &[Vec<usize>],
+    successors: &[smallvec::SmallVec<[usize; 2]>],
     phi_uses: &[VRegSet],
 ) -> GlobalLiveness {
     compute_global_liveness_with_block_params(block_schedules, successors, phi_uses, &[])
@@ -46,7 +46,7 @@ pub fn compute_global_liveness(
 /// cross-block boundary edges.
 pub fn compute_global_liveness_with_block_params(
     block_schedules: &[Vec<ScheduledInst>],
-    successors: &[Vec<usize>],
+    successors: &[smallvec::SmallVec<[usize; 2]>],
     phi_uses: &[VRegSet],
     block_param_vregs_per_block: &[VRegSet],
 ) -> GlobalLiveness {
@@ -65,7 +65,7 @@ pub fn compute_global_liveness_with_block_params(
 /// and carry a value with no definition back to the function's entry.
 pub fn compute_global_liveness_excluding(
     block_schedules: &[Vec<ScheduledInst>],
-    successors: &[Vec<usize>],
+    successors: &[smallvec::SmallVec<[usize; 2]>],
     phi_uses: &[VRegSet],
     block_param_vregs_per_block: &[VRegSet],
     slot_resident: &VRegSet,
@@ -117,11 +117,11 @@ pub fn compute_global_liveness_excluding(
     }
 
     // Iterate until fixed point.
+    let order = post_order(successors);
     let mut changed = true;
     while changed {
         changed = false;
-        // Process in reverse order (backward pass heuristic for faster convergence).
-        for b in (0..n).rev() {
+        for &b in &order {
             // live_out(B) = phi_uses(B) ∪ union of (live_in(S) - block_params(S)).
             //
             // phi_uses[b] is the set of VRegs B's terminator passes to its
@@ -156,6 +156,36 @@ pub fn compute_global_liveness_excluding(
     }
 
     GlobalLiveness { live_in, live_out }
+}
+
+/// The blocks with each after its successors, but for the back edges of loops.
+///
+/// A value then travels back through any run of blocks in one round of the solver. Block
+/// numbers do not give that order: a pass appends the blocks it adds, so in a function of
+/// many vectorized loops they went back one loop a round.
+fn post_order(successors: &[smallvec::SmallVec<[usize; 2]>]) -> Vec<usize> {
+    let n = successors.len();
+    let mut order = Vec::with_capacity(n);
+    let mut visited = vec![false; n];
+    // Every block is a root in case the entry does not reach it.
+    for root in 0..n {
+        if std::mem::replace(&mut visited[root], true) {
+            continue;
+        }
+        let mut stack = vec![(root, 0)];
+        while let Some((block, next)) = stack.last_mut() {
+            if let Some(&succ) = successors[*block].get(*next) {
+                *next += 1;
+                if !std::mem::replace(&mut visited[succ], true) {
+                    stack.push((succ, 0));
+                }
+            } else {
+                order.push(*block);
+                stack.pop();
+            }
+        }
+    }
+    order
 }
 
 /// Collect the set of VRegs that are block parameters for each block.
@@ -194,6 +224,14 @@ mod tests {
     use crate::egraph::extract::VReg;
     use crate::ir::op::{MachOp, Op, PureOp};
     use crate::ir::types::Type;
+
+    #[test]
+    fn a_block_comes_after_its_successors_whatever_its_number() {
+        // 0 -> 3 -> 1 -> 2, with 3 numbered last as an appended block is, and 4 unreached.
+        let edges: Vec<Vec<usize>> = vec![vec![3], vec![2], vec![], vec![1], vec![2]];
+        let successors: Vec<_> = edges.into_iter().map(Into::into).collect();
+        assert_eq!(post_order(&successors), vec![2, 1, 3, 0, 4]);
+    }
 
     fn iconst_inst(dst: u32, val: i64) -> ScheduledInst {
         ScheduledInst {
@@ -237,7 +275,10 @@ mod tests {
             vec![use_inst(2, 0)],    // block 2
         ];
         // 0 -> 1 -> 2
-        let successors = vec![vec![1usize], vec![2], vec![]];
+        let successors: Vec<_> = vec![vec![1usize], vec![2], vec![]]
+            .into_iter()
+            .map(|s: Vec<usize>| s.into())
+            .collect();
         let phi_uses = empty_phi_uses(3);
 
         let gl = compute_global_liveness(&schedules, &successors, &phi_uses);
@@ -267,7 +308,10 @@ mod tests {
             vec![use_inst(3, 0)],    // block 3
         ];
         // 0 -> {1, 2}, 1 -> 3, 2 -> 3
-        let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
+        let successors: Vec<_> = vec![vec![1, 2], vec![3], vec![3], vec![]]
+            .into_iter()
+            .map(|s: Vec<usize>| s.into())
+            .collect();
         let phi_uses = empty_phi_uses(4);
 
         let gl = compute_global_liveness(&schedules, &successors, &phi_uses);
@@ -291,7 +335,10 @@ mod tests {
             vec![use_inst(1, 0)],    // block 1
         ];
         // 0 -> 1, 1 -> 0 (back-edge)
-        let successors = vec![vec![1], vec![0]];
+        let successors: Vec<_> = vec![vec![1], vec![0]]
+            .into_iter()
+            .map(|s: Vec<usize>| s.into())
+            .collect();
         let phi_uses = empty_phi_uses(2);
 
         // Should not infinite-loop and should converge.
@@ -312,7 +359,10 @@ mod tests {
             vec![iconst_inst(0, 1), add_inst(1, 0, 0)], // block 0
             vec![iconst_inst(2, 2)],                    // block 1
         ];
-        let successors = vec![vec![1], vec![]];
+        let successors: Vec<_> = vec![vec![1], vec![]]
+            .into_iter()
+            .map(|s: Vec<usize>| s.into())
+            .collect();
         let phi_uses = empty_phi_uses(2);
 
         let gl = compute_global_liveness(&schedules, &successors, &phi_uses);
@@ -334,7 +384,10 @@ mod tests {
             vec![iconst_inst(0, 1)], // block 0
             vec![iconst_inst(1, 2)], // block 1
         ];
-        let successors = vec![vec![1], vec![]];
+        let successors: Vec<_> = vec![vec![1], vec![]]
+            .into_iter()
+            .map(|s: Vec<usize>| s.into())
+            .collect();
         // v0 is used as a phi source at the terminator of block 0.
         let mut phi_uses = empty_phi_uses(2);
         phi_uses[0].insert(0);

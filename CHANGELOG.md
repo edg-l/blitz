@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Faster code: 16% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
-level with it.
+Faster code: 19% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
+level with it. Compiling is faster too, most of all for functions with many loops.
 
 ### Changed
 
@@ -16,6 +16,8 @@ level with it.
 - A vector loop of constant length does up to four vectors per test of its counter.
 - Right shifts are vectorized, and so are loops that read one fixed element every time.
 - Integer constants are no longer moved out of loops, which frees registers in them.
+- Compile time grows much more slowly with the number of loops in a function: one with 800
+  loops takes 0.9 s where 0.2.2 took 5.4 s.
 
 ### Added
 

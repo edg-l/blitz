@@ -111,6 +111,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 - [Finish the `-O0` allocator](#finish-the--o0-allocator)
 - [Array loops hid four defects that every other gate passed](#array-loops-hid-four-defects-that-every-other-gate-passed)
+- [Whole-function tables rebuilt per loop](#whole-function-tables-rebuilt-per-loop)
 - [`-O0` compile time against `-O1`](#-o0-compile-time-against--o1)
 
 
@@ -2741,6 +2742,40 @@ cost model has to choose. Average class size is 2.009 against Cranelift's
 measured 1.13, so blitz is in a wider regime than theirs -- see the
 exploration-rules entry above before concluding anything from that.
 
+
+## Whole-function tables rebuilt per loop
+
+Compiling got 23% cheaper with the output byte-identical, and most of it was one mistake
+made in many places: something as wide as the function worked out again for every loop.
+
+| | Before | After |
+|---|---|---|
+| `big.c`, 6048 lines, instructions | 2,505M | 1,919M |
+| `big.c`, wall time | 273ms | 217ms |
+| One function of 800 loops, wall time | 7.46s | 0.91s |
+
+What each step was worth on `big.c`, in instructions:
+
+- **Branch relaxation and loop alignment, -4.8%.** Instruction sizes are computed once
+  instead of every round, short branches are a `Vec<bool>` instead of a tree, and a loop is
+  padded by looking at the branches near it instead of all of them.
+- **The e-graph's table keeps its capacity through a rebuild, -1.9%.**
+- **SCCP rebuilds once, -1.4%.** Dropping block parameters refiles every node anyway.
+- **A block's edges held inline, -11.7%.** Nine passes detect loops, and each allocated a
+  `Vec` per block for at most two edges.
+- **The rest, -5.8%, and nearly all of the 800-loop gain.** Loops are found with a numbered
+  dominator tree instead of a walk up it; the vectorizer looks for loops again only when one
+  is around the loop it changed; strength reduction rebuilds the e-graph once per function;
+  liveness visits blocks in post-order, because the blocks vectorization appends are
+  numbered out of order and a value went back one loop a round; and linearization leaves
+  flags out of its scope map, where every block took out and put back one for each earlier
+  loop.
+
+A function's compile time was a poor guide to any of this: `big.c` has many functions of
+ordinary size, where a quadratic pass costs little. Doubling the loops in one function shows
+it at once, and needs no baseline. At 100 to 200 loops the ratio is `x2.18`, and `x2.35`
+with the vectorizer's old per-loop predecessor list put back, so the gate's limit is `x2.3`.
+At 200 to 400 the allocator's own growth hides the difference.
 
 ## `-O0` compile time against `-O1`
 

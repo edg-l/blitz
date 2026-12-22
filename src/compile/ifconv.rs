@@ -143,7 +143,7 @@ fn find_conversion(
     func: &Function,
     egraph: &mut EGraph,
     id_to_idx: &BTreeMap<BlockId, usize>,
-    preds: &[Vec<usize>],
+    preds: &[super::cfg::BlockList],
     steering: &BTreeSet<ClassId>,
     a: usize,
     terminator: Option<&EffectfulOp>,
@@ -171,7 +171,7 @@ fn find_conversion(
                     target: join,
                     args: arm_args,
                 },
-            ] if preds[t] == [a] && block.param_types.is_empty() => Side {
+            ] if preds[t][..] == [a] && block.param_types.is_empty() => Side {
                 join: *join,
                 args: arm_args.class_ids().collect(),
                 arm: Some(target),

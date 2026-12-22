@@ -44,17 +44,12 @@ pub fn branch_size(
 }
 
 /// Compute a `Vec<usize>` of byte offsets, one per instruction (offset of that instruction).
-fn compute_offsets(
-    insts: &[MachInst],
-    short_jumps: &BTreeMap<usize, bool>,
-    inst_sizes: &dyn Fn(&MachInst) -> usize,
-) -> Vec<usize> {
+fn compute_offsets(insts: &[MachInst], is_short: &[bool], sizes: &[usize]) -> Vec<usize> {
     let mut offsets = Vec::with_capacity(insts.len() + 1);
     let mut cur = 0usize;
     for (i, inst) in insts.iter().enumerate() {
         offsets.push(cur);
-        let short = *short_jumps.get(&i).unwrap_or(&true);
-        cur += branch_size(inst, short, inst_sizes);
+        cur += branch_size(inst, is_short[i], &|_| sizes[i]);
     }
     offsets.push(cur); // sentinel: total size
     offsets
@@ -90,14 +85,20 @@ pub fn relax_branches(
     let n = insts.len();
 
     // Start: all jumps are short.
-    let mut short_jumps: BTreeMap<usize, bool> = (0..n)
-        .filter(|&i| matches!(insts[i], MachInst::Jmp { .. } | MachInst::Jcc { .. }))
-        .map(|i| (i, true))
+    let mut is_short: Vec<bool> = insts
+        .iter()
+        .map(|inst| matches!(inst, MachInst::Jmp { .. } | MachInst::Jcc { .. }))
+        .collect();
+    // Sizing an instruction encodes it, and no round changes any but a jump's.
+    let sizes: Vec<usize> = insts
+        .iter()
+        .zip(&is_short)
+        .map(|(inst, &jump)| if jump { 0 } else { inst_sizes(inst) })
         .collect();
 
     // Iterate until stable.
     loop {
-        let offsets = compute_offsets(insts, &short_jumps, inst_sizes);
+        let offsets = compute_offsets(insts, &is_short, &sizes);
         let mut changed = false;
 
         for i in 0..n {
@@ -111,7 +112,7 @@ pub fn relax_branches(
                 continue;
             };
 
-            if !short_jumps.get(&i).copied().unwrap_or(false) {
+            if !is_short[i] {
                 // Already near; nothing to do.
                 continue;
             }
@@ -133,7 +134,7 @@ pub fn relax_branches(
             let disp: i64 = target_offset as i64 - jump_end_offset as i64;
             if !(-128..=127).contains(&disp) {
                 // Does not fit in rel8; relax to near.
-                short_jumps.insert(i, false);
+                is_short[i] = false;
                 changed = true;
             }
         }
@@ -143,11 +144,7 @@ pub fn relax_branches(
         }
     }
 
-    // Build the result vector and parallel bool vec.
     let result: Vec<MachInst> = insts.to_vec();
-    let is_short: Vec<bool> = (0..n)
-        .map(|i| short_jumps.get(&i).copied().unwrap_or(false))
-        .collect();
 
     (result, is_short)
 }

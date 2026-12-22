@@ -103,6 +103,7 @@
 //! A splat of an invariant is loop-invariant work that belongs in the
 //! preheader, and running first is what lets LICM put it there.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
@@ -143,8 +144,8 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
     // nested loop's header follows the one containing it. The loops are
-    // re-detected whenever a block was added -- a rewrite adds two, and
-    // `header_edges` can insert a preheader before the loop is refused -- and
+    // re-detected when a block was added inside another loop -- a rewrite adds two,
+    // and `header_edges` can insert a preheader before the loop is refused -- and
     // only then, since nothing else here changes a block.
     let mut done = BTreeSet::new();
     let mut loops = detect_loops(func);
@@ -185,7 +186,12 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
                 }
             }
         }
-        if func.blocks.len() != blocks_before {
+        // What was added is inside every loop around this one and in front of no other.
+        // Where none is around it, the loops still to come are as they were found.
+        let around = |l: &LoopInfo| {
+            l.header_idx != loop_info.header_idx && l.body.contains(&loop_info.header_idx)
+        };
+        if func.blocks.len() != blocks_before && loops.iter().any(around) {
             loops = detect_loops(func);
         }
     }
@@ -629,10 +635,13 @@ fn vectorize_loop(
 
     let header_id = func.blocks[loop_info.header_idx].id;
     // Read before the splice, which puts the vector counter in front of this one.
-    let largest = bounded_induction_vars(func, egraph, loop_info, &predecessor_indices(func))
-        .into_iter()
-        .find(|&(class, _)| class == plan.counter.class)
-        .map(|(_, largest)| largest);
+    let largest = {
+        let preds = LazyCell::new(|| predecessor_indices(func));
+        bounded_induction_vars(func, egraph, loop_info, &|| &preds[..])
+            .into_iter()
+            .find(|&(class, _)| class == plan.counter.class)
+            .map(|(_, largest)| largest)
+    };
     let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
     // Every value the vector counter takes is one the scalar counter would have
     // taken. Its own test compares it with a bound computed from the limit, which

@@ -83,7 +83,7 @@ pub struct AllocRequest<'a> {
     pub func_name: &'a str,
     /// Each block's instructions in emission order, by block index.
     pub schedules: &'a [Vec<ScheduledInst>],
-    pub cfg_succs: &'a [Vec<usize>],
+    pub cfg_succs: &'a [smallvec::SmallVec<[usize; 2]>],
     /// The parameters pinned to the register the ABI passes them in.
     pub param_vregs: &'a [(VReg, Reg)],
     /// Where the ABI puts each parameter.

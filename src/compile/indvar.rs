@@ -20,7 +20,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
-use super::cfg::predecessor_indices;
+use super::cfg::{BlockList, predecessor_indices};
 use super::licm::{LoopInfo, detect_loops, insert_preheader};
 
 /// A header parameter the loop advances by a constant.
@@ -150,13 +150,14 @@ pub(super) fn induction_vars(
 /// - every back edge passes `i + s` for one constant `s > 0`;
 /// - every edge from outside passes a value [`largest_value`] shows is not negative.
 ///
-/// `preds` is [`predecessor_indices`] of `func`, built once by the caller for
-/// every loop it asks about.
-pub(super) fn bounded_induction_vars(
+/// `preds` gives [`predecessor_indices`] of `func`. It is only called to follow a block
+/// parameter, which most entry values are not, so a caller asking about one loop can
+/// leave the whole-function list unbuilt until then.
+pub(super) fn bounded_induction_vars<'p>(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    preds: &[Vec<usize>],
+    preds: &dyn Fn() -> &'p [BlockList],
 ) -> Vec<(ClassId, u64)> {
     let header = &func.blocks[loop_info.header_idx];
     let Some(EffectfulOp::Branch {
@@ -254,10 +255,10 @@ pub(super) fn bounded_induction_vars(
 /// `known` holds every answer so far, and `None` for a value still being worked
 /// out. Meeting one of those is a cycle, which only a loop header closes, and it
 /// has no bound: that is the claim being proved rather than evidence for it.
-pub(super) fn largest_value(
+pub(super) fn largest_value<'p>(
     func: &Function,
     egraph: &EGraph,
-    preds: &[Vec<usize>],
+    preds: &dyn Fn() -> &'p [BlockList],
     c: ClassId,
     known: &mut BTreeMap<ClassId, Option<u64>>,
 ) -> Option<u64> {
@@ -277,10 +278,11 @@ pub(super) fn largest_value(
     let node = single_node(egraph, c)?;
     let answer = if let Op::Pure(PureOp::BlockParam(block, idx, _)) = &node.op {
         let block_idx = func.blocks.iter().position(|b| b.id == *block)?;
-        if preds[block_idx].is_empty() {
+        let from = &preds()[block_idx];
+        if from.is_empty() {
             return None;
         }
-        preds[block_idx].iter().try_fold(0, |most: u64, &pred| {
+        from.iter().try_fold(0, |most: u64, &pred| {
             let arg = header_arg(func, pred, *block, *idx as usize)?;
             Some(most.max(largest_value(func, egraph, preds, arg, known)?))
         })
@@ -306,7 +308,7 @@ pub(super) fn record_counter_ranges(func: &Function, egraph: &mut EGraph) {
     // outer loop's fact.
     let preds = predecessor_indices(func);
     for loop_info in detect_loops(func) {
-        for (class, largest) in bounded_induction_vars(func, egraph, &loop_info, &preds) {
+        for (class, largest) in bounded_induction_vars(func, egraph, &loop_info, &|| &preds[..]) {
             egraph.add_upper_bound(class, largest);
             crate::trace::fired("counter-range");
             if crate::trace::enabled_for("indvar", &func.name) {

@@ -669,11 +669,11 @@ mod tests {
         // bb1 is preceded by bb0 and bb2 (back edge)
         let mut p1 = preds[1].clone();
         p1.sort();
-        assert_eq!(p1, vec![0, 2]);
+        assert_eq!(p1[..], [0, 2]);
         // bb2 is preceded by bb1
-        assert_eq!(preds[2], vec![1]);
+        assert_eq!(preds[2][..], [1]);
         // bb3 is preceded by bb1
-        assert_eq!(preds[3], vec![1]);
+        assert_eq!(preds[3][..], [1]);
     }
 
     // ── detect_back_edges ─────────────────────────────────────────────────────
@@ -1015,17 +1015,18 @@ mod tests {
         let mut header_preds = preds[header_idx].clone();
         header_preds.sort();
         // bb2 is index 2, preheader_idx is 4.
-        let mut expected = vec![2usize, preheader_idx];
+        let mut expected = [2usize, preheader_idx];
         expected.sort();
         assert_eq!(
-            header_preds, expected,
+            header_preds[..],
+            expected[..],
             "header must be preceded by back-edge src and preheader"
         );
 
         // Preheader's sole predecessor is bb0 (index 0).
         assert_eq!(
-            preds[preheader_idx],
-            vec![0],
+            preds[preheader_idx][..],
+            [0],
             "preheader must be preceded only by bb0"
         );
     }

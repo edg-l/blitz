@@ -37,7 +37,7 @@ struct FixedInputs {
     param_vregs: Vec<(VReg, Reg)>,
     call_arg_precolors: Vec<(VReg, Reg)>,
     call_args: CallArgVRegs,
-    cfg_succs: Vec<Vec<usize>>,
+    cfg_succs: Vec<smallvec::SmallVec<[usize; 2]>>,
     loop_depths: BTreeMap<VReg, u32>,
 }
 

@@ -442,7 +442,7 @@ mod tests {
         verify_register_sharing(
             &schedules,
             &block_params,
-            &[vec![1], vec![]],
+            &[vec![1].into(), vec![].into()],
             &assignment
                 .iter()
                 .map(|&(v, r)| (VReg(v), crate::regalloc::Assignment::Reg(r)))
@@ -792,7 +792,7 @@ pub fn verify_machinsts(
 pub fn verify_register_sharing(
     block_schedules: &[Vec<ScheduledInst>],
     block_params: &[VRegSet],
-    cfg_succs: &[Vec<usize>],
+    cfg_succs: &[smallvec::SmallVec<[usize; 2]>],
     assignment: &BTreeMap<VReg, crate::regalloc::Assignment>,
     coalesce_aliases: &CoalesceAliases,
     copy_pairs: &[(VReg, VReg)],

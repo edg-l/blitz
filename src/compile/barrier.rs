@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use smallvec::{SmallVec, smallvec};
+
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
@@ -658,32 +660,34 @@ fn defining_inst<'a>(
 }
 
 /// The successor edges a terminator has, each with the arguments it passes.
-pub(crate) fn terminator_edges(terminator: &EffectfulOp) -> Vec<(BlockId, &TermArgs)> {
+pub(crate) fn terminator_edges(terminator: &EffectfulOp) -> SmallVec<[(BlockId, &TermArgs); 2]> {
     match terminator {
-        EffectfulOp::Jump { target, args } => vec![(*target, args)],
+        EffectfulOp::Jump { target, args } => smallvec![(*target, args)],
         EffectfulOp::Branch {
             bb_true,
             bb_false,
             true_args,
             false_args,
             ..
-        } => vec![(*bb_true, true_args), (*bb_false, false_args)],
-        _ => Vec::new(),
+        } => smallvec![(*bb_true, true_args), (*bb_false, false_args)],
+        _ => SmallVec::new(),
     }
 }
 
 /// The successor edges a terminator has, mutably.
-pub(crate) fn terminator_edges_mut(terminator: &mut EffectfulOp) -> Vec<(BlockId, &mut TermArgs)> {
+pub(crate) fn terminator_edges_mut(
+    terminator: &mut EffectfulOp,
+) -> SmallVec<[(BlockId, &mut TermArgs); 2]> {
     match terminator {
-        EffectfulOp::Jump { target, args } => vec![(*target, args)],
+        EffectfulOp::Jump { target, args } => smallvec![(*target, args)],
         EffectfulOp::Branch {
             bb_true,
             bb_false,
             true_args,
             false_args,
             ..
-        } => vec![(*bb_true, true_args), (*bb_false, false_args)],
-        _ => Vec::new(),
+        } => smallvec![(*bb_true, true_args), (*bb_false, false_args)],
+        _ => SmallVec::new(),
     }
 }
 

@@ -96,6 +96,7 @@ pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mu
     for loop_info in loops.iter().rev() {
         reduced += reduce_loop(func, egraph, loop_info, &headers, extra_roots, trace);
     }
+    egraph.rebuild();
 
     if trace {
         eprintln!("[lsr] fn={}: {reduced} value(s) reduced", func.name);
@@ -360,9 +361,6 @@ fn reduce_multiples(
         if trace {
             eprintln!("[lsr]     {multiple:?} -> param {param_idx}, a running sum of {step}");
         }
-    }
-    if carried > 0 {
-        egraph.rebuild();
     }
     carried
 }
@@ -673,7 +671,7 @@ fn safe_bound(
 
     // How far the bound can be from `init` on the side the loop runs towards.
     let preds = predecessor_indices(func);
-    let largest = largest_value(func, egraph, &preds, bound, &mut BTreeMap::new())
+    let largest = largest_value(func, egraph, &|| &preds[..], bound, &mut BTreeMap::new())
         .filter(|&most| most < 1 << (ty.bit_width() - 1));
     let span = 1i128 << ty.bit_width();
     let farthest = match (largest, init_const) {

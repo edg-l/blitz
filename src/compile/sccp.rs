@@ -347,8 +347,8 @@ fn apply(func: &mut Function, egraph: &mut EGraph, found: &[ProvedParam]) {
         }
         true
     });
-    egraph.rebuild();
-
+    // Dropping the positions below files every node again under its merged class, which
+    // is the rebuild these merges need.
     let mut dropped: BTreeMap<BlockId, BTreeSet<u32>> = BTreeMap::new();
     for p in found {
         dropped.entry(p.block).or_default().insert(p.pidx);

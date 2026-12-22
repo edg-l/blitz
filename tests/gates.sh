@@ -67,6 +67,7 @@ gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
 gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
 gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
     bash tests/run_codesize.sh --check
+gate scaling 'tail -1' -- bash tests/run_scaling.sh
 if [ "$full" = 1 ]; then
     gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
         bash tests/fuzz/run_fuzz.sh

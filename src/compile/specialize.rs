@@ -96,7 +96,7 @@ pub(super) fn run_specialize(func: &mut Function, egraph: &mut EGraph) -> bool {
 /// What the whole function's edges say, true until a loop is copied.
 struct Cfg {
     loops: BTreeMap<usize, BTreeSet<usize>>,
-    preds: Vec<Vec<usize>>,
+    preds: Vec<super::cfg::BlockList>,
     idom: Vec<Option<usize>>,
     id_to_idx: BTreeMap<BlockId, usize>,
 }
@@ -215,7 +215,7 @@ fn state_params(
     func: &Function,
     egraph: &EGraph,
     positions: &BTreeMap<ClassId, Vec<(usize, u32)>>,
-    preds: &[Vec<usize>],
+    preds: &[super::cfg::BlockList],
     p: ClassId,
 ) -> Option<BTreeMap<ClassId, usize>> {
     let mut state = BTreeMap::new();

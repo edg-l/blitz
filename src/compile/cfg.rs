@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use smallvec::SmallVec;
+
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
@@ -36,12 +38,16 @@ pub(crate) fn block_id_to_idx(func: &Function) -> BTreeMap<BlockId, usize> {
         .collect()
 }
 
+/// The blocks at the other end of one block's edges. Every pass over the CFG builds a list
+/// of these per block, and two is as many as nearly every block has.
+pub(crate) type BlockList = SmallVec<[usize; 2]>;
+
 /// The successor `BlockId`s a terminator names, in its own order: a `Jump`'s
 /// target, or a `Branch`'s true target then its false target.
 ///
 /// A block with no terminator has no successors.
-pub(crate) fn successor_ids(terminator: Option<&EffectfulOp>) -> Vec<BlockId> {
-    terminator.map_or_else(Vec::new, |term| {
+pub(crate) fn successor_ids(terminator: Option<&EffectfulOp>) -> SmallVec<[BlockId; 2]> {
+    terminator.map_or_else(SmallVec::new, |term| {
         super::barrier::terminator_edges(term)
             .into_iter()
             .map(|(target, _)| target)
@@ -53,14 +59,18 @@ pub(crate) fn successor_ids(terminator: Option<&EffectfulOp>) -> Vec<BlockId> {
 ///
 /// A target that names no block in this function is dropped, which is what every
 /// caller wants: the CFG passes are index-keyed and cannot represent it.
-pub(crate) fn successor_indices(func: &Function) -> Vec<Vec<usize>> {
-    let id_to_idx = block_id_to_idx(func);
+pub(crate) fn successor_indices(func: &Function) -> Vec<BlockList> {
+    let ids = func.blocks.iter().map(|b| b.id as usize + 1).max();
+    let mut index: Vec<Option<usize>> = vec![None; ids.unwrap_or(0)];
+    for (i, block) in func.blocks.iter().enumerate() {
+        index[block.id as usize] = Some(i);
+    }
     func.blocks
         .iter()
         .map(|block| {
             successor_ids(block.ops.last())
                 .into_iter()
-                .filter_map(|target| id_to_idx.get(&target).copied())
+                .filter_map(|target| *index.get(target as usize)?)
                 .collect()
         })
         .collect()
@@ -70,8 +80,8 @@ pub(crate) fn successor_indices(func: &Function) -> Vec<Vec<usize>> {
 ///
 /// A block reached twice by one predecessor -- both arms of a `Branch` -- appears
 /// twice, so a list's length is the block's in-edge count.
-pub(crate) fn predecessor_indices(func: &Function) -> Vec<Vec<usize>> {
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); func.blocks.len()];
+pub(crate) fn predecessor_indices(func: &Function) -> Vec<BlockList> {
+    let mut preds = vec![BlockList::new(); func.blocks.len()];
     for (src_idx, succs) in successor_indices(func).into_iter().enumerate() {
         for succ_idx in succs {
             preds[succ_idx].push(src_idx);
@@ -974,12 +984,13 @@ pub(super) fn natural_loops(func: &Function) -> BTreeMap<usize, BTreeSet<usize>>
 /// Returns a list of `(src_idx, tgt_idx)` pairs.
 pub(super) fn detect_back_edges(func: &Function, idom: &[Option<usize>]) -> Vec<(usize, usize)> {
     let mut back_edges = Vec::new();
+    let dom = DomOrder::new(idom);
 
     for (src_idx, succs) in successor_indices(func).into_iter().enumerate() {
         for tgt_idx in succs {
             // A back edge exists when the target dominates (or is) the source.
             // Self-loops where src == tgt are included via dominates(a, a) == true.
-            if dominates(tgt_idx, src_idx, idom) {
+            if dom.dominates(tgt_idx, src_idx) {
                 back_edges.push((src_idx, tgt_idx));
             }
         }
@@ -997,7 +1008,7 @@ pub(super) fn detect_back_edges(func: &Function, idom: &[Option<usize>]) -> Vec<
 pub(super) fn collect_loop_body(
     header_idx: usize,
     back_edge_src: usize,
-    preds: &[Vec<usize>],
+    preds: &[BlockList],
 ) -> BTreeSet<usize> {
     let mut body = BTreeSet::new();
     body.insert(header_idx);

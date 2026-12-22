@@ -445,10 +445,12 @@ impl EGraph {
     }
 
     /// Empty the hashcons table for a pass that re-files every node, emptying
-    /// the parameter index with it.
+    /// the parameter index with it. The new table has room for all of them: growing
+    /// into it would hash each node several times over.
     fn take_memo(&mut self) -> Memo {
         self.block_params.clear();
-        std::mem::take(&mut self.memo)
+        let refilled = Memo::with_capacity_and_hasher(self.memo.len(), Default::default());
+        std::mem::replace(&mut self.memo, refilled)
     }
 
     /// Which e-class names each block parameter, as `(block, index) -> class`.

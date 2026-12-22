@@ -109,7 +109,7 @@ fn plan(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    preds: &[Vec<usize>],
+    preds: &[super::cfg::BlockList],
 ) -> Option<Plan> {
     let header = &func.blocks[loop_info.header_idx];
     let steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
@@ -168,7 +168,7 @@ fn exit_test(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    preds: &[Vec<usize>],
+    preds: &[super::cfg::BlockList],
     walk: &mut StepWalk,
 ) -> Option<ExitTest> {
     let Some(EffectfulOp::Branch {
@@ -215,7 +215,7 @@ fn exit_test(
             (Some((v, _)), false) if signed => v as u64 & mask != (mask >> 1) + 1,
             (Some((v, _)), false) => v as u64 & mask != 0,
             (None, true) => {
-                let most = largest_value(func, egraph, preds, limit, &mut BTreeMap::new())?;
+                let most = largest_value(func, egraph, &|| preds, limit, &mut BTreeMap::new())?;
                 most < if signed { mask >> 1 } else { mask }
             }
             (None, false) => false,

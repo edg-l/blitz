@@ -47,8 +47,14 @@ pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
     let trace = crate::trace::enabled_for("carry", &func.name);
     let mut changed = false;
     // Innermost first, as `detect_loops` orders headers outermost first.
-    for loop_info in detect_loops(func).iter().rev() {
-        match carry_loop(func, egraph, loop_info, trace) {
+    let loops = detect_loops(func);
+    let mut idom = Vec::new();
+    for loop_info in loops.iter().rev() {
+        // Only a preheader put in front of a loop adds a block.
+        if idom.len() != func.blocks.len() {
+            idom = compute_idom(func, &compute_rpo(func));
+        }
+        match carry_loop(func, egraph, loop_info, &idom, trace) {
             Ok(n) => {
                 changed |= n > 0;
                 if trace {
@@ -120,11 +126,10 @@ fn pairs_of(
     loop_defined: &BTreeSet<ClassId>,
     loads: &[Access],
     stores: &[Access],
+    idom: &[Option<usize>],
 ) -> Vec<(Access, Access)> {
     let ivs = induction_vars(func, egraph, loop_info);
     let param_steps: BTreeMap<ClassId, i64> = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
-    let rpo = compute_rpo(func);
-    let idom = compute_idom(func, &rpo);
     let alias = AliasInfo::new();
     let mut invariant_cache: HashMap<ClassId, bool> = HashMap::new();
 
@@ -132,7 +137,7 @@ fn pairs_of(
         loop_info
             .latches
             .iter()
-            .all(|&latch| dominates(s.block, latch, &idom))
+            .all(|&latch| dominates(s.block, latch, idom))
     };
 
     let mut pairs: Vec<(Access, Access)> = Vec::new();
@@ -176,6 +181,7 @@ fn carry_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
+    idom: &[Option<usize>],
     trace: bool,
 ) -> Result<usize, &'static str> {
     if loop_info.header_idx == 0 {
@@ -188,7 +194,15 @@ fn carry_loop(
     }
 
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
-    let pairs = pairs_of(func, egraph, loop_info, &loop_defined, &loads, &stores);
+    let pairs = pairs_of(
+        func,
+        egraph,
+        loop_info,
+        &loop_defined,
+        &loads,
+        &stores,
+        idom,
+    );
     if pairs.is_empty() {
         return Err("no load reads what the previous iteration stored");
     }

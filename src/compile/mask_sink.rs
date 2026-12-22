@@ -196,7 +196,7 @@ fn outer_masks(egraph: &EGraph, c: ClassId, found: &mut Vec<u32>) {
     }
 }
 
-fn find_webs(func: &Function, egraph: &EGraph, preds: &[Vec<usize>]) -> Vec<Web> {
+fn find_webs(func: &Function, egraph: &EGraph, preds: &[super::cfg::BlockList]) -> Vec<Web> {
     let mut webs = Vec::new();
     let mut taken: BTreeSet<ClassId> = BTreeSet::new();
     for (b, block) in func.blocks.iter().enumerate() {
@@ -233,7 +233,7 @@ fn find_webs(func: &Function, egraph: &EGraph, preds: &[Vec<usize>]) -> Vec<Web>
 fn grow(
     func: &Function,
     egraph: &EGraph,
-    preds: &[Vec<usize>],
+    preds: &[super::cfg::BlockList],
     taken: &BTreeSet<ClassId>,
     seed: (BlockId, usize, ClassId),
     bits: u32,
@@ -286,7 +286,7 @@ fn grow(
             }
             let known = match egraph.get_constant(c) {
                 Some((v, _)) => u64::try_from(v).ok(),
-                None => largest_value(func, egraph, preds, c, &mut BTreeMap::new()),
+                None => largest_value(func, egraph, &|| preds, c, &mut BTreeMap::new()),
             };
             if known.is_some_and(|v| v <= mask) {
                 continue;

@@ -253,8 +253,17 @@ impl Layout {
         // Each branch by the byte its last byte is at: the BTB and the op
         // cache place a branch by the line its last byte is in (AMD 56665,
         // section 2.8.1.2).
-        let branch_ends: Vec<Bare> = self
-            .branches
+        //
+        // Only those near the body: a pad is a `u8`, so no other can share a line
+        // with it, and reading them all costs every branch for every loop.
+        let reach = usize::from(u8::MAX) + FETCH_LINE;
+        let ends = |i: usize| offs[i + 1];
+        let from = l.body.iter().map(|r| offs[index[r.start]]).min();
+        let to = l.body.iter().map(|r| offs[index[r.end]]).max();
+        let (from, to) = (from.unwrap_or(0), to.unwrap_or(0));
+        let near = self.branches.partition_point(|&i| ends(i) + reach < from)
+            ..self.branches.partition_point(|&i| ends(i) <= to + reach);
+        let branch_ends: Vec<Bare> = self.branches[near]
             .iter()
             .map(|&i| bare(i, offs[i + 1] - 1))
             .collect();

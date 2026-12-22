@@ -38,7 +38,7 @@ fn void_call(dst: u32, args: &[u32]) -> ScheduledInst {
 /// What an [`AllocRequest`] borrows, with RBP allocatable and nothing pinned.
 struct Fixture {
     schedules: Vec<Vec<ScheduledInst>>,
-    cfg_succs: Vec<Vec<usize>>,
+    cfg_succs: Vec<smallvec::SmallVec<[usize; 2]>>,
     block_params: Vec<VRegSet>,
     params: Vec<(VReg, Reg)>,
     call_pins: Vec<(VReg, Reg)>,
@@ -50,7 +50,7 @@ impl Fixture {
         Fixture {
             block_params: vec![VRegSet::new(); schedules.len()],
             schedules,
-            cfg_succs,
+            cfg_succs: cfg_succs.into_iter().map(Into::into).collect(),
             params: vec![],
             call_pins: vec![],
             copy_pairs: vec![],

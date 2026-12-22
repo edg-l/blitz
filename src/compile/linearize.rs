@@ -154,21 +154,16 @@ fn fold_candidates(
 /// physical register no block boundary preserves. Asked of every class in
 /// turn it costs the whole function at every block; asked of every emitter it
 /// costs one dominance test per block that has emitted anything, and the
-/// classes come along in a list. `reemit_per_block` is the sublist that has
-/// to be re-emitted even under a dominating emitter, so the common case
-/// touches no class at all.
+/// classes come along in a list. A class that has to be re-emitted even under a
+/// dominating emitter leaves the map when its block ends and stays out.
 struct Scope {
     class_to_vreg: ClassVRegMap,
     /// The block that first emitted each class.
     emitted_in: BTreeMap<ClassId, usize>,
-    /// The same record by emitting block.
+    /// The same record by emitting block, without the classes of `block_local`.
     emitted_by: Vec<Vec<ClassId>>,
-    /// The part of `emitted_by` no block boundary preserves.
-    reemit_per_block: Vec<Vec<ClassId>>,
     /// The blocks with an entry in `emitted_by`.
     emitter_blocks: Vec<usize>,
-    /// The blocks with an entry in `reemit_per_block`. There are very few.
-    reemit_emitters: Vec<usize>,
     /// Emitter blocks whose classes are out of the map right now.
     ///
     /// A block re-emits a class whose emitter does not dominate it, and the map
@@ -182,8 +177,10 @@ struct Scope {
     emitter_removed: Vec<bool>,
     /// The VReg each class of those blocks had when it was taken out.
     removed_vregs: BTreeMap<ClassId, VReg>,
-    /// The same for the classes taken out for the current block alone.
-    reemit_removed: BTreeMap<ClassId, VReg>,
+    /// The classes no block boundary preserves, with the VReg each was first given.
+    /// Nearly every loop has one, the flags its test reads, so taking them out around
+    /// each block would cost blocks times loops.
+    block_local: BTreeMap<ClassId, VReg>,
 }
 
 impl Scope {
@@ -192,17 +189,15 @@ impl Scope {
             class_to_vreg: ClassVRegMap::new(),
             emitted_in: BTreeMap::new(),
             emitted_by: vec![Vec::new(); blocks],
-            reemit_per_block: vec![Vec::new(); blocks],
             emitter_blocks: Vec::new(),
-            reemit_emitters: Vec::new(),
             emitter_removed: vec![false; blocks],
             removed_vregs: BTreeMap::new(),
-            reemit_removed: BTreeMap::new(),
+            block_local: BTreeMap::new(),
         }
     }
 
     /// Brings the map to `block_idx`: classes emitted in blocks that do not
-    /// dominate it are out, and so are those no block boundary preserves.
+    /// dominate it are out. Those no block boundary preserves already are.
     fn enter(&mut self, block_idx: usize, dom: &DomOrder) {
         for &emitter in &self.emitter_blocks {
             let out_of_scope = !dom.dominates(emitter, block_idx);
@@ -224,16 +219,6 @@ impl Scope {
                 }
             }
         }
-        for &emitter in &self.reemit_emitters {
-            if emitter == block_idx || self.emitter_removed[emitter] {
-                continue;
-            }
-            for &cid in &self.reemit_per_block[emitter] {
-                if let Some(vreg) = self.class_to_vreg.remove(cid) {
-                    self.reemit_removed.insert(cid, vreg);
-                }
-            }
-        }
     }
 
     /// Whether a class was already in the map when the current block started.
@@ -244,10 +229,10 @@ impl Scope {
     fn was_pre_emitted(&self, cid: ClassId) -> bool {
         self.emitted_in.contains_key(&cid)
             && !self.removed_vregs.contains_key(&cid)
-            && !self.reemit_removed.contains_key(&cid)
+            && !self.block_local.contains_key(&cid)
     }
 
-    /// Records what `block_idx` emitted and puts back what was out for it alone.
+    /// Records what `block_idx` emitted and takes out what must not outlive it.
     /// `block_local` says which classes no block boundary preserves.
     fn leave(
         &mut self,
@@ -264,25 +249,22 @@ impl Scope {
                 continue;
             };
             owner.insert(block_idx);
+            if block_local(cid) {
+                if let Some(vreg) = self.class_to_vreg.remove(cid) {
+                    self.block_local.insert(cid, vreg);
+                }
+                continue;
+            }
             if self.emitted_by[block_idx].is_empty() {
                 self.emitter_blocks.push(block_idx);
             }
             self.emitted_by[block_idx].push(cid);
-            if block_local(cid) {
-                if self.reemit_per_block[block_idx].is_empty() {
-                    self.reemit_emitters.push(block_idx);
-                }
-                self.reemit_per_block[block_idx].push(cid);
-            }
         }
         // A class whose emitter still does not dominate must not be left in the
         // map holding the VReg this block minted for it: the one it had when it
         // went out of scope is the one waiting to come back.
-        for (cid, vreg) in std::mem::take(&mut self.reemit_removed) {
-            self.class_to_vreg.insert_single(cid, vreg);
-        }
         for cid in newly_emitted {
-            if self.removed_vregs.contains_key(cid) {
+            if self.removed_vregs.contains_key(cid) || self.block_local.contains_key(cid) {
                 self.class_to_vreg.remove(*cid);
             }
         }
@@ -291,7 +273,7 @@ impl Scope {
     /// Returns the function-wide map, with every class still held out put back,
     /// and the block that first emitted each class.
     fn finish(mut self) -> (ClassVRegMap, BTreeMap<ClassId, usize>) {
-        for (cid, vreg) in self.removed_vregs {
+        for (cid, vreg) in self.removed_vregs.into_iter().chain(self.block_local) {
             self.class_to_vreg.insert_single(cid, vreg);
         }
         (self.class_to_vreg, self.emitted_in)
