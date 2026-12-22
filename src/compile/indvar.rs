@@ -152,7 +152,7 @@ pub(super) fn induction_vars(
 ///
 /// `preds` is [`predecessor_indices`] of `func`, built once by the caller for
 /// every loop it asks about.
-fn bounded_induction_vars(
+pub(super) fn bounded_induction_vars(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
@@ -402,6 +402,10 @@ impl Linear {
 
     pub fn coefficient(&self, c: ClassId) -> i64 {
         self.terms.get(&c).copied().unwrap_or(0)
+    }
+
+    pub fn minus(&self, other: &Linear) -> Option<Self> {
+        self.clone().plus(other, -1)
     }
 
     fn plus(mut self, other: &Linear, sign: i64) -> Option<Self> {

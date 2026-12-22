@@ -41,7 +41,7 @@ pointer_chase.c	O1	89	435	0	0	21	0
 sort_search.c	O0	782	4868	234	286	126	129
 sort_search.c	O1	176	685	8	10	23	8
 state_machine.c	O0	663	4183	205	238	88	91
-state_machine.c	O1	200	844	0	0	33	6
+state_machine.c	O1	201	843	0	0	37	6
 struct_fields.c	O0	436	2506	111	146	78	82
 struct_fields.c	O1	163	694	1	2	21	0
 tail_recursion.c	O0	295	1273	69	89	66	63

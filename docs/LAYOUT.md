@@ -31,8 +31,8 @@ Source (C via tinyc)
      it is read; after if-conversion, before the vectorizer)
   -> Vectorization (-O1; a counted loop whose stores are lane-wise gets a
      16-byte vector loop spliced in front of it, the scalar loop left as the
-     tail; a loop holding one inner loop is done a vector of outer
-     iterations at a time)
+     tail; pointers that may overlap are compared on entry; a loop holding one
+     inner loop is done a vector of outer iterations at a time)
   -> LICM (-O1; runs on the raw e-graph, BEFORE the rewrite)
   -> Loop-carried forwarding (-O1; a load of what the previous iteration
      stored takes it from a register; after LICM, whose preheaders it uses)

@@ -196,9 +196,9 @@ undoes the other's work.
 Around that, blitz has:
 
 - **Loops:** invariant code motion, strength reduction, loop rotation, and an SSE2
-  vectorizer for sums, interleaved records and outer loops. A loop
-  that reads one pointer argument and writes through another stays scalar, because the
-  two may overlap.
+  vectorizer for sums, interleaved records and outer loops. When a loop reads one
+  pointer argument and writes through another, a check on entry picks the vector loop
+  unless the two overlap.
 - **Whole functions:** inlining, constant propagation, if-conversion, tail calls, and
   removal of redundant loads and stores.
 - **Registers:** a graph-colouring allocator that works across the whole function and

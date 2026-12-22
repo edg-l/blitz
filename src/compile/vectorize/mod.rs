@@ -71,6 +71,14 @@
 //! those fields in the record after, so for one the vector loop leaves the
 //! last iteration to the scalar loop, whose accesses bound what it read.
 //!
+//! # Pointers that may overlap
+//!
+//! Two pointers a caller passed may name one array, and then a vector's worth of
+//! iterations at a time can load what an earlier one was about to store. How far
+//! apart they are settles it, so the preheader asks ([`OverlapCheck`]) and picks
+//! between the vector loop's bound and one its first test fails. The scalar loop
+//! is there already, which leaves no second version of anything to emit.
+//!
 //! # A loop holding a loop
 //!
 //! A loop with one inner loop is done a vector of *outer* iterations at a
@@ -95,10 +103,11 @@ use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use super::alias::AliasInfo;
-use super::dependence::{Access, window_conflict};
+use super::cfg::predecessor_indices;
+use super::dependence::{Access, OverlapCheck, overlap_checks};
 use super::indvar::{
-    HeaderEdges, InductionVar, header_edges, induction_vars, is_invariant, loop_linear_form,
-    single_node,
+    HeaderEdges, InductionVar, bounded_induction_vars, entry_values, header_edges, induction_vars,
+    is_invariant, loop_linear_form, rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -228,6 +237,17 @@ impl Counter {
         }
     }
 
+    /// A bound the counter fails from the start: the end of its type that no value
+    /// passes `keep_going` against, or, counting down, that only itself does.
+    fn never(&self) -> Result<i64, &'static str> {
+        let min = -1i64 << (self.ty.bit_width() - 1);
+        match self.init {
+            _ if self.step > 0 => Ok(min),
+            End::Const(init) if init < !min => Ok(!min),
+            _ => Err("counting down from a start that may be the greatest of its type"),
+        }
+    }
+
     /// The bound the vector loop runs while `counter keep_going bound`, for
     /// vectors of `per_vector` iterations. With `spare` the last iteration is
     /// left to the scalar loop.
@@ -300,6 +320,8 @@ struct Plan {
     param_steps: BTreeMap<ClassId, i64>,
     loop_defined: BTreeSet<ClassId>,
     vec_bound: VecBound,
+    /// What must not hold on entry for the vector loop to run at all.
+    checks: Vec<OverlapCheck>,
 }
 
 /// The body's effects in the order they run, if the loop has the shape: loads
@@ -475,9 +497,8 @@ fn vectorize_loop(
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
-    if let Some(conflict) = window_conflict(&accesses, &iv, per_vector, alias, egraph) {
-        return Err(format!("{conflict}"));
-    }
+    let checks = overlap_checks(&accesses, &iv, per_vector, alias, egraph)
+        .map_err(|conflict| conflict.to_string())?;
 
     // A group that reads past its last member reads into the record after the
     // last iteration, which can be past the array: leave that iteration to the
@@ -504,10 +525,24 @@ fn vectorize_loop(
         param_steps,
         loop_defined,
         vec_bound,
+        checks,
     };
 
     let header_id = func.blocks[loop_info.header_idx].id;
+    // Read before the splice, which puts the vector counter in front of this one.
+    let largest = bounded_induction_vars(func, egraph, loop_info, &predecessor_indices(func))
+        .into_iter()
+        .find(|&(class, _)| class == plan.counter.class)
+        .map(|(_, largest)| largest);
     let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
+    // Every value the vector counter takes is one the scalar counter would have
+    // taken. Its own test compares it with a bound computed from the limit, which
+    // shows less, and the scalar loop now starts from it.
+    if let Some(largest) = largest
+        && let Some(counter) = egraph.block_param_class(vec_header, plan.counter.param_idx as u32)
+    {
+        egraph.add_upper_bound(counter, largest);
+    }
     count_shape(&plan, spliced);
     Ok((
         vec![vec_header],
@@ -536,6 +571,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
     let adds = |r: &Reduction| r.combine == reduce::Combine::Add;
     let cases = [
         ("vec-constant-length", counter.range().is_some()),
+        ("vec-overlap-check", !plan.checks.is_empty()),
         ("vec-runtime-end", matches!(counter.limit, End::Value(_))),
         ("vec-runtime-start", matches!(counter.init, End::Value(_))),
         ("vec-count-down", counter.step < 0),
@@ -691,6 +727,7 @@ fn splice(
         ref param_steps,
         ref loop_defined,
         ref vec_bound,
+        ref checks,
     } = *plan;
     let header_id = func.blocks[loop_info.header_idx].id;
     let scalar_types = func.blocks[loop_info.header_idx].param_types.clone();
@@ -830,6 +867,25 @@ fn splice(
             })
         }
     };
+    let bound = if checks.is_empty() {
+        bound
+    } else {
+        let entry = entry_values(func, egraph, loop_info, edges)
+            .ok_or("the preheader does not jump to the header")?;
+        let never = counter.never()?;
+        let never = constant(egraph, never, &counter.ty);
+        let on_entry = |egraph: &mut EGraph, addr| {
+            rebuild_at_entry(egraph, addr, &entry, loop_defined, &mut HashMap::new())
+                .ok_or("an address not computable on entry to the loop")
+        };
+        let mut bound = bound;
+        for check in checks {
+            let first = on_entry(egraph, check.first)?;
+            let second = on_entry(egraph, check.second)?;
+            bound = unless_overlapping(egraph, check, first, second, never, bound);
+        }
+        bound
+    };
     let mut placed = tr.effects;
     placed.extend(vec_stores);
     placed.sort_by_key(|&(key, _)| key);
@@ -937,8 +993,9 @@ fn splice(
                 op: Op::Pure(PureOp::And),
                 children: smallvec![combined, mask],
             });
-            // The mask is a step's, and a vector loop that may run none leaves
-            // a start the mask would change as it was.
+            // The mask is a step's, and a loop that may run none leaves a start
+            // the mask would change as it was. One of constant length runs some,
+            // here or in the scalar loop when an overlap check fails.
             let bits = |egraph: &EGraph, c| egraph.get_constant(c).map(|(k, _)| k);
             let fits = match (bits(egraph, entry[r.param_idx]), bits(egraph, mask)) {
                 (Some(start), Some(mask)) => start & mask == start,
@@ -1003,6 +1060,37 @@ fn splice(
     func.blocks.push(vec_body);
     func.blocks.extend(new_blocks);
     Ok((vec_header_id, induction.is_some()))
+}
+
+/// `never` where `first - second` is in the check's range, and `bound` where it is
+/// not. A value in place of a branch: the vector loop's own first test fails on
+/// `never`, and control is already in the untouched scalar loop.
+fn unless_overlapping(
+    egraph: &mut EGraph,
+    check: &OverlapCheck,
+    first: ClassId,
+    second: ClassId,
+    never: ClassId,
+    bound: ClassId,
+) -> ClassId {
+    let mut node = |op, children| {
+        egraph.add(ENode {
+            op: Op::Pure(op),
+            children,
+        })
+    };
+    let distance = node(PureOp::Sub, smallvec![first, second]);
+    let below = node(PureOp::Iconst(-check.low, Type::I64), smallvec![]);
+    let from_low = node(PureOp::Add, smallvec![distance, below]);
+    let length = node(
+        PureOp::Iconst(check.high - check.low + 1, Type::I64),
+        smallvec![],
+    );
+    let inside = node(PureOp::Icmp(CondCode::Ult), smallvec![from_low, length]);
+    node(
+        PureOp::Select(CondCode::Ult),
+        smallvec![inside, never, bound],
+    )
 }
 
 /// Two constant vectors added lane by lane, wrapping in each lane.

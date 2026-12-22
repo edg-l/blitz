@@ -8,7 +8,10 @@ known only when the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
 previous iteration stored (`compile::carry`), and a loop around a loop with a total
 of its own (`compile::vectorize::outer`). A whole loop may sit under a condition
-that was stored in a variable first (`compile::branch_cond`). The arrays are locals, and functions hand them on in tail position,
+that was stored in a variable first (`compile::branch_cond`). Some loops are in a
+function of their own that is handed two or three pointers, often into one array a few
+elements apart, where running a vector at a time is right for some distances and wrong
+for others (`compile::dependence::OverlapCheck`). The arrays are locals, and functions hand them on in tail position,
 where the callee must not outlive the frame it was given a pointer into.
 
 Free of undefined behavior by construction: a subscript is chosen from forms
@@ -28,6 +31,7 @@ WIDTH_MASK = {"int": 4095, "long": 4095, "short": 4095, "unsigned char": 255}
 class Gen:
     def __init__(self, seed):
         self.r = random.Random(seed)
+        self.helpers = []
 
     def loop(self):
         """(C header, the counter's values)."""
@@ -189,10 +193,81 @@ class Gen:
                 t = t + v if op == "+" else t ^ v
             env[d][j] = t & mask
 
+    def through_pointers(self, ty, arrays, env, out):
+        """`h(a + 3, a, n, x)`: a loop over pointers that may overlap."""
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        count = r.choice([2, 2, 3])
+        names = ["d", "q", "t"][:count]
+        # Each pointer is an array and an offset into it. Mostly one array, a few
+        # elements apart, which is where overlapping matters.
+        base = r.choice(arrays)
+        at = {}
+        for name in names:
+            a = base if r.random() < 0.7 else r.choice(arrays)
+            at[name] = (a, 6 + r.choice([-5, -4, -3, -2, -1, 0, 0, 1, 2, 3, 4, 5]))
+        n = r.choice([0, 1, 3, 5, 8, 11, 16, 17, 19])
+        down = r.random() < 0.25
+        step = 1 if down else r.choice([1, 1, 1, 1, 2])
+        # In 0..=30 once the offset is added: at most 11 + 18 + 1.
+        values = range(n - 1, -1, -1) if down else range(0, n, step)
+
+        def read(name, k):
+            a, off = at[name]
+            return (f"{name}[i + {k}]" if k else f"{name}[i]",
+                    lambda i: env[a][off + i + k])
+
+        body, run = [], []
+        total = r.random() < 0.4
+        acc = {"v": env["x"]}
+        statements = r.choice([1, 1, 2])
+        for j in range(statements):
+            sources = [read(r.choice(names), r.choice([0, 0, 0, 1])) for _ in range(r.choice([1, 2]))]
+            k = r.randrange(1, 9)
+            text = " + ".join(t for t, _ in sources) + f" * {k}"
+
+            def value(i, sources=sources, k=k):
+                vals = [f(i) for _, f in sources]
+                return sum(vals[:-1]) + vals[-1] * k
+            if total and j == statements - 1:
+                bits = r.choice([None, 1023])
+                body.append(f"s = s + ({text});" if bits is None else f"s = (s + ({text})) & {bits};")
+
+                def fold(i, value=value, bits=bits):
+                    acc["v"] += value(i)
+                    if bits is not None:
+                        acc["v"] &= bits
+                run.append(fold)
+            else:
+                dest = r.choice(["d", "d", "d", names[-1]])
+                body.append(f"{dest}[i] = ({text}) & {mask};")
+
+                def store(i, dest=dest, value=value):
+                    a, off = at[dest]
+                    env[a][off + i] = value(i) & mask
+                run.append(store)
+        params = ", ".join(f"{ty}* {name}" for name in names)
+        fixed = r.random() < 0.3
+        end = f"{n}" if fixed else "n"
+        header = (f"for (int i = {end} - 1; i >= 0; i = i - 1)" if down
+                  else f"for (int i = 0; i < {end}; i = i + {step})")
+        fn = f"h{len(self.helpers)}"
+        self.helpers.append(
+            f"__attribute__((noinline)) int {fn}({params}, int n, int s) {{\n    {header} {{\n"
+            + "".join(f"        {line}\n" for line in body) + "    }\n    return s;\n}\n")
+        given = ", ".join(f"{a} + {off}" for a, off in (at[name] for name in names))
+        out.append(f"    s = s + ({fn}({given}, {n}, x) & 65535);")
+        for i in values:
+            for one in run:
+                one(i)
+        env["s"] += acc["v"] & 65535
+        out.append("    s = s & 65535;")
+        env["s"] &= 65535
+
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.recurrence, self.nest])
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest])
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return
@@ -308,7 +383,7 @@ class Gen:
         protos = "".join(f"int f{d}({ty}* p, int x);\n" for d in range(count))
         return (
             f"// OUTPUT: {env['result']}\n// EXIT: 0\n\n"
-            "extern int printf(char* fmt, ...);\n\nint zero = 0;\n" + protos + "\n" + "\n".join(functions)
+            "extern int printf(char* fmt, ...);\n\nint zero = 0;\n" + protos + "\n" + "\n".join(self.helpers + functions)
             + f"\nint main(int argc, char** argv) {{\n    {ty} z[{N}];\n"
             + f"    for (int i = 0; i < {N}; i = i + 1) {{\n"
             + f"        z[i] = (i * {main_mul} + {main_add}) & {mask};\n    }}\n"

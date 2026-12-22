@@ -24,7 +24,19 @@
 //! inside `(-a.bytes, b.bytes)`. Any other pair is disjoint only if
 //! [`AliasInfo`] can separate the two bases, and is otherwise unknown, which is
 //! a conflict.
+//!
+//! # Asking when the loop runs
+//!
+//! Two pointers the caller passed are unknown here and known there. Where both
+//! accesses move `step` bytes per iteration, their distance `d = a - b` is one
+//! number for the whole loop, and the pair conflicts only for `d` inside
+//! `(-a.bytes - step * t, b.bytes - step * t)` for some `t` in `1..window`.
+//! The least and greatest of those bound one range a few vectors wide, however
+//! many iterations run, so an [`OverlapCheck`] is a subtraction and an unsigned
+//! comparison. `d = 0`, an update in place through two names, is outside it when
+//! the load comes first.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::egraph::EGraph;
@@ -143,6 +155,77 @@ pub(super) fn disjoint(
     matches!(relation(a, b, iv, alias, egraph), Relation::Disjoint)
 }
 
+/// A question only the running program can answer: whether `first - second`, both
+/// evaluated on entry to the loop, lies in `low..=high`. The loop may run a window
+/// at a time when it does not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OverlapCheck {
+    pub first: ClassId,
+    pub second: ClassId,
+    pub low: i64,
+    pub high: i64,
+}
+
+/// The checks collected so far, by the difference of the two addresses' invariant
+/// terms: every pair of accesses through the same two pointers is one check, its
+/// range covering theirs.
+#[derive(Default)]
+struct Checks {
+    /// Each with the constant part of its own `first - second`.
+    by_bases: BTreeMap<Vec<(ClassId, i64)>, (OverlapCheck, i64)>,
+}
+
+impl Checks {
+    /// Adds the pair `a` before `b`, or returns `None` where their distance changes
+    /// from one iteration to the next.
+    fn add(&mut self, a: &Access, b: &Access, iv: &InductionVar, window: i64) -> Option<()> {
+        let step = a.per_iteration(iv)?;
+        if step == 0 || b.per_iteration(iv)? != step {
+            return None;
+        }
+        let at = |t: i64| step.checked_mul(t)?.checked_neg();
+        let (one, last) = (at(1)?, at(window - 1)?);
+        let low = one.min(last).checked_sub(a.bytes - 1)?;
+        let high = one.max(last).checked_add(b.bytes - 1)?;
+
+        let (fa, fb) = (a.form.as_ref()?, b.form.as_ref()?);
+        let difference = fa.minus(fb)?;
+        let mut bases: Vec<(ClassId, i64)> = difference.terms.into_iter().collect();
+        let mut constant = difference.constant;
+        let mut check = OverlapCheck {
+            first: a.addr,
+            second: b.addr,
+            low,
+            high,
+        };
+        // `p - q` and `q - p` are one question.
+        if bases.first()?.1 < 0 {
+            for (_, k) in &mut bases {
+                *k = k.checked_neg()?;
+            }
+            constant = constant.checked_neg()?;
+            check = OverlapCheck {
+                first: b.addr,
+                second: a.addr,
+                low: high.checked_neg()?,
+                high: low.checked_neg()?,
+            };
+        }
+        match self.by_bases.get_mut(&bases) {
+            None => {
+                self.by_bases.insert(bases, (check, constant));
+            }
+            Some((merged, merged_constant)) => {
+                // This pair's range in terms of the distance already asked about.
+                let shift = merged_constant.checked_sub(constant)?;
+                merged.low = merged.low.min(check.low.checked_add(shift)?);
+                merged.high = merged.high.max(check.high.checked_add(shift)?);
+            }
+        }
+        Some(())
+    }
+}
+
 /// The first pair of `accesses`, given in body order, that running `window`
 /// iterations at a time would reorder, or `None` when there is none.
 pub(super) fn window_conflict(
@@ -151,6 +234,38 @@ pub(super) fn window_conflict(
     window: i64,
     alias: &AliasInfo,
     egraph: &EGraph,
+) -> Option<Conflict> {
+    conflict_unless(accesses, iv, window, alias, egraph, &mut |_, _| false)
+}
+
+/// What has to be asked on entry to the loop before `accesses`, given in body
+/// order, may run `window` iterations at a time, or the first pair that no answer
+/// would allow.
+pub(super) fn overlap_checks(
+    accesses: &[Access],
+    iv: &InductionVar,
+    window: i64,
+    alias: &AliasInfo,
+    egraph: &EGraph,
+) -> Result<Vec<OverlapCheck>, Conflict> {
+    let mut checks = Checks::default();
+    let conflict = conflict_unless(accesses, iv, window, alias, egraph, &mut |a, b| {
+        checks.add(a, b, iv, window).is_some()
+    });
+    match conflict {
+        Some(conflict) => Err(conflict),
+        None => Ok(checks.by_bases.into_values().map(|(c, _)| c).collect()),
+    }
+}
+
+/// [`window_conflict`], with `settled` asked about each pair of unknown relation.
+fn conflict_unless(
+    accesses: &[Access],
+    iv: &InductionVar,
+    window: i64,
+    alias: &AliasInfo,
+    egraph: &EGraph,
+    settled: &mut dyn FnMut(&Access, &Access) -> bool,
 ) -> Option<Conflict> {
     for (first, a) in accesses.iter().enumerate() {
         for (second, b) in accesses.iter().enumerate().skip(first) {
@@ -164,6 +279,7 @@ pub(super) fn window_conflict(
             };
             match relation(a, b, iv, alias, egraph) {
                 Relation::Disjoint => {}
+                Relation::Unknown if settled(a, b) => {}
                 Relation::Unknown => return Some(conflict(None)),
                 Relation::Offset {
                     per_iteration,
@@ -291,6 +407,58 @@ mod tests {
     fn different_strides_are_unknown() {
         let found = check(|g, b| vec![at(g, b, 8, 0, 4, false), at(g, b, 4, 0, 4, true)]);
         assert_eq!(found.map(|c| c.distance), Some(None));
+    }
+
+    /// The checks for accesses `(base, bytes per iteration, constant, is_store)` of
+    /// four bytes each, four iterations to a window. The ranges are of base 0 less
+    /// base 1, whichever comes first in the body.
+    fn checks(accesses: &[(usize, i64, i64, bool)]) -> Option<Vec<(i64, i64)>> {
+        let mut egraph = EGraph::new();
+        let iv = InductionVar {
+            class: counter(&mut egraph),
+            param_idx: 0,
+            step: 1,
+        };
+        let bases = [0, 1].map(|param| {
+            egraph.add(ENode {
+                op: Op::Pure(PureOp::Param(param, Type::I64)),
+                children: smallvec![],
+            })
+        });
+        let accesses: Vec<Access> = accesses
+            .iter()
+            .map(|&(base, per_iteration, constant, is_store)| {
+                let base = bases[base];
+                at(&mut egraph, base, per_iteration, constant, 4, is_store)
+            })
+            .collect();
+        let found = overlap_checks(&accesses, &iv, 4, &AliasInfo::new(), &egraph).ok()?;
+        Some(found.iter().map(|c| (c.low, c.high)).collect())
+    }
+
+    #[test]
+    fn two_pointers_are_asked_about_once() {
+        // d[i] = s[i]: `s - d` may be zero, and not one to three elements below.
+        assert_eq!(
+            checks(&[(0, 4, 0, false), (1, 4, 0, true)]),
+            Some(vec![(-15, -1)])
+        );
+        // d[i] = s[i] + s[i + 1]: the second load's distance is four more.
+        assert_eq!(
+            checks(&[(0, 4, 0, false), (0, 4, 4, false), (1, 4, 0, true)]),
+            Some(vec![(-19, -1)])
+        );
+        // The store first and the load after it, through the same two pointers.
+        assert_eq!(
+            checks(&[(1, 4, 0, true), (0, 4, 0, false)]),
+            Some(vec![(1, 15)])
+        );
+    }
+
+    #[test]
+    fn pointers_moving_at_different_speeds_are_refused() {
+        assert_eq!(checks(&[(0, 8, 0, false), (1, 4, 0, true)]), None);
+        assert_eq!(checks(&[(0, 0, 0, false), (1, 4, 0, true)]), None);
     }
 
     #[test]

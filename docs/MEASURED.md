@@ -37,6 +37,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
 - [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
 - [Records: interleaved loads and stores](#records-interleaved-loads-and-stores)
@@ -307,6 +308,39 @@ codesize    matmul_rt O1 insts 128 -> 144, the vector loop and its fold
 Most loops the old recognizer refused still are, for reasons outside it: a
 recurrence that is not a reduction (`lo = (lo + buf[i]) ^ mixed`), a value
 that is not lane-wise (a division, a gather), or a body that branches.
+
+## Pointers that may overlap
+
+`d[i] = s[i] * 3` through two pointer arguments is vectorized behind a check made
+once on entry (`compile::dependence::OverlapCheck`): a subtraction and an unsigned
+compare per pair of pointers, whatever the length, since only a distance under one
+vector reorders anything. A failed check selects a bound the vector loop's first test
+fails, so there is no second copy of the loop.
+
+Ticks per call, Zen 3, best of 400, pointers far apart except in the last row:
+
+```
+elements              1      3      4      8     16     64     4096
+scale   before      4.0    5.6    6.4    9.6   17.7   68.4   4235.7
+        after       5.6    7.1    5.6    7.2    8.8   21.5   1108.8
+        gcc -O3     5.5    7.9    7.1    7.9    9.5   19.9    994.7
+        clang -O2   8.0   11.2    8.0    8.0    9.6   19.2    876.8
+add3    before      5.7    7.2    8.0   12.2   21.2   73.2   5150.6
+        after       8.0   10.4    8.0    8.8   11.1   22.3   1491.0
+xorb    before      7.3    8.8   10.4   17.0   29.8  107.8   6610.1
+        after       7.9   10.3   11.9   18.4    8.7   11.1    238.3
+one element apart, before
+                    4.8    6.4    7.2   15.5   41.9  180.9   3928.4
+        after       6.4    8.7    9.5   18.2   43.5  178.9   3885.7
+```
+
+It costs about two ticks where no vector runs and pays from one whole vector on.
+`gcc -O2` leaves all three scalar.
+
+The first version ran the overlapping case 33% slower with the same scalar loop but for
+one instruction. The scalar loop starts from the vector loop's counter, whose range was
+not known, so `mov ecx, r8d` had become `movsxd`. The vector counter only takes values
+the scalar one would have, so the vectorizer hands it that range.
 
 ## Vectorizer legality as one dependence rule
 

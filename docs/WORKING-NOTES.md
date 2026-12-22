@@ -67,12 +67,9 @@ where one target and one e-graph can do what gcc and clang do not.
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-6. **Vectorizer: what is left.** The limit that matters most outside the benchmarks:
-  two pointer parameters may alias, which refuses `d[i] = s[i] * 3`. Only an overlap within
-  one vector reorders anything (`window_conflict`), so a runtime check needs one subtract
-  and one unsigned compare per pair of accesses, whatever the length. A failed check can
-  select a bound that runs no vector instead of adding a branch. Legality is one rule
-  (`compile::dependence::window_conflict`), records are access groups, any
+6. **Vectorizer: what is left.** Legality is one rule
+  (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
+  (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
   branch or have blocks off the chain (most loops), a stride no interleave
@@ -83,13 +80,15 @@ where one target and one e-graph can do what gcc and clang do not.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load proved apart from every
   store; a pointer-parameter nest is refused on aliasing alone, where gcc
-  emits a runtime overlap check. Not reachable yet: min/max reductions (a max
+  emits a runtime overlap check. `overlap_checks` does not carry over as it is: the inner
+  loop's loads sweep a range, so the check has to compare ranges. Not reachable yet: min/max reductions (a max
   loop if-converts into a `Select`, which `reduce::step_of` does not read as
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can end at a value known only at run time, but an unsigned test, `i != n` and an
   outer loop with a runtime bound are refused.
-  *First*: add the overlap check to `Counter::vector_bound`, and time that copy.
+  *First*: an unsigned or `!=` test in `counter_of`, which is how most C with `size_t`
+  lengths is written.
 
 ### Small, each measured or seen once
 
