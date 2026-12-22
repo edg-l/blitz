@@ -25,7 +25,10 @@ wrong.
   and are worth 2.0% to 2.2%, under the 3% set for building on it.
 - Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
-  0.27s at `-O1` and 0.18s at `-O0`. The profile is flat: SCCP, the rewrite,
+  0.28s at `-O1` and 0.18s at `-O0`. **No gate watches it**: a pass that rebuilt the
+  predecessor lists per loop cost 44% and every gate stayed green. *First*: count
+  `instructions:u` of compiling a large generated file against a reference build, in
+  `tests/gates.sh`. Until then time `big.c` by hand after adding a pass. The profile is flat: SCCP, the rewrite,
   linearization and allocation at about 10% each, no function above about 3% itself.
   The quadratic sites so far were all one shape, a whole-function structure rebuilt per loop or per candidate
   (a scan of the e-class arena, every block's predecessor list, every

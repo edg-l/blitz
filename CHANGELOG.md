@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Faster code: 16% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was
+level with it.
+
+### Changed
+
+- A loop whose `if`s only choose a value is vectorized, with compares as masks. A loop whose
+  `if` guards a lot of work that almost never runs gets slower.
+- A function that calls itself in tail position becomes a loop the loop passes can see.
+- A loop that only counts and sums is replaced by its formula.
+- Short loops with a constant number of rounds are unrolled where that lets the loop around
+  or inside them be vectorized.
+- Right shifts are vectorized, and so are loops that read one fixed element every time.
+- Integer constants are no longer moved out of loops, which frees registers in them.
+
+### Added
+
+- Examples: `branches` and `closed_form`.
+
 ## 0.2.2 (2026-12-22)
 
 Fixes wrong code that ordinary programs can hit, and a compiler crash new in 0.2.1.

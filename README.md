@@ -17,8 +17,8 @@ with blitz's IR and get back an ELF object file that links with `cc` like any ot
 Blitz does the optimizing, the instruction selection and the register allocation. It is
 all Rust, with three direct dependencies and no LLVM to install.
 
-On its own set of 24 small benchmark loops, the code it generates runs **level with
-`gcc -O2`**. `clang -O2` is still ahead, by 28%.
+On its own set of 24 small benchmark loops, the code it generates takes **16% fewer cycles
+than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 7% more cycles than it does.
 
 ## Quick start
 
@@ -126,6 +126,8 @@ one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
 | [`sort`](examples/sort.rs) | Insertion sort on a C array |
 | [`recursion`](examples/recursion.rs) | Recursion, and 100 million tail calls that use no stack |
 | [`vectorize`](examples/vectorize.rs) | A byte loop that comes out as SSE2, 16 bytes at a time |
+| [`branches`](examples/branches.rs) | An `if` / `else if` inside a loop, done four elements at a time with masks |
+| [`closed_form`](examples/closed_form.rs) | A recursive sum that becomes a formula: a billion steps for the price of one |
 | [`checksum`](examples/checksum.rs) | The loop above, timed against your C compiler |
 | [`errors`](examples/errors.rs) | What you get back when the IR is malformed |
 
@@ -138,45 +140,46 @@ Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
 |---|:---:|:---:|
-| **Geometric mean, 24 loops** | **1.00** | **1.28** |
-| Best | 0.57 | 0.74 |
-| Worst | 1.26 | 3.56 |
+| **Geometric mean, 24 loops** | **0.84** | **1.07** |
+| Best | 0.40 | 0.40 |
+| Worst | 1.18 | 2.16 |
 
 <details>
 <summary>All 24 loops</summary>
 
 | Loop | vs gcc | vs clang |
 |---|:---:|:---:|
+| `call_inlinable` | 0.40 | 0.40 |
+| `branchy_filter` | 0.42 | 1.13 |
+| `bitscan` | 0.46 | 1.02 |
 | `early_exit` | 0.57 | 1.32 |
+| `tail_recursion` | 0.58 | 1.83 |
+| `array_stride` | 0.67 | 2.16 |
+| `byte_copy` | 0.73 | 0.48 |
 | `accum_pair` | 0.74 | 1.16 |
-| `call_inlinable` | 0.89 | 0.89 |
-| `state_machine` | 0.91 | 0.74 |
-| `mixed_width` | 0.95 | 1.11 |
+| `state_machine` | 0.90 | 0.73 |
+| `mixed_width` | 0.95 | 1.10 |
+| `pointer_chase` | 0.96 | 1.02 |
 | `nested_carried` | 0.98 | 1.68 |
-| `array_stride` | 0.98 | 3.15 |
 | `call_hot` | 1.00 | 1.00 |
 | `funnel_mix` | 1.00 | 1.00 |
-| `histogram` | 1.00 | 1.22 |
 | `call_in_pressure` | 1.01 | 1.47 |
+| `histogram` | 1.01 | 1.22 |
 | `int_divide` | 1.01 | 1.01 |
 | `float_convert` | 1.02 | 1.03 |
-| `pointer_chase` | 1.02 | 1.06 |
-| `bitscan` | 1.06 | 2.35 |
-| `transpose` | 1.06 | 1.25 |
 | `hash_mix` | 1.08 | 1.01 |
-| `matmul_rt` | 1.09 | 0.74 |
-| `byte_copy` | 1.11 | 0.74 |
-| `tail_recursion` | 1.13 | 3.56 |
+| `matmul_rt` | 1.08 | 0.73 |
+| `transpose` | 1.08 | 1.27 |
 | `float_reduce` | 1.14 | 1.09 |
-| `struct_fields` | 1.15 | 1.23 |
-| `sort_search` | 1.22 | 1.22 |
-| `branchy_filter` | 1.26 | 3.20 |
+| `struct_fields` | 1.16 | 1.23 |
+| `sort_search` | 1.18 | 1.23 |
 
 </details>
 
 These loops are small and were written for this project. Expect different results on
 your code. Most of them also mask their running totals, a pattern blitz optimizes and
-gcc does not, which accounts for about 6% of the average. `bash tests/run_perf.sh`
+gcc does not, which accounts for about 6% of the average. Part of `byte_copy`'s lead is
+where its loop happens to land in memory. `bash tests/run_perf.sh`
 reproduces the table on your machine.
 
 ## Why only x86-64?
@@ -192,11 +195,13 @@ undoes the other's work.
 Around that, blitz has:
 
 - **Loops:** invariant code motion, strength reduction, loop rotation, and an SSE2
-  vectorizer for sums, interleaved records and outer loops. When a loop reads one
+  vectorizer for sums, interleaved records, outer loops and `if`s that only choose a
+  value. Short inner loops are unrolled. A loop that only counts and sums becomes its
+  formula. When a loop reads one
   pointer argument and writes through another, a check on entry picks the vector loop
   unless the two overlap.
-- **Whole functions:** inlining, constant propagation, if-conversion, tail calls, and
-  removal of redundant loads and stores.
+- **Whole functions:** inlining, constant propagation, if-conversion, tail calls (a
+  function's call to itself becomes a loop), and removal of redundant loads and stores.
 - **Registers:** a graph-colouring allocator that works across the whole function and
   splits or recomputes values before spilling them.
 
@@ -227,7 +232,7 @@ the IR or a small program that shows it.
 | **Not yet** | Debug info, unwind tables, position-independent code, thread-local storage, atomics, inline assembly |
 | **Not planned** | Other architectures |
 
-Compile time still trails the big compilers: a generated 6,048-line C file takes 0.27 s,
+Compile time still trails the big compilers: a generated 6,048-line C file takes 0.28 s,
 against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
 internal assertions switched on.
 

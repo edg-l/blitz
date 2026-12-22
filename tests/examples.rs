@@ -5,8 +5,12 @@
 mod basic;
 #[path = "../examples/brainfuck.rs"]
 mod brainfuck;
+#[path = "../examples/branches.rs"]
+mod branches;
 #[path = "../examples/checksum.rs"]
 mod checksum;
+#[path = "../examples/closed_form.rs"]
+mod closed_form;
 #[path = "../examples/errors.rs"]
 mod errors;
 #[path = "../examples/hello.rs"]
@@ -42,8 +46,10 @@ macro_rules! run {
 
 run!(
     basic,
+    branches,
     brainfuck,
     checksum,
+    closed_form,
     errors,
     hello,
     language,

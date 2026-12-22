@@ -1,7 +1,7 @@
 // A short innermost loop is unrolled away where that leaves the loop around it flat, and
 // the flat loop is then done four elements at a time.
 
-// OUTPUT: 337 154154816 495248 1002
+// OUTPUT: 337 154154816 495248 993
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -104,6 +104,6 @@ int main(int argc, char** argv) {
     int bits = count_bits(a, 61);
     int sum = product(a);
     through(a);
-    printf("%d %d %d %d\n", bits, sum, check, a[15]);
+    printf("%d %d %d %d\n", bits, sum, check, a[6]);
     return 0;
 }

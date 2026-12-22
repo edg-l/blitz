@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::compile::cfg::{block_id_to_idx, predecessor_indices};
+use crate::compile::cfg::successor_ids;
 use crate::compile::ifconv::{flags_of, is_integer_cc};
 use crate::compile::licm::LoopInfo;
 use crate::egraph::EGraph;
@@ -63,8 +63,7 @@ pub(super) fn body_of(
 ) -> Result<Body, String> {
     let (inside, _) = header_test(func, loop_info)?;
     let header = func.blocks[loop_info.header_idx].id;
-    let index = block_id_to_idx(func);
-    let preds = predecessor_indices(func);
+    let (index, preds) = blocks_of(func, loop_info);
     let mut body = Body {
         effects: Vec::new(),
         joins: Joins::default(),
@@ -85,12 +84,12 @@ pub(super) fn body_of(
         let (id, idx) = places
             .iter()
             .filter(|&&b| b != header)
-            .map(|b| (*b, index[b]))
-            .find(|(_, idx)| preds[*idx].iter().all(|p| entered.contains(p)))
+            .map(|b| index.get(b).map(|&idx| (*b, idx)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("the body leaves the loop")?
+            .into_iter()
+            .find(|(_, idx)| preds[idx].iter().all(|p| entered.contains(p)))
             .ok_or("the body holds a loop")?;
-        if !loop_info.body.contains(&idx) {
-            return Err("the body leaves the loop".into());
-        }
         entered.insert(idx);
         let args = control
             .args_to(egraph, id)?
@@ -113,6 +112,28 @@ pub(super) fn body_of(
         return Err("the loop has blocks the body does not reach".into());
     }
     Ok(body)
+}
+
+/// Returns the index of every block of the loop, and what jumps to each from inside it.
+///
+/// Only the header is entered from outside, so for the others that is every
+/// predecessor. Reading the loop's blocks alone keeps the cost of asking about each
+/// loop of a function linear in the function.
+fn blocks_of(
+    func: &Function,
+    loop_info: &LoopInfo,
+) -> (BTreeMap<BlockId, usize>, BTreeMap<usize, Vec<usize>>) {
+    let body = loop_info.body.iter();
+    let index: BTreeMap<BlockId, usize> = body.map(|&b| (func.blocks[b].id, b)).collect();
+    let mut preds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &from in &loop_info.body {
+        for to in successor_ids(func.blocks[from].ops.last()) {
+            if let Some(&to) = index.get(&to) {
+                preds.entry(to).or_default().push(from);
+            }
+        }
+    }
+    (index, preds)
 }
 
 /// Checks that a block's effects are loads and stores of integers, and that
