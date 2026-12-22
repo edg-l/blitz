@@ -105,14 +105,6 @@ pub(super) fn allocate(
     };
     order::attach_effectful_operands(st, groups)?;
 
-    // Commits an empty plan, which marks the class map as past the splitter.
-    // `collect_block_param_vregs_per_block` asserts on that mark.
-    apply_plan_to(
-        &mut st.schedules,
-        &mut st.class_to_vreg,
-        &mut st.next_vreg,
-        SplitPlan::default(),
-    );
     let fitted = if st.opts.enable_fast_regalloc {
         // Nothing is live across an instruction, so there is no pressure to split.
         None

@@ -384,7 +384,7 @@ int main(void) {
 // After isel + addr-mode rules, this should compile to a LEA with scale.
 #[test]
 fn e2e_addressing_modes() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     // Build: stride_test(base, idx) = base + idx * 4
     // This exercises the X86Lea3{scale:4} addressing mode rule.
@@ -477,8 +477,8 @@ int main(void) {
 // with the comparison, emitting a single SUB instruction (no CMP needed).
 #[test]
 fn e2e_flag_fusion() {
+    use crate::disasm::objdump_disasm;
     use crate::ir::condcode::CondCode;
-    use crate::test_utils::objdump_disasm;
 
     // Build: flag_fusion(a, b) = max(a - b, 0) using select.
     let mut builder =
@@ -536,7 +536,7 @@ int main(void) {
 // reference. If objdump is unavailable, just verify compilation succeeds.
 #[test]
 fn e2e_snapshot() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let id_func = build_identity();
     let add_func = build_add();
@@ -1707,7 +1707,7 @@ int main(void) {
 // particular, no ADD / SUB / IMUL instructions should appear.
 #[test]
 fn codegen_constant_fold_eliminates_arithmetic() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_cf_arith", &[], &[Type::I64]);
     let c3 = builder.iconst(3, Type::I64);
@@ -1755,7 +1755,7 @@ fn codegen_constant_fold_eliminates_arithmetic() {
 // The resulting machine code must contain SHL and must not contain IMUL.
 #[test]
 fn codegen_mul_power_of_two_becomes_shift() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_mul8", &[Type::I64], &[Type::I64]);
     let params = builder.params().to_vec();
@@ -1787,7 +1787,7 @@ fn codegen_mul_power_of_two_becomes_shift() {
 // LEA instruction rather than an IMUL.
 #[test]
 fn codegen_mul_3_becomes_lea() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_mul3", &[Type::I64], &[Type::I64]);
     let params = builder.params().to_vec();
@@ -1820,8 +1820,8 @@ fn codegen_mul_3_becomes_lea() {
 // optimizer should fuse them: one SUB, no CMP.
 #[test]
 fn codegen_flag_fusion_single_sub() {
+    use crate::disasm::objdump_disasm;
     use crate::ir::condcode::CondCode;
-    use crate::test_utils::objdump_disasm;
 
     let mut builder = FunctionBuilder::new(
         "blitz_flag_single_sub",
@@ -1862,7 +1862,7 @@ fn codegen_flag_fusion_single_sub() {
 // The emitted code must contain SHR and must not contain DIV or IDIV.
 #[test]
 fn codegen_udiv_power_of_two_becomes_shr() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_udiv4", &[Type::I64], &[Type::I64]);
     let params = builder.params().to_vec();
@@ -1895,7 +1895,7 @@ fn codegen_udiv_power_of_two_becomes_shr() {
 // so the emitted code should be minimal with no SUB instruction.
 #[test]
 fn codegen_algebraic_inverse_eliminated() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_sub_self", &[], &[Type::I64]);
     let c7 = builder.iconst(7, Type::I64);
@@ -1973,7 +1973,7 @@ fn codegen_peephole_xor_zero() {
 // This tests that strength reduction applies recursively through sub-expressions.
 #[test]
 fn codegen_optimizer_reduces_code_size() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_mul4_mul2", &[Type::I64], &[Type::I64]);
     let params = builder.params().to_vec();
@@ -2216,6 +2216,18 @@ int main(void) {{
     }
 }
 
+#[test]
+fn a_return_has_to_match_the_signature() {
+    for (declared, returned) in [(vec![], true), (vec![Type::I32], false)] {
+        let mut b = FunctionBuilder::new("f", &[Type::I32], &declared);
+        let param = b.params()[0];
+        b.ret(returned.then_some(param));
+        let func = b.finalize().expect("finalize");
+        let error = compile(func, &CompileOptions::default(), None).err();
+        assert_eq!(error.expect("a mismatch is refused").phase, "abi");
+    }
+}
+
 /// Every float condition choosing between integers, and an integer condition
 /// choosing between floats, with a NaN on either side of the comparison.
 #[test]
@@ -2279,7 +2291,7 @@ fn e2e_select_with_floats() {
 // memoization, so the function emits a single IDIV instruction.
 #[test]
 fn e2e_div_and_rem_same_operands() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     // Build: divmod(a, b) -> a/b + a%b
     let mut builder = FunctionBuilder::new("blitz_divmod", &[Type::I64, Type::I64], &[Type::I64]);
@@ -2632,7 +2644,7 @@ int main(void) {
 // I32 signed division (CDQ should be used, not CQO).
 #[test]
 fn e2e_i32_sdiv() {
-    use crate::test_utils::objdump_disasm;
+    use crate::disasm::objdump_disasm;
 
     let mut builder = FunctionBuilder::new("blitz_i32_sdiv", &[Type::I64, Type::I64], &[Type::I64]);
     let params = builder.params().to_vec();
@@ -3690,7 +3702,7 @@ fn e2e_vector_block_params_rotate_at_both_levels() {
         // At -O1 the rotation is a cycle of register copies, which only swaps
         // can carry: two of them, six `pxor`s, and no plain move at all.
         if opts.opt_level == OptLevel::O1
-            && let Some(disasm) = crate::test_utils::objdump_disasm(&obj.code)
+            && let Some(disasm) = crate::disasm::objdump_disasm(&obj.code)
         {
             assert!(
                 disasm.contains("pxor"),

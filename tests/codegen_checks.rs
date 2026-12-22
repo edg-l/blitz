@@ -7,11 +7,11 @@
 //! This is the Blitz equivalent of LLVM's FileCheck workflow.
 
 use blitzgen::compile::{CompileOptions, compile, compile_to_ir_string};
+use blitzgen::disasm::objdump_disasm;
 use blitzgen::ir::builder::FunctionBuilder;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::function::Function;
 use blitzgen::ir::types::Type;
-use blitzgen::test_utils::objdump_disasm;
 use blitztest::check::run_checks;
 use blitztest::directive::{CheckPattern, Directive, parse_directives};
 

@@ -184,6 +184,7 @@ Source (C via tinyc)
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
   - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
+- `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
 - `crates/blitztest/` -- FileCheck-style test tool

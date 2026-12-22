@@ -12,7 +12,7 @@ fn compile_and_disasm(src: &str) -> String {
     let mut out = String::new();
     for func_info in &obj.functions {
         let code = &obj.code[func_info.offset..func_info.offset + func_info.size];
-        if let Some(disasm) = blitzgen::test_utils::objdump_disasm(code) {
+        if let Some(disasm) = blitzgen::disasm::objdump_disasm(code) {
             out.push_str(&format!(
                 "=== {} ({} bytes) ===\n",
                 func_info.name, func_info.size
@@ -1467,7 +1467,7 @@ fn loop_headers(src: &str, opts: &CompileOptions) -> Vec<usize> {
     let mut out = Vec::new();
     for fi in &obj.functions {
         let code = &obj.code[fi.offset..fi.offset + fi.size];
-        let Some(disasm) = blitzgen::test_utils::objdump_disasm(code) else {
+        let Some(disasm) = blitzgen::disasm::objdump_disasm(code) else {
             return Vec::new();
         };
         out.extend(backward_jump_targets(&disasm));

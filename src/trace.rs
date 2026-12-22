@@ -258,7 +258,7 @@ pub fn disasm_one(inst: &crate::x86::inst::MachInst) -> String {
     }
     let mut encoder = crate::x86::encode::Encoder::new();
     encoder.encode_inst(inst);
-    crate::test_utils::objdump_disasm(&encoder.buf)
+    crate::disasm::objdump_disasm(&encoder.buf)
         .and_then(|text| {
             // Address, bytes, text. A long instruction's bytes wrap onto a line
             // with no text.

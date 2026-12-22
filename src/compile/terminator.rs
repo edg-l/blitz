@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::regalloc::Allocation;
 use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
@@ -58,6 +58,55 @@ fn ret_value_reg(args: &BTreeMap<u32, VReg>, regs: &Allocation) -> Option<Reg> {
     regs.reg(vreg)
 }
 
+/// The instruction that puts a returned value in its ABI register, or `None` if it
+/// is there already.
+fn return_value_move(
+    ctx: &LowerCtx,
+    site: &TerminatorSite,
+    value: &EffOperand,
+) -> Result<Option<MachInst>, CompileError> {
+    let (func, egraph) = (ctx.st.func, ctx.st.egraph);
+    let ty = func.return_types.first().ok_or_else(|| {
+        ctx.error(
+            "lowering",
+            "Ret: a value is returned from a function that declares no return type",
+        )
+    })?;
+    // Without a move the function would return whatever the ABI register happened to
+    // hold, and nothing downstream could see it.
+    let src = ret_value_reg(site.args, ctx.regs).ok_or_else(|| {
+        ctx.error(
+            "lowering",
+            format!(
+                "Ret: no register for value class {:?}; the terminator names {:?} and the CFG \
+                 states {:?}",
+                egraph.unionfind.find_immutable(value.class()),
+                site.args.get(&0),
+                value.vreg(),
+            ),
+        )
+    })?;
+    let abi_reg = if ty.is_float() {
+        FP_RETURN_REG
+    } else {
+        GPR_RETURN_REG
+    };
+    if src == abi_reg {
+        return Ok(None);
+    }
+    let (dst, src) = (Operand::Reg(abi_reg), Operand::Reg(src));
+    if ty.is_float() {
+        return Ok(Some(MachInst::MovsdRR { dst, src }));
+    }
+    let size = OpSize::from_int_type(ty);
+    // A constant is loaded and not copied, so that whatever put it in `src` can go
+    // when nothing else reads it.
+    Ok(Some(match egraph.get_constant(value.class()) {
+        Some((imm, _)) => MachInst::MovRI { size, dst, imm },
+        None => MachInst::MovRR { size, dst, src },
+    }))
+}
+
 /// Where a terminator stands, and what the final schedule says it passes.
 pub(super) struct TerminatorSite<'a> {
     pub block_idx: usize,
@@ -82,79 +131,11 @@ pub(super) fn lower_terminator(
     next_label: &mut LabelId,
     out_of_line: &mut Vec<BlockItem>,
 ) -> Result<Vec<BlockItem>, CompileError> {
-    let (func, egraph) = (ctx.st.func, ctx.st.egraph);
     match op {
         EffectfulOp::Ret { val } => {
             let mut items = Vec::new();
-            // A constant return value in a function that makes calls is
-            // materialized straight into the ABI register instead of being
-            // trusted to a register assignment.
-            //
-            // The assignment cannot be trusted there: the class map may resolve
-            // the constant to a VReg the allocator placed in RAX, and the code
-            // below then emits nothing because the value looks like it is
-            // already in place. For `return 0` after a call that is exactly
-            // wrong -- RAX holds the callee's return value, so main returned
-            // whatever printf did.
-            //
-            // Restricted to functions containing a call so call-free code keeps
-            // the single `mov rax, K; ret` it already emits; with no call there
-            // is nothing that could have clobbered RAX behind our back.
-            let func_has_calls = func
-                .blocks
-                .iter()
-                .any(|b| b.ops.iter().any(|o| matches!(o, EffectfulOp::Call { .. })));
-            let const_ret = val
-                .as_ref()
-                .filter(|_| func_has_calls)
-                .filter(|_| !func.return_types.first().is_some_and(|t| t.is_float()))
-                .and_then(|&cid| egraph.get_constant(cid.class()));
-            if let Some((value, ty)) = const_ret {
-                items.push(BlockItem::Inst(MachInst::MovRI {
-                    size: OpSize::from_int_type(&ty),
-                    dst: Operand::Reg(GPR_RETURN_REG),
-                    imm: value,
-                }));
-            } else if let Some(&ret_cid) = val.as_ref() {
-                // Without a move the function would return whatever the ABI
-                // register happened to hold, and nothing downstream could see it.
-                let ret_reg = ret_value_reg(site.args, ctx.regs).ok_or_else(|| {
-                    ctx.error(
-                        "lowering",
-                        format!(
-                            "Ret: no register for value class {:?}; the terminator names {:?} \
-                         and the CFG states {:?}",
-                            egraph.unionfind.find_immutable(ret_cid.class()),
-                            site.args.get(&0),
-                            ret_cid.vreg(),
-                        ),
-                    )
-                })?;
-                let is_float_ret = func.return_types.first().is_some_and(|t| t.is_float());
-                let abi_reg = if is_float_ret {
-                    FP_RETURN_REG
-                } else {
-                    GPR_RETURN_REG
-                };
-                if ret_reg != abi_reg {
-                    if is_float_ret {
-                        items.push(BlockItem::Inst(MachInst::MovsdRR {
-                            dst: Operand::Reg(abi_reg),
-                            src: Operand::Reg(ret_reg),
-                        }));
-                    } else {
-                        let ret_size = func
-                            .return_types
-                            .first()
-                            .map(OpSize::from_int_type)
-                            .unwrap_or(OpSize::S64);
-                        items.push(BlockItem::Inst(MachInst::MovRR {
-                            size: ret_size,
-                            dst: Operand::Reg(abi_reg),
-                            src: Operand::Reg(ret_reg),
-                        }));
-                    }
-                }
+            if let Some(value) = val {
+                items.extend(return_value_move(ctx, site, value)?.map(BlockItem::Inst));
             }
             // Ret marker: replaced with emit_epilogue() in the encoding loop.
             items.push(BlockItem::Inst(MachInst::Ret));

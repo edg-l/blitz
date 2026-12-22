@@ -252,7 +252,6 @@ pub(in crate::compile) fn apply_plan_to(
     }
 
     *next_vreg = (*next_vreg).max(first_unused_vreg(schedules));
-    class_to_vreg.split_generation += 1;
 }
 
 /// Inserts each instruction before the index it is paired with, or at the end

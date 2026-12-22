@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use crate::disasm::objdump_disasm;
 use crate::emit::align::LoopSpan;
 use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
 use crate::emit::loop_header_pads;
@@ -14,7 +15,6 @@ use crate::emit::relax::relax_branches;
 use crate::emit::waste::find_waste;
 use crate::ir::function::Function;
 use crate::regalloc::SlotAllocator;
-use crate::test_utils::objdump_disasm;
 use crate::x86::abi::{FrameLayout, emit_epilogue, emit_frame_teardown, emit_prologue};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};

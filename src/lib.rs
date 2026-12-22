@@ -96,13 +96,15 @@
 //! function.
 
 pub mod compile;
+pub mod disasm;
 pub mod egraph;
 pub mod emit;
 pub mod inline;
 pub mod ir;
 pub mod regalloc;
 pub mod schedule;
-pub mod test_utils;
+#[cfg(test)]
+mod test_utils;
 pub mod trace;
 pub mod verify;
 pub mod x86;

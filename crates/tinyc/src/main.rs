@@ -137,7 +137,7 @@ fn main() {
             for fi in &obj.functions {
                 println!("# {}", fi.name);
                 let code = &obj.code[fi.offset..fi.offset + fi.size];
-                match blitzgen::test_utils::objdump_disasm(code) {
+                match blitzgen::disasm::objdump_disasm(code) {
                     Some(disasm) => print!("{}", disasm),
                     None => {
                         eprintln!("tinyc: objdump not found, cannot disassemble");

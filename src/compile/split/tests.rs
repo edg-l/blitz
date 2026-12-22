@@ -427,7 +427,6 @@ fn segments_are_in_final_coordinates() {
         f.class_to_vreg.lookup(class, point)
     };
     assert_eq!((at(2), at(3), at(4)), (None, Some(reload), Some(reload)));
-    assert_eq!(f.class_to_vreg.split_generation, 1);
 }
 
 /// A reload may read the slot the store at the same point fills.

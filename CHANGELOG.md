@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `compile` refuses a function whose `ret` does not match its signature: a value where no
+  return type is declared, or none where one is.
+- The public module `test_utils` is gone. `objdump_disasm` is now in `disasm`.
+
 ## 0.2.1 (2026-12-22)
 
 Fixes two cases of wrong code. `FunctionBuilder` and `CompileOptions` are unchanged.

@@ -171,23 +171,32 @@ pub fn compile(
 }
 
 /// Rejects a signature the ABI layer cannot implement, the function's own or a
-/// callee's, before any pass assumes every argument has a register class.
+/// callee's, before any pass assumes every argument has a register class. Rejects
+/// a return that does not match the function's signature too.
 fn check_abi(func: &Function) -> Result<(), CompileError> {
     let error = |message: String| CompileError::new("abi", &func.name, message);
     check_signature(&func.param_types, &func.return_types)
         .map_err(|why| error(format!("signature of '{}': {why}", func.name)))?;
     for block in &func.blocks {
         for op in &block.ops {
-            if let EffectfulOp::Call {
-                func: callee,
-                arg_tys,
-                ret_tys,
-                ..
-            } = op
-            {
-                check_signature(arg_tys, ret_tys).map_err(|why| {
+            match op {
+                EffectfulOp::Call {
+                    func: callee,
+                    arg_tys,
+                    ret_tys,
+                    ..
+                } => check_signature(arg_tys, ret_tys).map_err(|why| {
                     error(format!("call to '{callee}': {why}")).in_block(block.id)
-                })?;
+                })?,
+                EffectfulOp::Ret { val } if val.is_some() == func.return_types.is_empty() => {
+                    let (returned, declared) = (val.iter().count(), func.return_types.len());
+                    return Err(error(format!(
+                        "'{}' returns {returned} value(s) and declares {declared}",
+                        func.name
+                    ))
+                    .in_block(block.id));
+                }
+                _ => {}
             }
         }
     }

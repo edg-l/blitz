@@ -10,7 +10,7 @@
 # and a multi-line diff cannot interleave with another job's. `JOBS=1` is the
 # sequential run, for when a failure might be the parallelism itself.
 #
-# A test that shells out to `objdump` needs `test_utils::objdump_disasm`'s temp
+# A test that shells out to `objdump` needs `disasm::objdump_disasm`'s temp
 # path to be unique per process, or concurrent jobs disassemble each other's code.
 set -e
 

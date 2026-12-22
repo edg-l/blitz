@@ -40,18 +40,12 @@ fn nests(inner: &Segment, outer: &Segment) -> bool {
 /// minted as consecutive indices, so it is keyed by position rather than by a
 /// tree: linearization moves a class in and out of the map once per block whose
 /// emitter's scope changes, and each such move touched the index too.
-///
-/// `split_generation` is bumped by `apply_plan_to` whenever splitter
-/// output is committed. Consumers that must run AFTER the splitter can assert
-/// `split_generation > 0` to detect ordering mistakes.
 #[derive(Debug, Clone, Default)]
 pub struct ClassVRegMap {
     /// Forward map: class -> ordered segments.
     segments: BTreeMap<ClassId, SmallVec<[Segment; 2]>>,
     /// Inverse map: vreg -> (class, start, end), indexed by `VReg::0`.
     vreg_to_class_segs: Vec<Option<(ClassId, ProgramPoint, ProgramPoint)>>,
-    /// Bumped by `apply_plan_to` when splitter output is committed.
-    pub(crate) split_generation: u32,
 }
 
 impl ClassVRegMap {
@@ -59,7 +53,6 @@ impl ClassVRegMap {
         ClassVRegMap {
             segments: BTreeMap::new(),
             vreg_to_class_segs: Vec::new(),
-            split_generation: 0,
         }
     }
 
