@@ -142,39 +142,39 @@ Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
 |---|:---:|:---:|
-| **Geometric mean, 24 loops** | **1.01** | **1.28** |
-| Best | 0.58 | 0.74 |
-| Worst | 1.23 | 3.56 |
+| **Geometric mean, 24 loops** | **1.00** | **1.28** |
+| Best | 0.57 | 0.74 |
+| Worst | 1.26 | 3.56 |
 
 <details>
 <summary>All 24 loops</summary>
 
 | Loop | vs gcc | vs clang |
 |---|:---:|:---:|
-| `early_exit` | 0.58 | 1.32 |
+| `early_exit` | 0.57 | 1.32 |
 | `accum_pair` | 0.74 | 1.16 |
-| `mixed_width` | 0.87 | 1.01 |
-| `call_inlinable` | 0.89 | 0.90 |
-| `nested_carried` | 0.97 | 1.68 |
-| `array_stride` | 1.00 | 3.20 |
+| `call_inlinable` | 0.89 | 0.89 |
+| `state_machine` | 0.91 | 0.74 |
+| `mixed_width` | 0.95 | 1.11 |
+| `nested_carried` | 0.98 | 1.68 |
+| `array_stride` | 0.98 | 3.15 |
 | `call_hot` | 1.00 | 1.00 |
-| `call_in_pressure` | 1.00 | 1.44 |
 | `funnel_mix` | 1.00 | 1.00 |
 | `histogram` | 1.00 | 1.22 |
-| `state_machine` | 1.00 | 0.81 |
+| `call_in_pressure` | 1.01 | 1.47 |
 | `int_divide` | 1.01 | 1.01 |
-| `float_convert` | 1.02 | 1.04 |
+| `float_convert` | 1.02 | 1.03 |
 | `pointer_chase` | 1.02 | 1.06 |
-| `bitscan` | 1.05 | 2.33 |
+| `bitscan` | 1.06 | 2.35 |
+| `transpose` | 1.06 | 1.25 |
 | `hash_mix` | 1.08 | 1.01 |
-| `transpose` | 1.08 | 1.28 |
 | `matmul_rt` | 1.09 | 0.74 |
+| `byte_copy` | 1.11 | 0.74 |
 | `tail_recursion` | 1.13 | 3.56 |
 | `float_reduce` | 1.14 | 1.09 |
-| `struct_fields` | 1.16 | 1.22 |
-| `byte_copy` | 1.17 | 0.77 |
-| `sort_search` | 1.22 | 1.21 |
-| `branchy_filter` | 1.23 | 3.22 |
+| `struct_fields` | 1.15 | 1.23 |
+| `sort_search` | 1.22 | 1.22 |
+| `branchy_filter` | 1.26 | 3.20 |
 
 </details>
 
