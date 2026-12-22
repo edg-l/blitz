@@ -1,37 +1,29 @@
 <div align="center">
 
-<img src="logo.svg" width="132" alt="Blitz">
+<img src="logo.svg" width="132" alt="Blitz logo">
 
 # Blitz
 
-**A compiler backend that targets x86-64, and nothing else, on purpose.**
+**An optimizing compiler backend in Rust, for x86-64 Linux and nothing else.**
 
-<sub>
-  <img src="https://img.shields.io/badge/target-x86--64%20SysV-3B82F6?style=flat-square" alt="target: x86-64 SysV">
-  <img src="https://img.shields.io/badge/output-ELF%20objects-3B82F6?style=flat-square" alt="output: ELF objects">
-  <img src="https://img.shields.io/badge/rust-2024%20edition-7C3AED?style=flat-square" alt="rust 2024 edition">
-  <img src="https://img.shields.io/badge/tests-1096%20unit%20%C2%B7%20763%20lit%20%C2%B7%202552%20fuzz-22C55E?style=flat-square" alt="tests">
-</sub>
+[![crates.io](https://img.shields.io/crates/v/blitzgen?style=flat-square)](https://crates.io/crates/blitzgen)
+[![docs.rs](https://img.shields.io/docsrs/blitzgen?style=flat-square)](https://docs.rs/blitzgen)
+![license](https://img.shields.io/crates/l/blitzgen?style=flat-square)
 
 </div>
 
----
+Writing a language or a DSL compiler? Build your functions
+with blitz's IR and get back an ELF object file that links with `cc` like any other.
+Blitz does the optimizing, the instruction selection and the register allocation. It is
+all Rust: no LLVM to install, and three direct dependencies.
 
-Blitz turns SSA-style IR into linkable ELF object files. It targets a single ISA
-so the optimizer can reason about addressing modes, flags, `lea`, and
-multi-output instructions directly, instead of laundering them through a
-target-neutral IR and hoping the peephole pass finds them again.
-
-Optimization and instruction selection happen in **one e-graph**: algebraic
-rewrites, strength reduction, constant folding, and x86 instruction selection are
-all rules that fire on each node as the graph is built, and a cost model picks
-the winner.
-There is no separate "isel" phase to undo the optimizer's work.
+On its own set of 24 small benchmark loops, the code it generates runs **level with
+`gcc -O2`**. `clang -O2` is still ahead, by 28%.
 
 ## Quick start
 
 ```console
-$ cargo add blitzgen
+$ cargo add --git https://github.com/edg-l/blitz blitzgen
 ```
 
 ```rust
@@ -39,25 +31,35 @@ use blitzgen::compile::{CompileOptions, compile};
 use blitzgen::ir::builder::FunctionBuilder;
 use blitzgen::ir::types::Type;
 
-// fn add(a: i64, b: i64) -> i64 { a + b }
-let mut b = FunctionBuilder::new("add", &[Type::I64, Type::I64], &[Type::I64]);
-let p = b.params().to_vec();
-let sum = b.add(p[0], p[1]);
-b.ret(Some(sum));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // fn add(a: i64, b: i64) -> i64 { a + b }
+    let mut b = FunctionBuilder::new("add", &[Type::I64, Type::I64], &[Type::I64]);
+    let p = b.params().to_vec();
+    let sum = b.add(p[0], p[1]);
+    b.ret(Some(sum));
 
-let obj = compile(b.finalize()?, &CompileOptions::default(), None)?;
-obj.write_to(std::path::Path::new("add.o"))?;
+    let obj = compile(b.finalize()?, &CompileOptions::default(), None)?;
+    obj.write_to(std::path::Path::new("add.o"))?;
+    Ok(())
+}
 ```
 
-Link it against C like any other object file:
+Call it from C:
+
+```c
+// main.c
+#include <stdio.h>
+long add(long a, long b);
+int main(void) { printf("%ld\n", add(40, 2)); }
+```
 
 ```console
+$ cargo run
 $ cc main.c add.o -o demo && ./demo
 42
 ```
 
-The emitted `add` is what you would hope for: the addition folded into the
-address unit, no frame, no moves.
+This is all of the code in `add.o`, with the addition done by the addressing unit:
 
 ```asm
 add:
@@ -65,136 +67,127 @@ add:
     ret
 ```
 
-Use `compile_module` to put several functions in one object; inlining works
-across whatever you hand it. [`examples/basic.rs`](examples/basic.rs) builds a
-handful of functions and [`examples/main.c`](examples/main.c) drives them:
+The git version is the one described here. The `0.1.0` release on crates.io is from
+August 2026 and runs this example too, but it predates the vectorizer and most of the
+loop optimizations.
 
-```console
-$ cargo run --example basic
-$ cc examples/main.c output.o -o demo && ./demo
-```
+**Next steps**
 
-[`docs/ir.md`](docs/ir.md) is the guide to the IR itself: block parameters
-instead of phi nodes, pure versus effectful ops, branches, loops, memory, structs
-and tagged enums, with worked examples.
+- [`docs/ir.md`](docs/ir.md) is the guide to the IR: branches, loops, memory, structs,
+  tagged enums and calls, each with a worked example.
+- [`examples/basic.rs`](examples/basic.rs) puts five functions in one object with
+  `compile_module`, which also inlines between them. Run it with
+  `cargo run --example basic`.
 
-## Code quality
+## How fast is the generated code?
 
-The point of the project is the output, so it is measured rather than asserted,
-on 24 loop kernels that seed their data from `argc` — no reference compiler can
-fold one away and print the answer.
+CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600. Lower is better, and
+below 1.00 blitz is faster.
 
-<table>
-<tr><th align="left">geomean over 24 kernels</th><th>vs <code>gcc -O2</code></th><th>vs <code>clang -O2</code></th></tr>
-<tr><td><b>cycles</b> &nbsp;<code>tests/run_perf.sh</code></td><td align="center"><b>x1.00</b></td><td align="center"><b>x1.28</b></td></tr>
-<tr><td>instructions &nbsp;<code>run_codesize.sh --gap</code></td><td align="center">x1.13</td><td align="center">x0.77</td></tr>
-</table>
+| | vs gcc 14.2 | vs clang 21.1 |
+|---|:---:|:---:|
+| **Geometric mean, 24 loops** | **1.01** | **1.28** |
+| Best | 0.58 | 0.74 |
+| Worst | 1.23 | 3.56 |
 
-**Cycles is the ranking; instructions is a diagnostic.** They disagree often
-enough that keeping both is the point. Laying a loop body after its header moved
-cycles 7.9% with the instruction count *flat*, because what changed is which
-branches are taken and no static count models that. Folding a stack slot into
-the addressing mode that reads it took 3% of the instructions off the loop
-corpus and moved cycles by nothing, so it was measured and shelved.
+<details>
+<summary>All 24 loops</summary>
 
-Read both columns with care. These are small kernels written for this project,
-and most mask their totals to stay clear of overflow, a pattern blitz optimizes
-and gcc does not; that alone is worth 5.9%. The `clang` instruction figure is
-clang unrolling and vectorizing more, which inflates its count while it runs
-faster.
+| Loop | vs gcc | vs clang |
+|---|:---:|:---:|
+| `early_exit` | 0.58 | 1.32 |
+| `accum_pair` | 0.74 | 1.16 |
+| `mixed_width` | 0.87 | 1.01 |
+| `call_inlinable` | 0.89 | 0.90 |
+| `nested_carried` | 0.97 | 1.68 |
+| `array_stride` | 1.00 | 3.20 |
+| `call_hot` | 1.00 | 1.00 |
+| `call_in_pressure` | 1.00 | 1.44 |
+| `funnel_mix` | 1.00 | 1.00 |
+| `histogram` | 1.00 | 1.22 |
+| `state_machine` | 1.00 | 0.81 |
+| `int_divide` | 1.01 | 1.01 |
+| `float_convert` | 1.02 | 1.04 |
+| `pointer_chase` | 1.02 | 1.06 |
+| `bitscan` | 1.05 | 2.33 |
+| `hash_mix` | 1.08 | 1.01 |
+| `transpose` | 1.08 | 1.28 |
+| `matmul_rt` | 1.09 | 0.74 |
+| `tail_recursion` | 1.13 | 3.56 |
+| `float_reduce` | 1.14 | 1.09 |
+| `struct_fields` | 1.16 | 1.22 |
+| `byte_copy` | 1.17 | 0.77 |
+| `sort_search` | 1.22 | 1.21 |
+| `branchy_filter` | 1.23 | 3.22 |
 
-## What's in it
+</details>
 
-- **E-graph optimizer** — union-find, hashcons, typed e-classes, every rewrite
-  rule run on a node as it is created, known bits and value bounds per class, and
-  cost-based extraction.
-- **Function-scope register allocator** — Chaitin-Briggs coloring with MCS
-  ordering, optimistic coalescing, rematerialization, loop-aware spill choice,
-  and pressure-driven live-range splitting across blocks.
-- **A second allocator, on purpose** — `-O0` puts every value in a frame slot
-  and borrows registers one instruction at a time. Two implementations of one
-  contract is what makes an allocation bug a disagreement the differential
-  harness can see, rather than an answer both levels give.
-- **Hand-written encoder** — x86-64 instruction forms with correct REX,
-  ModRM, SIB and displacement encoding, plus branch relaxation.
-- **SysV AMD64 ABI** — register and stack arguments, callee-saved preservation,
-  16-byte frames, parallel-copy sequentialization for phi elimination.
-- **Scalar and memory passes** — inlining, SCCP, if-conversion, store-to-load and
-  load-to-load forwarding, dead store elimination with offset-aware alias
-  analysis, DCE, tail calls.
-- **Loop passes** — an SSE2 vectorizer with reductions, interleaved records and
-  outer loops; LICM, strength reduction, loop-carried forwarding, loop
-  specialization by state, and masks moved out of running totals.
-- **Machine passes** — block layout, loop rotation, in-place memory updates,
-  peephole, dead-instruction removal, loop placement.
+These loops are small and were written for this project, so expect different results on
+your code. Most of them also mask their running totals, a pattern blitz optimizes and
+gcc does not, which accounts for about 6% of the average. `bash tests/run_perf.sh`
+reproduces the table on your machine.
 
-## Pipeline
+## Why only x86-64?
 
-```
-  IR  →  inline  →  DCE  →  memory  →  branches  →  loops  →  e-graph  →  extract
-                                                                            ↓
-  ELF  ←  encode  ←  machine passes  ←  regalloc  ←  split  ←  schedule  ←  linearize
-```
+A portable backend has to describe `lea`, flags, two-operand instructions and addressing
+modes in terms every target shares. Blitz works with them directly.
 
-The IR is dual: the e-graph holds pure values, the CFG holds effectful ops and
-control flow, and effectful ops reference pure values by e-class.
+Each value lives in an *e-graph*, a structure that holds many equivalent ways to compute
+the same thing. `x * 5` sits there as a multiply and as an `lea`, side by side, and a cost
+model picks between them. Optimizing and choosing instructions are one step, so neither
+undoes the other's work.
 
-Two orders matter and they are not the same order. **RPO is the dominance
-order** and everything up to register allocation reads it; **block layout is a
-greedy trace** that puts a loop body directly after its header, so the header's
-conditional leaves the loop and the fallthrough enters it.
+Around that, blitz has:
 
-[`docs/WORKING-NOTES.md`](docs/WORKING-NOTES.md) is the roadmap: where blitz stands
-and what is next. [`docs/DECISIONS.md`](docs/DECISIONS.md) has the goal, the
-non-goals and what is settled; [`docs/MEASURED.md`](docs/MEASURED.md) has what
-previous attempts measured, including the ones that lost;
-[`docs/LAYOUT.md`](docs/LAYOUT.md) is the full pass order and where the code lives.
+- **Loops:** an SSE2 vectorizer that handles sums, interleaved records and outer loops,
+  plus invariant code motion, strength reduction and loop rotation.
+- **Whole functions:** inlining, constant propagation, if-conversion, tail calls, and
+  removal of redundant loads and stores.
+- **Registers:** a graph-colouring allocator that works across the whole function and
+  splits or recomputes values before spilling them.
 
-## Testing
+## Can I trust the output?
 
-```console
-$ cargo test --all-targets --workspace   # unit and codegen tests
-$ bash tests/lit/run_tests.sh            # FileCheck-style tests
-$ bash tests/lit/run_diff.sh             # values: -O0 vs -O1 vs cc
-$ bash tests/fuzz/run_fuzz.sh            # 2552 random UB-free programs
-$ bash tests/fuzz/run_corpus.sh          # the saved failures, in seconds
-$ bash tests/run_codesize.sh --check     # code size and spills, vs baselines
-$ bash tests/compare_perf.sh <ref> [new] # cycles of two compilers, kernel by kernel
-$ bash tests/gates.sh [--full]           # every gate above, one verdict line each
-```
+Blitz is young, and an optimizer this aggressive will have bugs left. There are no known
+miscompiles today. To find the next one, every change to the generated code
+runs through:
 
-Two harnesses check *values* rather than patterns, and they fail differently.
-`run_diff.sh` compiles every runnable test at both optimization levels and
-against a reference compiler, so it catches a pass that changes behavior *and* a
-bug that is equally wrong at both levels. `run_fuzz.sh` generates programs that
-are free of undefined behavior by construction and interprets them as it
-generates, so it knows the expected output before any compiler runs.
+- test programs compiled at `-O0`, at `-O1` and by the system C compiler, with the results
+  compared. `-O0` has its own simpler register allocator, so a bug in one shows up as a
+  disagreement;
+- randomly generated programs whose correct output is known in advance;
+- a checker that inspects the IR after every pass and then the final machine code. You can
+  turn it on for your own code with `BLITZ_VERIFY=1`.
 
-`BLITZ_VERIFY=1` checks the IR at every pass boundary and the machine code after
-branch relaxation; `BLITZ_VERIFY=strict` also requires every e-class reference in
-the CFG to be canonical. `BLITZ_PASSES=-licm` and friends bisect the pass set
-against a miscompile.
+If you hit wrong code, please [open an issue](https://github.com/edg-l/blitz/issues) with
+the IR or a small program that shows it.
 
-End-to-end tests need `cc` on `PATH` and skip gracefully without it.
+## What it supports
 
-## Status
+| | |
+|---|---|
+| **Platform** | x86-64 Linux, System V calling convention, ELF object files |
+| **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
+| **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
+| **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |
+| **Not yet** | Debug info, unwind tables, position-independent code, thread-local storage, atomics, inline assembly |
+| **Not planned** | Other architectures |
 
-Correct code for integer and floating-point arithmetic (F32/F64 via SSE2),
-branches, loops with block parameters, calls with register and stack arguments,
-memory access with addressing-mode fusion, and programs that need spilling.
+Compile time still trails the big compilers: a generated 6,048-line C file takes 0.30 s,
+against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
+internal assertions switched on.
 
-`crates/tinyc` is a small C frontend that exists to feed the backend realistic
-input in tests. It is not a product.
+You need Rust 1.88 or newer, and a linker such as `cc` for the object files.
+
+## Contributing
+
+`cargo test --workspace` runs the unit tests, and `bash tests/gates.sh` runs everything a
+change has to pass. The [roadmap](docs/WORKING-NOTES.md) says what is next, the
+[code layout](docs/LAYOUT.md) says where things live, and the
+[measurements](docs/MEASURED.md) record every idea tried so far, including the ones that
+lost. The repo also contains `tinyc`, a small C compiler that exists to test the backend.
 
 ## License
 
-Dual-licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in this crate by you, as defined in the Apache-2.0 license, shall
-be dual licensed as above, without any additional terms or conditions.
+[Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. Contributions are
+accepted under the same terms.

@@ -37,9 +37,9 @@ multi-output machine instructions carry their results internally.
 ## Straight-line code
 
 ```rust
-use blitz::compile::{CompileOptions, compile};
-use blitz::ir::builder::FunctionBuilder;
-use blitz::ir::types::Type;
+use blitzgen::compile::{CompileOptions, compile};
+use blitzgen::ir::builder::FunctionBuilder;
+use blitzgen::ir::types::Type;
 
 // fn add(a: i64, b: i64) -> i64 { a + b }
 let mut b = FunctionBuilder::new("add", &[Type::I64, Type::I64], &[Type::I64]);
@@ -74,9 +74,9 @@ a phi would otherwise go. A loop is then just a block that jumps back to itself
 with updated arguments:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::condcode::CondCode;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::condcode::CondCode;
+# use blitzgen::ir::types::Type;
 // fn sum_to(n: i64) -> i64 {
 //     let (mut acc, mut i) = (0, 1);
 //     while i <= n { acc += i; i += 1; }
@@ -122,8 +122,8 @@ arithmetic is just arithmetic; the optimizer folds what it can into x86
 addressing modes:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::types::Type;
 // fn bump(p: *mut i64) -> i64 { *p = 7; return *p + 1; }
 let mut b = FunctionBuilder::new("bump", &[Type::I64], &[Type::I64]);
 let p = b.params()[0];
@@ -166,8 +166,8 @@ ever sees the resulting integers.
 and `Layout::explicit` takes offsets you state outright:
 
 ```rust
-# use blitz::ir::layout::Layout;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::layout::Layout;
+# use blitzgen::ir::types::Type;
 // struct Point { int x; int y; long tag; }
 let point = Layout::c(&[Type::I32, Type::I32, Type::I64]);
 assert_eq!(point.offsets(), [0, 4, 8]);
@@ -179,9 +179,9 @@ assert_eq!(point.align(), 8);
 the field's own type as the access width:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::layout::Layout;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::layout::Layout;
+# use blitzgen::ir::types::Type;
 # let point = Layout::c(&[Type::I32, Type::I32, Type::I64]);
 // fn dot(p: *const Point) -> i64 { p->x * p->y + p->tag }
 let mut b = FunctionBuilder::new("dot", &[Type::I64], &[Type::I64]);
@@ -202,9 +202,9 @@ b.ret(Some(r));
 A *local* struct is a stack slot sized and aligned from the same layout:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::layout::Layout;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::layout::Layout;
+# use blitzgen::ir::types::Type;
 # let point = Layout::c(&[Type::I32, Type::I32, Type::I64]);
 let mut b = FunctionBuilder::new("local", &[], &[Type::I64]);
 let base = b.alloc_layout(&point);       // stack slot + its address
@@ -222,8 +222,8 @@ elem_size` written the way the addressing-mode rules expect, so an element size
 of 1, 2, 4 or 8 folds into the scale:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::types::Type;
 // fn nth(a: *const i64, i: i64) -> i64 { a[i] }
 let mut b = FunctionBuilder::new("nth", &[Type::I64, Type::I64], &[Type::I64]);
 let p = b.params().to_vec();
@@ -264,10 +264,10 @@ payload sized for the widest variant. Declare the payload at that width and read
 it with the variant's own type:
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::condcode::CondCode;
-# use blitz::ir::layout::Layout;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::condcode::CondCode;
+# use blitzgen::ir::layout::Layout;
+# use blitzgen::ir::types::Type;
 // enum Value { Int(i64), Float(f64) }
 // as { i64 tag; union { i64; f64 } payload; }
 let value = Layout::c(&[Type::I64, Type::I64]);
@@ -319,8 +319,8 @@ variants, chain the comparisons and have every arm jump to the same `done`.
 ## Calls
 
 ```rust
-# use blitz::ir::builder::FunctionBuilder;
-# use blitz::ir::types::Type;
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::types::Type;
 # let mut b = FunctionBuilder::new("f", &[Type::I64], &[Type::I64]);
 # let x = b.params()[0];
 let results = b.call("callee", &[x], &[Type::I64]);
@@ -340,9 +340,8 @@ will consider calls between them.
 ## Optimization level
 
 `CompileOptions::default()` is `-O1`: inlining, LICM, memory forwarding, dead
-store elimination, full equality saturation. `CompileOptions` also selects the
-cost model's goal, which decides what extraction optimizes for when two forms
-are equivalent.
+store elimination, the loop passes and the vectorizer. `CompileOptions::o0()` turns
+them off.
 
 ## When something is wrong
 

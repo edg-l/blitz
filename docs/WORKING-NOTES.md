@@ -99,6 +99,9 @@ where one target and one e-graph can do what gcc and clang do not.
   own entry test instead.
 - The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
   `flags_remat` then emits a `cmp` of the same operands.
+- `examples/basic.rs` shows two misses: `sum_to`, a loop whose body is its own header,
+  closes on a `jmp` instead of its conditional, and `array_idx`
+  (`base + i * 8 + 16`) takes two `lea`s where one `lea 16(base,i,8)` does it.
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the
