@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-22)
+
+Fixes two cases of wrong code. `FunctionBuilder` and `CompileOptions` are unchanged.
 
 ### Fixed
 
@@ -11,6 +13,12 @@
 ### Changed
 
 - Compiling a large file at `-O1` takes 14% less time.
+- The compiler reports an internal inconsistency as an error or a panic in places where it
+  used to assume a 64-bit value or a general-purpose register.
+- Compiler internals moved, mostly in `regalloc`. They are public but not stable. Outside
+  `egraph`, `regalloc` and `x86`, `ir::print::print_function_ir` takes different arguments,
+  and `Op::is_fp_op`, `Op::has_cross_class_operands` and `ProgramPoint::barrier_point` are
+  gone.
 
 ## 0.2.0 (2026-12-22)
 
