@@ -63,7 +63,7 @@ through a snapshot from before the splitter, is a bug.**
 6. **`regalloc::fast`** (`-O0`): every value in a slot, registers borrowed one
    instruction at a time. No liveness, colouring or splitting, on purpose: it is
    the second opinion `run_diff.sh` compares against.
-7. **`compile/blocks.rs` and `terminator.rs`** lower, and build the phi copies. They resolve nothing.
+7. **`compile/blocks.rs`, `terminator.rs` and `edge_copies.rs`** lower, and build the phi copies. They resolve nothing.
 
 ### Slot routing
 

@@ -249,7 +249,7 @@ pub fn allocate_fast(
     }
 
     // A block parameter is written by the phi copies on its edges, which
-    // `build_phi_copies` turns into a store when the assignment says the
+    // `edge_copies` turns into a store when the assignment says the
     // parameter lives in a slot. Saying so is what gives it storage at all.
     for params in block_params {
         for v in params.iter() {
@@ -438,7 +438,7 @@ fn claim_slot(frame: &mut Frame, slots: &mut SlotAllocator, v: VReg) {
 ///
 /// The phi copies on the edge read each argument's slot and write the
 /// parameter's, so nothing has to be in a register here. Saying `Slot` is what
-/// tells `build_phi_copies` where to read: a VReg with no assignment at all
+/// tells `edge_copies` where to read: a VReg with no assignment at all
 /// would be an argument the allocator placed nowhere, which is an error there.
 ///
 /// One argument does not get to stay where it is: one that names a parameter of

@@ -28,7 +28,7 @@ pub struct CompileOptions {
     /// turns it off.
     pub enable_loop_rotation: bool,
     /// Copy a short returning block over a jump to it; see
-    /// `terminator::duplicate_return_tails`.
+    /// `jumps::duplicate_return_tails`.
     pub enable_tail_dup: bool,
     pub verbosity: Verbosity,
     /// Force the frame pointer (push rbp / mov rbp, rsp / pop rbp) to always be emitted.

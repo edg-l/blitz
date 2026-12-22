@@ -2225,7 +2225,7 @@ gcc emits for it.
 ## Return-tail duplication
 
 An arm laid out of line jumped back to a join holding an instruction or two and
-the return. `terminator::duplicate_return_tails` copies the join over that jump
+the return. `jumps::duplicate_return_tails` copies the join over that jump
 when it comes to 16 bytes or less, epilogue included.
 
 ```

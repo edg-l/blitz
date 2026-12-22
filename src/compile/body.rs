@@ -22,9 +22,9 @@ use crate::{trace, verify};
 
 use super::blocks::LoweredBlocks;
 use super::cfg::{collect_externals, natural_loops};
+use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::rotate::rotate_loops;
 use super::state::LowerCtx;
-use super::terminator::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::{BlockItem, CompileOptions};
 
 /// A function's machine code, block by block in layout order.

@@ -174,7 +174,7 @@ pub(super) fn linearize(
     // Every block param's VReg, recorded as linearization decides it -- both the
     // fresh ones above and the ones that reuse an inst already in the block.
     //
-    // `build_phi_copies` needs the destination of each phi copy, and re-deriving
+    // `edge_copies` needs the destination of each phi copy, and re-deriving
     // it from `class_to_vreg` at the target's entry does not survive the
     // splitter: a cross-block slot spill truncates the class's segment to the
     // defining block, and every later block that carries the class as a param

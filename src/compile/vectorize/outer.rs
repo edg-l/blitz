@@ -31,6 +31,7 @@
 //! The original nest stays as the scalar tail, as in the flat case.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
@@ -47,9 +48,10 @@ use crate::compile::indvar::{
 };
 use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
-use super::group::{Group, group_moves, groups_of, store_effects};
-use super::translate::Translator;
-use super::{chain, counter_of, effects_of, header_test, lanes_add};
+use super::group::{Group, Member, group_moves, groups_of, store_effects};
+use super::splice::{block_params, constant, enter_instead, lanes_add, loaded_fields};
+use super::translate::{Placed, Translator};
+use super::{chain, counter_of, effects_of, header_test};
 
 /// An outer counted loop and the one loop inside it, each a chain of blocks.
 pub(super) struct Nest {
@@ -176,15 +178,6 @@ pub(super) fn vectorize_outer(
     if counter.step != 1 {
         return Err("an outer counter that does not step up by one".into());
     }
-    let outer_id = func.blocks[outer.header_idx].id;
-    let inner_id = func.blocks[nest.inner.header_idx].id;
-    let (&[outer_latch], &[inner_latch], &[inner_entry]) = (
-        &outer.latches[..],
-        &nest.inner.latches[..],
-        &nest.inner.entries[..],
-    ) else {
-        return Err("a loop with more than one back edge or entry".into());
-    };
 
     // The effects, the three chains' end to end, and where each chain starts.
     let segments = [
@@ -194,22 +187,9 @@ pub(super) fn vectorize_outer(
     ];
     let body_range = segments[0].len()..segments[0].len() + segments[1].len();
     let effects: Vec<EffectfulOp> = segments.concat();
-    for (position, op) in effects.iter().enumerate() {
-        match op {
-            EffectfulOp::Store { .. } if body_range.contains(&position) => {
-                return Err("a store inside the inner loop".into());
-            }
-            EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
-                return Err(format!("a {ty:?} store"));
-            }
-            EffectfulOp::Store { .. } | EffectfulOp::Load { .. } => {}
-            other => return Err(format!("the nest has a {other:?}")),
-        }
-    }
+    let lanes = lanes_of(&effects, &body_range)?;
+    let per_vector = i64::from(lanes.count());
 
-    // Which values are uniform. The outer loop's other parameters must be
-    // carried unchanged; the inner loop's are uniform until what enters them
-    // or comes back round is not.
     let loop_defined = collect_loop_defined_classes(func, egraph, &outer.body);
     let mut lanewise = Lanewise {
         egraph,
@@ -228,52 +208,7 @@ pub(super) fn vectorize_outer(
             .collect(),
         memo: HashMap::new(),
     };
-    let outer_types = func.blocks[outer.header_idx].param_types.clone();
-    for idx in (0..outer_types.len()).filter(|&idx| idx != counter.param_idx) {
-        let param = egraph
-            .block_param_class(outer_id, idx as u32)
-            .ok_or("a header parameter with no class")?;
-        let back = header_arg(func, outer_latch, outer_id, idx).ok_or("no back-edge value")?;
-        if egraph.unionfind.find_immutable(back) != param {
-            return Err("an outer-loop value that changes each iteration".into());
-        }
-        lanewise.params.insert(param);
-    }
-    let mut inner_params = Vec::new();
-    for (idx, ty) in func.blocks[nest.inner.header_idx]
-        .param_types
-        .iter()
-        .enumerate()
-    {
-        let class = egraph
-            .block_param_class(inner_id, idx as u32)
-            .ok_or("a header parameter with no class")?;
-        let entry = header_arg(func, inner_entry, inner_id, idx).ok_or("no entry value")?;
-        let back = header_arg(func, inner_latch, inner_id, idx).ok_or("no back-edge value")?;
-        lanewise.params.insert(class);
-        inner_params.push(InnerParam {
-            class,
-            ty: ty.clone(),
-            entry,
-            back,
-            uniform: true,
-        });
-    }
-    loop {
-        lanewise.memo.clear();
-        let mut changed = false;
-        for p in inner_params.iter_mut().filter(|p| p.uniform) {
-            if !lanewise.uniform(p.entry) || !lanewise.uniform(p.back) {
-                p.uniform = false;
-                lanewise.params.remove(&p.class);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    lanewise.memo.clear();
+    let inner_params = settle_params(func, &mut lanewise, outer, &nest.inner, counter.param_idx)?;
     let Some(EffectfulOp::Branch { cond, cc, .. }) =
         func.blocks[nest.inner.header_idx].ops.last().cloned()
     else {
@@ -283,29 +218,7 @@ pub(super) fn vectorize_outer(
         return Err("an inner loop whose lanes would leave it at different times".into());
     }
 
-    // The lane width the stores fix.
-    let store_lanes: BTreeSet<u32> = effects
-        .iter()
-        .filter_map(|op| match op {
-            EffectfulOp::Store { ty, .. } => Lanes::of(ty).map(|l| l.count()),
-            _ => None,
-        })
-        .collect();
-    let [per_vector] = store_lanes.into_iter().collect::<Vec<_>>()[..] else {
-        return Err("a nest that stores nothing, or stores of different widths".into());
-    };
-    let lanes = Lanes::ALL
-        .into_iter()
-        .find(|l| l.count() == per_vector)
-        .expect("a count some lane width has");
-    let per_vector = i64::from(per_vector);
-
     // Addresses over the outer counter and uniform values.
-    let iv = InductionVar {
-        class: counter.class,
-        param_idx: counter.param_idx,
-        step: counter.step,
-    };
     let accesses: Vec<Access> = effects
         .iter()
         .map(|op| {
@@ -337,66 +250,27 @@ pub(super) fn vectorize_outer(
         })
         .map(|(position, _)| position)
         .collect();
-    // Every class the nest names, settled, for the translation to ask.
-    let mut roots: Vec<ClassId> = effects
-        .iter()
-        .flat_map(|op| match op {
-            EffectfulOp::Load { addr, result, .. } => vec![addr.class(), result.class()],
-            EffectfulOp::Store { addr, val, .. } => vec![addr.class(), val.class()],
-            _ => vec![],
-        })
-        .collect();
-    roots.extend(inner_params.iter().flat_map(|p| [p.class, p.entry, p.back]));
-    roots.push(cond.class());
-    let mut seen = BTreeSet::new();
-    while let Some(c) = roots.pop() {
-        let c = egraph.unionfind.find_immutable(c);
-        if c == ClassId::NONE || !seen.insert(c) {
-            continue;
-        }
-        lanewise.uniform(c);
-        if let Some(node) = single_node(egraph, c) {
-            roots.extend(node.children.iter().copied());
-        }
-    }
-    let uniform: BTreeSet<ClassId> = lanewise
-        .memo
-        .iter()
-        .filter(|&(_, &u)| u)
-        .map(|(&c, _)| c)
-        .collect();
+    let uniform = uniform_classes(&mut lanewise, &effects, &inner_params, cond.class());
+
+    let iv = InductionVar {
+        class: counter.class,
+        param_idx: counter.param_idx,
+        step: counter.step,
+    };
     let groups = groups_of(&effects, &accesses, &iv, lanes, &|p| {
         uniform_loads.contains(&p)
     })?;
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
-    let segment_of = |position: usize| {
-        usize::from(position >= body_range.start) + usize::from(position >= body_range.end)
+    let one_part = |g: &Group| {
+        let part = |m: &Member| segment_of(&body_range, m.position);
+        g.members.iter().all(|m| part(m) == part(&g.members[0]))
     };
-    for g in &groups {
-        let first = segment_of(g.members[0].position);
-        if g.members.iter().any(|m| segment_of(m.position) != first) {
-            return Err("one record's accesses in two parts of the nest".into());
-        }
+    if !groups.iter().all(one_part) {
+        return Err("one record's accesses in two parts of the nest".into());
     }
-    let around: Vec<Access> = accesses
-        .iter()
-        .enumerate()
-        .filter(|(p, _)| !body_range.contains(p))
-        .map(|(_, a)| a.clone())
-        .collect();
-    if let Some(conflict) = window_conflict(&around, &iv, per_vector, alias, egraph) {
-        return Err(format!("outside the inner loop, {conflict}"));
-    }
-    for load in &accesses[body_range.clone()] {
-        if accesses
-            .iter()
-            .any(|s| s.is_store && !disjoint(load, s, &iv, alias, egraph))
-        {
-            return Err("a load in the inner loop that may read what the nest stores".into());
-        }
-    }
+    check_dependences(egraph, alias, &accesses, &body_range, &iv, per_vector)?;
 
     // At least one whole vector of outer iterations.
     let vectorizable = hi - lo - i64::from(groups.iter().any(Group::over_reads));
@@ -409,12 +283,13 @@ pub(super) fn vectorize_outer(
         .map(|iv| (iv.class, iv.step))
         .collect();
 
+    let outer_id = func.blocks[outer.header_idx].id;
     let shape = Shape {
         outer_id,
         preheader_idx: edges.preheader_idx,
         counter_idx: counter.param_idx,
         init: lo,
-        outer_types,
+        outer_types: func.blocks[outer.header_idx].param_types.clone(),
         inner_params,
         cond: cond.class(),
         cc,
@@ -432,11 +307,164 @@ pub(super) fn vectorize_outer(
     Ok((
         vec_headers,
         format!(
-            "b{outer_id}: outer loop around b{inner_id} in {lanes:?} lanes, {} uniform load(s), \
+            "b{outer_id}: outer loop around b{} in {lanes:?} lanes, {} uniform load(s), \
              elements {lo}..{hi}, {whole} iterations vectorized",
+            func.blocks[nest.inner.header_idx].id,
             shape.uniform_loads.len()
         ),
     ))
+}
+
+/// Which chain of the nest the effect at `position` is in: 0 before the inner
+/// loop, 1 inside it, 2 after it.
+fn segment_of(body_range: &Range<usize>, position: usize) -> usize {
+    usize::from(position >= body_range.start) + usize::from(position >= body_range.end)
+}
+
+/// Returns the lane width the nest's stores fix, or why its effects are not ones
+/// a vector nest can make.
+fn lanes_of(effects: &[EffectfulOp], body_range: &Range<usize>) -> Result<Lanes, String> {
+    let mut counts = BTreeSet::new();
+    for (position, op) in effects.iter().enumerate() {
+        match op {
+            EffectfulOp::Store { .. } if body_range.contains(&position) => {
+                return Err("a store inside the inner loop".into());
+            }
+            EffectfulOp::Store { ty, .. } => {
+                let lanes = Lanes::of(ty).ok_or_else(|| format!("a {ty:?} store"))?;
+                counts.insert(lanes.count());
+            }
+            EffectfulOp::Load { .. } => {}
+            other => return Err(format!("the nest has a {other:?}")),
+        }
+    }
+    let [count] = counts.into_iter().collect::<Vec<_>>()[..] else {
+        return Err("a nest that stores nothing, or stores of different widths".into());
+    };
+    Ok(Lanes::ALL
+        .into_iter()
+        .find(|l| l.count() == count)
+        .expect("a count some lane width has"))
+}
+
+/// Finds which header parameters of the two loops are uniform, and records them
+/// in `lanewise`. Returns the inner loop's.
+///
+/// The outer loop's parameters other than the counter must be carried
+/// unchanged. The inner loop's are uniform until what enters them or comes back
+/// round is not.
+fn settle_params(
+    func: &Function,
+    lanewise: &mut Lanewise,
+    outer: &LoopInfo,
+    inner: &LoopInfo,
+    counter_idx: usize,
+) -> Result<Vec<InnerParam>, String> {
+    let (&[outer_latch], &[inner_latch], &[inner_entry]) =
+        (&outer.latches[..], &inner.latches[..], &inner.entries[..])
+    else {
+        return Err("a loop with more than one back edge or entry".into());
+    };
+    let egraph = lanewise.egraph;
+    let class_of = |block, idx| {
+        egraph
+            .block_param_class(block, idx as u32)
+            .ok_or("a header parameter with no class")
+    };
+    let outer_header = &func.blocks[outer.header_idx];
+    for idx in (0..outer_header.param_types.len()).filter(|&idx| idx != counter_idx) {
+        let param = class_of(outer_header.id, idx)?;
+        let back =
+            header_arg(func, outer_latch, outer_header.id, idx).ok_or("no back-edge value")?;
+        if egraph.unionfind.find_immutable(back) != param {
+            return Err("an outer-loop value that changes each iteration".into());
+        }
+        lanewise.params.insert(param);
+    }
+    let inner_header = &func.blocks[inner.header_idx];
+    let mut params = Vec::new();
+    for (idx, ty) in inner_header.param_types.iter().enumerate() {
+        let class = class_of(inner_header.id, idx)?;
+        lanewise.params.insert(class);
+        params.push(InnerParam {
+            class,
+            ty: ty.clone(),
+            entry: header_arg(func, inner_entry, inner_header.id, idx).ok_or("no entry value")?,
+            back: header_arg(func, inner_latch, inner_header.id, idx)
+                .ok_or("no back-edge value")?,
+            uniform: true,
+        });
+    }
+    loop {
+        lanewise.memo.clear();
+        let mut changed = false;
+        for p in params.iter_mut().filter(|p| p.uniform) {
+            if !lanewise.uniform(p.entry) || !lanewise.uniform(p.back) {
+                p.uniform = false;
+                lanewise.params.remove(&p.class);
+                changed = true;
+            }
+        }
+        if !changed {
+            lanewise.memo.clear();
+            return Ok(params);
+        }
+    }
+}
+
+/// Returns the uniform ones among every class the nest names.
+fn uniform_classes(
+    lanewise: &mut Lanewise,
+    effects: &[EffectfulOp],
+    inner_params: &[InnerParam],
+    cond: ClassId,
+) -> BTreeSet<ClassId> {
+    let egraph = lanewise.egraph;
+    let mut roots = vec![cond];
+    roots.extend(inner_params.iter().flat_map(|p| [p.class, p.entry, p.back]));
+    for op in effects {
+        op.for_each_class_id(|c| roots.push(c));
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(c) = roots.pop() {
+        let c = egraph.unionfind.find_immutable(c);
+        if c == ClassId::NONE || !seen.insert(c) {
+            continue;
+        }
+        lanewise.uniform(c);
+        if let Some(node) = single_node(egraph, c) {
+            roots.extend(node.children.iter().copied());
+        }
+    }
+    let settled = lanewise.memo.iter();
+    settled.filter(|&(_, &u)| u).map(|(&c, _)| c).collect()
+}
+
+/// Returns why the nest's accesses may not run a vector of outer iterations at
+/// a time, if they may not.
+fn check_dependences(
+    egraph: &EGraph,
+    alias: &AliasInfo,
+    accesses: &[Access],
+    body_range: &Range<usize>,
+    iv: &InductionVar,
+    per_vector: i64,
+) -> Result<(), String> {
+    let around: Vec<Access> = accesses
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| !body_range.contains(p))
+        .map(|(_, a)| a.clone())
+        .collect();
+    if let Some(conflict) = window_conflict(&around, iv, per_vector, alias, egraph) {
+        return Err(format!("outside the inner loop, {conflict}"));
+    }
+    let stores = || accesses.iter().filter(|s| s.is_store);
+    let apart = |load| stores().all(|s| disjoint(load, s, iv, alias, egraph));
+    if !accesses[body_range.clone()].iter().all(apart) {
+        return Err("a load in the inner loop that may read what the nest stores".into());
+    }
+    Ok(())
 }
 
 /// What the analysis of a nest settled, for [`splice_outer`].
@@ -451,7 +479,7 @@ struct Shape {
     cond: ClassId,
     cc: CondCode,
     effects: Vec<EffectfulOp>,
-    body_range: std::ops::Range<usize>,
+    body_range: Range<usize>,
     /// Positions of the loads every lane makes from one address.
     uniform_loads: Vec<usize>,
     uniform: BTreeSet<ClassId>,
@@ -476,29 +504,15 @@ fn splice_outer(
     let lanes = shape.lanes;
     let ids: [BlockId; 5] = std::array::from_fn(|_| func.fresh_block_id());
     let [vec_outer, vec_pre, vec_inner, vec_body, vec_post] = ids;
-    let param = |egraph: &mut EGraph, block: BlockId, idx: usize, ty: &Type| {
-        egraph.add_op(PureOp::BlockParam(block, idx as u32, ty.clone()), &[])
-    };
-    let constant =
-        |egraph: &mut EGraph, v: i64, ty: &Type| egraph.add_op(PureOp::Iconst(v, ty.clone()), &[]);
 
     let arity = shape.outer_types.len();
-    let mut outer_params: Vec<ClassId> = shape
-        .outer_types
-        .iter()
-        .enumerate()
-        .map(|(idx, ty)| param(egraph, vec_outer, idx, ty))
-        .collect();
+    let mut outer_params = block_params(egraph, vec_outer, &shape.outer_types);
     let inner_types: Vec<Type> = shape
         .inner_params
         .iter()
         .map(|p| if p.uniform { p.ty.clone() } else { Type::V128 })
         .collect();
-    let inner_vec_params: Vec<ClassId> = inner_types
-        .iter()
-        .enumerate()
-        .map(|(idx, ty)| param(egraph, vec_inner, idx, ty))
-        .collect();
+    let inner_vec_params = block_params(egraph, vec_inner, &inner_types);
 
     let mut substitution = BTreeMap::new();
     for (idx, &vec) in outer_params.iter().enumerate() {
@@ -514,12 +528,6 @@ fn splice_outer(
             memo.insert(p.class, Some(vec));
         }
     }
-    let mut loads = BTreeMap::new();
-    for (k, g) in groups.iter().enumerate().filter(|(_, g)| !g.is_store) {
-        for m in &g.members {
-            loads.insert(egraph.unionfind.find_immutable(m.value), (k, m.field));
-        }
-    }
     let mut tr = Translator {
         lanes,
         counter,
@@ -528,7 +536,7 @@ fn splice_outer(
         substitution,
         uniform: shape.uniform.clone(),
         groups,
-        loads,
+        loads: loaded_fields(egraph, groups),
         group_fields: HashMap::new(),
         param_steps: &shape.param_steps,
         loop_defined: &shape.loop_defined,
@@ -538,48 +546,23 @@ fn splice_outer(
         effects: Vec::new(),
     };
 
-    // The uniform loads first, in body order, each a scalar load in its own
-    // place: a later one's address may read an earlier one.
-    let mut placed = Vec::new();
-    for &position in &shape.uniform_loads {
-        let EffectfulOp::Load { addr, ty, result } = &shape.effects[position] else {
-            unreachable!("a uniform load is a load");
-        };
-        let addr = tr
-            .scalar(egraph, addr.class())
-            .ok_or("a uniform address not in the vector nest's terms")?;
-        let uid = egraph.fresh_effect_uid();
-        let new = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
-        tr.substitution
-            .insert(egraph.unionfind.find_immutable(result.class()), new);
-        placed.push((
-            (position, 0),
-            EffectfulOp::Load {
-                addr: EffOperand::Class(addr),
-                ty: ty.clone(),
-                result: EffOperand::Class(new),
-            },
-        ));
-    }
+    let mut placed = place_uniform_loads(&mut tr, egraph, shape)?;
     // Each inner parameter's way in and way round: a scalar when uniform, a
     // vector otherwise.
-    let lane_value = |tr: &mut Translator, egraph: &mut EGraph, c: ClassId, uniform: bool| {
-        if uniform {
-            tr.scalar(egraph, c)
-        } else {
-            tr.of(egraph, c)
-        }
-    };
     let mut entry_args = Vec::new();
     let mut back_args = Vec::new();
     for p in &shape.inner_params {
-        entry_args.push(
-            lane_value(&mut tr, egraph, p.entry, p.uniform)
-                .ok_or("an inner loop's entry value that is not lane-wise")?,
-        );
+        let mut lane_value = |c| {
+            if p.uniform {
+                tr.scalar(egraph, c)
+            } else {
+                tr.of(egraph, c)
+            }
+        };
+        entry_args
+            .push(lane_value(p.entry).ok_or("an inner loop's entry value that is not lane-wise")?);
         back_args.push(
-            lane_value(&mut tr, egraph, p.back, p.uniform)
-                .ok_or("an inner loop's back-edge value that is not lane-wise")?,
+            lane_value(p.back).ok_or("an inner loop's back-edge value that is not lane-wise")?,
         );
     }
     let cond = tr
@@ -591,9 +574,7 @@ fn splice_outer(
     placed.sort_by_key(|&(key, _)| key);
     let mut parts: [Vec<EffectfulOp>; 3] = Default::default();
     for ((position, _), op) in placed {
-        let part = usize::from(position >= shape.body_range.start)
-            + usize::from(position >= shape.body_range.end);
-        parts[part].push(op);
+        parts[segment_of(&shape.body_range, position)].push(op);
     }
     let [pre_ops, body_ops, post_ops] = parts;
 
@@ -611,86 +592,80 @@ fn splice_outer(
         outer_types.push(Type::V128);
         let start = lanes_add(lanes, lanes.splat_bits(shape.init), lanes.iota_bits());
         entry_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
-        let by = Translator::vec(
-            egraph,
-            VecOp::Const(lanes.splat_bits(shape.per_vector)),
-            &[],
-        );
+        let by = VecOp::Const(lanes.splat_bits(shape.per_vector));
+        let by = Translator::vec(egraph, by, &[]);
         next.push(Translator::vec(egraph, VecOp::Add(lanes), &[induction, by]));
-        outer_params.push(induction);
     }
+    outer_params.truncate(arity);
 
-    let mut blocks = Vec::new();
+    // The preheader entered the scalar nest; it now enters the vector one.
+    enter_instead(
+        func,
+        shape.preheader_idx,
+        shape.outer_id,
+        vec_outer,
+        entry_extra,
+    )?;
     let mut block = |id: BlockId, types: Vec<Type>, mut ops: Vec<EffectfulOp>, end: EffectfulOp| {
         let mut b = BasicBlock::new(id, types);
         ops.push(end);
         b.ops = ops;
-        blocks.push(b);
+        func.blocks.push(b);
     };
-    block(
-        vec_outer,
-        outer_types,
-        vec![],
-        EffectfulOp::Branch {
-            cond: EffOperand::Class(keep_going),
-            cc: CondCode::Slt,
-            bb_true: vec_pre,
-            bb_false: shape.outer_id,
-            true_args: TermArgs::Classes(vec![]),
-            false_args: TermArgs::Classes(outer_params[..arity].to_vec()),
-        },
-    );
-    block(
+    let jump = |target, args| EffectfulOp::Jump {
+        target,
+        args: TermArgs::Classes(args),
+    };
+    let branch = |cond, cc, bb_true, bb_false, false_args| EffectfulOp::Branch {
+        cond: EffOperand::Class(cond),
+        cc,
+        bb_true,
+        bb_false,
+        true_args: TermArgs::Classes(vec![]),
+        false_args: TermArgs::Classes(false_args),
+    };
+    let outer_test = branch(
+        keep_going,
+        CondCode::Slt,
         vec_pre,
-        vec![],
-        pre_ops,
-        EffectfulOp::Jump {
-            target: vec_inner,
-            args: TermArgs::Classes(entry_args),
-        },
+        shape.outer_id,
+        outer_params,
     );
-    block(
-        vec_inner,
-        inner_types,
-        vec![],
-        EffectfulOp::Branch {
-            cond: EffOperand::Class(cond),
-            cc: shape.cc,
-            bb_true: vec_body,
-            bb_false: vec_post,
-            true_args: TermArgs::Classes(vec![]),
-            false_args: TermArgs::Classes(vec![]),
-        },
-    );
-    block(
-        vec_body,
-        vec![],
-        body_ops,
-        EffectfulOp::Jump {
-            target: vec_inner,
-            args: TermArgs::Classes(back_args),
-        },
-    );
-    block(
-        vec_post,
-        vec![],
-        post_ops,
-        EffectfulOp::Jump {
-            target: vec_outer,
-            args: TermArgs::Classes(next),
-        },
-    );
-
-    // The preheader entered the scalar nest; it now enters the vector one.
-    match func.blocks[shape.preheader_idx].ops.last_mut() {
-        Some(EffectfulOp::Jump { target, args }) if *target == shape.outer_id => {
-            *target = vec_outer;
-            let mut entry: Vec<ClassId> = args.class_ids().collect();
-            entry.extend(entry_extra);
-            *args = TermArgs::Classes(entry);
-        }
-        _ => return Err("the preheader does not jump to the header".into()),
-    }
-    func.blocks.extend(blocks);
+    block(vec_outer, outer_types, vec![], outer_test);
+    block(vec_pre, vec![], pre_ops, jump(vec_inner, entry_args));
+    let inner_test = branch(cond, shape.cc, vec_body, vec_post, vec![]);
+    block(vec_inner, inner_types, vec![], inner_test);
+    block(vec_body, vec![], body_ops, jump(vec_inner, back_args));
+    block(vec_post, vec![], post_ops, jump(vec_outer, next));
     Ok(vec![vec_outer, vec_inner])
+}
+
+/// Rebuilds the loads every lane makes from one address, each a scalar load in
+/// its own place, and tells `tr` their results. In body order, since a later
+/// one's address may read an earlier one.
+fn place_uniform_loads(
+    tr: &mut Translator,
+    egraph: &mut EGraph,
+    shape: &Shape,
+) -> Result<Vec<Placed>, String> {
+    let mut placed = Vec::new();
+    for &position in &shape.uniform_loads {
+        let EffectfulOp::Load { addr, ty, result } = &shape.effects[position] else {
+            unreachable!("a uniform load is a load");
+        };
+        let addr = tr
+            .scalar(egraph, addr.class())
+            .ok_or("a uniform address not in the vector nest's terms")?;
+        let uid = egraph.fresh_effect_uid();
+        let new = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
+        tr.substitution
+            .insert(egraph.unionfind.find_immutable(result.class()), new);
+        let load = EffectfulOp::Load {
+            addr: EffOperand::Class(addr),
+            ty: ty.clone(),
+            result: EffOperand::Class(new),
+        };
+        placed.push(((position, 0), load));
+    }
+    Ok(placed)
 }

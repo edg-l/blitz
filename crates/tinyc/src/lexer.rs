@@ -100,604 +100,363 @@ pub struct SpannedToken {
     pub span: Span,
 }
 
-/// Consume an integer literal's suffix (C17 6.4.4.1): an optional `u` and an
-/// optional `l` or `ll` in either order, either case, the two `l`s matching.
-/// Returns `(unsigned, long)`; `ll` is `long`, which is 64 bits here too.
-fn take_int_suffix(
-    chars: &[char],
-    pos: &mut usize,
-    col: &mut u32,
-    line: u32,
-    start_col: u32,
-) -> Result<(bool, bool), TinyErr> {
-    let start = *pos;
-    while *pos < chars.len() && (chars[*pos].is_alphanumeric() || chars[*pos] == '_') {
-        *pos += 1;
-        *col += 1;
-    }
-    let suffix: String = chars[start..*pos].iter().collect();
-    let width = suffix.trim_start_matches(['u', 'U']);
-    let width = width.trim_end_matches(['u', 'U']);
-    let unsigned = width.len() < suffix.len();
-    let valid = matches!(width, "" | "l" | "L" | "ll" | "LL") && suffix.len() - width.len() <= 1;
-    if !valid {
-        return Err(TinyErr {
-            line,
-            col: start_col,
-            msg: format!("invalid suffix '{suffix}' on integer constant"),
-        });
-    }
-    Ok((unsigned, !width.is_empty()))
+/// Every operator and punctuator. [`Lexer::punctuation`] takes the longest that
+/// matches, so their order here does not matter (C17 6.4p4).
+const PUNCTUATION: &[(&str, Token)] = &[
+    ("+", Token::Plus),
+    ("++", Token::Increment),
+    ("+=", Token::PlusAssign),
+    ("-", Token::Minus),
+    ("--", Token::Decrement),
+    ("->", Token::Arrow),
+    ("-=", Token::MinusAssign),
+    ("*", Token::Star),
+    ("*=", Token::StarAssign),
+    ("/", Token::Slash),
+    ("/=", Token::SlashAssign),
+    ("%", Token::Percent),
+    ("%=", Token::PercentAssign),
+    ("(", Token::LParen),
+    (")", Token::RParen),
+    ("{", Token::LBrace),
+    ("}", Token::RBrace),
+    ("[", Token::LBracket),
+    ("]", Token::RBracket),
+    (",", Token::Comma),
+    (";", Token::Semi),
+    (".", Token::Dot),
+    ("...", Token::Ellipsis),
+    ("?", Token::Question),
+    (":", Token::Colon),
+    ("=", Token::Assign),
+    ("==", Token::Eq),
+    ("!", Token::Bang),
+    ("!=", Token::Ne),
+    ("<", Token::Lt),
+    ("<=", Token::Le),
+    ("<<", Token::Shl),
+    ("<<=", Token::ShlAssign),
+    (">", Token::Gt),
+    (">=", Token::Ge),
+    (">>", Token::Shr),
+    (">>=", Token::ShrAssign),
+    ("&", Token::Amp),
+    ("&&", Token::And),
+    ("&=", Token::AmpAssign),
+    ("|", Token::Pipe),
+    ("||", Token::Or),
+    ("|=", Token::PipeAssign),
+    ("^", Token::Caret),
+    ("^=", Token::CaretAssign),
+    ("~", Token::Tilde),
+];
+
+fn keyword(word: &str) -> Option<Token> {
+    Some(match word {
+        "int" => Token::Int,
+        "char" => Token::Char,
+        "short" => Token::Short,
+        "long" => Token::Long,
+        "unsigned" => Token::Unsigned,
+        "signed" => Token::Signed,
+        "void" => Token::Void,
+        "float" => Token::Float,
+        "double" => Token::Double,
+        "if" => Token::If,
+        "else" => Token::Else,
+        "while" => Token::While,
+        "for" => Token::For,
+        "do" => Token::Do,
+        "break" => Token::Break,
+        "continue" => Token::Continue,
+        "return" => Token::Return,
+        "sizeof" => Token::Sizeof,
+        "extern" => Token::Extern,
+        "struct" => Token::Struct,
+        _ => return None,
+    })
 }
 
-/// Decode the escape sequence whose backslash is just behind `pos` (C17
-/// 6.4.4.4): the simple escapes, up to three octal digits, or `x` and hex
-/// digits. Leaves `pos` after it.
-fn lex_escape(chars: &[char], pos: &mut usize, col: &mut u32, line: u32) -> Result<u8, TinyErr> {
-    let err = |col: u32, msg: String| TinyErr { line, col, msg };
-    let Some(&esc) = chars.get(*pos) else {
-        return Err(err(*col, "unterminated escape sequence".into()));
-    };
-    let esc_col = *col;
-    *pos += 1;
-    *col += 1;
-    let simple = match esc {
-        'n' => Some(b'\n'),
-        't' => Some(b'\t'),
-        'r' => Some(b'\r'),
-        'a' => Some(0x07),
-        'b' => Some(0x08),
-        'f' => Some(0x0C),
-        'v' => Some(0x0B),
-        '\\' | '\'' | '"' | '?' => Some(esc as u8),
-        _ => None,
-    };
-    if let Some(byte) = simple {
-        return Ok(byte);
-    }
-    let (radix, max_digits, first) = match esc {
-        '0'..='7' => (8, 3, Some(esc)),
-        'x' => (16, usize::MAX, None),
-        other => return Err(err(esc_col, format!("unknown escape sequence '\\{other}'"))),
-    };
-    let mut digits: String = first.into_iter().collect();
-    while digits.len() < max_digits && chars.get(*pos).is_some_and(|c| c.is_digit(radix)) {
-        digits.push(chars[*pos]);
-        *pos += 1;
-        *col += 1;
-    }
-    if digits.is_empty() {
-        return Err(err(esc_col, "'\\x' with no hex digits".into()));
-    }
-    u32::from_str_radix(&digits, radix)
-        .ok()
-        .and_then(|v| u8::try_from(v).ok())
-        .ok_or_else(|| {
-            err(
-                esc_col,
-                format!("escape sequence '\\{esc}' out of range for a byte"),
-            )
-        })
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
-/// Parse the exponent, optional f/F suffix, and convert accumulated float string to a token.
-/// `start` is the index in `chars` where the float literal began (for building the string).
-/// `pos` and `col` are advanced past the exponent and suffix.
-fn finish_float_literal(
-    chars: &[char],
-    pos: &mut usize,
-    col: &mut u32,
-    start: usize,
-    line: u32,
-    start_col: u32,
-) -> Result<Token, TinyErr> {
-    // Optional exponent
-    if *pos < chars.len() && (chars[*pos] == 'e' || chars[*pos] == 'E') {
-        *pos += 1;
-        *col += 1;
-        if *pos < chars.len() && (chars[*pos] == '+' || chars[*pos] == '-') {
-            *pos += 1;
-            *col += 1;
-        }
-        while *pos < chars.len() && chars[*pos].is_ascii_digit() {
-            *pos += 1;
-            *col += 1;
-        }
-    }
-    let s: String = chars[start..*pos].iter().collect();
-    // Optional f/F suffix
-    let has_f_suffix = if *pos < chars.len() && (chars[*pos] == 'f' || chars[*pos] == 'F') {
-        *pos += 1;
-        *col += 1;
-        true
-    } else {
-        false
-    };
-    let val: f64 = s.parse().map_err(|_| TinyErr {
-        line,
-        col: start_col,
-        msg: format!("invalid float literal '{s}'"),
-    })?;
-    Ok(Token::FloatLit(val.to_bits(), has_f_suffix))
+/// The source and the position reached in it.
+struct Lexer {
+    chars: Vec<char>,
+    pos: usize,
+    here: Span,
 }
 
 pub fn tokenize(input: &str) -> Result<Vec<SpannedToken>, TinyErr> {
+    let mut lexer = Lexer {
+        chars: input.chars().collect(),
+        pos: 0,
+        here: Span { line: 1, col: 1 },
+    };
     let mut tokens = Vec::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut pos = 0usize;
-    let mut line = 1u32;
-    let mut col = 1u32;
-
-    while pos < chars.len() {
-        let ch = chars[pos];
-
-        // Skip whitespace
-        if ch.is_whitespace() {
-            if ch == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
-            pos += 1;
-            continue;
+    loop {
+        lexer.skip_blanks();
+        let span = lexer.here;
+        let token = lexer.token(span)?;
+        let done = token == Token::Eof;
+        tokens.push(SpannedToken { token, span });
+        if done {
+            return Ok(tokens);
         }
+    }
+}
 
-        // Skip line comments
-        if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/' {
-            while pos < chars.len() && chars[pos] != '\n' {
-                pos += 1;
-            }
-            continue;
-        }
-
-        let span = Span { line, col };
-
-        let tok = match ch {
-            '+' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '+' {
-                    pos += 2;
-                    col += 2;
-                    Token::Increment
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::PlusAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Plus
-                }
-            }
-            '-' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '-' {
-                    pos += 2;
-                    col += 2;
-                    Token::Decrement
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '>' {
-                    pos += 2;
-                    col += 2;
-                    Token::Arrow
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::MinusAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Minus
-                }
-            }
-            '*' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::StarAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Star
-                }
-            }
-            '/' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::SlashAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Slash
-                }
-            }
-            '%' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::PercentAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Percent
-                }
-            }
-            '(' => {
-                pos += 1;
-                col += 1;
-                Token::LParen
-            }
-            ')' => {
-                pos += 1;
-                col += 1;
-                Token::RParen
-            }
-            '{' => {
-                pos += 1;
-                col += 1;
-                Token::LBrace
-            }
-            '}' => {
-                pos += 1;
-                col += 1;
-                Token::RBrace
-            }
-            '[' => {
-                pos += 1;
-                col += 1;
-                Token::LBracket
-            }
-            ']' => {
-                pos += 1;
-                col += 1;
-                Token::RBracket
-            }
-            ',' => {
-                pos += 1;
-                col += 1;
-                Token::Comma
-            }
-            ';' => {
-                pos += 1;
-                col += 1;
-                Token::Semi
-            }
-            '.' => {
-                // `...` first: the float-literal lookahead below would take the
-                // second dot for the start of `.5`.
-                if pos + 2 < chars.len() && chars[pos + 1] == '.' && chars[pos + 2] == '.' {
-                    pos += 3;
-                    col += 3;
-                    Token::Ellipsis
-                }
-                // Check if this is a float literal starting with '.' (e.g. `.5`)
-                else if pos + 1 < chars.len() && chars[pos + 1].is_ascii_digit() {
-                    // Parse as float literal starting with '.'
-                    let start = pos;
-                    pos += 1; // consume '.'
-                    col += 1;
-                    while pos < chars.len() && chars[pos].is_ascii_digit() {
-                        pos += 1;
-                        col += 1;
-                    }
-                    finish_float_literal(&chars, &mut pos, &mut col, start, line, span.col)?
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Dot
-                }
-            }
-            '?' => {
-                pos += 1;
-                col += 1;
-                Token::Question
-            }
-            ':' => {
-                pos += 1;
-                col += 1;
-                Token::Colon
-            }
-            '=' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::Eq
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Assign
-                }
-            }
-            '!' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::Ne
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Bang
-                }
-            }
-            '<' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '<' {
-                    if pos + 2 < chars.len() && chars[pos + 2] == '=' {
-                        pos += 3;
-                        col += 3;
-                        Token::ShlAssign
-                    } else {
-                        pos += 2;
-                        col += 2;
-                        Token::Shl
-                    }
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::Le
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Lt
-                }
-            }
-            '>' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '>' {
-                    if pos + 2 < chars.len() && chars[pos + 2] == '=' {
-                        pos += 3;
-                        col += 3;
-                        Token::ShrAssign
-                    } else {
-                        pos += 2;
-                        col += 2;
-                        Token::Shr
-                    }
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::Ge
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Gt
-                }
-            }
-            '&' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '&' {
-                    pos += 2;
-                    col += 2;
-                    Token::And
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::AmpAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Amp
-                }
-            }
-            '|' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '|' {
-                    pos += 2;
-                    col += 2;
-                    Token::Or
-                } else if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::PipeAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Pipe
-                }
-            }
-            '^' => {
-                if pos + 1 < chars.len() && chars[pos + 1] == '=' {
-                    pos += 2;
-                    col += 2;
-                    Token::CaretAssign
-                } else {
-                    pos += 1;
-                    col += 1;
-                    Token::Caret
-                }
-            }
-            '~' => {
-                pos += 1;
-                col += 1;
-                Token::Tilde
-            }
-            c if c.is_ascii_digit() => {
-                let token_start = pos;
-                let hex = c == '0' && matches!(chars.get(pos + 1), Some('x' | 'X'));
-                let start = if hex { pos + 2 } else { pos };
-                let is_digit = |c: char| {
-                    if hex {
-                        c.is_ascii_hexdigit()
-                    } else {
-                        c.is_ascii_digit()
-                    }
-                };
-                pos = start;
-                while chars.get(pos).is_some_and(|&c| is_digit(c)) {
-                    pos += 1;
-                }
-                col += (pos - token_start) as u32;
-                let is_float = !hex
-                    && (matches!(chars.get(pos), Some('e' | 'E'))
-                        || (chars.get(pos) == Some(&'.') && chars.get(pos + 1) != Some(&'.')));
-                if is_float {
-                    if chars.get(pos) == Some(&'.') {
-                        pos += 1;
-                        col += 1;
-                        while pos < chars.len() && chars[pos].is_ascii_digit() {
-                            pos += 1;
-                            col += 1;
-                        }
-                    }
-                    finish_float_literal(&chars, &mut pos, &mut col, start, line, span.col)?
-                } else {
-                    let digits: String = chars[start..pos].iter().collect();
-                    if hex && digits.is_empty() {
-                        return Err(TinyErr {
-                            line,
-                            col: span.col,
-                            msg: "expected hex digits after '0x'".into(),
-                        });
-                    }
-                    // A leading 0 makes the constant octal (6.4.4.1p3).
-                    let (radix, digits) = if hex {
-                        (16, digits.as_str())
-                    } else if digits.len() > 1 && digits.starts_with('0') {
-                        (8, &digits[1..])
-                    } else {
-                        (10, digits.as_str())
-                    };
-                    let value = u64::from_str_radix(digits, radix).map_err(|e| TinyErr {
-                        line,
-                        col: span.col,
-                        msg: match e.kind() {
-                            std::num::IntErrorKind::PosOverflow => {
-                                "integer constant does not fit in 64 bits".into()
-                            }
-                            _ => format!("invalid digit in octal constant '0{digits}'"),
-                        },
-                    })?;
-                    let (unsigned, long) =
-                        take_int_suffix(&chars, &mut pos, &mut col, line, span.col)?;
-                    let constant = IntConst::from_literal(value, radix == 10, unsigned, long)
-                        .ok_or_else(|| TinyErr {
-                            line,
-                            col: span.col,
-                            msg: "decimal constant does not fit in long; add a 'u' suffix \
-                                  to make it unsigned long"
-                                .into(),
-                        })?;
-                    Token::IntLit(constant)
-                }
-            }
-            '\'' => {
-                pos += 1;
-                col += 1;
-                let byte = match chars.get(pos) {
-                    Some('\\') => {
-                        pos += 1;
-                        col += 1;
-                        lex_escape(&chars, &mut pos, &mut col, line)?
-                    }
-                    Some(&c) if c != '\'' && c != '\n' && c.is_ascii() => {
-                        pos += 1;
-                        col += 1;
-                        c as u8
-                    }
-                    Some(&c) if c != '\'' && c != '\n' => {
-                        return Err(TinyErr {
-                            line,
-                            col: span.col,
-                            msg: format!("character constant '{c}' is not a single byte"),
-                        });
-                    }
-                    _ => {
-                        return Err(TinyErr {
-                            line,
-                            col: span.col,
-                            msg: "empty or unterminated character constant".into(),
-                        });
-                    }
-                };
-                if chars.get(pos) != Some(&'\'') {
-                    return Err(TinyErr {
-                        line,
-                        col: span.col,
-                        msg: "character constant holds more than one character, or is \
-                              unterminated"
-                            .into(),
-                    });
-                }
-                pos += 1;
-                col += 1;
-                Token::IntLit(IntConst::char_constant(byte))
-            }
-            c if c.is_alphabetic() || c == '_' => {
-                let start = pos;
-                while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
-                    pos += 1;
-                    col += 1;
-                }
-                let s: String = chars[start..pos].iter().collect();
-                match s.as_str() {
-                    "int" => Token::Int,
-                    "char" => Token::Char,
-                    "short" => Token::Short,
-                    "long" => Token::Long,
-                    "unsigned" => Token::Unsigned,
-                    "signed" => Token::Signed,
-                    "void" => Token::Void,
-                    "float" => Token::Float,
-                    "double" => Token::Double,
-                    "if" => Token::If,
-                    "else" => Token::Else,
-                    "while" => Token::While,
-                    "for" => Token::For,
-                    "do" => Token::Do,
-                    "break" => Token::Break,
-                    "continue" => Token::Continue,
-                    "return" => Token::Return,
-                    "sizeof" => Token::Sizeof,
-                    "extern" => Token::Extern,
-                    "struct" => Token::Struct,
-                    _ => Token::Ident(s),
-                }
-            }
-            '"' => {
-                pos += 1;
-                col += 1;
-                let mut bytes = Vec::new();
-                loop {
-                    if pos >= chars.len() {
-                        return Err(TinyErr {
-                            line,
-                            col: span.col,
-                            msg: "unterminated string literal".into(),
-                        });
-                    }
-                    let c = chars[pos];
-                    if c == '"' {
-                        pos += 1;
-                        col += 1;
-                        break;
-                    }
-                    if c == '\\' {
-                        pos += 1;
-                        col += 1;
-                        bytes.push(lex_escape(&chars, &mut pos, &mut col, line)?);
-                    } else {
-                        let mut buf = [0u8; 4];
-                        let encoded = c.encode_utf8(&mut buf);
-                        bytes.extend_from_slice(encoded.as_bytes());
-                        pos += 1;
-                        col += 1;
-                    }
-                }
-                Token::StringLit(bytes)
-            }
-            other => {
-                return Err(TinyErr {
-                    line,
-                    col,
-                    msg: format!("unexpected character '{other}'"),
-                });
-            }
-        };
-
-        tokens.push(SpannedToken { token: tok, span });
+impl Lexer {
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.pos + ahead).copied()
     }
 
-    tokens.push(SpannedToken {
-        token: Token::Eof,
-        span: Span { line, col },
-    });
+    /// Steps over `n` characters of the current line.
+    fn advance(&mut self, n: usize) {
+        self.pos += n;
+        self.here.col += n as u32;
+    }
 
-    Ok(tokens)
+    /// Takes characters while `accept` holds.
+    fn take_while(&mut self, accept: impl Fn(char) -> bool) -> String {
+        let start = self.pos;
+        while self.peek(0).is_some_and(&accept) {
+            self.advance(1);
+        }
+        self.chars[start..self.pos].iter().collect()
+    }
+
+    /// Takes the next character if `accept` holds of it.
+    fn take_if(&mut self, accept: impl Fn(char) -> bool) -> Option<char> {
+        let c = self.peek(0).filter(|&c| accept(c))?;
+        self.advance(1);
+        Some(c)
+    }
+
+    /// Skips white space and line comments.
+    fn skip_blanks(&mut self) {
+        while let Some(c) = self.peek(0) {
+            if c == '\n' {
+                self.pos += 1;
+                self.here = Span {
+                    line: self.here.line + 1,
+                    col: 1,
+                };
+            } else if c.is_whitespace() {
+                self.advance(1);
+            } else if c == '/' && self.peek(1) == Some('/') {
+                self.take_while(|c| c != '\n');
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Lexes the token starting at `span`, the current position.
+    fn token(&mut self, span: Span) -> Result<Token, TinyErr> {
+        let Some(c) = self.peek(0) else {
+            return Ok(Token::Eof);
+        };
+        let digit_after_dot = c == '.' && self.peek(1).is_some_and(|c| c.is_ascii_digit());
+        if c.is_ascii_digit() || digit_after_dot {
+            return self.number(span);
+        }
+        if c.is_alphabetic() || c == '_' {
+            let word = self.take_while(is_word);
+            return Ok(keyword(&word).unwrap_or(Token::Ident(word)));
+        }
+        match c {
+            '\'' => self.character(span),
+            '"' => self.string(span),
+            _ => self
+                .punctuation()
+                .ok_or_else(|| error(span, format!("unexpected character '{c}'"))),
+        }
+    }
+
+    fn punctuation(&mut self) -> Option<Token> {
+        let here = |text: &str| {
+            let mut ahead = text.chars().enumerate();
+            ahead.all(|(i, c)| self.peek(i) == Some(c))
+        };
+        let (text, token) = PUNCTUATION
+            .iter()
+            .filter(|(text, _)| here(text))
+            .max_by_key(|(text, _)| text.len())?;
+        self.advance(text.len());
+        Some(token.clone())
+    }
+
+    fn number(&mut self, span: Span) -> Result<Token, TinyErr> {
+        if self.peek(0) == Some('0') && matches!(self.peek(1), Some('x' | 'X')) {
+            self.advance(2);
+            let digits = self.take_while(|c| c.is_ascii_hexdigit());
+            if digits.is_empty() {
+                return Err(error(span, "expected hex digits after '0x'"));
+            }
+            return self.integer(span, &digits, 16);
+        }
+        let digits = self.take_while(|c| c.is_ascii_digit());
+        // `1..` is no float: the second dot starts another token.
+        let fraction = self.peek(0) == Some('.') && self.peek(1) != Some('.');
+        if fraction || matches!(self.peek(0), Some('e' | 'E')) {
+            return self.float(span, digits);
+        }
+        // A leading 0 makes the constant octal (C17 6.4.4.1p3).
+        match digits.strip_prefix('0') {
+            Some(octal) if !octal.is_empty() => self.integer(span, octal, 8),
+            _ => self.integer(span, &digits, 10),
+        }
+    }
+
+    /// Lexes the rest of a floating constant whose digits before the point are
+    /// `text`: a fraction, an exponent and an `f` suffix, each optional.
+    fn float(&mut self, span: Span, mut text: String) -> Result<Token, TinyErr> {
+        if let Some(dot) = self.take_if(|c| c == '.') {
+            text.push(dot);
+            text += &self.take_while(|c| c.is_ascii_digit());
+        }
+        if let Some(e) = self.take_if(|c| matches!(c, 'e' | 'E')) {
+            text.push(e);
+            text.extend(self.take_if(|c| matches!(c, '+' | '-')));
+            text += &self.take_while(|c| c.is_ascii_digit());
+        }
+        let single = self.take_if(|c| matches!(c, 'f' | 'F')).is_some();
+        let value: f64 = text
+            .parse()
+            .map_err(|_| error(span, format!("invalid float literal '{text}'")))?;
+        Ok(Token::FloatLit(value.to_bits(), single))
+    }
+
+    /// Lexes the suffix of the integer constant whose digits are `digits`.
+    fn integer(&mut self, span: Span, digits: &str, radix: u32) -> Result<Token, TinyErr> {
+        let value = u64::from_str_radix(digits, radix).map_err(|e| match e.kind() {
+            std::num::IntErrorKind::PosOverflow => {
+                error(span, "integer constant does not fit in 64 bits")
+            }
+            _ => error(span, format!("invalid digit in octal constant '0{digits}'")),
+        })?;
+        let (unsigned, long) = self.integer_suffix(span)?;
+        IntConst::from_literal(value, radix == 10, unsigned, long)
+            .map(Token::IntLit)
+            .ok_or_else(|| {
+                error(
+                    span,
+                    "decimal constant does not fit in long; add a 'u' suffix \
+                     to make it unsigned long",
+                )
+            })
+    }
+
+    /// Takes an integer constant's suffix (C17 6.4.4.1): an optional `u` and an
+    /// optional `l` or `ll` in either order, either case, the two `l`s matching.
+    /// Returns `(unsigned, long)`; `ll` is `long`, which is 64 bits here too.
+    fn integer_suffix(&mut self, span: Span) -> Result<(bool, bool), TinyErr> {
+        let suffix = self.take_while(is_word);
+        let width = suffix.trim_start_matches(['u', 'U']);
+        let width = width.trim_end_matches(['u', 'U']);
+        let unsigned = width.len() < suffix.len();
+        let valid =
+            matches!(width, "" | "l" | "L" | "ll" | "LL") && suffix.len() - width.len() <= 1;
+        if !valid {
+            return Err(error(
+                span,
+                format!("invalid suffix '{suffix}' on integer constant"),
+            ));
+        }
+        Ok((unsigned, !width.is_empty()))
+    }
+
+    fn character(&mut self, span: Span) -> Result<Token, TinyErr> {
+        self.advance(1);
+        let byte = match self.peek(0) {
+            Some('\\') => self.escape()?,
+            Some(c) if c != '\'' && c != '\n' => {
+                self.advance(1);
+                u8::try_from(c).ok().filter(u8::is_ascii).ok_or_else(|| {
+                    error(
+                        span,
+                        format!("character constant '{c}' is not a single byte"),
+                    )
+                })?
+            }
+            _ => return Err(error(span, "empty or unterminated character constant")),
+        };
+        if self.take_if(|c| c == '\'').is_none() {
+            return Err(error(
+                span,
+                "character constant holds more than one character, or is unterminated",
+            ));
+        }
+        Ok(Token::IntLit(IntConst::char_constant(byte)))
+    }
+
+    fn string(&mut self, span: Span) -> Result<Token, TinyErr> {
+        self.advance(1);
+        let mut bytes = Vec::new();
+        loop {
+            match self.peek(0) {
+                None => return Err(error(span, "unterminated string literal")),
+                Some('"') => {
+                    self.advance(1);
+                    return Ok(Token::StringLit(bytes));
+                }
+                Some('\\') => bytes.push(self.escape()?),
+                Some(c) => {
+                    self.advance(1);
+                    bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+            }
+        }
+    }
+
+    /// Decodes the escape sequence at the current backslash (C17 6.4.4.4): the
+    /// simple escapes, up to three octal digits, or `x` and hex digits.
+    fn escape(&mut self) -> Result<u8, TinyErr> {
+        self.advance(1);
+        let span = self.here;
+        let Some(c) = self.take_if(|_| true) else {
+            return Err(error(span, "unterminated escape sequence"));
+        };
+        let (radix, max_digits, mut digits) = match c {
+            'n' => return Ok(b'\n'),
+            't' => return Ok(b'\t'),
+            'r' => return Ok(b'\r'),
+            'a' => return Ok(0x07),
+            'b' => return Ok(0x08),
+            'f' => return Ok(0x0C),
+            'v' => return Ok(0x0B),
+            '\\' | '\'' | '"' | '?' => return Ok(c as u8),
+            '0'..='7' => (8, 3, String::from(c)),
+            'x' => (16, usize::MAX, String::new()),
+            _ => {
+                return Err(error(span, format!("unknown escape sequence '\\{c}'")));
+            }
+        };
+        while digits.len() < max_digits
+            && let Some(digit) = self.take_if(|c| c.is_digit(radix))
+        {
+            digits.push(digit);
+        }
+        if digits.is_empty() {
+            return Err(error(span, "'\\x' with no hex digits"));
+        }
+        u8::from_str_radix(&digits, radix).map_err(|_| {
+            error(
+                span,
+                format!("escape sequence '\\{c}' out of range for a byte"),
+            )
+        })
+    }
+}
+
+fn error(at: Span, msg: impl Into<String>) -> TinyErr {
+    TinyErr {
+        line: at.line,
+        col: at.col,
+        msg: msg.into(),
+    }
 }
 
 #[cfg(test)]

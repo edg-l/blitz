@@ -296,7 +296,7 @@ struct RoutedArg {
 /// so these go one at a time.
 ///
 /// Decided per argument, by the destination it feeds. An edge can pass one
-/// routed parameter's VReg to a different parameter. `build_phi_copies` reads an
+/// routed parameter's VReg to a different parameter. `edge_copies` reads an
 /// argument index with no operand as one whose store is already in the block.
 fn store_slot_routed_arguments(st: &mut FnState, dom: &DomOrder) {
     for (block_idx, block) in st.func.blocks.iter().enumerate() {

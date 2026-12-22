@@ -43,14 +43,9 @@ use crate::x86::reg::{Reg, RegClass};
 /// A register is not the only answer an allocator has to be able to give. The
 /// splitter already routes a block parameter through a frame slot -- a parameter
 /// no phi copy can write to a register, because there is no register to write --
-/// and that answer had nowhere to go: `vreg_to_reg` maps to `Reg`, so the fact
-/// lived in a side table (`BlockParamSlotMap`) that every consumer had to be
-/// handed separately and remember to consult. A lookup that missed both meant
-/// "no register", which `terminator.rs` could only treat as "emit nothing".
-///
-/// Naming the second answer is what lets a value in a slot be a value like any
-/// other. It is also the sentence an allocator that spills by default has to be
-/// able to say at all.
+/// and an allocator that spills by default keeps every value in one. Naming both
+/// answers lets a value in a slot be a value like any other, and leaves "no
+/// place at all" to mean an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Assignment {
     /// In a physical register for its whole live range.

@@ -115,8 +115,9 @@ Source (C via tinyc)
     range of each counter (`record_counter_ranges`, from the exit test --
     known bits alone cannot see it). Shared by `lsr`, `vectorize`
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
-  - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver,
-    shape and splice; `reduce.rs` reductions; `group.rs` records and their
+  - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver
+    and the loop's shape; `splice.rs` the vector loop put in front of the scalar
+    one; `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying
     across lanes): a loop whose body is a
@@ -152,7 +153,9 @@ Source (C via tinyc)
   - `split/` -- Pressure-driven live-range splitting. `mod.rs`: `SplitRequest`, `plan_splits` and which points of a block to relieve; `liveness.rs`: live sets and pressure; `victims.rs`: which values leave one overfull point, and how; `params.rs`: block parameters that live in a slot, one method per rule; `plan.rs`: `PlanBuilder`, the one place that makes stores and reloads, and `apply_plan_to`; `format.rs`: the `split` trace
   - `canon.rs` -- Canonicalize CFG `ClassId`s after each e-class merging pass
   - `precolor.rs` -- ABI register constraints for calls
-  - `terminator.rs` -- Terminator lowering, phi-copy sequentialization
+  - `terminator.rs` -- Lowers returns, jumps and branches, and picks which side of a branch falls through
+  - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
+  - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `tail_call.rs` -- Which calls leave the function by a jump, decided before the frame layout so that a function with no other call needs no stack alignment; a pointer to a local that escapes keeps every call a call
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
     on the emitted item lists after allocation, so nothing in the e-graph or the
