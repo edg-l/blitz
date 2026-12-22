@@ -724,7 +724,7 @@ that is not a cost.
 
 ## Slot routing ranked by cost, not by count
 
-`split::detect_blockparam_slot_routing` routed a block parameter through a slot
+`split::params::route_to_slots` routed a block parameter through a slot
 at an over-budget point unless the values the pressure loop could spill there
 outnumbered twice the excess. Count, not cost: in `call_in_pressure`'s inner
 loop 22 values were live against 14 registers, and the 5 spillable ones were the
@@ -2545,7 +2545,7 @@ contradicting optimizations, and blitz runs a pressure-blind DAG scheduler into 
 Chaitin-Briggs colourer whose spill pass is spill-everywhere.
 
 **The order is *not* backwards, and an earlier draft of this section said it
-was.** `split.rs` is already the spill-before-colour pass Braun-Hack (CC 2009,
+was.** `compile/split/` is already the spill-before-colour pass Braun-Hack (CC 2009,
 *Register Spilling and Live-Range Splitting for SSA-Form Programs*) describes:
 pressure-driven, run ahead of allocation, and gated on a real colouring probe
 (`spill_rounds` of 0). `allocate_global`'s colour-then-spill loop is the

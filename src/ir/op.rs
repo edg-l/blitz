@@ -1270,6 +1270,19 @@ impl Op {
         }
     }
 
+    /// Whether this stands in the schedule for a call.
+    pub fn is_call(&self) -> bool {
+        matches!(
+            self,
+            Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::VoidCallBarrier)
+        )
+    }
+
+    /// Whether this takes one result out of an instruction that has two.
+    pub fn is_projection(&self) -> bool {
+        matches!(self, Op::Pure(PureOp::Proj0 | PureOp::Proj1))
+    }
+
     /// Whether this stands in the schedule for an effectful op of the CFG.
     pub fn is_barrier(&self) -> bool {
         matches!(

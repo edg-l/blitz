@@ -55,7 +55,7 @@ through a snapshot from before the splitter, is a bug.**
    merge it makes is not local, so it checks its own result (no block emits more
    barrier results than its effectful ops produce) and restores the CFG otherwise.
 3. **Scheduling**, then `flags_remat`.
-4. **The splitter** (`split.rs`, `-O1`), only where a trial colouring fails: spills
+4. **The splitter** (`split/`, `-O1`), only where a trial colouring fails: spills
    or rematerializes by pressure and routes block parameters to slots.
 5. **Colouring** (`allocate_global`, `-O1`): Chaitin-Briggs with optimistic
    coalescing and a function-wide spill loop, one slot per spilled VReg. The loop
@@ -63,7 +63,7 @@ through a snapshot from before the splitter, is a bug.**
 6. **`regalloc::fast`** (`-O0`): every value in a slot, registers borrowed one
    instruction at a time. No liveness, colouring or splitting, on purpose: it is
    the second opinion `run_diff.sh` compares against.
-7. **`compile/mod.rs`** builds phi copies and lowers. It resolves nothing.
+7. **`compile/blocks.rs` and `terminator.rs`** lower, and build the phi copies. They resolve nothing.
 
 ### Slot routing
 

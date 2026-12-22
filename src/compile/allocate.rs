@@ -25,7 +25,9 @@ use super::barrier::{
 };
 use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_params};
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
-use super::split::{self, SlotSpilledParamInfo, SplitPlan};
+use super::split::{
+    MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, plan_splits,
+};
 use super::state::FnState;
 use super::{CompileError, order};
 
@@ -105,7 +107,7 @@ pub(super) fn allocate(
 
     // Commits an empty plan, which marks the class map as past the splitter.
     // `collect_block_param_vregs_per_block` asserts on that mark.
-    split::apply_plan_to(
+    apply_plan_to(
         &mut st.schedules,
         &mut st.class_to_vreg,
         &mut st.next_vreg,
@@ -192,7 +194,7 @@ fn split_until_it_colours(
     // register more than that. The splitter then holds one back: the allocator's
     // own spilling cannot take a block parameter, which is usually in the way.
     let mut call_crossing_reserve = 0;
-    for round in 0..split::MAX_SPLIT_ROUNDS {
+    for round in 0..MAX_SPLIT_ROUNDS {
         if round > 0 {
             let inputs = ScheduleInputs::of(st);
             let probe = run_allocator(st, fixed, &inputs, |request, slots, types| {
@@ -204,26 +206,24 @@ fn split_until_it_colours(
         }
 
         let liveness = compute_global_liveness(&st.schedules, &fixed.cfg_succs, &phi_uses);
-        let plan = split::plan_splits(
-            &st.schedules,
-            &st.class_to_vreg,
-            st.extraction,
-            st.egraph,
-            &st.cost_model,
-            &liveness,
-            available_gpr_colors(st.opts.force_frame_pointer),
-            AVAILABLE_XMM_COLORS,
+        let request = SplitRequest {
+            func: st.func,
+            dom: &dom,
+            egraph: st.egraph,
+            extraction: st.extraction,
+            cost_model: &st.cost_model,
+            block_param_map: st.block_param_map,
+            arg_locs: &st.arg_locs,
+            loop_depths: &fixed.loop_depths,
+            schedules: &st.schedules,
+            class_to_vreg: &st.class_to_vreg,
+            liveness: &liveness,
+            gpr_budget: available_gpr_colors(st.opts.force_frame_pointer),
+            xmm_budget: AVAILABLE_XMM_COLORS,
             call_crossing_reserve,
-            st.next_vreg,
-            &mut st.slots,
-            &mut st.vreg_types,
-            &fixed.loop_depths,
-            st.func,
-            &dom,
-            st.block_param_map,
-            &st.slot_params,
-            &st.arg_locs,
-        );
+            slot_params: &st.slot_params,
+        };
+        let plan = plan_splits(&request, st.next_vreg, &mut st.slots, &mut st.vreg_types);
         let converged = plan.is_empty();
         apply_plan(st, plan, &mut fixed.call_arg_precolors);
         store_slot_routed_arguments(st, &dom);
@@ -243,26 +243,20 @@ fn split_until_it_colours(
 /// Commits one round's plan to the schedules, and moves each call argument's
 /// ABI register to the reload that now carries it.
 fn apply_plan(st: &mut FnState, plan: SplitPlan, call_arg_precolors: &mut [(VReg, Reg)]) {
-    st.slot_params.extend(plan.slot_spilled_params.clone());
+    st.slot_params.extend(plan.slot_params.clone());
 
     let call_args: BTreeSet<VReg> = call_arg_precolors.iter().map(|&(v, _)| v).collect();
     // The first rewrite of a VReg is the one at its call. Later ones are reloads
     // for other uses, which must not inherit the ABI register.
     let mut reload_of: BTreeMap<VReg, VReg> = BTreeMap::new();
-    for &(block, inst, operand, reload) in &plan.operand_rewrites {
-        let old = st
-            .schedules
-            .get(block)
-            .and_then(|sched| sched.get(inst))
-            .and_then(|inst| inst.operands.get(operand));
-        if let Some(&old) = old
-            && call_args.contains(&old)
-        {
-            reload_of.entry(old).or_insert(reload);
+    for rewrite in &plan.rewrites {
+        let old = st.schedules[rewrite.block][rewrite.inst].operands[rewrite.operand];
+        if call_args.contains(&old) {
+            reload_of.entry(old).or_insert(rewrite.to);
         }
     }
 
-    split::apply_plan_to(
+    apply_plan_to(
         &mut st.schedules,
         &mut st.class_to_vreg,
         &mut st.next_vreg,

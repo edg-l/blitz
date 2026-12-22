@@ -148,7 +148,7 @@ Source (C via tinyc)
   - `flags_remat.rs` -- Re-emits a comparison wherever its flags would be read after something wrote EFLAGS; `BLITZ_VERIFY` checks the result
   - `barrier.rs` -- Barrier groups, `populate_effectful_operands` (call/load/store arg liveness)
   - `program_point.rs` -- `ProgramPoint` type for range-keyed class/vreg lookups
-  - `split.rs` -- Pressure-driven live-range splitting pass
+  - `split/` -- Pressure-driven live-range splitting. `mod.rs`: `SplitRequest`, `plan_splits` and which points of a block to relieve; `liveness.rs`: live sets and pressure; `victims.rs`: which values leave one overfull point, and how; `params.rs`: block parameters that live in a slot, one method per rule; `plan.rs`: `PlanBuilder`, the one place that makes stores and reloads, and `apply_plan_to`; `format.rs`: the `split` trace
   - `canon.rs` -- Canonicalize CFG `ClassId`s after each e-class merging pass
   - `precolor.rs` -- ABI register constraints for calls
   - `terminator.rs` -- Terminator lowering, phi-copy sequentialization

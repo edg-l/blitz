@@ -311,6 +311,6 @@ separated form as a flag and dies with "expected one argument".
   owns it. So there is no number-range discrimination left to get wrong, and
   `BLITZ_DEBUG=slots` names the owner beside every access -- what a suspicious
   access means depends on it, since a splitter slot spans blocks. A spill op naming a slot no pass
-  allocated is caught by a `debug_assert` in `compile/mod.rs`; nothing downstream
+  allocated is caught by an assertion in `compile/blocks.rs`; nothing downstream
   can see that shape, because the displacement is well-formed and the store
   writes it.
