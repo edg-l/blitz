@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::emit::const_mul::expand_const_muls;
 use crate::emit::peephole::peephole;
 use crate::emit::phi_elim::copy_step_insts;
 use crate::ir::effectful::BlockId;
@@ -88,6 +89,9 @@ pub(super) fn lower_blocks(
                 })
                 .collect();
             insts = peephole(insts, &tail);
+        }
+        if ctx.st.opts.enable_const_mul {
+            insts = expand_const_muls(insts, ctx.latency_bound.contains(&block_idx));
         }
         let mut items: Vec<BlockItem> = insts.into_iter().map(BlockItem::Inst).collect();
         items.extend(term_items);

@@ -5,7 +5,7 @@
 // and an address computation nothing else reads.
 struct P { int x; int y; long tag; };
 
-long f(struct P *p) {
+__attribute__((noinline)) long f(struct P *p) {
     p->tag = 5;
     p->x = 3;
     return p->tag;
@@ -16,7 +16,8 @@ int main() {
     return (int)f(&q);
 }
 
-// CHECK-LABEL: # main
-// CHECK: mov    QWORD PTR [{{[a-z0-9]+}}+0x8],
+// RUN: %tinyc %s --emit-asm 2>&1
+// CHECK-LABEL: # f
+// CHECK: mov    QWORD PTR [rdi+0x8],
 // CHECK-NOT: [{{[a-z0-9]+}}+{{[a-z0-9]+}}*1]
 // EXIT: 5

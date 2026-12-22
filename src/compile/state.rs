@@ -84,6 +84,8 @@ pub(super) struct LowerCtx<'a> {
     pub frame: &'a FrameLayout,
     /// The parameters that stay in their ABI registers.
     pub param_vregs: BTreeSet<VReg>,
+    /// The blocks where a multiply takes its shorter form ([`super::latency`]).
+    pub latency_bound: BTreeSet<usize>,
 }
 
 impl LowerCtx<'_> {

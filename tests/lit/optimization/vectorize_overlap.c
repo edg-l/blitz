@@ -6,6 +6,7 @@
 // apart, and exactly a vector apart. `mixed` moves its pointers at different speeds,
 // so no one distance decides it and it stays scalar.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # scale
 // CHECK: sub
 // CHECK: cmovb

@@ -5,6 +5,7 @@
 // [40, 200) exactly -- 160 is ten whole vectors -- and the tail is empty. The
 // zeroing loop above it is a fill too, and is vectorized for the same reason.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 1120
 // EXIT: 0
 
@@ -29,9 +30,8 @@ int main(int argc, char** argv) {
 }
 
 // CHECK-LABEL: # main
-// The broadcast: one byte into eight through the multiply, then into sixteen.
-// CHECK: movabs {{[a-z0-9]+}},0x101010101010101
-// CHECK: imul   {{[a-z0-9]+}},{{[a-z0-9]+}}
-// CHECK: movq   xmm{{[0-9]+}},{{[a-z0-9]+}}
-// CHECK: punpcklqdq xmm{{[0-9]+}},xmm{{[0-9]+}}
+// The broadcast: one byte into two, into four, then into sixteen.
+// CHECK: punpcklbw xmm{{[0-9]+}},xmm{{[0-9]+}}
+// CHECK: punpcklwd xmm{{[0-9]+}},xmm{{[0-9]+}}
+// CHECK: pshufd xmm{{[0-9]+}},xmm{{[0-9]+}},0x0
 // CHECK: movdqu XMMWORD PTR [{{.*}}],xmm{{[0-9]+}}

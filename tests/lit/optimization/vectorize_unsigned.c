@@ -6,6 +6,7 @@
 // `n`; `wraps` adds more than the test leaves room for, and stays scalar. `lowest`
 // starts at the least `int`, where a bound clamped to that value must still run nothing.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # size
 // CHECK: movdqu
 // CHECK-LABEL: # widened

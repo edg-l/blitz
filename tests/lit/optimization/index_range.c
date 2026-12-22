@@ -7,6 +7,7 @@
 // the condition it breaks: a negative start, a `<=` against a bound that could
 // be the type's maximum (so `i + 1` could wrap), and a step down.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 45 28 36 15
 // EXIT: 0
 

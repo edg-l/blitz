@@ -5,6 +5,7 @@
 // from argc, constants, a multiply by a constant, a mask, and a load at the
 // same stride -- so every lane computes what the scalar iteration would.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # main
 // CHECK: paddb
 // CHECK: paddw

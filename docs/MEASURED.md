@@ -22,6 +22,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [`setcc` arithmetic for a select of two constants](#setcc-arithmetic-for-a-select-of-two-constants)
 - [`movzx` for `x & 255` and `x & 65535`](#movzx-for-x--255-and-x--65535)
 - [A loop index proved non-negative, and a price near zero](#a-loop-index-proved-non-negative-and-a-price-near-zero)
+- [A multiply on the slow chain, shortened after allocation](#a-multiply-on-the-slow-chain-shortened-after-allocation)
 - [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
 - [Distribution and reassociation rules](#distribution-and-reassociation-rules)
 - [Saturating the e-graph](#saturating-the-e-graph)
@@ -2619,6 +2620,37 @@ Every other kernel is within 2.1%. The order effect has no explanation.
 `call_inlinable`'s is one swap of `inc` and `add` at the loop's end, and
 `llvm-mca -mcpu=znver3` gives both versions 4.51 cycles an iteration where 3.79 and
 3.56 are measured, so a scheduler built on those tables would not find it.
+
+
+## A multiply on the slow chain, shortened after allocation
+
+`x * 7` is `imul` (3 cycles) or `mov; shl; sub` (2 cycles, two more instructions). The
+e-graph holds both and never took the second, because extraction adds up children's costs
+and `(x << 3) - x` pays for `x` twice.
+
+**Counting a shared operand once in extraction** fixes that and is not kept. On scalar values
+it gave `call_in_pressure` -12.7% and nothing slower among the kernels. On vector values
+too, `array_stride` lost 12.6% and `call_inlinable` 13.4%, for the reassociated sums it
+prefers. Loops of nine independent products lost up to 53%: `shl` does not free its operand,
+so the scheduler runs every product's first half before any second half, and the registers
+run out.
+
+**What is kept** leaves `imul` alone until registers are assigned (`emit/const_mul.rs`).
+3, 5 and 9 become one `lea` everywhere. The two-instruction forms are taken in an innermost
+loop whose rounds are chained for longer than its arithmetic needs on four ALUs
+(`compile/latency.rs`). Without that test, loops of seven and nine products lost 21% to 25%.
+
+```
+                                   cycles
+call_in_pressure                   -7.9%
+tail_recursion                     -1.1%   the other 22 kernels keep their code
+one chain,  x 7, 17, 31, 33        -20%
+2, 3, 4, 5 chained products x 7    -20%, -16%, -4%, -21%
+6, 7, 9 chained products           within 3%
+x 3, nine products                 -13%
+```
+
+`call_in_pressure` gains 5% less here than in extraction, which also changes what is spilled.
 
 
 ## A loop index proved non-negative, and a price near zero

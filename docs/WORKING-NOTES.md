@@ -40,13 +40,12 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A price that sees the critical path.** The one form the search found that is
-  explained and large: `x * 7` as `mov; shl; sub` (2 cycles) for `imul` (3) is worth 9% on
-  `call_in_pressure`, because the multiply is on the loop's longest chain. A price per
-  node cannot tell that chain from any other.
-  *First*: mark the classes on a loop's recurrence before extraction and charge latency
-  only there. Retest `movzx`, `setcc` and folded loads, which lost under the flat price.
-  *Stop if* it does not take each form only where it wins.
+1. **A load read again under a branch.** `if (a[i] > 10) { sum = sum + a[i]; }` is not
+  vectorized and loads `a[i]` twice: `compile/forward.rs` forwards within one block, and the
+  vectorizer refuses any load under a branch. Reading `a[i]` into a variable first
+  vectorizes.
+  *First*: let a block with one predecessor start from what that predecessor knew at its end.
+  Time the loop, then add the spelling to `gen_cond.py` and `vectorize_branches.c`.
 
 2. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

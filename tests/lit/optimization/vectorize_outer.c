@@ -8,6 +8,7 @@
 // since behind three pointer parameters the loads may read what the stores
 // write, and the nest is refused.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # triangle
 // CHECK-NOT: pmuludq
 // CHECK-LABEL: # scatter

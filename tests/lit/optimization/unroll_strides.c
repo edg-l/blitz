@@ -2,6 +2,7 @@
 // round, each with a stride the compiler knows. The first two are then summed four
 // elements at a time.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 67325 2992 3185
 // EXIT: 0
 

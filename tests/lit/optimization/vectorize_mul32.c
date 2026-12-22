@@ -3,6 +3,7 @@
 // the low dwords gathered back. `products` multiplies two arrays; `weighted`
 // sums `a[i] * ((i & 3) + 1)`, a factor that changes every lane.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # products
 // CHECK: pmuludq
 // CHECK-LABEL: # weighted

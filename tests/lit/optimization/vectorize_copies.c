@@ -1,6 +1,7 @@
 // A vector loop of constant length does four vectors per test of its counter. The copies
 // share one extended counter and one `i * 7`, and differ by a constant in each.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 10060 2052 15 335 264 67
 // EXIT: 0
 

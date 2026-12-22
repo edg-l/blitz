@@ -15,7 +15,7 @@ call_hot.c	O1	52	257	2	3	5	2
 call_inlinable.c	O0	237	1171	62	76	48	50
 call_inlinable.c	O1	169	889	5	18	20	0
 call_in_pressure.c	O0	739	3845	171	241	191	191
-call_in_pressure.c	O1	172	750	18	29	13	4
+call_in_pressure.c	O1	174	756	18	29	14	4
 early_exit.c	O0	427	2531	123	145	75	76
 early_exit.c	O1	136	600	2	3	18	1
 float_convert.c	O0	239	1361	63	74	46	46

@@ -17,6 +17,8 @@ level with it. Compiling is faster too, most of all for functions with many loop
 - Loops that read every third to eighth element, or some fields of a wide record, are
   vectorized. They take about half the time when the data is in cache.
 - Right shifts are vectorized, and so are loops that read one fixed element every time.
+- A multiply by a constant such as 7 or 17 takes two cycles in place of three in loops that
+  wait on it.
 - Integer constants are no longer moved out of loops, which frees registers in them.
 - Compile time grows much more slowly with the number of loops in a function: one with 800
   loops takes 0.9 s where 0.2.2 took 5.4 s.

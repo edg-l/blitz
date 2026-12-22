@@ -100,5 +100,6 @@ optimistic coalescing, which then removed 28.5% of copies.
 | No pressure check in the inliner | four models, none separates the cases | never by pressure alone: refusing loses folding, which pressure cannot see |
 | No iterated coalescing | 0 more copies accepted | |
 | No joint choice of form and order | ceiling 2.0% to 2.2%, cutoff 3% | the cause of the order effect is found |
-| No `movzx` for low masks, no `setcc` arithmetic, no folded plain loads | each slower on the kernel it should have helped | a cost that sees the critical path |
+| No `movzx` for low masks, no `setcc` arithmetic, no folded plain loads | each slower on the kernel it should have helped | a decision made per loop from `compile::latency` |
+| Constant multiplies are shortened after allocation, not in the e-graph | in the e-graph `-12.7%` on one kernel and up to `+53%` on loops of many products | the scheduler counts registers |
 | Offset-aware alias analysis stays, though it moves nothing | the generators make no structs | `gen_c.py` does |

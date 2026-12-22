@@ -24,6 +24,7 @@ use super::barrier::{
     terminator_arg_operands, terminator_uses,
 };
 use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_params};
+use super::latency::latency_bound_blocks;
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
 use super::split::{
     MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, plan_splits,
@@ -78,6 +79,8 @@ pub(super) struct Allocated {
     pub regs: Allocation,
     /// The parameters lowering finds in their ABI registers, needing no move.
     pub param_vregs: Vec<(VReg, Reg)>,
+    /// The blocks [`latency_bound_blocks`] named, asked before any value was spilled.
+    pub latency_bound: BTreeSet<usize>,
 }
 
 /// Allocates registers for the function, splitting live ranges until they fit.
@@ -104,6 +107,11 @@ pub(super) fn allocate(
         loop_depths: cfg::compute_loop_depths(func, &st.schedules),
     };
     order::attach_effectful_operands(st, groups)?;
+    let latency_bound = if st.opts.enable_const_mul {
+        latency_bound_blocks(st)
+    } else {
+        BTreeSet::new()
+    };
 
     let fitted = if st.opts.enable_fast_regalloc {
         // Nothing is live across an instruction, so there is no pressure to split.
@@ -131,6 +139,7 @@ pub(super) fn allocate(
     Ok(Allocated {
         regs,
         param_vregs: fixed.param_vregs,
+        latency_bound,
     })
 }
 

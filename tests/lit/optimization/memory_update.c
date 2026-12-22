@@ -2,6 +2,7 @@
 // instruction. The value stored is not read again, so nothing needs it in a
 // register; `keeps_value` returns it, so there the three stay apart.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # column_add
 // CHECK: add    DWORD PTR [{{.*}}],{{[a-z0-9]+}}
 // CHECK-LABEL: # counters

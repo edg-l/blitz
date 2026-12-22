@@ -42,6 +42,7 @@ pub(crate) mod interp;
 mod ir_passes;
 mod ir_print;
 mod jumps;
+mod latency;
 mod licm;
 mod linearize;
 pub(crate) mod lower;
@@ -154,6 +155,7 @@ pub fn compile(
         regs: &allocated.regs,
         frame: &frame,
         param_vregs: allocated.param_vregs.iter().map(|&(v, _)| v).collect(),
+        latency_bound: allocated.latency_bound,
     };
     // Which block dominates which is the reverse postorder's question. What
     // should follow a block in memory is another, and only that matters here.

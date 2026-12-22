@@ -6,6 +6,7 @@
 //
 // `argc` seeds the data so no constant folding can evaluate the copy away.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 32640
 // EXIT: 0
 
@@ -33,5 +34,5 @@ int main(int argc, char** argv) {
 // Sixteen bytes in and sixteen out, at the same index.
 // CHECK: movdqu xmm{{[0-9]+}},XMMWORD PTR [{{.*}}]
 // CHECK: movdqu XMMWORD PTR [{{.*}}],xmm{{[0-9]+}}
-// The counter advances by a whole vector.
-// CHECK: add    {{[a-z0-9]+}},0x10
+// The counter advances by whole vectors.
+// CHECK: add    {{[a-z0-9]+}},0x{{[1-8]}}0

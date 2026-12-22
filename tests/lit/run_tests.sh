@@ -174,7 +174,9 @@ run_one_file() {
         esac
     done < "$file"
 
-    if [ "$has_check" = true ] && [ -n "$mode" ]; then
+    if [ "$has_check" = true ] && [ -z "$mode" ]; then
+        emit_fail "$(echo "$file" | sed "s|^$SCRIPT_DIR/||") (CHECK lines and no // RUN: line to say what they read)"
+    elif [ "$has_check" = true ]; then
         run_check_test "$file" "$mode" "$check_flags" "$test_passes"
     fi
     if [ "$has_exit" = true ]; then

@@ -5,6 +5,7 @@
 // array; that iteration is left to the scalar tail. The second loop starts
 // at 1 and has a remainder of its own.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # main
 // CHECK: pshufd
 // OUTPUT: 7400

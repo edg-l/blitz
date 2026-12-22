@@ -7,6 +7,7 @@
 // `find` leaves early, so a limit of 2^63 - 1 is a program that means it: the
 // exit test must not become a comparison of addresses that wrap.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # sum
 // CHECK: paddd
 // CHECK-LABEL: # loaded

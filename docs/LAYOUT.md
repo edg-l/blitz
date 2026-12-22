@@ -116,6 +116,7 @@ Source (C via tinyc)
   - `phi_removal.rs` -- Trivial block parameters, removed on the CFG and paid for by re-linearizing. Verifies its own result and backs off
   - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
   - `dce.rs` -- Dead Code Elimination (two-pass: unreachable blocks, constant branch folding, dead loads)
+  - `latency.rs` -- Which innermost loops wait on a chain of results rather than on the ALUs, read off the schedules before the splitter; `emit/const_mul.rs` acts on it
   - `licm.rs` -- Loop-Invariant Code Motion (loop detection, preheader insertion, invariant hoisting)
   - `indvar.rs` -- Loop induction analysis: which header parameter the loop
     advances and by how much, which predecessor is outside it, what each
@@ -190,6 +191,7 @@ Source (C via tinyc)
 - `src/inline/` -- Function inlining pass
 - `src/emit/` -- Machine-level passes and ELF emission
   - `peephole.rs` -- Per-block peephole over the lowered instructions
+  - `const_mul.rs` -- `imul` by a constant as `lea`, or as `mov; shl; sub` in a latency-bound loop (`BLITZ_PASSES=-const-mul`)
   - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding, and zero extensions of what is already zero-extended
   - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction, as does a load moved on into a vector register (`BLITZ_PASSES=-mem-fold`)
   - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line

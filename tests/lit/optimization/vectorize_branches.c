@@ -2,6 +2,7 @@
 // computes both sides and a compare mask picks. The branches stay in the scalar loop,
 // which runs the elements past the last whole vector.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 2088 52 596 54033
 // EXIT: 0
 
@@ -14,8 +15,9 @@ extern int printf(char* fmt, ...);
 __attribute__((noinline)) int above(int* a, int n) {
     int sum = 0;
     for (int i = 0; i < n; i = i + 1) {
-        if (a[i] > 10) {
-            sum = sum + a[i] * 3 + i;
+        int v = a[i];
+        if (v > 10) {
+            sum = sum + v * 3 + i;
         }
     }
     return sum;
@@ -44,8 +46,9 @@ __attribute__((noinline)) int below(int* a, int n) {
 __attribute__((noinline)) int within(int* a, int n) {
     int sum = 0;
     for (int i = 0; i < n; i = i + 1) {
-        if (a[i] > -5 && a[i] < 20) {
-            sum = sum + a[i] * 3 + i;
+        int v = a[i];
+        if (v > -5 && v < 20) {
+            sum = sum + v * 3 + i;
         }
     }
     return sum;
@@ -58,7 +61,8 @@ __attribute__((noinline)) int within(int* a, int n) {
 // CHECK: pcmpgtb
 __attribute__((noinline)) void threshold(unsigned char* to, unsigned char* from, int n) {
     for (int i = 0; i < n; i = i + 1) {
-        to[i] = from[i] > 128 ? 255 : from[i];
+        int v = from[i];
+        to[i] = v > 128 ? 255 : v;
     }
 }
 

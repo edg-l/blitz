@@ -6,6 +6,7 @@
 // it stays scalar. `window` reads what was stored four iterations before,
 // exactly one window back, which a vector loop has already written.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # forward
 // CHECK: movdqu
 // CHECK-LABEL: # backward

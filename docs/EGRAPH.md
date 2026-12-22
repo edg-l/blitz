@@ -82,8 +82,9 @@ Extraction prices nodes one at a time. It cannot see register pressure (a shared
 value costs the same whether it is live for one instruction or across a loop) or
 the critical path (a cycle saved on a loop's longest chain counts like any other).
 An exhaustive search over forms and orders put what choosing better could give at
-about 2% over the `live` kernels, so the open item is narrow: a latency price on
-loop recurrences (`docs/WORKING-NOTES.md`).
+about 2% over the `live` kernels. The one large case, a multiply on a loop's
+recurrence, is decided after allocation instead (`emit/const_mul.rs`): the short form
+reads its operand twice, and in the e-graph that costs a register.
 
 ## Debugging
 

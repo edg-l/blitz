@@ -13,6 +13,7 @@
 
 // Nothing here compares unsigned values, so an unsigned branch is a test on
 // a pointer.
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # main
 // CHECK: DWORD PTR [{{r[a-z0-9]+}}+0xc]
 // CHECK: {{j(b|ae|be|a) }}

@@ -1,6 +1,7 @@
 // A short innermost loop is unrolled away where that leaves the loop around it flat, and
 // the flat loop is then done four elements at a time.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 337 154154816 495248 993
 // EXIT: 0
 

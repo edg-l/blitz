@@ -14,6 +14,8 @@ pub enum OptLevel {
 pub struct CompileOptions {
     pub opt_level: OptLevel,
     pub enable_peephole: bool,
+    /// Replace multiplies by a constant in loops with two-cycle forms ([`crate::emit::const_mul`]).
+    pub enable_const_mul: bool,
     /// Pad loop headers onto 16-byte boundaries with multi-byte NOPs.
     ///
     /// **On at `-O1`, off at `-O0`**: it buys speed with bytes, and it is the
@@ -198,6 +200,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("dead-insts", |o| &mut o.enable_dead_insts),
     ("mem-fold", |o| &mut o.enable_mem_fold),
     ("peephole", |o| &mut o.enable_peephole),
+    ("const-mul", |o| &mut o.enable_const_mul),
     ("vectorize", |o| &mut o.enable_vectorize),
     ("index-range", |o| &mut o.enable_index_range),
     ("fast-regalloc", |o| &mut o.enable_fast_regalloc),
@@ -268,6 +271,7 @@ impl CompileOptions {
         CompileOptions {
             opt_level: OptLevel::O0,
             enable_peephole: false,
+            enable_const_mul: false,
             enable_nop_alignment: false,
             enable_loop_rotation: false,
             enable_tail_dup: false,
@@ -308,6 +312,7 @@ impl CompileOptions {
         CompileOptions {
             opt_level: OptLevel::O1,
             enable_peephole: true,
+            enable_const_mul: true,
             enable_nop_alignment: true,
             enable_loop_rotation: true,
             enable_tail_dup: true,

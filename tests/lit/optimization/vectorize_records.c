@@ -9,6 +9,7 @@
 // between two loads of one record, which reading the record whole at the
 // first load would reorder: it stays scalar.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # fill
 // CHECK: punpckhdq
 // CHECK-LABEL: # update

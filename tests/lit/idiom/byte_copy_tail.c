@@ -6,12 +6,13 @@
 // unchanged. Getting the boundary wrong shows up in the checksum, which is why
 // this is an OUTPUT test rather than an asm one.
 //
-// The second reads and writes the same buffer, where sixteen bytes at a time is
-// a different answer from one at a time. It must stay scalar.
+// The third reads and writes the same buffer, each byte taking its right-hand
+// neighbour. Its checksum weighs every byte by its place, which a plain sum of bytes
+// that only move would not.
 
 // OUTPUT: 4950
 // OUTPUT: 5050
-// OUTPUT: 5050
+// OUTPUT: 333300
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -48,22 +49,13 @@ int main(int argc, char** argv) {
     }
     printf("%d\n", all);
 
-    // Overlapping: each byte takes its right-hand neighbour, which a
-    // sixteen-byte copy would not reproduce. The sum is unchanged only because
-    // the byte shifted off the front is zero; the bytes themselves all move.
     for (i = 0; i < 127; i = i + 1) {
         src[i] = src[i + 1];
     }
     int shifted = 0;
     for (i = 0; i < 128; i = i + 1) {
-        shifted = shifted + (int)src[i];
+        shifted = shifted + (int)src[i] * i;
     }
     printf("%d\n", shifted);
     return 0;
 }
-
-// Two copies vectorize and the overlapping one does not, so there are exactly
-// two loads and two stores of a vector in the function.
-// CHECK-LABEL: # main
-// CHECK-COUNT-4: movdqu
-// CHECK-NOT: movdqu

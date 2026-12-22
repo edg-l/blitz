@@ -7,6 +7,7 @@
 // power of two). `& 1020` keeps bits a carry from below reaches, so that sum
 // stays scalar.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # bits
 // CHECK-DAG: pand
 // CHECK-DAG: por

@@ -4,6 +4,7 @@
 // overwrites, or one stored where the callee finds it. `forward` holds an array
 // it lends to nobody, so its tail call is still a jump.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # by_argument
 // CHECK: call
 // CHECK-LABEL: # to_itself

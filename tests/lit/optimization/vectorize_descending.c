@@ -5,6 +5,7 @@
 // covering elements `v-L+1..=v` is built from the induction vector, not from
 // `v`.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # main
 // CHECK: movdqu
 // CHECK: paddw

@@ -121,7 +121,7 @@ asm/stack_slot_index_folds.c	O1	69	354	0	0	7	2
 asm/store_imm.c	O0	54	242	14	17	6	6
 asm/store_imm.c	O1	6	34	0	0	0	0
 asm/struct_field_disp.c	O0	34	157	9	11	3	3
-asm/struct_field_disp.c	O1	5	24	0	0	0	0
+asm/struct_field_disp.c	O1	10	41	0	0	3	1
 asm/xor_zero.c	O0	4	16	1	1	0	0
 asm/xor_zero.c	O1	2	3	0	0	0	0
 asm/xor_zero_not.c	O0	4	16	1	1	0	0
@@ -319,7 +319,7 @@ csurface/loops.c	O1	122	439	0	0	27	3
 csurface/mixed_sign_compare.c	O0	117	504	21	26	36	24
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24	5
 csurface/narrow_wrap.c	O0	449	2579	116	134	82	77
-csurface/narrow_wrap.c	O1	122	480	0	0	36	17
+csurface/narrow_wrap.c	O1	124	480	0	0	37	17
 csurface/pointer_arithmetic.c	O0	396	2213	88	107	93	80
 csurface/pointer_arithmetic.c	O1	139	545	0	0	36	15
 csurface/pointer_arrays.c	O0	596	3273	138	190	108	98
@@ -496,8 +496,8 @@ globals/multiple_globals.c	O0	42	181	11	13	5	5
 globals/multiple_globals.c	O1	9	43	0	0	0	0
 idiom/byte_copy.c	O0	179	963	46	57	30	33
 idiom/byte_copy.c	O1	117	563	0	0	14	2
-idiom/byte_copy_tail.c	O0	407	2408	105	134	61	69
-idiom/byte_copy_tail.c	O1	247	1264	1	23	32	4
+idiom/byte_copy_tail.c	O0	413	2439	106	136	63	71
+idiom/byte_copy_tail.c	O1	223	1145	1	18	32	4
 idiom/byte_fill.c	O0	160	860	43	50	24	27
 idiom/byte_fill.c	O1	88	399	0	0	12	2
 idiom/negated_equality_beside_below.c	O0	198	864	43	68	35	25
@@ -673,13 +673,15 @@ optimization/carry_stored_value.c	O1	278	1232	3	15	28	0
 optimization/closed_form.c	O0	349	1590	89	103	75	65
 optimization/closed_form.c	O1	138	489	0	0	39	14
 optimization/closed_form_long_count.c	O0	247	1089	63	72	54	51
-optimization/closed_form_long_count.c	O1	81	277	0	0	25	13
+optimization/closed_form_long_count.c	O1	81	277	0	0	25	14
 optimization/cmp_const_lhs.c	O0	63	254	16	17	10	8
 optimization/cmp_const_lhs.c	O1	22	72	0	0	5	0
 optimization/comparison_fold.c	O0	37	142	7	13	3	3
 optimization/comparison_fold.c	O1	2	3	0	0	0	0
 optimization/comparison_fold_edge.c	O0	100	490	22	35	8	8
 optimization/comparison_fold_edge.c	O1	2	3	0	0	0	0
+optimization/const_mul_latency.c	O0	521	2487	118	163	139	135
+optimization/const_mul_latency.c	O1	116	419	0	0	27	6
 optimization/cross_rule_interactions.c	O0	222	1134	55	65	28	28
 optimization/cross_rule_interactions.c	O1	73	321	0	0	11	5
 optimization/distributive.c	O0	82	359	20	27	10	9
@@ -736,8 +738,8 @@ optimization/value_range.c	O0	576	2475	138	162	133	120
 optimization/value_range.c	O1	185	671	0	0	60	13
 optimization/vectorize_against_counter.c	O0	529	3040	127	166	100	98
 optimization/vectorize_against_counter.c	O1	218	965	3	9	41	3
-optimization/vectorize_branches.c	O0	775	4068	216	259	127	126
-optimization/vectorize_branches.c	O1	209	750	0	0	52	2
+optimization/vectorize_branches.c	O0	760	3984	211	254	127	126
+optimization/vectorize_branches.c	O1	298	1167	0	0	69	2
 optimization/vectorize_copies.c	O0	505	2440	126	157	99	96
 optimization/vectorize_copies.c	O1	296	1276	0	0	49	2
 optimization/vectorize_dependence.c	O0	432	1832	99	131	93	92

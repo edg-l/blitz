@@ -1,5 +1,6 @@
 // A stride no shuffle covers is read a lane at a time, straight into vector registers.
 
+// RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 0 48 501 1845 4566 9150 16083 25851 19856 3882 228
 // OUTPUT: 2 -4294967311,37 137438953952,122 279172875215,257 420906796478,442 562640717741,677 704374639004,962 846108560267,1297 987842481530,1682 1129576402793,2117 1271310324056,2602 1413044245319,3137 1554778166582,
 // OUTPUT: 1696 1 361
@@ -9,7 +10,7 @@
 extern int printf(char* fmt, ...);
 
 // CHECK-LABEL: # thirds
-// CHECK: movss xmm
+// CHECK: movss  xmm
 // CHECK: punpckldq
 // CHECK: punpcklqdq
 // CHECK: paddd
@@ -37,7 +38,7 @@ __attribute__((noinline)) int fourths(int* a) {
 }
 
 // CHECK-LABEL: # wide
-// CHECK: movsd xmm
+// CHECK: movsd  xmm
 // CHECK: punpcklqdq
 // CHECK: paddq
 // CHECK: ret
@@ -52,7 +53,7 @@ __attribute__((noinline)) long wide(long* a, int n) {
 // The lanes stay in order, and a 64-bit one keeps its upper half.
 // CHECK-LABEL: # pick
 // CHECK: punpckldq
-// CHECK: movsd xmm
+// CHECK: movsd  xmm
 // CHECK: ret
 __attribute__((noinline)) void pick(int k) {
     int a[64];
