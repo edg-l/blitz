@@ -452,7 +452,7 @@ mod tests {
                 .iter()
                 .map(|&(v, r)| (VReg(v), crate::regalloc::Assignment::Reg(r)))
                 .collect(),
-            &BTreeMap::new(),
+            &CoalesceAliases::default(),
             &[],
         )
     }
@@ -659,6 +659,8 @@ mod tests {
 }
 
 use crate::egraph::extract::VReg;
+use crate::regalloc::coalesce::CoalesceAliases;
+use crate::regalloc::interference::VRegSet;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::inst::MachInst;
 use crate::x86::reg::Reg;
@@ -797,10 +799,10 @@ pub fn verify_machinsts(
 /// holding its register in between read as a clash.
 pub fn verify_register_sharing(
     block_schedules: &[Vec<ScheduledInst>],
-    block_params: &[crate::regalloc::interference::VRegSet],
+    block_params: &[VRegSet],
     cfg_succs: &[Vec<usize>],
     assignment: &BTreeMap<VReg, crate::regalloc::Assignment>,
-    coalesce_aliases: &BTreeMap<VReg, VReg>,
+    coalesce_aliases: &CoalesceAliases,
     copy_pairs: &[(VReg, VReg)],
 ) -> Vec<String> {
     use crate::regalloc::global_liveness::compute_global_liveness_with_block_params;
@@ -818,27 +820,11 @@ pub fn verify_register_sharing(
     // off those same operands and needs the same treatment: a merged-away VReg
     // there is a use with no def in any schedule, and liveness would carry it
     // back to the function entry and report a clash at every point on the way.
-    let canon = |v: VReg| -> VReg { crate::regalloc::coalesce::chase_alias(v, coalesce_aliases) };
-    let phi_uses_canon: Vec<crate::regalloc::interference::VRegSet> = phi_uses
-        .iter()
-        .map(|set| {
-            set.iter()
-                .map(|v| canon(VReg(v as u32)).0 as usize)
-                .collect()
-        })
-        .collect();
+    let rename_set = |set: &VRegSet| coalesce_aliases.apply_to_set(set);
+    let phi_uses_canon: Vec<VRegSet> = phi_uses.iter().map(rename_set).collect();
     let schedules_canon: Vec<Vec<ScheduledInst>> = block_schedules
         .iter()
-        .map(|sched| {
-            sched
-                .iter()
-                .map(|inst| ScheduledInst {
-                    op: inst.op.clone(),
-                    dst: canon(inst.dst),
-                    operands: inst.operands.iter().map(|&v| canon(v)).collect(),
-                })
-                .collect()
-        })
+        .map(|sched| coalesce_aliases.apply(sched))
         .collect();
     // A block parameter is written by the phi copy on the edge, so it is not live
     // at a predecessor's exit; what is live there is whatever the predecessor's
@@ -846,14 +832,7 @@ pub fn verify_register_sharing(
     // both a parameter of some block and the destination of a dead def in a
     // predecessor reads as live across that predecessor, and every value holding
     // its register in between reads as a clash.
-    let block_params_canon: Vec<crate::regalloc::interference::VRegSet> = block_params
-        .iter()
-        .map(|set| {
-            set.iter()
-                .map(|v| canon(VReg(v as u32)).0 as usize)
-                .collect()
-        })
-        .collect();
+    let block_params_canon: Vec<VRegSet> = block_params.iter().map(rename_set).collect();
     let liveness = compute_global_liveness_with_block_params(
         &schedules_canon,
         cfg_succs,

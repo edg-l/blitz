@@ -39,11 +39,11 @@ pub const CALLEE_SAVED: [Reg; 6] = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg:
 ///
 /// Lowering already used R11 as a scratch in four places -- the three-address
 /// fixup for `dst == src_b`, 64-bit constant materialisation into an XMM, and
-/// parallel-copy cycle breaking -- while `allocatable_gpr_order` still handed it
+/// parallel-copy cycle breaking -- while `allocatable_order` still handed it
 /// out. A value allocated there was clobbered by any of them, and a phi copy
 /// that *read* R11 inside a cycle hung `sequentialize_copies` outright, since
 /// parking the scratch in itself makes no progress. Excluded from
-/// `allocatable_gpr_order`, which is what makes all of those sound: no value can
+/// `allocatable_order`, which is what makes all of those sound: no value can
 /// be in it, so nothing it holds can be lost.
 ///
 /// XMM cycles park here too, through `movq`, so no XMM register has to be

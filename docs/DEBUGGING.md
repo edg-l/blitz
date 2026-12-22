@@ -70,7 +70,7 @@ edge that should not exist.
 
 *A third shape, seen once:* **the compiler's own scratch register was
 allocatable.** R11 was hard-coded as the scratch in four lowering paths and still
-handed out by `allocatable_gpr_order`. Symptom was not a wrong register but a
+handed out by `allocatable_order`. Symptom was not a wrong register but a
 *hang*: parking a cycle source in a scratch the copies themselves read rewrites
 nothing, so the worklist never shrank. Whenever a fixed register appears in
 lowering, check it is excluded from allocation.

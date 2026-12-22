@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use crate::x86::abi::{CALLEE_SAVED, CALLER_SAVED_GPR, SCRATCH_GPR};
+use crate::x86::abi::{CALLEE_SAVED, CALLER_SAVED_GPR, CALLER_SAVED_XMM, SCRATCH_GPR};
 use crate::x86::reg::{Reg, RegClass};
 
 use super::interference::InterferenceGraph;
@@ -68,10 +68,9 @@ pub fn mcs_ordering(graph: &InterferenceGraph) -> Vec<usize> {
 // ── Greedy coloring (10.5) ────────────────────────────────────────────────────
 
 pub struct ColoringResult {
-    /// VReg index -> color (None if the VReg has no neighbors and no pre-color,
-    /// but in practice all VRegs get a color).
-    pub colors: Vec<Option<u32>>,
-    /// The number of distinct colors used.
+    /// The color of each VReg, by index.
+    pub colors: Vec<u32>,
+    /// One more than the highest color used.
     pub chromatic_number: u32,
 }
 
@@ -176,20 +175,9 @@ pub fn greedy_color(
         }));
     }
 
-    // Handle any VRegs not in the ordering (isolated nodes with no edges).
-    // Give them color 0 if not already colored.
-    for color in colors.iter_mut().take(n) {
-        if color.is_none() {
-            *color = Some(0);
-        }
-    }
-
-    let chromatic_number = colors
-        .iter()
-        .filter_map(|&c| c)
-        .max()
-        .map(|m| m + 1)
-        .unwrap_or(0);
+    // A node with no edges may be missing from the ordering, and any color does.
+    let colors: Vec<u32> = colors.into_iter().map(|c| c.unwrap_or(0)).collect();
+    let chromatic_number = colors.iter().max().map_or(0, |&highest| highest + 1);
 
     ColoringResult {
         colors,
@@ -197,73 +185,7 @@ pub fn greedy_color(
     }
 }
 
-// ── Physical register mapping (10.8) ─────────────────────────────────────────
-
-/// Map color numbers to physical registers.
-///
-/// Excludes RSP. Pre-colored VRegs fix certain color->reg mappings.
-/// For remaining colors: assigns caller-saved first, then callee-saved.
-/// When `uses_frame_pointer` is false, RBP is included as an allocatable GPR.
-pub fn map_colors_to_regs(
-    coloring: &ColoringResult,
-    reg_class: RegClass,
-    pre_coloring: &BTreeMap<usize, Reg>,
-    uses_frame_pointer: bool,
-) -> BTreeMap<u32, Reg> {
-    let mut color_to_reg: BTreeMap<u32, Reg> = BTreeMap::new();
-
-    // First, establish color->reg from pre-colored VRegs of this class only.
-    // Colors are per-class (GPR and XMM share color numbers), so a precolor
-    // fixing a GPR must not seed the XMM color->reg map and vice versa.
-    for (&vreg_idx, &reg) in pre_coloring {
-        if reg.reg_class() != reg_class {
-            continue;
-        }
-        if vreg_idx < coloring.colors.len()
-            && let Some(color) = coloring.colors[vreg_idx]
-        {
-            color_to_reg.insert(color, reg);
-        }
-    }
-
-    // Build an ordered list of available physical registers for this class.
-    // Prefer caller-saved first (avoids callee-save push/pop overhead).
-    let available: Vec<Reg> = match reg_class {
-        RegClass::GPR => allocatable_gpr_order(uses_frame_pointer),
-        RegClass::XMM => allocatable_xmm_order(),
-        // EFLAGS is not a register any instruction names, so a flags value gets
-        // a colour and no machine register: the comparison writes the flags
-        // where its consumer reads them, and lowering emits nothing for the
-        // projection that names them.
-        RegClass::Flags => Vec::new(),
-    };
-
-    // Track which physical registers are already claimed.
-    let claimed: std::collections::BTreeSet<Reg> = color_to_reg.values().copied().collect();
-    let mut free_regs: Vec<Reg> = available
-        .iter()
-        .filter(|r| !claimed.contains(r))
-        .copied()
-        .collect();
-    let mut free_iter = free_regs.drain(..);
-
-    // Assign remaining colors.
-    let max_color = coloring.chromatic_number;
-    for color in 0..max_color {
-        if color_to_reg.contains_key(&color) {
-            continue;
-        }
-        if let Some(reg) = free_iter.next() {
-            color_to_reg.insert(color, reg);
-        }
-        // If no register is available, the caller should have detected this
-        // via chromatic_number > available_regs and triggered spilling.
-    }
-
-    color_to_reg
-}
-
-// ── Available register counts ─────────────────────────────────────────────────
+// ── Colours and registers ────────────────────────────────────────────────────
 
 /// The allocatable GPRs a call clobbers: the caller-saved ones, minus the
 /// scratch register, which no value ever holds.
@@ -271,83 +193,45 @@ pub fn allocatable_caller_saved_gprs() -> impl Iterator<Item = Reg> {
     CALLER_SAVED_GPR.into_iter().filter(|&r| r != SCRATCH_GPR)
 }
 
-/// Returns the ordered list of allocatable GPR registers.
+/// The registers of `class` the allocator hands out. Colour `c` is register `c` of
+/// this list.
 ///
-/// Caller-saved registers are listed first (cheaper: no push/pop needed).
-/// Callee-saved registers follow. When `uses_frame_pointer` is false, RBP is
-/// appended last as a last-resort callee-saved general-purpose register.
-///
-/// This ordering must be kept consistent across `map_colors_to_regs`,
-/// `build_pre_coloring_colors`, and `add_call_clobber_interferences` so that
-/// color numbers correspond to the same physical register in all uses.
-pub fn allocatable_gpr_order(uses_frame_pointer: bool) -> Vec<Reg> {
-    let mut regs: Vec<Reg> = allocatable_caller_saved_gprs().collect();
-    // Callee-saved GPRs (RBP is excluded from the fixed list here; added below conditionally).
-    regs.extend(CALLEE_SAVED.iter().filter(|&&r| r != Reg::RBP).copied());
-    if !uses_frame_pointer {
-        // When the frame pointer is omitted, RBP becomes an ordinary callee-saved GPR.
-        // It is placed last so it is used only when all other registers are exhausted.
-        regs.push(Reg::RBP);
-    }
-    regs
-}
-
-/// Number of usable GPR colors when the frame pointer is used (RBP and the
-/// scratch reserved): 13. One more when the frame pointer is omitted and RBP
-/// becomes allocatable: 14.
-const GPR_COLORS_WITH_FP: u32 = 13;
-const GPR_COLORS_NO_FP: u32 = 14;
-
-pub fn available_gpr_colors(uses_frame_pointer: bool) -> u32 {
-    if uses_frame_pointer {
-        GPR_COLORS_WITH_FP
-    } else {
-        GPR_COLORS_NO_FP
+/// Caller-saved registers come first, since they need no push and pop. RBP comes
+/// last, and only where it is not the frame pointer. No value ever sits in EFLAGS
+/// as in a register an instruction names, so `Flags` has none.
+pub fn allocatable_order(class: RegClass, uses_frame_pointer: bool) -> Vec<Reg> {
+    match class {
+        RegClass::GPR => {
+            let callee_saved = CALLEE_SAVED.into_iter().filter(|&r| r != Reg::RBP);
+            let rbp = (!uses_frame_pointer).then_some(Reg::RBP);
+            allocatable_caller_saved_gprs()
+                .chain(callee_saved)
+                .chain(rbp)
+                .collect()
+        }
+        RegClass::XMM => CALLER_SAVED_XMM.to_vec(),
+        RegClass::Flags => Vec::new(),
     }
 }
 
-/// Number of usable XMM colors (16 XMM registers).
-pub const AVAILABLE_XMM_COLORS: u32 = 16;
-
-/// Returns the ordered list of allocatable XMM registers (XMM0-XMM15).
+/// How many values of `class` can be live at once.
 ///
-/// All XMM registers are caller-saved in SysV ABI (no callee-saved XMMs).
-/// This ordering must be kept consistent with `map_colors_to_regs` and
-/// `add_xmm_call_clobber_interferences` so that color numbers correspond
-/// to the correct physical registers.
-pub fn allocatable_xmm_order() -> Vec<Reg> {
-    vec![
-        Reg::XMM0,
-        Reg::XMM1,
-        Reg::XMM2,
-        Reg::XMM3,
-        Reg::XMM4,
-        Reg::XMM5,
-        Reg::XMM6,
-        Reg::XMM7,
-        Reg::XMM8,
-        Reg::XMM9,
-        Reg::XMM10,
-        Reg::XMM11,
-        Reg::XMM12,
-        Reg::XMM13,
-        Reg::XMM14,
-        Reg::XMM15,
-    ]
+/// One for `Flags`: a second comparison overwrites the first one's result.
+pub fn available_colors(class: RegClass, uses_frame_pointer: bool) -> u32 {
+    match class {
+        RegClass::GPR if uses_frame_pointer => 13,
+        RegClass::GPR => 14,
+        RegClass::XMM => 16,
+        RegClass::Flags => 1,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regalloc::interference::{InterferenceGraph, VRegSet};
-    use crate::x86::reg::RegClass;
 
     fn make_graph(n: usize, edges: &[(usize, usize)]) -> InterferenceGraph {
-        let mut g = InterferenceGraph {
-            num_vregs: n,
-            adj: vec![VRegSet::new(); n],
-            reg_class: vec![RegClass::GPR; n],
-        };
+        let mut g = InterferenceGraph::new(n, &BTreeMap::new());
         for &(a, b) in edges {
             g.add_edge(a, b);
         }
@@ -362,7 +246,7 @@ mod tests {
         let result = greedy_color(&graph, &ordering, &BTreeMap::new(), &BTreeMap::new());
 
         for c in &result.colors {
-            assert_eq!(*c, Some(0), "all isolated nodes should get color 0");
+            assert_eq!(*c, 0, "all isolated nodes should get color 0");
         }
         assert_eq!(result.chromatic_number, 1);
     }
@@ -391,7 +275,7 @@ mod tests {
         let result = greedy_color(&graph, &ordering, &BTreeMap::new(), &BTreeMap::new());
 
         // All nodes in a clique must have distinct colors.
-        let c: Vec<u32> = result.colors.iter().map(|c| c.unwrap()).collect();
+        let c: Vec<u32> = result.colors.clone();
         let mut unique = c.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -409,7 +293,7 @@ mod tests {
         pre.insert(0usize, 5u32); // v0 -> color 5
         let result = greedy_color(&graph, &ordering, &pre, &BTreeMap::new());
 
-        assert_eq!(result.colors[0], Some(5), "pre-coloring must be respected");
+        assert_eq!(result.colors[0], 5, "pre-coloring must be respected");
     }
 
     // Pre-coloring with interference: neighbors of pre-colored node avoid that color.
@@ -422,60 +306,30 @@ mod tests {
         pre.insert(0usize, 0u32);
         let result = greedy_color(&graph, &ordering, &pre, &BTreeMap::new());
 
-        assert_eq!(result.colors[0], Some(0));
-        assert_ne!(
-            result.colors[1],
-            Some(0),
-            "v1 must not use same color as v0"
-        );
+        assert_eq!(result.colors[0], 0);
+        assert_ne!(result.colors[1], 0, "v1 must not use same color as v0");
     }
 
-    // map_colors_to_regs: basic smoke test.
     #[test]
-    fn color_to_reg_basic() {
-        let graph = make_graph(2, &[(0, 1)]);
-        let ordering = mcs_ordering(&graph);
-        let result = greedy_color(&graph, &ordering, &BTreeMap::new(), &BTreeMap::new());
-        let color_to_reg = map_colors_to_regs(&result, RegClass::GPR, &BTreeMap::new(), true);
-
-        // Two colors, two distinct registers.
-        let r0 = color_to_reg[&0];
-        let r1 = color_to_reg[&1];
-        assert_ne!(r0, r1, "different colors must map to different registers");
-        assert!(r0.is_gpr() && r1.is_gpr());
-        assert_ne!(r0, Reg::RSP);
-        assert_ne!(r1, Reg::RSP);
-    }
-
-    // map_colors_to_regs: RBP is not allocated when uses_frame_pointer=true.
-    #[test]
-    fn color_to_reg_no_rbp_with_frame_pointer() {
-        let graph = make_graph(2, &[(0, 1)]);
-        let ordering = mcs_ordering(&graph);
-        let result = greedy_color(&graph, &ordering, &BTreeMap::new(), &BTreeMap::new());
-        let color_to_reg = map_colors_to_regs(&result, RegClass::GPR, &BTreeMap::new(), true);
-        for &reg in color_to_reg.values() {
-            assert_ne!(
-                reg,
-                Reg::RBP,
-                "RBP must not be allocated when frame pointer is used"
-            );
+    fn every_colour_has_a_register() {
+        for fp in [true, false] {
+            for class in [RegClass::GPR, RegClass::XMM] {
+                let order = allocatable_order(class, fp);
+                assert_eq!(order.len(), available_colors(class, fp) as usize);
+                assert!(
+                    order
+                        .iter()
+                        .all(|r| r.reg_class() == class && *r != Reg::RSP)
+                );
+            }
         }
     }
 
-    // map_colors_to_regs: RBP can be allocated when uses_frame_pointer=false.
     #[test]
-    fn color_to_reg_rbp_available_without_frame_pointer() {
-        // 16 GPRs, less RSP and the scratch, less RBP when it is the frame
-        // pointer. Without a frame pointer RBP is allocatable and goes last.
-        assert_eq!(available_gpr_colors(false), 14);
-        assert_eq!(available_gpr_colors(true), 13);
-        let order = allocatable_gpr_order(false);
+    fn rbp_is_the_last_choice_and_never_the_frame_pointer() {
+        let order = allocatable_order(RegClass::GPR, false);
         assert_eq!(order.last(), Some(&Reg::RBP));
-        assert_eq!(order.len(), available_gpr_colors(false) as usize);
-        let order_fp = allocatable_gpr_order(true);
-        assert!(!order_fp.contains(&Reg::RBP));
-        assert_eq!(order_fp.len(), available_gpr_colors(true) as usize);
+        assert!(!allocatable_order(RegClass::GPR, true).contains(&Reg::RBP));
     }
 
     /// The scratch register lowering uses for its own purposes -- the
@@ -487,7 +341,7 @@ mod tests {
     fn scratch_register_is_never_allocatable() {
         for fp in [true, false] {
             assert!(
-                !allocatable_gpr_order(fp).contains(&SCRATCH_GPR),
+                !allocatable_order(RegClass::GPR, fp).contains(&SCRATCH_GPR),
                 "scratch register {SCRATCH_GPR:?} is allocatable (uses_frame_pointer={fp})",
             );
         }

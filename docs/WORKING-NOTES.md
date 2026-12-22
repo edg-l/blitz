@@ -40,14 +40,13 @@ Emitted code stays identical (`tests/run_identity.sh` against
 `~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
 otherwise. In order:
 
-1. `global_allocator.rs` as a directory by topic.
-2. `lower_op`, `result_type`, `lower_effectful_op` and `encode_inst` by family.
-3. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
+1. `lower_op`, `result_type`, `lower_effectful_op` and `encode_inst` by family.
+2. Repeated blocks: spill ops by register class, `CompileError` construction, trace guards,
    the forwarding and dead-store walks, known-bits and algebraic rules.
-4. Defensive code: silent fallbacks become errors that name the function and the value.
-5. Comments that tell history, and test scripts that repeat each other.
-6. Lints in the gates that keep functions and parameter lists from growing back.
-7. Profile compile time.
+3. Defensive code: silent fallbacks become errors that name the function and the value.
+4. Comments that tell history, and test scripts that repeat each other.
+5. Lints in the gates that keep functions and parameter lists from growing back.
+6. Profile compile time.
 
 ## Roadmap
 
@@ -181,8 +180,7 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 - tinyc, only where it blocks an experiment: `switch` and jump tables, variadic
   definitions, SysV struct passing, `sizeof(expr)`.
 - DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
-- Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists; two alias chases
-  (`coalesce::chase_alias`, `global_allocator::chase_u32`).
+- Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists.
 
 ## How to work
 

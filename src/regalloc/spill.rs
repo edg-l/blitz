@@ -99,10 +99,7 @@ pub fn is_rematerializable(inst: &ScheduledInst) -> bool {
 pub fn collect_call_arg_vregs(insts: &[ScheduledInst]) -> BTreeSet<usize> {
     let mut call_args = BTreeSet::new();
     for inst in insts {
-        if matches!(
-            inst.op,
-            Op::Pseudo(PseudoOp::CallResult(_, _)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
-        ) {
+        if inst.op.is_call() {
             for &op in &inst.operands {
                 call_args.insert(op.0 as usize);
             }
@@ -225,10 +222,7 @@ pub fn route_call_args_to_slots(
         let old = std::mem::take(insts);
         let mut new_insts: Vec<ScheduledInst> = Vec::with_capacity(old.len() + slot_of.len());
         for mut inst in old {
-            let is_call = matches!(
-                inst.op,
-                Op::Pseudo(PseudoOp::CallResult(_, _)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
-            );
+            let is_call = inst.op.is_call();
             if is_call {
                 // One fresh VReg per occurrence: two arguments of one call can
                 // name the same value, and each is a separate position the
@@ -382,10 +376,7 @@ impl SpillPlacement<'_> {
             // instruction is emitted: a call's *own* argument reloads land ahead
             // of it and are live at it rather than across it, so they may still
             // reuse. What may not is anything held on the far side.
-            let ends_runs = matches!(
-                inst.op,
-                Op::Pseudo(PseudoOp::CallResult(..)) | Op::Pseudo(PseudoOp::VoidCallBarrier)
-            );
+            let ends_runs = inst.op.is_call();
             // Before this instruction, insert reloads for any spilled operands.
             //
             // One per (instruction, spilled VReg), not one per occurrence: every

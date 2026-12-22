@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{MachOp, Op, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use crate::x86::reg::{Reg, RegClass};
@@ -141,6 +141,29 @@ pub struct InterferenceGraph {
 }
 
 impl InterferenceGraph {
+    /// A graph of `num_vregs` nodes and no edges. A VReg `classes` leaves out is a
+    /// GPR.
+    pub fn new(num_vregs: usize, classes: &BTreeMap<VReg, RegClass>) -> Self {
+        let mut reg_class = vec![RegClass::GPR; num_vregs];
+        for (vreg, &class) in classes {
+            reg_class[vreg.0 as usize] = class;
+        }
+        InterferenceGraph {
+            num_vregs,
+            adj: vec![VRegSet::new(); num_vregs],
+            reg_class,
+        }
+    }
+
+    /// Adds a node with no edges, and returns its index.
+    pub fn add_node(&mut self, class: RegClass) -> usize {
+        let node = self.num_vregs;
+        self.adj.push(VRegSet::new());
+        self.reg_class.push(class);
+        self.num_vregs += 1;
+        node
+    }
+
     /// Add an interference edge between two VRegs (undirected).
     /// No-op if they are the same or already adjacent.
     pub fn add_edge(&mut self, a: usize, b: usize) {
@@ -150,18 +173,25 @@ impl InterferenceGraph {
         self.adj[a].insert(b);
         self.adj[b].insert(a);
     }
+
+    /// Adds an edge between two VRegs that compete for the same registers, and none
+    /// between two of different classes.
+    pub fn add_edge_in_class(&mut self, a: usize, b: usize) {
+        if self.reg_class[a] == self.reg_class[b] {
+            self.add_edge(a, b);
+        }
+    }
+
+    /// Makes every two members of `set` interfere, within each class.
+    pub fn add_clique(&mut self, set: &VRegSet) {
+        for (i, &a) in set.elems.iter().enumerate() {
+            for &b in &set.elems[i + 1..] {
+                self.add_edge_in_class(a as usize, b as usize);
+            }
+        }
+    }
 }
 
-/// Add interference edges into an existing graph from per-block liveness.
-///
-/// Assumes `graph.reg_class` is already fully populated for all VReg indices
-/// that may appear in `liveness` or `insts`. Only adds edges; does not resize
-/// the graph or overwrite `reg_class`.
-///
-/// This is the inner workhorse called by both `build_interference` (per-block
-/// path, which allocates and populates `reg_class` itself) and the global
-/// allocator path (which pre-populates `reg_class` from all blocks before
-/// calling this for each block).
 /// The operand index whose register this instruction's result is meant to reuse,
 /// so that lowering emits no copy for it.
 ///
@@ -193,6 +223,9 @@ pub fn result_shares_operand(inst: &ScheduledInst, div_dsts: &BTreeSet<VReg>) ->
     inst.op.two_address_src()
 }
 
+/// Adds the interferences of one block's instructions.
+///
+/// `graph` already has a node, with its class, for every VReg named here.
 pub fn build_interference_into(
     graph: &mut InterferenceGraph,
     liveness: &LivenessInfo,
@@ -201,7 +234,7 @@ pub fn build_interference_into(
     // For each program point (live_at[i] = live before inst i):
     // all simultaneously live VRegs of the same register class interfere.
     for live_set in &liveness.live_at {
-        add_interferences_in_set(graph, live_set);
+        graph.add_clique(live_set);
     }
 
     // The def interferes with everything live at its program point, except the
@@ -247,14 +280,7 @@ pub fn build_interference_into(
             continue;
         }
         let dst_idx = inst.dst.0 as usize;
-        if dst_idx >= graph.num_vregs {
-            continue;
-        }
-        let live_after: &VRegSet = if i + 1 < liveness.live_at.len() {
-            &liveness.live_at[i + 1]
-        } else {
-            &liveness.live_out
-        };
+        let live_after = liveness.live_after(i);
         let dies_here = |v: &&VReg| !live_after.contains(v.0 as usize);
         let reusable: Vec<usize> = if inst.op.reads_operands_before_writing() {
             inst.operands
@@ -275,8 +301,7 @@ pub fn build_interference_into(
         };
         let dst_class = graph.reg_class[dst_idx];
         for live_idx in &liveness.live_at[i] {
-            if live_idx < graph.num_vregs
-                && graph.reg_class[live_idx] == dst_class
+            if graph.reg_class[live_idx] == dst_class
                 && live_idx != dst_idx
                 && !reusable.contains(&live_idx)
             {
@@ -314,9 +339,7 @@ pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
 /// caller-saved register, and some instructions have registers of their own.
 pub fn op_clobbers(op: &Op, reg: Reg) -> bool {
     match op {
-        Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::VoidCallBarrier) => {
-            CALLER_SAVED_GPR.contains(&reg) || CALLER_SAVED_XMM.contains(&reg)
-        }
+        op if op.is_call() => CALLER_SAVED_GPR.contains(&reg) || CALLER_SAVED_XMM.contains(&reg),
         _ => instruction_clobbers(op).contains(&reg),
     }
 }
@@ -365,9 +388,7 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
             .collect()
     };
     match inst.op {
-        Op::Pseudo(PseudoOp::CallResult(_, _)) | Op::Pseudo(PseudoOp::VoidCallBarrier) => {
-            dying(&inst.operands)
-        }
+        ref op if op.is_call() => dying(&inst.operands),
         Op::Mach(MachOp::X86Idiv(..)) | Op::Mach(MachOp::X86Div(..)) => {
             // `x / x` names one VReg as both, and as the divisor it may not be
             // in RAX.
@@ -442,88 +463,6 @@ pub fn resolve_precoloring_conflicts(
     }
 
     dropped.into_iter().collect()
-}
-
-/// Build an interference graph from liveness information.
-///
-/// For each program point, all simultaneously live VRegs of the same register
-/// class interfere with each other.
-///
-/// Additionally, a def always interferes with all other VRegs live at the same
-/// point (to handle the case where a definition and live range overlap at the
-/// same instruction boundary).
-///
-/// This is a thin wrapper around `build_interference_into` for the per-block
-/// path. The per-block path allocates and populates `reg_class` here before
-/// delegating to the inner function.
-pub fn build_interference(
-    liveness: &LivenessInfo,
-    insts: &[ScheduledInst],
-    vreg_classes: &BTreeMap<VReg, RegClass>,
-) -> InterferenceGraph {
-    // Determine the total number of VRegs (max index + 1).
-    let num_vregs = {
-        let mut max_idx = 0usize;
-        for inst in insts {
-            let idx = inst.dst.0 as usize;
-            if idx > max_idx {
-                max_idx = idx;
-            }
-            for &op in &inst.operands {
-                let oidx = op.0 as usize;
-                if oidx > max_idx {
-                    max_idx = oidx;
-                }
-            }
-        }
-        // Also check VRegs that appear in live_at (e.g. live-in from predecessors).
-        for live_set in &liveness.live_at {
-            for idx in live_set {
-                if idx > max_idx {
-                    max_idx = idx;
-                }
-            }
-        }
-        for idx in &liveness.live_in {
-            if idx > max_idx {
-                max_idx = idx;
-            }
-        }
-        max_idx + 1
-    };
-
-    let default_class = RegClass::GPR;
-    let mut reg_class = vec![default_class; num_vregs];
-    for (&vreg, &class) in vreg_classes {
-        let idx = vreg.0 as usize;
-        if idx < num_vregs {
-            reg_class[idx] = class;
-        }
-    }
-
-    let mut graph = InterferenceGraph {
-        num_vregs,
-        adj: vec![VRegSet::new(); num_vregs],
-        reg_class,
-    };
-
-    build_interference_into(&mut graph, liveness, insts);
-
-    graph
-}
-
-fn add_interferences_in_set(graph: &mut InterferenceGraph, live_set: &VRegSet) {
-    let live: Vec<usize> = live_set.iter().collect();
-    for i in 0..live.len() {
-        for j in (i + 1)..live.len() {
-            let a = live[i];
-            let b = live[j];
-            // Only add interference if same register class.
-            if graph.reg_class[a] == graph.reg_class[b] {
-                graph.add_edge(a, b);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -616,15 +555,20 @@ mod tests {
         }
     }
 
-    fn default_classes(insts: &[ScheduledInst]) -> BTreeMap<VReg, RegClass> {
-        let mut m = BTreeMap::new();
-        for inst in insts {
-            m.insert(inst.dst, RegClass::GPR);
-            for &op in &inst.operands {
-                m.insert(op, RegClass::GPR);
-            }
-        }
-        m
+    fn graph_with(
+        insts: &[ScheduledInst],
+        liveness: &LivenessInfo,
+        classes: &BTreeMap<VReg, RegClass>,
+    ) -> InterferenceGraph {
+        let vregs = insts.iter().flat_map(|i| i.operands.iter().chain([&i.dst]));
+        let highest = vregs.map(|v| v.0).max().expect("some instruction");
+        let mut graph = InterferenceGraph::new(highest as usize + 1, classes);
+        build_interference_into(&mut graph, liveness, insts);
+        graph
+    }
+
+    fn graph_of(insts: &[ScheduledInst], liveness: &LivenessInfo) -> InterferenceGraph {
+        graph_with(insts, liveness, &BTreeMap::new())
     }
 
     /// `v2 = op(v0, v1)` where `v0` lives on (read again by `v3`) and `v1`
@@ -641,8 +585,7 @@ mod tests {
             add_inst(3, 0, 2),
         ];
         let liveness = compute_liveness(&insts, &VRegSet::new());
-        let classes = default_classes(&insts);
-        let graph = build_interference(&liveness, &insts, &classes);
+        let graph = graph_of(&insts, &liveness);
         assert!(graph.adj[2].contains(0), "v0 is live past the op");
         graph.adj[2].contains(1)
     }
@@ -666,8 +609,7 @@ mod tests {
         let insts = vec![iconst_inst(0), iconst_inst(1), add_inst(2, 0, 1)];
         let live_out = VRegSet::new();
         let liveness = compute_liveness(&insts, &live_out);
-        let classes = default_classes(&insts);
-        let graph = build_interference(&liveness, &insts, &classes);
+        let graph = graph_of(&insts, &liveness);
 
         // v0 and v1 are both live before inst 2, so they should interfere.
         assert!(
@@ -709,8 +651,7 @@ mod tests {
         ];
         let live_out = VRegSet::new();
         let liveness = compute_liveness(&insts, &live_out);
-        let classes = default_classes(&insts);
-        let graph = build_interference(&liveness, &insts, &classes);
+        let graph = graph_of(&insts, &liveness);
 
         // v0 is used at inst 1 and then dead; v2 is defined at inst 2.
         // v0 and v2 should not be simultaneously live.
@@ -734,7 +675,7 @@ mod tests {
         classes.insert(VReg(0), RegClass::GPR);
         classes.insert(VReg(1), RegClass::XMM);
         classes.insert(VReg(2), RegClass::GPR);
-        let graph = build_interference(&liveness, &insts, &classes);
+        let graph = graph_with(&insts, &liveness, &classes);
 
         // v0 (GPR) and v1 (XMM) are simultaneously live but different classes.
         assert!(

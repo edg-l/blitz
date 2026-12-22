@@ -7,7 +7,6 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
-use crate::regalloc::coalesce::chase_alias;
 use crate::regalloc::slots::CELL_BYTES;
 use crate::regalloc::{Allocation, Assignment, SlotAllocator};
 use crate::x86::abi::{FP_RETURN_REG, FrameLayout, GPR_RETURN_REG, SCRATCH_GPR};
@@ -309,7 +308,7 @@ impl ParamSlot {
 /// The register holding a `Ret`'s value, which is argument 0 of the schedule's
 /// `Op::TerminatorArgs`: the VReg as splitting and coalescing left it.
 fn ret_value_reg(args: &BTreeMap<u32, VReg>, regs: &Allocation) -> Option<Reg> {
-    let vreg = chase_alias(*args.get(&0)?, &regs.coalesce_aliases);
+    let vreg = regs.coalesce_aliases.resolve(*args.get(&0)?);
     regs.reg(vreg)
 }
 
@@ -674,7 +673,7 @@ fn build_phi_copies(
         // Chase the alias chain, exactly as the destination side below does.
         // Without this the register lookup misses and the copy is silently
         // dropped -- which is a dropped back edge, so the loop never terminates.
-        let arg_vreg = chase_alias(arg_vreg, coalesce_aliases);
+        let arg_vreg = coalesce_aliases.resolve(arg_vreg);
         // `k=<n>` is the argument class's constant value when it has one. Two
         // params with different `k` reading the same `src` is the signature of
         // an argument resolved to the wrong VReg.
@@ -740,7 +739,7 @@ fn build_phi_copies(
         // to its canonical. Without this, the assignment lookup fails and the copy
         // is silently dropped, dropping the back-edge and miscompiling loops.
         // The source side chases the same chain above.
-        .map(|v| chase_alias(v, coalesce_aliases));
+        .map(|v| coalesce_aliases.resolve(v));
         let param_assignment = param_vreg.and_then(|v| ctx.regs.assignment.get(&v).copied());
 
         // Two things put a parameter in a slot and they answer differently the
@@ -977,6 +976,7 @@ fn emit_phi_copies(
 mod tests {
     use super::*;
     use crate::ir::function::BasicBlock;
+    use crate::regalloc::coalesce::CoalesceAliases;
 
     /// Blocks 0..n with ids equal to indices, which is what lets `layout_order` be
     /// the identity below and a `LabelId` be a block index.
@@ -1204,7 +1204,7 @@ mod tests {
             assignment: BTreeMap::from([(VReg(3), Assignment::Reg(Reg::RDX))]),
             callee_saved_used: vec![],
             unprecolored_params: vec![],
-            coalesce_aliases: BTreeMap::from([(VReg(1), VReg(3))]),
+            coalesce_aliases: CoalesceAliases::new(&[(3, 1)]),
         };
         let args = BTreeMap::from([(0, VReg(1))]);
         assert_eq!(ret_value_reg(&args, &regs), Some(Reg::RDX));

@@ -8,7 +8,7 @@ use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp};
 use crate::ir::types::Type;
-use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, slot_bytes};
+use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, first_unused_vreg, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
 use crate::x86::reg::RegClass;
@@ -247,13 +247,7 @@ pub(in crate::compile) fn apply_plan_to(
         class_to_vreg.truncate_segment_end(vreg, end);
     }
 
-    let highest = schedules
-        .iter()
-        .flatten()
-        .flat_map(|inst| inst.operands.iter().chain([&inst.dst]))
-        .map(|v| v.0)
-        .max();
-    *next_vreg = (*next_vreg).max(highest.map_or(0, |v| v + 1));
+    *next_vreg = (*next_vreg).max(first_unused_vreg(schedules));
     class_to_vreg.split_generation += 1;
 }
 

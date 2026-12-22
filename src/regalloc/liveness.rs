@@ -18,6 +18,13 @@ pub struct LivenessInfo {
     pub live_out: VRegSet,
 }
 
+impl LivenessInfo {
+    /// The VRegs live after instruction `i`.
+    pub fn live_after(&self, i: usize) -> &VRegSet {
+        self.live_at.get(i + 1).unwrap_or(&self.live_out)
+    }
+}
+
 /// Compute liveness for a single basic block's scheduled instructions.
 ///
 /// `block_live_out` is the set of VRegs live out of this block (used by

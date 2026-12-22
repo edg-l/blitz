@@ -3,22 +3,63 @@ use std::collections::BTreeMap;
 use super::interference::InterferenceGraph;
 use crate::egraph::extract::VReg;
 use crate::regalloc::interference::VRegSet;
+use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::{Reg, RegClass};
 
-/// Follow a coalescing alias chain to the VReg that survived the merge.
+/// What each VReg is called once coalescing has merged it.
 ///
-/// The map is transitive, and stopping after one step leaves a VReg with no
-/// register assignment -- which reads as "no answer" and drops whatever copy was
-/// being emitted. The step count is bounded by the map's size so a cycle
-/// terminates instead of hanging the compiler.
-pub fn chase_alias(mut vreg: VReg, coalesce_aliases: &BTreeMap<VReg, VReg>) -> VReg {
-    for _ in 0..coalesce_aliases.len() + 1 {
-        match coalesce_aliases.get(&vreg) {
-            Some(&aliased) if aliased != vreg => vreg = aliased,
-            _ => break,
+/// Every name leads straight to the VReg that survived, so nothing downstream
+/// follows a chain. Stopping one step short of the end would name a VReg with no
+/// register.
+#[derive(Debug, Clone, Default)]
+pub struct CoalesceAliases {
+    /// `target[i]` is what VReg `i` became, or `i` itself. A VReg past the end was
+    /// not merged.
+    target: Vec<u32>,
+}
+
+impl CoalesceAliases {
+    /// Builds the table from the `(into, from)` merges of [`coalesce`].
+    pub fn new(merged: &[(usize, usize)]) -> Self {
+        let len = merged.iter().map(|&(into, from)| into.max(from) + 1).max();
+        let mut target: Vec<u32> = (0..len.unwrap_or(0) as u32).collect();
+        for &(into, from) in merged {
+            target[from] = into as u32;
         }
+        // A VReg merged into another can itself be merged later on.
+        for i in 0..target.len() {
+            let mut end = i;
+            while target[end] as usize != end {
+                end = target[end] as usize;
+            }
+            let mut node = i;
+            while node != end {
+                node = std::mem::replace(&mut target[node], end as u32) as usize;
+            }
+        }
+        CoalesceAliases { target }
     }
-    vreg
+
+    pub fn resolve(&self, vreg: VReg) -> VReg {
+        self.target.get(vreg.0 as usize).map_or(vreg, |&t| VReg(t))
+    }
+
+    /// Renames every VReg of `insts`.
+    pub fn apply(&self, insts: &[ScheduledInst]) -> Vec<ScheduledInst> {
+        let mut renamed = insts.to_vec();
+        for inst in &mut renamed {
+            inst.dst = self.resolve(inst.dst);
+            for operand in &mut inst.operands {
+                *operand = self.resolve(*operand);
+            }
+        }
+        renamed
+    }
+
+    pub fn apply_to_set(&self, set: &VRegSet) -> VRegSet {
+        let rename = |v| self.resolve(VReg(v as u32)).0 as usize;
+        set.iter().map(rename).collect()
+    }
 }
 
 /// Optimistic coalescing on the SSA interference graph.
@@ -230,20 +271,26 @@ pub fn coalesce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regalloc::interference::{InterferenceGraph, VRegSet};
-    use crate::x86::reg::RegClass;
     use std::collections::BTreeSet;
 
     fn make_graph(n: usize, edges: &[(usize, usize)]) -> InterferenceGraph {
-        let mut g = InterferenceGraph {
-            num_vregs: n,
-            adj: vec![VRegSet::new(); n],
-            reg_class: vec![RegClass::GPR; n],
-        };
+        let mut g = InterferenceGraph::new(n, &BTreeMap::new());
         for &(a, b) in edges {
             g.add_edge(a, b);
         }
         g
+    }
+
+    #[test]
+    fn a_name_leads_to_the_end_of_its_chain() {
+        let aliases = CoalesceAliases::new(&[(2, 1), (3, 2), (3, 5)]);
+        for v in [1, 2, 3, 5] {
+            assert_eq!(aliases.resolve(VReg(v)), VReg(3));
+        }
+        assert_eq!(aliases.resolve(VReg(4)), VReg(4));
+        assert_eq!(aliases.resolve(VReg(9)), VReg(9), "past the table");
+        let set: VRegSet = [1, 4, 5].into_iter().collect();
+        assert_eq!(aliases.apply_to_set(&set), [3, 4].into_iter().collect());
     }
 
     // Non-interfering copy pair is coalesced.

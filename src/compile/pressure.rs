@@ -20,6 +20,7 @@ use crate::egraph::EGraph;
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
+use crate::regalloc::coloring::available_colors;
 use crate::x86::RegClass;
 
 /// `(gpr, xmm)` values live at once across `blocks`.
@@ -77,7 +78,7 @@ pub(crate) fn concurrent_demand(
 /// correct.
 pub(crate) fn budgets() -> (u32, u32) {
     (
-        crate::regalloc::coloring::available_gpr_colors(true),
-        crate::regalloc::coloring::AVAILABLE_XMM_COLORS,
+        available_colors(RegClass::GPR, true),
+        available_colors(RegClass::XMM, true),
     )
 }

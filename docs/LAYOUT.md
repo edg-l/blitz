@@ -158,16 +158,16 @@ Source (C via tinyc)
     block parameters moves
   - `lower.rs` -- Op -> x86 MachInst
 - `src/regalloc/` -- Register allocator
-  - `global_allocator.rs` -- Function-scope Chaitin-Briggs allocation, with a spill loop. The -O1 allocator. What both allocators take and return (`AllocRequest`, `Allocation`) is in `mod.rs`
+  - `mod.rs` -- What both allocators take and return (`AllocRequest`, `Allocation`)
+  - `global_allocator/` -- The -O1 allocator: function-scope Chaitin-Briggs colouring with a spill loop. `mod.rs`: `allocate_global`, which takes merges back when a colouring blames them, and `Attempt`, the round loop; `graph.rs`: the interference graph and the clobber phantoms; `pins.rs`: values the ABI wants in one register; `copies.rs`: the copies two-address instructions would need; `colour.rs`: colouring and what did not fit; `spill_choice.rs`: what a round spills; `report.rs`: failure messages and traces
   - `fast.rs` -- The -O0 allocator: every value in a frame slot, registers borrowed one instruction at a time. No liveness, no interference graph, no coalescing, no splitting. Two independent implementations are what make an allocation bug a disagreement `run_diff.sh` can see rather than an answer both levels give
   - `spill.rs` -- Spill/reload insertion, rematerialization, `collect_call_arg_vregs`
   - `slots.rs` -- `SlotAllocator`: one frame-slot numbering per function, each slot recording the pass that owns it
-  - `coalesce.rs` -- Copy coalescing (Briggs-Cooper)
+  - `coalesce.rs` -- Optimistic copy coalescing, and `CoalesceAliases`, what each merged VReg is called afterwards
   - `liveness.rs` -- Backward dataflow liveness
   - `interference.rs` -- Interference graph construction
   - `coloring.rs` -- Graph coloring
   - `global_liveness.rs` -- Cross-block liveness for multi-block functions
-  - `rewrite.rs` -- VReg-to-physical-register rewrite
 - `src/x86/` -- x86-64 encoding: registers, ABI, addressing modes, instruction encoding
 - `src/inline/` -- Function inlining pass
 - `src/emit/` -- Machine-level passes and ELF emission

@@ -62,10 +62,14 @@ use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
 use crate::x86::reg::{Reg, RegClass};
 
-use super::coloring::{allocatable_gpr_order, allocatable_xmm_order};
+use super::coalesce::CoalesceAliases;
+use super::coloring::allocatable_order;
 use super::interference::VRegSet;
 use super::slots::{SlotAllocator, SlotOwner};
-use super::{AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, slot_bytes};
+use super::{
+    AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, first_unused_vreg,
+    slot_bytes,
+};
 
 /// Where every value of the function lives, and what the scratch VRegs minted
 /// to move it resolve to.
@@ -130,13 +134,7 @@ pub fn allocate_fast(
     precolored.extend(request.param_vregs.iter().copied());
     precolored.extend(request.call_arg_precolors.iter().copied());
 
-    let next_vreg = block_schedules
-        .iter()
-        .flatten()
-        .flat_map(|i| std::iter::once(i.dst.0).chain(i.operands.iter().map(|v| v.0)))
-        .max()
-        .map(|m| m + 1)
-        .unwrap_or(0);
+    let next_vreg = first_unused_vreg(block_schedules);
 
     let mut frame = Frame {
         slot: BTreeMap::new(),
@@ -180,8 +178,8 @@ pub fn allocate_fast(
     let ctx = Ctx {
         pairs: &pairs,
         classes: &classes,
-        gpr_pool: allocatable_gpr_order(request.uses_frame_pointer),
-        xmm_pool: allocatable_xmm_order(),
+        gpr_pool: allocatable_order(RegClass::GPR, request.uses_frame_pointer),
+        xmm_pool: allocatable_order(RegClass::XMM, request.uses_frame_pointer),
         arg_locs,
         stack_args: &request.call_args.on_stack,
         func_name,
@@ -285,7 +283,7 @@ pub fn allocate_fast(
         assignment: frame.assignment,
         callee_saved_used: used,
         unprecolored_params: Vec::new(),
-        coalesce_aliases: BTreeMap::new(),
+        coalesce_aliases: CoalesceAliases::default(),
     })
 }
 
@@ -589,10 +587,7 @@ fn expand(
     // two of its operands can carry the same colour -- a call result and some
     // other call's first floating-point argument are both XMM0, and adding them
     // loaded both into it and added the second to itself.
-    let calls = matches!(
-        inst.op,
-        Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::VoidCallBarrier)
-    );
+    let calls = inst.op.is_call();
 
     // What this instruction has already committed, so a scratch does not land
     // on a register one of its arguments needs.
