@@ -1,6 +1,6 @@
 [package]
 name = "blitzgen"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "An optimizing x86-64 Linux compiler backend: an e-graph IR that optimizes and selects instructions together, a vectorizer, and a graph-coloring register allocator"
 repository = "https://github.com/edg-l/blitz"

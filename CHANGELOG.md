@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (2026-12-22)
+
+Fixes wrong code that ordinary programs can hit, and a compiler crash new in 0.2.1.
+`FunctionBuilder` and `CompileOptions` are unchanged.
 
 ### Fixed
 
