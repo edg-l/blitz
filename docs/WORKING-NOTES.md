@@ -124,6 +124,12 @@ Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over
 
 ### Ideas, unmeasured
 
+- **A hunt that learns.** Mutate the saved programs in `tests/fuzz/corpus/` and `tests/lit/`,
+  which start nearer to trouble than a new program. Or keep any random IR function that
+  reaches new compiler code and mutate it further; `irfuzz` runs in one process, so it is
+  the place to start. Judge either the way `docs/MEASURED.md` judged `BLITZ_STRESS`: put
+  fixed bugs back and count catches. Worth it once `tests/hunt.sh` stops finding things.
+
 Not scheduled. The first step for any of them is to measure what it is worth.
 
 - Why swapping two independent instructions moves a tight loop 6.5%. `llvm-mca` does not
@@ -197,3 +203,6 @@ A new pass gets a `BLITZ_PASSES` name, a line in `docs/LAYOUT.md`, a lit test, a
 programs of the shape it consumes: a gap in the generators hid 682 failures of 1000 once. Plant
 a bug in the pass and check that the generator catches it. Save any failing program under
 `tests/fuzz/corpus/` before chasing it.
+
+Before a release, and after a large change to the allocator, ask Edgar for a hunt. The gates use
+the same seeds every run, and 0.2.1 shipped a crash they could not see.

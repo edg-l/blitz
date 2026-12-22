@@ -90,3 +90,11 @@ loop recurrences (`docs/WORKING-NOTES.md`).
 `BLITZ_DEBUG=egraph` dumps the graph before and after the rewrite, each node with
 its own cost and the node extraction chose. `BLITZ_DEBUG=merges` names the rule
 behind every union.
+
+## A class of flags does not say which condition is asked
+
+`a < b` and `a == b` set the same flags, so their comparisons share one class. The condition
+is on the reader: `Select(cc)`, or the branch. A rule that takes it from an `Icmp` node in the
+flags class gets whichever comparison was built first. That gave `-(a == b)` the value of
+`-(a < b)`, at both levels, and only the check that all forms of a class are equal
+(`BLITZ_VERIFY=run`) could see it.
