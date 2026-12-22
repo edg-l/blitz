@@ -270,7 +270,8 @@ pub enum MachOp {
     /// Hardware notes:
     /// - Division by zero raises SIGFPE (x86 #DE exception).
     ///
-    /// Carries its operand type for the same reason as `X86Idiv`.
+    /// Carries its operand type for the same reason as `X86Idiv`, and is never a
+    /// byte division for the reason given in `isel::div`.
     X86Div(Type),
 
     /// Conditional move — `cmov(cc, flags, t, f)` → `Pair` is not produced; returns the value type.
@@ -912,6 +913,11 @@ impl Op {
                     t, ty,
                     "{self:?} operand type disagrees with the type on the op"
                 );
+                assert_ne!(
+                    t,
+                    &Type::I8,
+                    "{self:?} must be widened: the remainder is in AH"
+                );
                 assert!(
                     t.is_integer(),
                     "{self:?} requires integer operands, got {t:?}"
@@ -942,7 +948,15 @@ impl Op {
             }
 
             // ── X86Cmov (flags, t, f → t's type) ────────────────────────────
-            Op::Mach(MachOp::X86Cmov(_cc)) => {
+            Op::Mach(MachOp::X86Cmov(cc)) => {
+                assert!(
+                    !matches!(cc, CondCode::OrdEq | CondCode::UnordNe),
+                    "{self:?} takes two flag tests, which isel::select splits"
+                );
+                assert!(
+                    child_types[1].is_integer(),
+                    "{self:?} requires integer values"
+                );
                 assert_eq!(
                     child_types.len(),
                     3,
@@ -1372,7 +1386,7 @@ impl Op {
         }
         // `cmov dst, src` leaves `dst` alone when the condition fails, so the
         // result starts as the false value.
-        if self.is_register_cmov() {
+        if self.is_cmov() {
             return Some(2);
         }
         matches!(
@@ -1431,19 +1445,13 @@ impl Op {
         let swaps = match self {
             Op::Mach(MachOp::X86Sse(sse)) => sse.commutes(),
             Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor) => true,
-            _ => self.is_register_cmov(),
+            _ => self.is_cmov(),
         };
         swaps.then_some(1)
     }
 
-    /// Whether this op lowers to a `cmov` between two registers. The two float
-    /// equality conditions need two flags at once and lower to `setcc` pairs
-    /// that read neither value.
-    fn is_register_cmov(&self) -> bool {
-        matches!(
-            self,
-            Op::Mach(MachOp::X86Cmov(cc)) if !matches!(cc, CondCode::OrdEq | CondCode::UnordNe)
-        )
+    fn is_cmov(&self) -> bool {
+        matches!(self, Op::Mach(MachOp::X86Cmov(_)))
     }
 
     /// Whether this op's result *is* the flags, rather than a value in a

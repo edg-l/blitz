@@ -34,21 +34,38 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
 ///
 /// Egraph memoization ensures that SDiv and SRem on the same operands share
 /// one X86Idiv node.
+///
+/// Bytes are divided as 32-bit values. The byte form takes its dividend in AX
+/// and leaves the remainder in AH, a register the allocator cannot name.
 fn div(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let mut equal = Equivalents::new();
     if snap.children.len() != 2 {
         return equal;
     }
 
-    let a = snap.children[0];
-    let b = snap.children[1];
+    let mut a = snap.children[0];
+    let mut b = snap.children[1];
 
     // The operand type, not the class type: the class of an SRem is the
     // remainder's type, which is the same integer type, but taking it from the
     // operand is what the op documents and what lowering needs.
-    let operand_ty = egraph.class(egraph.unionfind.find_immutable(a)).ty.clone();
+    let mut operand_ty = egraph.class(egraph.unionfind.find_immutable(a)).ty.clone();
     if !operand_ty.is_integer() {
         return equal;
+    }
+    let is_byte = operand_ty == Type::I8;
+    if is_byte {
+        operand_ty = Type::I32;
+        let widen = match &snap.op {
+            Op::Pure(PureOp::SDiv | PureOp::SRem) => PureOp::Sext(Type::I32),
+            _ => PureOp::Zext(Type::I32),
+        };
+        for operand in [&mut a, &mut b] {
+            *operand = egraph.add(ENode {
+                op: Op::Pure(widen.clone()),
+                children: smallvec![*operand],
+            });
+        }
     }
     let (x86_op, use_proj0) = match &snap.op {
         Op::Pure(PureOp::SDiv) => (Op::Mach(MachOp::X86Idiv(operand_ty)), true),
@@ -73,7 +90,14 @@ fn div(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         children: smallvec![div_node],
     });
 
-    equal.push(proj);
+    equal.push(if is_byte {
+        egraph.add(ENode {
+            op: Op::Pure(PureOp::Trunc(Type::I8)),
+            children: smallvec![proj],
+        })
+    } else {
+        proj
+    });
     equal
 }
 
@@ -698,6 +722,10 @@ fn fcmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 /// every `Icmp` over the same operands is merged onto one shared compare by
 /// `apply_icmp_isel`, which is right -- `a == b` and `a != b` set identical
 /// flags -- so that class names a comparison, not a condition.
+///
+/// `cmov` moves between general registers on one flag test. Floats are chosen
+/// through their bits, and a condition that takes two tests takes two `cmov`s,
+/// or a `setcc` pair when the values are 1 and 0. A vector has no form.
 fn select(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let mut equal = Equivalents::new();
     let Op::Pure(PureOp::Select(cc)) = snap.op else {
@@ -710,14 +738,69 @@ fn select(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let flags = snap.children[0];
     let t = snap.children[1];
     let f = snap.children[2];
+    let ty = egraph.class(egraph.unionfind.find_immutable(t)).ty.clone();
 
-    let cmov = egraph.add(ENode {
-        op: Op::Mach(MachOp::X86Cmov(cc)),
-        children: smallvec![flags, t, f],
+    let bits = match ty {
+        Type::F64 => Some(Type::I64),
+        Type::F32 => Some(Type::I32),
+        _ => None,
+    };
+    if let Some(bits) = bits {
+        let mut cast = |to: &Type, v| {
+            egraph.add(ENode {
+                op: Op::Pure(PureOp::Bitcast(to.clone())),
+                children: smallvec![v],
+            })
+        };
+        let (t, f) = (cast(&bits, t), cast(&bits, f));
+        let chosen = choose(egraph, cc, flags, t, f);
+        equal.push(egraph.add(ENode {
+            op: Op::Pure(PureOp::Bitcast(ty)),
+            children: smallvec![chosen],
+        }));
+        return equal;
+    }
+    if !ty.is_integer() {
+        return equal;
+    }
+
+    let is = |v, want| egraph.get_constant(v).is_some_and(|(c, _)| c == want);
+    equal.push(match cc {
+        CondCode::OrdEq | CondCode::UnordNe if is(t, 1) && is(f, 0) => {
+            let bit = egraph.add(ENode {
+                op: Op::Mach(MachOp::X86Setcc(cc)),
+                children: smallvec![flags],
+            });
+            if ty == Type::I8 {
+                bit
+            } else {
+                egraph.add(ENode {
+                    op: Op::Pure(PureOp::Zext(ty)),
+                    children: smallvec![bit],
+                })
+            }
+        }
+        CondCode::OrdEq => {
+            let if_ordered = choose(egraph, CondCode::Eq, flags, t, f);
+            choose(egraph, CondCode::NotParity, flags, if_ordered, f)
+        }
+        CondCode::UnordNe => {
+            let if_ordered = choose(egraph, CondCode::Ne, flags, t, f);
+            choose(egraph, CondCode::Parity, flags, t, if_ordered)
+        }
+        _ => egraph.add(ENode {
+            op: Op::Mach(MachOp::X86Cmov(cc)),
+            children: smallvec![flags, t, f],
+        }),
     });
-
-    equal.push(cmov);
     equal
+}
+
+fn choose(egraph: &mut EGraph, cc: CondCode, flags: ClassId, t: ClassId, f: ClassId) -> ClassId {
+    egraph.add(ENode {
+        op: Op::Pure(PureOp::Select(cc)),
+        children: smallvec![flags, t, f],
+    })
 }
 
 /// `Sub(0, Select(flags, 1, 0))` -> `X86SbbSelf(flags)` when the flags come

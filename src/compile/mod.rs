@@ -62,6 +62,8 @@ mod vectorize;
 pub use alias::{AddrBase, AliasInfo};
 pub use error::{CompileError, DiagnosticSink, IrLocation};
 pub(crate) use flags_remat::{flags_origin, writes_flags as flags_writer};
+#[doc(hidden)]
+pub use interp::byte_results;
 pub use ir_print::{compile_module_to_ir, compile_to_ir_string};
 pub use module::{compile_module, compile_module_with_globals};
 pub use options::{CompileOptions, OptLevel, Verbosity};

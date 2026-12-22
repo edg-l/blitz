@@ -304,8 +304,7 @@ fn fixes(inst: &MachInst, reg: Reg) -> bool {
         | MachInst::Div { .. }
         | MachInst::Cdq
         | MachInst::Cqo
-        | MachInst::Cwd
-        | MachInst::Cbw => matches!(reg, Reg::RAX | Reg::RDX),
+        | MachInst::Cwd => matches!(reg, Reg::RAX | Reg::RDX),
         MachInst::CallDirect { .. } | MachInst::CallIndirect { .. } => {
             inst.uses().contains(&reg) || inst.defs().contains(&reg)
         }

@@ -458,8 +458,6 @@ pub enum MachInst {
     Cqo,
     /// CWD: sign-extend AX into DX:AX (16-bit)
     Cwd,
-    /// CBW: sign-extend AL into AX (8-bit)
-    Cbw,
     Idiv {
         size: OpSize,
         src: Operand,
@@ -881,7 +879,6 @@ impl MachInst {
             }
             // cdq/cqo sign-extend RAX into RDX; cbw/cwd widen within RAX.
             MachInst::Cdq | MachInst::Cqo | MachInst::Cwd => vec![Reg::RDX],
-            MachInst::Cbw => vec![Reg::RAX],
             MachInst::Ret
             | MachInst::Jmp { .. }
             | MachInst::TailCallDirect { .. }
@@ -1034,7 +1031,7 @@ impl MachInst {
                 v.extend(reads.iter().copied());
                 v
             }
-            MachInst::Cdq | MachInst::Cqo | MachInst::Cwd | MachInst::Cbw => vec![Reg::RAX],
+            MachInst::Cdq | MachInst::Cqo | MachInst::Cwd => vec![Reg::RAX],
             MachInst::Ret | MachInst::Jmp { .. } | MachInst::Jcc { .. } | MachInst::Nop { .. } => {
                 Vec::new()
             }

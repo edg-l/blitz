@@ -472,16 +472,6 @@ impl Encoder {
         self.emit_byte(0x99);
     }
 
-    /// CBW: sign-extend AL to AX (0x66 0x98).
-    ///
-    /// In 64-bit mode, bare opcode 0x98 is CWDE (sign-extend EAX to RAX).
-    /// The 0x66 operand-size override prefix selects the 16-bit form (CBW),
-    /// which sign-extends AL into AX as needed for 8-bit division setup.
-    pub fn encode_cbw(&mut self) {
-        self.emit_size_prefix(OpSize::S16);
-        self.emit_byte(0x98);
-    }
-
     fn encode_unary_group(&mut self, size: OpSize, slash_n: u8, src: Reg) {
         let s = src.hw_enc();
         self.emit_prefix_and_rex(size, 0, 0, s);

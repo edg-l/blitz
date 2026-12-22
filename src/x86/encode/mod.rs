@@ -581,9 +581,6 @@ impl Encoder {
             MachInst::Cwd => {
                 self.encode_cwd();
             }
-            MachInst::Cbw => {
-                self.encode_cbw();
-            }
             MachInst::Idiv { size, src } => {
                 self.encode_idiv(*size, Self::expect_reg(src));
             }

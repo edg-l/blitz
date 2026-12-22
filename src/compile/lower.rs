@@ -672,7 +672,7 @@ fn lower_op(
                 OpSize::S64 => insts.push(MachInst::Cqo),
                 OpSize::S32 => insts.push(MachInst::Cdq),
                 OpSize::S16 => insts.push(MachInst::Cwd),
-                OpSize::S8 => insts.push(MachInst::Cbw),
+                OpSize::S8 => return Err("X86Idiv: a byte division was not widened".into()),
             }
             if divisor == Reg::RAX || divisor == Reg::RDX {
                 debug_assert!(false, "X86Idiv: divisor in RAX/RDX — pre-coloring failure");
@@ -699,7 +699,6 @@ fn lower_op(
             let size = OpSize::from_int_type(ty);
             // Pre-coloring ensures dividend is in RAX.
             // Emit xor rdx,rdx (zero-extend) and div for the operand size.
-            // For S8, unsigned division operates on AX, so zero-extend AL into AH.
             let divisor = get_op("X86Div", operand_regs, 1)?;
             debug_assert!(
                 divisor != Reg::RAX && divisor != Reg::RDX,
@@ -715,18 +714,13 @@ fn lower_op(
                 });
             }
             if size == OpSize::S8 {
-                // For 8-bit unsigned division: zero-extend AL to AX via MOVZX.
-                insts.push(MachInst::MovzxBR {
-                    dst: Operand::Reg(Reg::RAX),
-                    src: Operand::Reg(Reg::RAX),
-                });
-            } else {
-                insts.push(MachInst::XorRR {
-                    size: OpSize::S64,
-                    dst: Operand::Reg(Reg::RDX),
-                    src: Operand::Reg(Reg::RDX),
-                });
+                return Err("X86Div: a byte division was not widened".into());
             }
+            insts.push(MachInst::XorRR {
+                size: OpSize::S64,
+                dst: Operand::Reg(Reg::RDX),
+                src: Operand::Reg(Reg::RDX),
+            });
             if divisor == Reg::RAX || divisor == Reg::RDX {
                 debug_assert!(false, "X86Div: divisor in RAX/RDX — pre-coloring failure");
                 insts.push(MachInst::MovRR {
@@ -802,47 +796,7 @@ fn lower_op(
             };
             match cc {
                 CondCode::OrdEq | CondCode::UnordNe => {
-                    // Don't use true_reg/false_reg (they may be XMM due to regalloc
-                    // classifying the Fcmp flags VReg as XMM). Instead, compute the
-                    // result using setcc into dst directly, ignoring the Select operands.
-                    // The Select pattern was (flags, iconst(1), iconst(0)), so the result
-                    // is 0 or 1 which the setcc produces directly.
-                    if *cc == CondCode::OrdEq {
-                        // sete dst; setnp R11; and dst, R11
-                        insts.push(MachInst::Setcc {
-                            cc: CondCode::Eq,
-                            dst: Operand::Reg(dst),
-                        });
-                        insts.push(MachInst::Setcc {
-                            cc: CondCode::NotParity,
-                            dst: Operand::Reg(Reg::R11),
-                        });
-                        insts.push(MachInst::AndRR {
-                            size: OpSize::S8,
-                            dst: Operand::Reg(dst),
-                            src: Operand::Reg(Reg::R11),
-                        });
-                    } else {
-                        // setne dst; setp R11; or dst, R11
-                        insts.push(MachInst::Setcc {
-                            cc: CondCode::Ne,
-                            dst: Operand::Reg(dst),
-                        });
-                        insts.push(MachInst::Setcc {
-                            cc: CondCode::Parity,
-                            dst: Operand::Reg(Reg::R11),
-                        });
-                        insts.push(MachInst::OrRR {
-                            size: OpSize::S8,
-                            dst: Operand::Reg(dst),
-                            src: Operand::Reg(Reg::R11),
-                        });
-                    }
-                    // Zero-extend to full register width (setcc only sets low byte).
-                    insts.push(MachInst::MovzxBR {
-                        dst: Operand::Reg(dst),
-                        src: Operand::Reg(dst),
-                    });
+                    return Err(format!("X86Cmov: {cc:?} takes two flag tests"));
                 }
                 _ => {
                     // Start with one value in dst and move the other over it: the
@@ -1054,38 +1008,14 @@ fn lower_op(
             //
             // For Proj1-of-division (X86Idiv/X86Div): the remainder lives in RDX
             // after the idiv instruction. Emit mov dst, rdx if dst != rdx.
-            // For I8: remainder is in AH. Shift AH into AL via shr ax, 8.
             let is_div_proj1 = operand_vregs
                 .first()
                 .map(|v| div_dst_vregs.contains(v))
                 .unwrap_or(false);
-            if is_div_proj1 {
-                if size == OpSize::S8 {
-                    // I8 remainder: AH contains the result. Shift AX right by 8
-                    // to move AH into AL, then optionally copy to dst.
-                    //
-                    // WARNING: This ShrRI clobbers AL (the quotient from Proj0).
-                    // Correctness relies on the scheduler ordering all Proj0 uses
-                    // (the quotient in AL) before this Proj1 extraction. If Proj0
-                    // is consumed after this point, the value will be corrupted.
-                    let mut insts = vec![MachInst::ShrRI {
-                        size: OpSize::S16,
-                        dst: Operand::Reg(Reg::RAX),
-                        imm: 8,
-                    }];
-                    if let Some(dst) = dst_reg
-                        && dst != Reg::RAX
-                    {
-                        insts.push(MachInst::MovRR {
-                            size,
-                            dst: Operand::Reg(dst),
-                            src: Operand::Reg(Reg::RAX),
-                        });
-                    }
-                    return Ok(insts);
-                }
-                if let Some(dst) = dst_reg
-                    && dst != Reg::RDX
+            if is_div_proj1
+                && let Some(dst) = dst_reg
+                && dst != Reg::RDX
+            {
                 {
                     return Ok(vec![MachInst::MovRR {
                         size,

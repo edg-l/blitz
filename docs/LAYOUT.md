@@ -208,7 +208,7 @@ Source (C via tinyc)
 | `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, for as long as it is given. Run on request, never by a gate |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |
-| `crates/blitztest/src/bin/irfuzz.rs` | Random IR compiled under `BLITZ_VERIFY=run`, reduced to the steps that fail |
+| `crates/blitztest/src/bin/irfuzz.rs` | Random IR compiled under `BLITZ_VERIFY=run`, reduced to the steps that fail. `bytes` also runs the machine code on every pair of bytes |
 | `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep with its transform coverage table, saved corpus, the three-oracle check |
 | `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
 | `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |

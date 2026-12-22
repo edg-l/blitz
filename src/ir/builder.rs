@@ -515,8 +515,7 @@ impl FunctionBuilder {
         self.add_node(node)
     }
 
-    /// Float comparison that produces an I32 0/1 result via Setcc+Zext.
-    /// Avoids the Select/Cmov path which has register classification issues for OrdEq/UnordNe.
+    /// Compares two floats, giving 1 or 0 as an `I32`.
     pub fn fcmp_to_int(&mut self, cc: CondCode, a: Value, b: Value) -> Value {
         let flags = self.fcmp(cc, a, b);
         let setcc = self.add_node(ENode {

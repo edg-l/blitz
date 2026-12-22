@@ -5,7 +5,9 @@
 //!
 //! With `bytes` a function is a few integer operations on two 8-bit parameters,
 //! and is judged on all 65536 pairs of them: a rule that is wrong for one value
-//! in the type is caught whichever value that is.
+//! in the type is caught whichever value that is. The machine code of both levels
+//! is then run on the same pairs and held against the interpreter, which is the
+//! only run narrow arithmetic gets: C widens to `int` before it computes.
 //!
 //! The C generators reach the IR a C frontend makes of defined programs. This
 //! builds functions straight from `FunctionBuilder`, so it reaches the rest: every
@@ -22,7 +24,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use blitzgen::compile::{CompileOptions, compile};
+use std::process::Command;
+
+use blitzgen::compile::{CompileOptions, byte_results, compile, compile_module};
 use blitzgen::ir::builder::{FunctionBuilder, Value};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::EffectfulOp;
@@ -65,6 +69,10 @@ impl Rng {
         z ^ (z >> 31)
     }
 }
+
+/// Functions linked into one program. The interpreter's answers for one take
+/// half a megabyte.
+const NATIVE_BATCH: usize = 50;
 
 #[derive(Clone, Copy, Debug)]
 struct Step {
@@ -699,9 +707,9 @@ impl Gen {
     }
 }
 
-fn build(steps: &[Step]) -> Function {
+fn build(name: &str, steps: &[Step]) -> Function {
     if every_byte() {
-        let b = FunctionBuilder::new("f", &[Type::I8, Type::I8], &[Type::I64]);
+        let b = FunctionBuilder::new(name, &[Type::I8, Type::I8], &[Type::I64]);
         let params = b.params().to_vec();
         let mut g = Gen {
             b,
@@ -730,7 +738,7 @@ fn build(steps: &[Step]) -> Function {
         Type::I64,
         Type::I16,
     ];
-    let b = FunctionBuilder::new("f", &types, &[Type::I64]);
+    let b = FunctionBuilder::new(name, &types, &[Type::I64]);
     let params = b.params().to_vec();
     let mut g = Gen {
         b,
@@ -808,10 +816,13 @@ fn every_byte() -> bool {
 
 static PANIC: Mutex<String> = Mutex::new(String::new());
 
+/// Finds what is wrong with a function, if anything.
+type Judge = dyn Fn(&[Step]) -> Option<String>;
+
 /// What goes wrong when `steps` is compiled, or `None`.
 fn problem(steps: &[Step]) -> Option<String> {
     for (level, opts) in [("-O1", CompileOptions::o1()), ("-O0", CompileOptions::o0())] {
-        let func = match catch_unwind(AssertUnwindSafe(|| build(steps))) {
+        let func = match catch_unwind(AssertUnwindSafe(|| build("f", steps))) {
             Ok(f) => f,
             Err(_) => return Some(format!("building: {}", PANIC.lock().unwrap())),
         };
@@ -822,6 +833,119 @@ fn problem(steps: &[Step]) -> Option<String> {
         }
     }
     None
+}
+
+/// Runs the machine code of every function on every pair of bytes. Prints the
+/// number of each function that gives a wrong answer, and the first pair it is
+/// wrong on.
+///
+/// The bits of an argument register above the byte hold rubbish, as the ABI
+/// allows. A division trap is passed over: a division whose result goes unused
+/// for some input still runs.
+const DRIVER: &str = r#"
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef unsigned long long u64;
+typedef u64 (*Fn)(u64, u64);
+extern Fn const functions[];
+extern const int count;
+static sigjmp_buf trapped;
+static int current;
+static void on_trap(int s) { siglongjmp(trapped, s); }
+static void on_crash(int s) {
+    printf("%d crashed with signal %d\n", current, s);
+    fflush(stdout);
+    _Exit(0);
+}
+int main(int argc, char **argv) {
+    static u64 want[65536];
+    static unsigned char defined[65536];
+    FILE *in = fopen(argv[argc - 1], "rb");
+    signal(SIGFPE, on_trap);
+    signal(SIGSEGV, on_crash);
+    signal(SIGILL, on_crash);
+    for (current = 0; current < count; current++) {
+        if (current % 2 == 0 && (fread(want, 8, 65536, in) != 65536
+                                 || fread(defined, 1, 65536, in) != 65536)) return 2;
+        for (volatile int i = 0; i < 65536; i++) {
+            if (!defined[i] || sigsetjmp(trapped, 1)) continue;
+            u64 got = functions[current](0xdeadbeefcafe5a00 | (i & 255), 0x5aa5f00dbead9700 | i >> 8);
+            if (got == want[i]) continue;
+            printf("%d on input (%d, %d) returns %#llx, not %#llx\n",
+                   current, i & 255, i >> 8, got, want[i]);
+            break;
+        }
+    }
+    return 0;
+}
+"#;
+
+/// Which of `cases` the machine code gets wrong, and how.
+fn native_problems(cases: &[Vec<Step>]) -> Vec<(usize, String)> {
+    let dir = std::env::temp_dir().join(format!("irfuzz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("make a directory to link in");
+    let path = |name: &str| dir.join(name);
+    let mut table = String::from("typedef unsigned long long u64;\n");
+    let mut wanted = Vec::new();
+    for steps in cases {
+        let results = byte_results(&build("f", steps));
+        wanted.extend(results.iter().flat_map(|r| r.unwrap_or(0).to_le_bytes()));
+        wanted.extend(results.iter().map(|r| u8::from(r.is_some())));
+    }
+    std::fs::write(path("want"), wanted).expect("write what the interpreter says");
+    let mut names = Vec::new();
+    for i in 0..cases.len() {
+        for level in 0..2 {
+            table.push_str(&format!("u64 f{i}_O{level}(u64, u64);\n"));
+            names.push(format!("f{i}_O{level}"));
+        }
+    }
+    table.push_str(&format!(
+        "u64 (*const functions[])(u64, u64) = {{{}}};\nconst int count = {};\n",
+        names.join(", "),
+        names.len()
+    ));
+    std::fs::write(path("main.c"), format!("{DRIVER}\n{table}")).expect("write the driver");
+    for (level, opts) in [CompileOptions::o0(), CompileOptions::o1()]
+        .iter()
+        .enumerate()
+    {
+        let functions = cases
+            .iter()
+            .enumerate()
+            .map(|(i, steps)| build(&format!("f{i}_O{level}"), steps))
+            .collect();
+        compile_module(functions, opts)
+            .expect("each function compiled on its own")
+            .write_to(&path(&format!("O{level}.o")))
+            .expect("write the object");
+    }
+    let linked = Command::new("cc")
+        .current_dir(&dir)
+        .args(["-O1", "main.c", "O0.o", "O1.o", "-o", "run"])
+        .output()
+        .expect("run cc");
+    assert!(
+        linked.status.success(),
+        "cc: {}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let run = Command::new(path("run"))
+        .arg(path("want"))
+        .output()
+        .expect("run the functions");
+    std::fs::remove_dir_all(&dir).expect("remove the directory linked in");
+    assert!(run.status.success(), "the driver failed: {}", run.status);
+    String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .map(|line| {
+            let (n, what) = line.split_once(' ').expect("a number, then what is wrong");
+            let n: usize = n.parse().expect("a number, then what is wrong");
+            (n / 2, format!("-O{}: the machine code {what}", n % 2))
+        })
+        .collect()
 }
 
 /// What failed, without the values: two findings with one kind are one bug as
@@ -839,7 +963,11 @@ fn kind(problem: &str) -> String {
     out
 }
 
-fn reduce(mut steps: Vec<Step>, wanted: &str) -> Vec<Step> {
+fn reduce(
+    mut steps: Vec<Step>,
+    wanted: &str,
+    problem: impl Fn(&[Step]) -> Option<String>,
+) -> Vec<Step> {
     let mut i = steps.len();
     while i > 0 {
         i -= 1;
@@ -874,15 +1002,13 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         *PANIC.lock().unwrap() = info.to_string();
     }));
-    let mode = if every_byte() { "bytes" } else { "ir" };
     let mut found = 0;
-    for seed in first..first + count {
-        let whole = steps(seed);
-        let Some(p) = problem(&whole) else { continue };
+    let mut report = |seed: u64, whole: Vec<Step>, p: String, judge: &Judge| {
         found += 1;
-        let small = reduce(whole, &kind(&p));
-        let p = problem(&small).unwrap_or(p);
-        let ir = catch_unwind(|| as_built(&build(&small))).unwrap_or_default();
+        let mode = if every_byte() { "bytes" } else { "ir" };
+        let small = reduce(whole, &kind(&p), judge);
+        let p = judge(&small).unwrap_or(p);
+        let ir = catch_unwind(|| as_built(&build("f", &small))).unwrap_or_default();
         let report = format!(
             "FAIL {mode} seed {seed}: {}\n{p}\n  input seed {}, {} step(s)\n{ir}\n",
             kind(&p),
@@ -893,6 +1019,28 @@ fn main() {
             Some(dir) => std::fs::write(format!("{dir}/{mode}{seed}.txt"), &report)
                 .expect("write the finding"),
             None => print!("{report}"),
+        }
+    };
+    let mut sound = Vec::new();
+    for seed in first..first + count {
+        let whole = steps(seed);
+        match problem(&whole) {
+            Some(p) => report(seed, whole, p, &problem),
+            None => sound.push((seed, whole)),
+        }
+    }
+    if every_byte() {
+        for batch in sound.chunks(NATIVE_BATCH) {
+            let cases: Vec<Vec<Step>> = batch.iter().map(|(_, s)| s.clone()).collect();
+            let mut wrong = native_problems(&cases);
+            wrong.dedup_by_key(|(case, _)| *case);
+            for (case, p) in wrong {
+                let (seed, whole) = batch[case].clone();
+                report(seed, whole, p, &|steps| {
+                    let alone = native_problems(std::slice::from_ref(&steps.to_vec()));
+                    alone.into_iter().next().map(|(_, p)| p)
+                });
+            }
         }
     }
     std::process::exit(i32::from(found > 0));

@@ -181,6 +181,29 @@ fn every_byte(func: &Function) -> bool {
         && func.param_types.iter().all(|t| *t == Type::I8)
 }
 
+/// What `func` returns for each value of its 8-bit parameters, the first in the
+/// low bits of the index. `None` where the IR does not define the answer.
+///
+/// For a harness that has machine code to hold against the IR. It needs
+/// `BLITZ_VERIFY_SEED=bytes` and a function of at most two bytes.
+pub fn byte_results(func: &Function) -> Vec<Option<u64>> {
+    assert!(every_byte(func), "'{}' does not take only bytes", func.name);
+    let egraph = func.egraph.as_ref().expect("a built function has a graph");
+    with_stack(|| {
+        let pointers = HashSet::default();
+        let shape = Shape::new(func, egraph, &pointers);
+        (0..1 << (8 * func.param_types.len()))
+            .map(|i| match Run::new(&shape, i, true).go() {
+                Ok(Outcome {
+                    ret: Some(Value::Int(v)),
+                    ..
+                }) => Some(v),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 fn record(shape: &Shape) -> Result<Vec<(u64, Outcome)>, String> {
     let mut runs = Vec::new();
     let mut discarded: BTreeMap<String, usize> = BTreeMap::new();

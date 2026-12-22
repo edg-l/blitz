@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::egraph::extract::VReg;
 use crate::ir::builder::FunctionBuilder;
+use crate::ir::condcode::CondCode;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
@@ -2169,6 +2170,106 @@ int main(void) {
 "#;
     if let Some(code) = link_and_run_obj("blitz_e2e_urem", &obj, c_main) {
         assert_eq!(code, 0, "urem returned wrong exit code {code}");
+    }
+}
+
+/// C has no byte arithmetic, so only IR built by hand divides bytes. The function
+/// returns both results, and is checked on every pair of values a byte can hold.
+#[test]
+fn e2e_byte_division_on_every_pair() {
+    for (name, is_signed) in [("blitz_sbyte", true), ("blitz_ubyte", false)] {
+        let mut b = FunctionBuilder::new(name, &[Type::I8, Type::I8], &[Type::I32]);
+        let p = b.params().to_vec();
+        let (q, r) = if is_signed {
+            (b.sdiv(p[0], p[1]), b.srem(p[0], p[1]))
+        } else {
+            (b.udiv(p[0], p[1]), b.urem(p[0], p[1]))
+        };
+        let q = b.zext(q, Type::I32);
+        let r = b.zext(r, Type::I32);
+        let by = b.iconst(256, Type::I32);
+        let q = b.mul(q, by);
+        let both = b.or(q, r);
+        b.ret(Some(both));
+        let func = b.finalize().expect("byte division finalize");
+        for opts in [CompileOptions::o0(), CompileOptions::o1()] {
+            let obj = compile(func.clone(), &opts, None).expect("compile byte division");
+            let ty = if is_signed { "signed" } else { "unsigned" };
+            let c_main = format!(
+                r#"
+unsigned {name}({ty} char a, {ty} char b);
+int main(void) {{
+    for (int i = 0; i < 65536; i++) {{
+        {ty} char a = i, b = i >> 8;
+        if (b == 0 || ({is_signed} && a / b == 128)) continue;
+        if ({name}(a, b) != (unsigned)((a / b & 255) << 8 | (a % b & 255))) return 1;
+    }}
+    return 0;
+}}
+"#,
+                is_signed = i32::from(is_signed)
+            );
+            if let Some(code) = link_and_run_obj(name, &obj, &c_main) {
+                assert_eq!(code, 0, "{name} gave a wrong quotient or remainder");
+            }
+        }
+    }
+}
+
+/// Every float condition choosing between integers, and an integer condition
+/// choosing between floats, with a NaN on either side of the comparison.
+#[test]
+fn e2e_select_with_floats() {
+    let cases = [
+        ("blitz_oeq", CondCode::OrdEq, "a == b"),
+        ("blitz_une", CondCode::UnordNe, "a != b"),
+        ("blitz_ugt", CondCode::Ugt, "a > b"),
+        ("blitz_uge", CondCode::Uge, "a >= b"),
+    ];
+    for opts in [CompileOptions::o0(), CompileOptions::o1()] {
+        let mut functions = Vec::new();
+        let mut c = String::from("#include <math.h>\n#include <stdio.h>\n");
+        let mut calls = String::new();
+        for (name, cc, test) in &cases {
+            for (ty, c_ty, suffix) in [(Type::F64, "double", "d"), (Type::F32, "float", "s")] {
+                let types = [ty.clone(), ty.clone(), Type::I64, Type::I64];
+                let name = format!("{name}_{suffix}");
+                let mut b = FunctionBuilder::new(&name, &types, &[Type::I64]);
+                let p = b.params().to_vec();
+                let flags = b.fcmp(*cc, p[0], p[1]);
+                let v = b.select(*cc, flags, p[2], p[3]);
+                b.ret(Some(v));
+                functions.push(b.finalize().expect("select finalize"));
+                c.push_str(&format!("long {name}({c_ty}, {c_ty}, long, long);\n"));
+                calls.push_str(&format!(
+                    "if ({name}(a, b, 77, -5) != ({test} ? 77 : -5)) return 1;\n"
+                ));
+            }
+        }
+        for (ty, c_ty) in [(Type::F64, "double"), (Type::F32, "float")] {
+            let types = [Type::I64, Type::I64, ty.clone(), ty.clone()];
+            let name = format!("blitz_pick_{c_ty}");
+            let mut b = FunctionBuilder::new(&name, &types, &[ty]);
+            let p = b.params().to_vec();
+            let flags = b.icmp(CondCode::Slt, p[0], p[1]);
+            let v = b.select(CondCode::Slt, flags, p[2], p[3]);
+            b.ret(Some(v));
+            functions.push(b.finalize().expect("select finalize"));
+            c.push_str(&format!("{c_ty} {name}(long, long, {c_ty}, {c_ty});\n"));
+            calls.push_str(&format!(
+                "if ({name}(i, j, 1.5, -2.5) != (i < j ? 1.5 : -2.5)) return 2;\n"
+            ));
+        }
+        c.push_str(&format!(
+            "int main(void) {{\n\
+             double v[] = {{0.0, -0.0, 1.0, 2.5, INFINITY, NAN}};\n\
+             for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) {{\n\
+             double a = v[i], b = v[j];\n{calls}}}\nreturn 0;\n}}\n"
+        ));
+        let obj = compile_module(functions, &opts).expect("compile selects");
+        if let Some(code) = link_and_run_obj("blitz_e2e_select_floats", &obj, &c) {
+            assert_eq!(code, 0, "a select picked the wrong value");
+        }
     }
 }
 

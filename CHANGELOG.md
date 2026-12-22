@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `srem` and `urem` on `I8` returned a wrong value.
+- `select` gave a wrong value when it chose between floats, and when it was asked for float
+  equality (`OrdEq`, `UnordNe`) with values other than 1 and 0.
+
 ## 0.2.0 (2026-12-22)
 
 Generated code is about twice as fast. Over the 24 benchmark loops, blitz takes 1.00 times
