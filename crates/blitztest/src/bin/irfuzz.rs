@@ -190,7 +190,14 @@ impl Gen {
                     let mask = self.b.iconst(w as i64 - 1, ty.clone());
                     self.b.and(by, mask)
                 } else {
-                    self.b.iconst((q >> 2) as i64 % w as i64, ty.clone())
+                    // One in sixteen is out of range. Its result is undefined, and
+                    // compiling it still has to work.
+                    let by = if q >> 40 & 15 == 0 {
+                        w + (q >> 2) % 70
+                    } else {
+                        (q >> 2) % w
+                    };
+                    self.b.iconst(by as i64, ty.clone())
                 };
                 let v = match k {
                     10 | 13 => self.b.shl(a, by),
@@ -597,6 +604,11 @@ impl Gen {
         let mut bound = |pick: u64| {
             if pick & 1 == 0 {
                 self.value(pick >> 1, &wide)
+            } else if pick & 14 == 0 {
+                // An end of the type, or near one.
+                let k = self.constant(pick >> 4, &wide);
+                let near = self.b.iconst((pick >> 40) as i64 % 5 - 2, wide.clone());
+                self.b.add(k, near)
             } else {
                 self.b.iconst((pick >> 1) as i64 % 40, wide.clone())
             }
@@ -626,6 +638,22 @@ impl Gen {
         let at = self.b.elem_addr(from, i, size);
         let read = match r >> 12 & 3 {
             0 if ty.bit_width() < wide.bit_width() => self.b.trunc(h[0], ty.clone()),
+            1 if *ty != Type::I8 => {
+                // An element narrower than the total it goes into.
+                let narrow = INTS[(r >> 26) as usize % 3].clone();
+                let size = narrow.byte_size().expect("an integer has a size") as i64;
+                if narrow.bit_width() >= ty.bit_width() {
+                    self.b.load(at, ty.clone())
+                } else {
+                    let at = self.b.elem_addr(from, i, size);
+                    let v = self.b.load(at, narrow);
+                    if r >> 28 & 1 == 0 {
+                        self.b.zext(v, ty.clone())
+                    } else {
+                        self.b.sext(v, ty.clone())
+                    }
+                }
+            }
             _ => self.b.load(at, ty.clone()),
         };
         let next = match r >> 14 & 7 {

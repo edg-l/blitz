@@ -334,6 +334,24 @@ mod tests {
 
     use Reg::{RAX, RCX, RDI, RDX, RSI};
 
+    /// A 32-bit operation clears the upper half of its register, which the 64-bit
+    /// update of the cell would carry into instead.
+    #[test]
+    fn an_operation_narrower_than_the_store_stays() {
+        let wide_load = MachInst::MovRM {
+            size: OpSize::S64,
+            dst: Operand::Reg(RCX),
+            addr: at(RDI),
+        };
+        let wide_store = MachInst::MovMR {
+            size: OpSize::S64,
+            addr: at(RDI),
+            src: Operand::Reg(RCX),
+        };
+        let insts = vec![wide_load, add(RCX, RSI), wide_store];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
     #[test]
     fn load_op_store_becomes_one_instruction() {
         assert_eq!(
@@ -417,6 +435,18 @@ mod tests {
             src: Operand::Reg(RDX),
         };
         let insts = vec![load(RCX, RDI), add(RCX, RSI), cmp, store(RDI, RCX)];
+        assert_eq!(fold(insts.clone()), insts);
+    }
+
+    /// The register the cell was loaded into is read again, so the load stays.
+    #[test]
+    fn a_loaded_value_read_after_the_store_is_kept() {
+        let insts = vec![
+            load(RSI, RDI),
+            add(RCX, RSI),
+            store(RDI, RCX),
+            mov(RAX, RSI),
+        ];
         assert_eq!(fold(insts.clone()), insts);
     }
 

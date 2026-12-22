@@ -734,6 +734,8 @@ optimization/vectorize_overlap.c	O0	704	3448	160	212	164	150
 optimization/vectorize_overlap.c	O1	465	1809	0	0	119	12
 optimization/vectorize_records.c	O0	727	3613	177	222	146	146
 optimization/vectorize_records.c	O1	369	1495	0	0	65	7
+optimization/vectorize_reduce_narrow_bitwise.c	O0	385	1779	100	118	74	70
+optimization/vectorize_reduce_narrow_bitwise.c	O1	121	438	0	0	45	10
 optimization/vectorize_reductions.c	O0	606	3039	155	184	115	113
 optimization/vectorize_reductions.c	O1	252	1153	0	0	41	4
 optimization/vectorize_runtime.c	O0	757	3683	186	229	163	141

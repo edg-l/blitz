@@ -62,6 +62,10 @@ export RUN FOUND TINYC
 
 found=0
 
+# A compiler that allocates without end fails on its own instead of taking the machine
+# down with it. In kilobytes; one gigabyte of it is the interpreter's stack.
+ulimit -v $((2 * 1024 * 1024))
+
 # The first seed of a kind no run has used, and moving it on.
 next_seed() { cat "$STATE/next-seed$1" 2>/dev/null || echo 10001; }
 

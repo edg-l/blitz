@@ -116,6 +116,10 @@ where one target and one e-graph can do what gcc and clang do not.
 - `tests/fuzz/corpus/open/mixed-seed10230.c` does not compile at `-O1`: the spill loop
   spills its own reloads until the round limit, one register over at an `add` that
   reads two of the thirteen live values.
+- `tests/mutants.py` lists about 320 conditions no test program ever turns. Most are shape
+  checks (`children.len()`). Worth a program each: `lsr::safe_bound`'s refusals, a record field
+  that straddles an element (`vectorize/group.rs`, `groups_of`), and the shapes
+  `vectorize/outer.rs` turns away.
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the
@@ -185,6 +189,7 @@ on its own. Read `stalled-cycles-frontend` beside cycles, and shift the code
 | --- | --- |
 | Is everything still right? | `CARGO="cargo gc" bash tests/gates.sh [--full]`, before every commit; `--full` adds the fuzz sweep |
 | Are there bugs nobody has hit yet? | `bash tests/hunt.sh [minutes] [programs\|passes\|ir\|bytes]`, only when Edgar asks for it |
+| Which checks could go without a test noticing? | `CARGO="cargo gc" python3 tests/mutants.py [minutes] [path]`, only when Edgar asks for it. It runs broken compilers, so keep its memory cap |
 | Is it faster? | `KERNELS="a b" bash tests/compare_perf.sh <ref-tinyc> [new] [rounds]`; copy the reference out of `target/` first |
 | Did the output change at all? | `bash tests/run_identity.sh <ref> <new>`, which also names the kernels to time |
 | Where do we stand? | `bash tests/run_perf.sh`; `PERF_NOVEC=1` turns the references' vectorizers off and shows the scalar gap |
