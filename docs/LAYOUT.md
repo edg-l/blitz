@@ -211,3 +211,4 @@ Source (C via tinyc)
 - `docs/EGRAPH.md`: how the e-graph is built, rewritten and extracted.
 - `docs/DEBUGGING.md`: how miscompiles get found here.
 - `docs/ir.md`: the IR, with worked examples.
+- `examples/`: one runnable program per topic. `tests/examples.rs` runs them all.

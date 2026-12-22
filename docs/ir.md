@@ -115,6 +115,16 @@ let func = b.finalize()?;
 `sum_to(100)` returns 5050. Note that nothing here mentions a register or a
 stack slot, and the loop-carried values are ordinary parameters.
 
+### Variables, if you would rather not place parameters
+
+A frontend for a language with assignment can let the builder work the parameters out.
+`declare_var(ty)` makes a variable, `def_var` assigns it in the current block.
+`use_var` reads it, adding a block parameter wherever two assignments meet. In exchange,
+call `seal_block(id)` once every jump into a block has been emitted: right after the
+branch for the arms of an `if`, and after the back edge for a loop header.
+
+[`examples/language.rs`](../examples/language.rs) compiles `while` and `if` this way.
+
 ## Memory
 
 `store(addr, val)` and `load(addr, ty)` take an address as a `Value`, so pointer

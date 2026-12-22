@@ -67,7 +67,11 @@ where one target and one e-graph can do what gcc and clang do not.
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-6. **Vectorizer: what is left.** Legality is one rule
+6. **Vectorizer: what is left.** The limit that matters most outside the benchmarks:
+  `counter_of` wants a constant entry and a constant bound. No loop over a pointer and a
+  length is ever vectorized. The kernels all have constant bounds and do not show it. On
+  `int sum(int *p, long n)`, 4096 ints, blitz takes 3535 TSC ticks, `gcc -O3` 840 and
+  `clang -O2` 490. Legality is one rule
   (`compile::dependence::window_conflict`), records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   Still refused, by measured count over the 24 `live` kernels: bodies that
@@ -83,7 +87,8 @@ where one target and one e-graph can do what gcc and clang do not.
   loop if-converts into a `Select`, which `reduce::step_of` does not read as
   smax/smin).
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
-  *First*: count again which refusal blocks the most kernels.
+  *First*: compute `vec_bound` in the preheader for a bound that is a value, and time
+  that sum.
 
 ### Small, each measured or seen once
 
@@ -99,9 +104,14 @@ where one target and one e-graph can do what gcc and clang do not.
   own entry test instead.
 - The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
   `flags_remat` then emits a `cmp` of the same operands.
-- `examples/basic.rs` shows two misses: `sum_to`, a loop whose body is its own header,
-  closes on a `jmp` instead of its conditional, and `array_idx`
-  (`base + i * 8 + 16`) takes two `lea`s where one `lea 16(base,i,8)` does it.
+- A loop whose body is its own header (`header: ...; branch header, exit`) closes on a
+  `jmp` instead of its conditional.
+- `base + i * 8 + 16` as a returned value takes two `lea`s where one
+  `lea 16(base,i,8)` does it.
+- `i + 1` computed in the block that still reads `i` is scheduled above that read and costs
+  a copy per iteration. In `examples/checksum.rs` that was 24.6us against 14.8us with the
+  increment in its own block. It hides from tinyc, whose `for` always has one.
+- A byte load is followed by a second `movzx` of the same register (`checksum.rs`).
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the

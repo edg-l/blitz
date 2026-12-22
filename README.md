@@ -15,7 +15,7 @@
 Writing a language or a DSL compiler? Build your functions
 with blitz's IR and get back an ELF object file that links with `cc` like any other.
 Blitz does the optimizing, the instruction selection and the register allocation. It is
-all Rust: no LLVM to install, and three direct dependencies.
+all Rust, with three direct dependencies and no LLVM to install.
 
 On its own set of 24 small benchmark loops, the code it generates runs **level with
 `gcc -O2`**. `clang -O2` is still ahead, by 28%.
@@ -59,30 +59,87 @@ $ cc main.c add.o -o demo && ./demo
 42
 ```
 
-This is all of the code in `add.o`, with the addition done by the addressing unit:
-
-```asm
-add:
-    lea    (%rdi,%rsi,1),%rax
-    ret
-```
-
 The git version is the one described here. The `0.1.0` release on crates.io is from
 August 2026 and runs this example too, but it predates the vectorizer and most of the
 loop optimizations.
 
-**Next steps**
+## What it is good at
 
-- [`docs/ir.md`](docs/ir.md) is the guide to the IR: branches, loops, memory, structs,
-  tagged enums and calls, each with a worked example.
-- [`examples/basic.rs`](examples/basic.rs) puts five functions in one object with
-  `compile_module`, which also inlines between them. Run it with
-  `cargo run --example basic`.
+Here is a checksum loop, a simpler relative of Adler-32:
+
+```c
+for (long i = 0; i < n; i++) {
+    a = (a + p[i]) & 0xffff;
+    b = (b + a) & 0xffff;
+}
+```
+
+<table>
+<tr><th>blitz: 14.8 µs for 64 KiB</th><th>gcc -O2: 34.9 µs for 64 KiB</th></tr>
+<tr><td>
+
+```asm
+loop:
+    movzx  rax, BYTE PTR [rdi+r8]
+    movzx  rax, al
+    add    edx, eax
+    add    ecx, edx
+    lea    r8, [r8+1]
+    cmp    r8, rsi
+    jl     loop
+```
+
+</td><td>
+
+```asm
+loop:
+    movzx  ecx, BYTE PTR [rdi]
+    add    rdi, 1
+    add    edx, ecx
+    movzx  edx, dx
+    add    eax, edx
+    movzx  eax, ax
+    cmp    rsi, rdi
+    jne    loop
+```
+
+</td></tr>
+</table>
+
+gcc cuts both totals to 16 bits on each pass. The next pass has to wait for that. Blitz
+sees that the low 16 bits come out the same either way. It masks once, after the loop.
+That makes it 2.4 times as fast as `gcc -O2` and `-O3`. Against `clang -O2` and `-O3` it is
+twice as fast. Time it on your machine with `cargo run --release --example checksum`.
+
+This loop was picked because blitz wins it. [Below](#how-fast-is-the-generated-code) are
+all the benchmarks, including the ones it loses.
+
+## Examples
+
+Each one is a single file that builds IR, links it, runs it and checks the result. Start
+one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
+
+| Example | What it shows |
+|---|---|
+| [`hello`](examples/hello.rs) | A whole program without any C: strings and calling libc |
+| [`basic`](examples/basic.rs) | Several functions in one object, a `select` and a loop |
+| [`language`](examples/language.rs) | **A small language from source text to machine code**, with `while`, `if` and calls |
+| [`brainfuck`](examples/brainfuck.rs) | A Brainfuck compiler that leaves all the optimizing to blitz |
+| [`mandelbrot`](examples/mandelbrot.rs) | Floating point and nested loops, drawn in ASCII |
+| [`structs`](examples/structs.rs) | An array of C structs, updated in place |
+| [`tagged_enum`](examples/tagged_enum.rs) | A Rust-style enum and a `match` that returns a value |
+| [`sort`](examples/sort.rs) | Insertion sort on a C array |
+| [`recursion`](examples/recursion.rs) | Recursion, and 100 million tail calls that use no stack |
+| [`vectorize`](examples/vectorize.rs) | A byte loop that comes out as SSE2, 16 bytes at a time |
+| [`checksum`](examples/checksum.rs) | The loop above, timed against your C compiler |
+| [`errors`](examples/errors.rs) | What you get back when the IR is malformed |
+
+[`docs/ir.md`](docs/ir.md) is the guide to the IR behind them.
 
 ## How fast is the generated code?
 
-CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600. Lower is better, and
-below 1.00 blitz is faster.
+CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600. Lower is better.
+Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
 |---|:---:|:---:|
@@ -122,7 +179,7 @@ below 1.00 blitz is faster.
 
 </details>
 
-These loops are small and were written for this project, so expect different results on
+These loops are small and were written for this project. Expect different results on
 your code. Most of them also mask their running totals, a pattern blitz optimizes and
 gcc does not, which accounts for about 6% of the average. `bash tests/run_perf.sh`
 reproduces the table on your machine.
@@ -133,14 +190,15 @@ A portable backend has to describe `lea`, flags, two-operand instructions and ad
 modes in terms every target shares. Blitz works with them directly.
 
 Each value lives in an *e-graph*, a structure that holds many equivalent ways to compute
-the same thing. `x * 5` sits there as a multiply and as an `lea`, side by side, and a cost
-model picks between them. Optimizing and choosing instructions are one step, so neither
+the same thing. `x * 5` sits there as a multiply and as an `lea`, side by side. A cost
+model picks between them. Optimizing and choosing instructions are one step. Neither
 undoes the other's work.
 
 Around that, blitz has:
 
-- **Loops:** an SSE2 vectorizer that handles sums, interleaved records and outer loops,
-  plus invariant code motion, strength reduction and loop rotation.
+- **Loops:** invariant code motion, strength reduction, loop rotation, and an SSE2
+  vectorizer for sums, interleaved records and outer loops. The vectorizer needs loop
+  bounds that are constants. A loop up to a length passed as an argument stays scalar.
 - **Whole functions:** inlining, constant propagation, if-conversion, tail calls, and
   removal of redundant loads and stores.
 - **Registers:** a graph-colouring allocator that works across the whole function and
@@ -148,12 +206,12 @@ Around that, blitz has:
 
 ## Can I trust the output?
 
-Blitz is young, and an optimizer this aggressive will have bugs left. There are no known
-miscompiles today. To find the next one, every change to the generated code
+Blitz is young. An optimizer this aggressive will have bugs left. There are no known
+miscompiles today. To find the next one, each change to the generated code
 runs through:
 
 - test programs compiled at `-O0`, at `-O1` and by the system C compiler, with the results
-  compared. `-O0` has its own simpler register allocator, so a bug in one shows up as a
+  compared. `-O0` has its own simpler register allocator. A bug in one shows up as a
   disagreement;
 - randomly generated programs whose correct output is known in advance;
 - a checker that inspects the IR after every pass and then the final machine code. You can
@@ -177,14 +235,14 @@ Compile time still trails the big compilers: a generated 6,048-line C file takes
 against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
 internal assertions switched on.
 
-You need Rust 1.88 or newer, and a linker such as `cc` for the object files.
+You need Rust 1.88 or newer and a linker such as `cc` for the object files.
 
 ## Contributing
 
-`cargo test --workspace` runs the unit tests, and `bash tests/gates.sh` runs everything a
-change has to pass. The [roadmap](docs/WORKING-NOTES.md) says what is next, the
-[code layout](docs/LAYOUT.md) says where things live, and the
-[measurements](docs/MEASURED.md) record every idea tried so far, including the ones that
+`cargo test --workspace` runs the unit tests. `bash tests/gates.sh` runs everything a
+change has to pass. The [roadmap](docs/WORKING-NOTES.md) says what is next. The
+[code layout](docs/LAYOUT.md) says where things live. The
+[measurements](docs/MEASURED.md) record each idea tried so far, including the ones that
 lost. The repo also contains `tinyc`, a small C compiler that exists to test the backend.
 
 ## License
