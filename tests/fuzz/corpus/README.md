@@ -16,6 +16,9 @@ on `gen_c.py` still producing it. That is why these are files and not a list of
 seeds: the generator is expected to grow new constructs, and a seed means
 something different after it does.
 
+A finding of `tests/hunt.sh` that needs `BLITZ_STRESS` states its value in a
+`// STRESS:` directive, narrowed to the parts that matter.
+
 - `fixed/` -- was wrong, now right. A failure here is a regression and fails the
   run.
 - `open/` -- still wrong. Reported and counted, but does not fail the run; a
@@ -24,6 +27,7 @@ something different after it does.
 
 | file | shape, seed | what it caught |
 | --- | --- | --- |
+| `fixed/mixed-stress109137.c` | mixed 109137, `STRESS` | `-O1` did not compile: the spill loop gave up when a round raised the overshoot, and after ten rounds, with values left to spill. |
 | `fixed/index-tail-call-relax.c` | index 116 | `-O1` did not compile, and a build without assertions jumped to the wrong place: relaxation sized a tail call without the frame teardown in front of it, so a short jump over one could be out of range. |
 | `fixed/index-tail-call-relax-back.c` | index 389 | The same, on a loop's back edge. |
 | `fixed/index-seed11133.c` | index 11133 | `-O1` crashed: a load took its address apart into a base and an index across a call that overwrote the base's register. |

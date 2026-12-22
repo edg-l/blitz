@@ -67,6 +67,15 @@ for src in "$CORPUS"/fixed/*.c "$CORPUS"/open/*.c; do
         *)      expected=pass ;;
     esac
 
+    # A program that is only compiled wrong when the compiler is made to choose
+    # differently says so, with `BLITZ_STRESS`'s value.
+    BLITZ_STRESS="$(sed -n 's|^// STRESS: ||p' "$src")"
+    if [ -n "$BLITZ_STRESS" ]; then
+        export BLITZ_STRESS
+    else
+        unset BLITZ_STRESS
+    fi
+
     st=0
     check_program "$stem" "$rel" "$src" || st=$?
     case "$st" in

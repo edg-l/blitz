@@ -20,7 +20,6 @@ use super::graph::Interference;
 /// Why the spill loop stopped.
 #[derive(Clone, Copy)]
 pub(super) enum Stuck {
-    Growing,
     NothingToSpill,
     OutOfRounds,
 }
@@ -28,10 +27,6 @@ pub(super) enum Stuck {
 impl Stuck {
     fn reason(self) -> &'static str {
         match self {
-            Stuck::Growing => {
-                "spilling did not reduce it, so every value live at the pressure point is one the \
-                 instruction there reads or one no store can move"
-            }
             Stuck::NothingToSpill => {
                 "nothing live at the pressure point can be spilled: every value there is read by \
                  the instruction, a block parameter, or a result the hardware pins to a register. \

@@ -50,9 +50,10 @@ use pins::Pins;
 /// How many times the allocator will spill and recolour before giving up.
 ///
 /// A round leaves each value it spills one store and a reload per use, so the next
-/// one has less to place. The limit is a backstop for a shape that does not
-/// converge.
-pub const MAX_GLOBAL_SPILL_ROUNDS: usize = 10;
+/// one has less to place, and no value is spilled twice, so the loop ends by itself.
+/// Generated programs take up to 13 rounds. The limit bounds the time a function can
+/// cost that has thousands of values to go through.
+pub const MAX_GLOBAL_SPILL_ROUNDS: usize = 64;
 
 /// How many times a failed colouring may take merges back before the function is
 /// reported as not fitting. Each retry denies at least one more.
@@ -194,7 +195,6 @@ impl<'a> Attempt<'a> {
 
     fn run(mut self, spill_rounds: usize) -> Result<Allocation, AllocFailure> {
         let uses_frame_pointer = self.request.uses_frame_pointer;
-        let mut last_overshoot: Option<u32> = None;
         let mut tried_stack_args = false;
         let mut round = 0;
         loop {
@@ -225,12 +225,10 @@ impl<'a> Attempt<'a> {
             }
 
             let chosen = self.choose_spills(&interference, &colouring);
-            let overshoot = colouring.gpr_overshoot + colouring.xmm_overshoot;
-            // A round that leaves the overshoot where it was has still moved, since
-            // no value is spilled twice. One that raises it is not going to end.
-            let stuck = if last_overshoot.is_some_and(|last| overshoot > last) {
-                Some(report::Stuck::Growing)
-            } else if chosen.is_empty() {
+            // The overshoot says nothing about progress. A round that leaves it where it
+            // was, or raises it, has still taken values out of the registers for good,
+            // since none is spilled twice.
+            let stuck = if chosen.is_empty() {
                 Some(report::Stuck::NothingToSpill)
             } else if round == spill_rounds {
                 Some(report::Stuck::OutOfRounds)
@@ -248,7 +246,6 @@ impl<'a> Attempt<'a> {
             }
             self.trace_spills(round, &colouring, &chosen);
             self.spill(&chosen);
-            last_overshoot = Some(overshoot);
             round += 1;
         }
     }
