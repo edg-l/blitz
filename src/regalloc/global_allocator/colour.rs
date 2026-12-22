@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::regalloc::coloring::{
-    ColoringResult, allocatable_order, available_colors, greedy_color, mcs_ordering,
+    ColoringResult, available_colors, colour_order, greedy_color, mcs_ordering,
 };
 use crate::regalloc::interference::InterferenceGraph;
 use crate::schedule::scheduler::ScheduledInst;
@@ -62,8 +62,8 @@ pub(super) fn colour(
         );
     }
 
-    let gprs = allocatable_order(RegClass::GPR, uses_frame_pointer);
-    let xmms = allocatable_order(RegClass::XMM, uses_frame_pointer);
+    let gprs = colour_order(RegClass::GPR, uses_frame_pointer);
+    let xmms = colour_order(RegClass::XMM, uses_frame_pointer);
     let named: BTreeSet<VReg> = schedules
         .iter()
         .flatten()

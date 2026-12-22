@@ -22,7 +22,7 @@ to 12 bits, so no sum or product of them overflows. No value is negative except
 through `-`, which is only ever masked: `&` on a negative means the same in C's
 two's complement and in Python. The program is run here to get its answer.
 """
-import random
+import swarm
 
 from gen_main import main
 
@@ -33,7 +33,7 @@ WIDTH_MASK = {"int": 4095, "long": 4095, "short": 4095, "unsigned char": 255}
 
 class Gen:
     def __init__(self, seed):
-        self.r = random.Random(seed)
+        self.r = swarm.source(seed)
         self.helpers = []
 
     def loop(self):

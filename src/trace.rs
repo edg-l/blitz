@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::ir::op::ClassId;
+use crate::stress::{self, Part};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
 
@@ -238,9 +239,9 @@ pub fn forced_nodes() -> Vec<(ClassId, String)> {
 /// `None` for the order its priorities state.
 pub fn order_seed() -> Option<u64> {
     static SEED: OnceLock<Option<u64>> = OnceLock::new();
-    *SEED.get_or_init(|| {
-        let seed = std::env::var("BLITZ_ORDER").ok()?;
-        Some(seed.parse().expect("BLITZ_ORDER is a number"))
+    *SEED.get_or_init(|| match std::env::var("BLITZ_ORDER") {
+        Ok(seed) => Some(seed.parse().expect("BLITZ_ORDER is a number")),
+        Err(_) => stress::choice(Part::Order, 0),
     })
 }
 

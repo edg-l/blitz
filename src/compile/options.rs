@@ -1,5 +1,7 @@
 //! What a caller chooses about a compilation: the level and its pass switches.
 
+use crate::stress::{self, Part};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptLevel {
     /// No optimizations: fast compilation, minimal rewrites.
@@ -218,7 +220,14 @@ impl CompileOptions {
     /// An unknown pass name is a hard error rather than a silent no-op. A typo in
     /// a bisection step that quietly changes nothing would attribute a bug to the
     /// wrong pass, which is worse than not bisecting.
+    ///
+    /// `BLITZ_STRESS` flips one pass in six first, and what `BLITZ_PASSES` names wins.
     pub fn apply_pass_overrides(&mut self) -> Result<(), String> {
+        for (salt, (_, field)) in PASSES.iter().enumerate() {
+            if stress::choice(Part::Passes, salt as u64).is_some_and(|r| r % 6 == 0) {
+                *field(self) = !*field(self);
+            }
+        }
         let Ok(spec) = std::env::var("BLITZ_PASSES") else {
             return Ok(());
         };

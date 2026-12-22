@@ -37,6 +37,19 @@ run_per_file() {
         ' _ || true
 }
 
+# vary <seed>: exports how the program of that seed is made and compiled. One in four
+# is ordinary, one has the compiler choosing differently (`BLITZ_STRESS`, src/stress.rs)
+# and two also have habits of their own (`SWARM`, tests/fuzz/swarm.py).
+vary() {
+    unset SWARM BLITZ_STRESS
+    if [ $(($1 % 4)) -ge 1 ]; then
+        export BLITZ_STRESS="$1"
+    fi
+    if [ $(($1 % 4)) -ge 2 ]; then
+        export SWARM=1
+    fi
+}
+
 # generate_program <shape> <seed> <out.c>: writes a random program, or fails when the
 # seed gives none.
 generate_program() {

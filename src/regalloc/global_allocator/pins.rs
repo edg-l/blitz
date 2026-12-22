@@ -6,7 +6,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op};
 use crate::regalloc::AllocRequest;
 use crate::regalloc::coalesce::CoalesceAliases;
-use crate::regalloc::coloring::allocatable_order;
+use crate::regalloc::coloring::colour_order;
 use crate::regalloc::interference::{InterferenceGraph, resolve_precoloring_conflicts};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::Reg;
@@ -76,7 +76,7 @@ impl Pins {
             .registers
             .iter()
             .filter_map(|(&vreg, reg)| {
-                let order = allocatable_order(reg.reg_class(), uses_frame_pointer);
+                let order = colour_order(reg.reg_class(), uses_frame_pointer);
                 Some((vreg, order.iter().position(|r| r == reg)? as u32))
             })
             .collect();

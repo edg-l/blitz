@@ -14,7 +14,7 @@ every loop has a constant trip count or counts up to one; everything is
 initialized. Because no value is ever negative, each statement means the same in
 C and in Python, and the program is run here to get the answer it predicts.
 """
-import random
+import swarm
 
 from gen_main import main
 
@@ -26,7 +26,7 @@ class Gen:
     """Writes one body twice, as C and as Python, a line at a time."""
 
     def __init__(self, seed):
-        self.r = random.Random(seed)
+        self.r = swarm.source(seed)
         self.c, self.py = [], []
 
     def line(self, depth, c, py=None):

@@ -103,6 +103,7 @@ pub mod inline;
 pub mod ir;
 pub mod regalloc;
 pub mod schedule;
+mod stress;
 #[cfg(test)]
 mod test_utils;
 pub mod trace;

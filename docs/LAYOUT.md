@@ -184,6 +184,7 @@ Source (C via tinyc)
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
   - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
+- `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
 - `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
 - `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
@@ -212,7 +213,8 @@ Source (C via tinyc)
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
 | `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last three) |
-| `tests/hunt.sh` | A search for wrong code over seeds nothing has run, for as long as it is given. Run on request, never by a gate |
+| `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
+| `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |
 | `crates/blitztest/src/bin/irfuzz.rs` | Random IR compiled under `BLITZ_VERIFY=run`, reduced to the steps that fail. `bytes` also runs the machine code on every pair of bytes |
 | `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep with its transform coverage table, saved corpus, the three-oracle check |

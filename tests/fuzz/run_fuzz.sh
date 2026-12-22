@@ -55,6 +55,9 @@
 # the compiler alone. `FIRST=<seed>` starts elsewhere, which is how `tests/hunt.sh`
 # covers programs no run has seen.
 #
+# `VARY=1` also varies the programs' mix and the compiler's own choices by the seed; see
+# `vary` in tests/lib.sh. A failure then names the `BLITZ_STRESS` it needs.
+#
 # Honors BLITZ_VERIFY, CC, and COMPILE_TIMEOUT (seconds per compile before it is
 # reported as a hang; default 60).
 #
@@ -105,6 +108,10 @@ if [ "$1" = --one ]; then
         src="$WORK/p$shape$seed.c"
         key="$shape-$seed"
         label="$shape seed $seed"
+        if [ -n "$VARY" ]; then
+            vary "$seed"
+            label="$label${BLITZ_STRESS:+ BLITZ_STRESS=$BLITZ_STRESS}"
+        fi
         if ! generate_program "$shape" "$seed" "$src"; then
             echo skip > "$WORK/verdict"
             exit 0
@@ -148,7 +155,7 @@ programs() {
     fi
 }
 
-export TINYC CC COMPILE_TIMEOUT RESULTS
+export TINYC CC COMPILE_TIMEOUT RESULTS VARY
 total_fail=0
 
 for shape in $SHAPES; do

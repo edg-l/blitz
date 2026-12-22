@@ -3,23 +3,31 @@
 # as there is time for. Never part of `gates.sh`, whose job is to be quick and to give
 # the same answer for the same compiler.
 #
-# Stops at the first batch that finds something, or when the time is up.
+# Stops at the first round that finds something, or when the time is up.
 #
-#   bash tests/hunt.sh [minutes]            everything below, sharing the time (default 10)
-#   bash tests/hunt.sh [minutes] programs   random C programs, by what they print
-#   bash tests/hunt.sh [minutes] passes     the same kind of program, interpreted before
-#                                           and after every pass (`BLITZ_VERIFY=run`)
-#   bash tests/hunt.sh [minutes] ir         random IR no C program gives, the same way
-#   bash tests/hunt.sh [minutes] bytes      a few operations on two bytes, over all 65536
-#                                           pairs of them: the rewrite rules one by one
+#   bash tests/hunt.sh [minutes] [programs|passes|ir|bytes|all]     (default 10, all)
 #
-# Every run starts from seeds no run has used, but for the batch the last one stopped at.
-# That one is run again, which is the check that the bug is fixed.
+# A round is a few seconds of each search:
+#
+#   programs   random C programs, by what they print
+#   passes     the same kind of program, interpreted before and after every pass
+#              (`BLITZ_VERIFY=run`)
+#   ir         random IR no C program gives, the same way
+#   bytes      a few operations on two bytes, over all 65536 pairs of them: the rewrite
+#              rules one by one
+#
+# Three programs in four are compiled with `BLITZ_STRESS`, which makes the compiler choose
+# differently, and two of them come from a generator with habits; see `vary` in
+# tests/lib.sh. A finding names the `BLITZ_STRESS` it needs. `BLITZ_STRESS=<seed>:regs`
+# and the like then say which choice brings it out (src/stress.rs).
+#
+# The round's number decides its seeds. It is kept between runs, so every run covers new
+# programs, but for the round the last one stopped at. That one is run again, which is the
+# check that the bug is fixed. Delete `next-round` to start over.
 #
 # What it finds is kept in ~/.cache/blitz-hunt/found/, one file per finding, and the
 # summary groups findings that fail the same way. Save one into tests/fuzz/corpus/ to
-# make it part of the gates, and delete it from found/ once it is fixed. The next seed is
-# kept beside it, so every run covers new programs; delete `next-seed` to start over.
+# make it part of the gates, and delete it from found/ once it is fixed.
 #
 # Exits nonzero when this run found something.
 set -u
@@ -29,16 +37,14 @@ STATE="${HUNT_DIR:-$HOME/.cache/blitz-hunt}"
 FOUND="$STATE/found"
 MINUTES="${1:-10}"
 WHAT="${2:-all}"
-SHAPES="mixed args pressure state index mask"
-# Programs of one shape per round: large enough to keep every core busy, small enough
-# that a round ends close to the time asked for.
-BATCH=300
+SHAPES=(mixed args pressure state index mask)
 
 case "$MINUTES" in
     ''|*[!0-9]*) echo "usage: hunt.sh [minutes] [all|programs|passes|ir|bytes]" >&2; exit 2 ;;
 esac
 case "$WHAT" in
-    all|programs|passes|ir|bytes) ;;
+    all) SEARCHES="programs passes ir bytes" ;;
+    programs|passes|ir|bytes) SEARCHES="$WHAT" ;;
     *) echo "usage: hunt.sh [minutes] [all|programs|passes|ir|bytes]" >&2; exit 2 ;;
 esac
 
@@ -56,52 +62,36 @@ TINYC="$RUN/tinyc"
 cp "$IRFUZZ" "$RUN/irfuzz"
 export RUN FOUND TINYC ROOT
 
-found=0
-
-# A compiler that allocates without end fails on its own instead of taking the machine
-# down with it. In kilobytes; one gigabyte of it is the interpreter's stack.
+# A compiler that has lost its way can allocate without end. Two gigabytes is far more
+# than any of these needs.
 ulimit -v $((2 * 1024 * 1024))
 
-# The first seed of a kind no run has used, and moving it on.
-next_seed() { cat "$STATE/next-seed$1" 2>/dev/null || echo 10001; }
+# Seeds of each search per round, sized so that one takes about as long as another. The
+# seeds of a round start past every seed the gates use.
+declare -A PER_ROUND=([programs]=150 [passes]=150 [ir]=$((50 * JOBS)) [bytes]=$JOBS)
+first_seed() { echo $((100000 + $2 * ${PER_ROUND[$1]})); }
 
-hunt_programs() {
-    local deadline=$1 seed total=0
-    seed="$(cat "$STATE/next-seed" 2>/dev/null || echo 10001)"
-    local first=$seed
-    while [ "$(date +%s)" -lt "$deadline" ]; do
-        for shape in $SHAPES; do
-            local log="$RUN/log" failed
-            FIRST=$seed bash "$ROOT/tests/fuzz/run_fuzz.sh" "$BATCH" "$shape" \
-                > "$log" 2>&1 < /dev/null
-            total=$((total + BATCH))
-            # A failure names its source on the line after it.
-            grep -A3 '^FAIL ' "$log" > "$RUN/fails"
-            for failed in $(grep -oE "/[^ ]*/p$shape[0-9]+\.c" "$RUN/fails" | sort -u); do
-                local name="${failed##*/p}"
-                grep -F -B1 -A2 "$failed" "$log" | grep -vE '^(--)?$' > "$FOUND/${name%.c}.txt"
-                cp "$failed" "$FOUND/$name"
-                found=$((found + 1))
-                printf '\n  %s: %s\n' "$FOUND/$name" "$(head -1 "$FOUND/${name%.c}.txt")"
-            done
-            if ! grep -q ' programs (' "$log"; then
-                echo "the $shape sweep did not finish:"; tail -5 "$log"; found=$((found + 1))
-            fi
-            if [ "$found" -gt 0 ]; then
-                break 2
-            fi
-        done
-        seed=$((seed + BATCH))
-        echo "$seed" > "$STATE/next-seed"
-        printf '\rprograms: %d checked, %d found ' "$total" "$found"
+# <first seed> <count> <shape>
+search_programs() {
+    local log="$RUN/log" failed name
+    VARY=1 FIRST=$1 bash "$ROOT/tests/fuzz/run_fuzz.sh" "$2" "$3" > "$log" 2>&1 < /dev/null
+    # A failure names its source on the line after it.
+    grep -A3 '^FAIL ' "$log" > "$RUN/fails"
+    for failed in $(grep -oE "/[^ ]*/p$3[0-9]+\.c" "$RUN/fails" | sort -u); do
+        name="${failed##*/p}"
+        grep -F -B1 -A2 "$failed" "$log" | grep -vE '^(--)?$' > "$FOUND/${name%.c}.txt"
+        cp "$failed" "$FOUND/$name"
     done
-    printf '\rprograms: %d checked (from seed %d), %d found\n' "$total" "$first" "$found"
+    if ! grep -q ' programs (' "$log"; then
+        { echo "FAIL $3 seed $1: the sweep did not finish"; tail -5 "$log"; } > "$FOUND/$3$1.txt"
+    fi
 }
 
 # One program of one shape at both levels under the interpreter.
 interpret_one() {
     local shape=$1 seed=$2 src level
     src="$RUN/pass$shape$seed.c"
+    vary "$seed"
     generate_program "$shape" "$seed" "$src" || return 0
     for level in -O1 -O0; do
         if ! BLITZ_VERIFY=run BLITZ_VERIFY_SEED=$seed timeout 60 "$TINYC" "$src" "$level" -c \
@@ -109,6 +99,7 @@ interpret_one() {
             cp "$src" "$FOUND/passes-$shape$seed.c"
             { echo "FAIL passes seed $seed: $shape $level $(grep -m1 -oE \
                 "BLITZ_VERIFY: stage '[^']*'|panicked at.*|error.*" "$src.log" | cut -c1-120)"
+              echo "BLITZ_STRESS=${BLITZ_STRESS:-} BLITZ_VERIFY=run BLITZ_VERIFY_SEED=$seed"
               grep -v '^stack backtrace' "$src.log" | head -20 | cut -c1-2000
             } > "$FOUND/passes-$shape$seed.txt"
             break
@@ -116,74 +107,65 @@ interpret_one() {
     done
     rm -f -- "$src" "$src.o" "$src.log"
 }
-export -f interpret_one generate_program
+
+# irfuzz over <count> seeds from <first>, in one process and under one stress seed.
+irfuzz_some() {
+    vary "$2"
+    "$RUN/irfuzz" $1 "$2" "$3" "$FOUND"
+}
+export -f interpret_one irfuzz_some generate_program vary
+
+search_passes() {
+    seq "$1" $(($1 + $2 - 1)) | xargs -P "$JOBS" -I{} bash -c 'interpret_one "$0" "$1"' "$3" {}
+}
+
+search_irfuzz() {
+    local per=$(($2 / JOBS))
+    seq "$1" "$per" $(($1 + $2 - 1)) \
+        | xargs -P "$JOBS" -I{} bash -c 'irfuzz_some "$0" "$1" "$2"' "$3" {} "$per"
+}
 
 count_findings() { find "$FOUND" -name '*.txt' | wc -l; }
 
-# `<kind> <deadline> <seeds per job>`: jobs over fresh seeds until the time is up.
-# Findings are counted by what appears in found/.
-hunt_seeds() {
-    local kind=$1 deadline=$2 per=$3 seed first total=0 before new=0
-    seed="$(next_seed "-$kind")"
-    first=$seed
-    before="$(count_findings)"
-    while [ "$(date +%s)" -lt "$deadline" ]; do
-        local step=$((per * JOBS))
-        if [ "$kind" = passes ]; then
-            step=$per
-            for shape in $SHAPES; do
-                seq "$seed" $((seed + per - 1)) | sed "s/^/$shape /"
-            done | xargs -P "$JOBS" -L 1 bash -c 'interpret_one "$0" "$1"'
-            total=$((total + per * $(echo "$SHAPES" | wc -w)))
-        else
-            local mode=""
-            if [ "$kind" = bytes ]; then
-                mode=bytes
-            fi
-            seq "$seed" "$per" $((seed + per * JOBS - 1)) \
-                | xargs -P "$JOBS" -I{} "$RUN/irfuzz" $mode {} "$per" "$FOUND"
-            total=$((total + per * JOBS))
-        fi
-        new=$(($(count_findings) - before))
-        if [ "$new" -gt 0 ]; then
-            break
-        fi
-        seed=$((seed + step))
-        echo "$seed" > "$STATE/next-seed-$kind"
+round="$(cat "$STATE/next-round" 2>/dev/null || echo 1)"
+first=$round
+before="$(count_findings)"
+found=0
+declare -A checked spent
+deadline=$(($(date +%s) + MINUTES * 60))
+while [ "$found" -eq 0 ] && [ "$(date +%s)" -lt "$deadline" ]; do
+    shape="${SHAPES[$((round % ${#SHAPES[@]}))]}"
+    for what in $SEARCHES; do
+        seed="$(first_seed "$what" "$round")"
+        count=${PER_ROUND[$what]}
+        began=$(date +%s%N)
+        case "$what" in
+            programs|passes) "search_$what" "$seed" "$count" "$shape" ;;
+            ir) search_irfuzz "$seed" "$count" "" ;;
+            bytes) search_irfuzz "$seed" "$count" bytes ;;
+        esac
+        checked[$what]=$((${checked[$what]:-0} + count))
+        spent[$what]=$((${spent[$what]:-0} + ($(date +%s%N) - began) / 1000000))
     done
-    found=$((found + new))
-    echo "$kind: $total checked (from seed $first), $new found"
-}
+    found=$(($(count_findings) - before))
+    if [ "$found" -eq 0 ]; then
+        round=$((round + 1))
+        echo "$round" > "$STATE/next-round"
+    fi
+done
 
-start="$(date +%s)"
-hunt() {
-    case "$1" in
-        programs) hunt_programs "$2" ;;
-        passes) hunt_seeds passes "$2" 50 ;;
-        ir) hunt_seeds ir "$2" 100 ;;
-        bytes) hunt_seeds bytes "$2" 10 ;;
-    esac
-}
-if [ "$WHAT" = all ]; then
-    at=$start
-    for what in programs passes ir bytes; do
-        at=$((at + MINUTES * 15))
-        hunt "$what" "$at"
-        if [ "$found" -gt 0 ]; then
-            break
-        fi
-    done
-else
-    hunt "$WHAT" "$((start + MINUTES * 60))"
-fi
-
+echo "rounds $first to $round, $found found"
+for what in $SEARCHES; do
+    printf '  %-9s %7d checked in %4d s\n' "$what" "${checked[$what]:-0}" \
+        $((${spent[$what]:-0} / 1000))
+done
 if [ "$found" -gt 0 ]; then
     echo
     echo "by the way they fail:"
     # What failed and how, without the seed, the paths, the thread and the values.
     cat "$FOUND"/*.txt 2>/dev/null \
         | grep -E '^FAIL|panicked' \
-        | sed -E 's/^FAIL ([a-z]+) seed [0-9]+: /\1: /; s/\([0-9]+\) //; s/printed .*/printed the wrong answer/' \
+        | sed -E 's/^FAIL ([a-z]+) seed [0-9]+( BLITZ_STRESS=[0-9]+)?: /\1: /; s/\([0-9]+\) //; s/printed .*/printed the wrong answer/' \
         | sort | uniq -c | sort -rn
     echo "kept in $FOUND"
 fi

@@ -50,8 +50,9 @@ Usage:
 """
 
 import argparse
-import random
 import sys
+
+import swarm
 
 SAFE_RANGE = 30000  # keeps every int product inside int32
 FP_LIMIT = 1 << 40  # keeps every double exactly representable
@@ -491,7 +492,7 @@ class Gen:
 
 
 def build(seed, shape, n_int, n_dbl, scale=1.0):
-    rng = random.Random(seed)
+    rng = swarm.source(seed)
     g = Gen(rng, shape)
     for i in range(rng.randint(2, 3) if scale >= 1.0 else 1):
         g.funcs.append(g.wide_function(i, scale))

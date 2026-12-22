@@ -84,9 +84,15 @@ struct Step {
 fn steps(seed: u64) -> Vec<Step> {
     let mut rng = Rng(seed);
     let n = 3 + rng.next() % 22;
+    // Half the functions are made of a few kinds of step only, many of each.
+    let few: Vec<u64> = (0..2 + rng.next() % 6).map(|_| rng.next()).collect();
+    let kind = |rng: &mut Rng| match seed % 2 {
+        0 => rng.next(),
+        _ => few[(rng.next() % few.len() as u64) as usize],
+    };
     (0..n)
         .map(|_| Step {
-            kind: rng.next(),
+            kind: kind(&mut rng),
             ty: rng.next(),
             args: [rng.next(), rng.next(), rng.next(), rng.next()],
         })
@@ -826,9 +832,16 @@ static PANIC: Mutex<String> = Mutex::new(String::new());
 /// Finds what is wrong with a function, if anything.
 type Judge = dyn Fn(&[Step]) -> Option<String>;
 
+/// The options of `-O<level>`, with what `BLITZ_PASSES` and `BLITZ_STRESS` change.
+fn options(level: usize) -> CompileOptions {
+    let mut opts = [CompileOptions::o0(), CompileOptions::o1()][level].clone();
+    opts.apply_pass_overrides().expect("BLITZ_PASSES");
+    opts
+}
+
 /// What goes wrong when `steps` is compiled, or `None`.
 fn problem(steps: &[Step]) -> Option<String> {
-    for (level, opts) in [("-O1", CompileOptions::o1()), ("-O0", CompileOptions::o0())] {
+    for (level, opts) in [("-O1", options(1)), ("-O0", options(0))] {
         let func = match catch_unwind(AssertUnwindSafe(|| build("f", steps))) {
             Ok(f) => f,
             Err(_) => return Some(format!("building: {}", PANIC.lock().unwrap())),
@@ -915,10 +928,7 @@ fn native_problems(cases: &[Vec<Step>]) -> Vec<(usize, String)> {
         names.len()
     ));
     std::fs::write(path("main.c"), format!("{DRIVER}\n{table}")).expect("write the driver");
-    for (level, opts) in [CompileOptions::o0(), CompileOptions::o1()]
-        .iter()
-        .enumerate()
-    {
+    for (level, opts) in [options(0), options(1)].iter().enumerate() {
         let functions = cases
             .iter()
             .enumerate()
@@ -1017,9 +1027,10 @@ fn main() {
         let p = judge(&small).unwrap_or(p);
         let ir = catch_unwind(|| as_built(&build("f", &small))).unwrap_or_default();
         let report = format!(
-            "FAIL {mode} seed {seed}: {}\n{p}\n  input seed {}, {} step(s)\n{ir}\n",
+            "FAIL {mode} seed {seed}: {}\n{p}\n  input seed {}, BLITZ_STRESS={}, {} step(s)\n{ir}\n",
             kind(&p),
             std::env::var("BLITZ_VERIFY_SEED").unwrap_or_default(),
+            std::env::var("BLITZ_STRESS").unwrap_or_default(),
             small.len()
         );
         match args.get(2) {

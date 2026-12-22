@@ -14,7 +14,7 @@ is masked, or adds a non-negative value to a total nothing multiplies. A masked
 one is under 2^20 and a step multiplies it by 7 at most or shifts it by 3, so an
 `int` step stays under 2^31. The program is run here to get its answer.
 """
-import random
+import swarm
 
 from gen_main import main
 
@@ -23,7 +23,7 @@ WRAP = {"int": None, "long": None, "unsigned int": (1 << 32) - 1}
 
 class Gen:
     def __init__(self, seed):
-        self.r = random.Random(seed)
+        self.r = swarm.source(seed)
         self.count = self.r.randrange(2, 5)
         self.types, self.masks, self.starts = [], [], []
         for _ in range(self.count):

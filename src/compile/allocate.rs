@@ -8,7 +8,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
-use crate::regalloc::coloring::available_colors;
+use crate::regalloc::coloring::planned_colors;
 use crate::regalloc::fast::allocate_fast;
 use crate::regalloc::global_liveness::compute_global_liveness;
 use crate::regalloc::interference::VRegSet;
@@ -210,8 +210,8 @@ fn split_until_it_colours(
             schedules: &st.schedules,
             class_to_vreg: &st.class_to_vreg,
             liveness: &liveness,
-            gpr_budget: available_colors(RegClass::GPR, st.opts.force_frame_pointer),
-            xmm_budget: available_colors(RegClass::XMM, st.opts.force_frame_pointer),
+            gpr_budget: planned_colors(RegClass::GPR, st.opts.force_frame_pointer),
+            xmm_budget: planned_colors(RegClass::XMM, st.opts.force_frame_pointer),
             call_crossing_reserve,
             slot_params: &st.slot_params,
         };

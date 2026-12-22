@@ -2,6 +2,7 @@ use crate::egraph::egraph::EGraph;
 use crate::egraph::enode::ENode;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
+use crate::stress::{self, Part};
 
 /// Per-operation cost tuple (latency cycles, reciprocal throughput, code size in bytes).
 struct CostTuple {
@@ -88,6 +89,16 @@ impl CostModel {
     /// e-graph has no parents map to ask.
     pub fn operand_needs_register(op: &Op) -> bool {
         matches!(op, Op::Mach(_) | Op::Pure(PureOp::Addr { .. }))
+    }
+
+    /// Cost of the `i`th node of `class`: [`Self::cost`], which `BLITZ_STRESS` scales so
+    /// that forms that seldom win are taken too.
+    pub fn cost_in_class(&self, class: ClassId, i: usize, op: &Op) -> f64 {
+        let cost = self.cost(op);
+        match stress::choice(Part::Forms, u64::from(class.0) << 16 | i as u64) {
+            Some(r) => cost * [1.0, 1.0, 0.1, 10.0][(r % 4) as usize],
+            None => cost,
+        }
     }
 
     /// Cost of a single node (not including children).

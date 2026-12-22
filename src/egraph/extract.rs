@@ -500,8 +500,8 @@ pub fn extract_with_policy(
             let class = egraph.class(*class_id);
             let mut best: Option<ExtractedNode> = None;
 
-            for node in &class.nodes {
-                let own_cost = cost_model.cost(&node.op);
+            for (i, node) in class.nodes.iter().enumerate() {
+                let own_cost = cost_model.cost_in_class(*class_id, i, &node.op);
                 if own_cost == f64::INFINITY {
                     continue;
                 }
@@ -696,8 +696,8 @@ pub fn extract_at_with_memo(
 
     let mut best: Option<ExtractedNode> = None;
 
-    for node in &eclass.nodes {
-        let own_cost = cost_model.cost(&node.op);
+    for (i, node) in eclass.nodes.iter().enumerate() {
+        let own_cost = cost_model.cost_in_class(canon, i, &node.op);
         if own_cost == f64::INFINITY {
             continue;
         }

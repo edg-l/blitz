@@ -7,6 +7,10 @@ Reopen one only with a new measurement that beats it, and check first that the c
 measured still exists: names in older entries may be gone. Open work is in
 `docs/WORKING-NOTES.md`.
 
+**Finding bugs**
+
+- [Stressing the compiler finds old bugs that ordinary programs miss](#stressing-the-compiler-finds-old-bugs-that-ordinary-programs-miss)
+
 **E-graph, rules and cost**
 
 - [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
@@ -102,6 +106,25 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Array loops hid four defects that every other gate passed](#array-loops-hid-four-defects-that-every-other-gate-passed)
 - [`-O0` compile time against `-O1`](#-o0-compile-time-against--o1)
 
+
+## Stressing the compiler finds old bugs that ordinary programs miss
+
+Six fixed bugs were put back one at a time and each compiler given the same 2,400 generated
+programs, 400 of each shape.
+
+| Search | Bugs found, of 6 | Failing compiles |
+|---|---|---|
+| Ordinary | 1 | 3 |
+| `BLITZ_STRESS` | 5 | 18 |
+
+The sixth, a rematerialized comparison that lost its type at `-O0`, neither found. `SWARM=1`
+programs alone found 1 of 6 in 2 compiles and with stress 5 of 6 in 16, over the 2,087 seeds
+that gave a program, so habits do not raise the rate for these bugs. They stay because
+their first 900 programs held a bug the ordinary mix had not shown.
+
+Limiting the registers the allocator itself may use does not work: values that calls pin to
+fixed registers count against the limit, and most functions stop compiling for that reason
+alone. Telling the splitter a wrong count keeps every function compilable.
 
 ## Upper bounds beside the known bits, and a swap worth 6.5%
 

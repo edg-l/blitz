@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use crate::stress::{self, Part};
 use crate::x86::abi::{CALLEE_SAVED, CALLER_SAVED_GPR, CALLER_SAVED_XMM, SCRATCH_GPR};
 use crate::x86::reg::{Reg, RegClass};
 
@@ -203,8 +204,7 @@ pub fn allocatable_caller_saved_gprs() -> impl Iterator<Item = Reg> {
     CALLER_SAVED_GPR.into_iter().filter(|&r| r != SCRATCH_GPR)
 }
 
-/// The registers of `class` the allocator hands out. Colour `c` is register `c` of
-/// this list.
+/// The registers of `class` an allocator may hand out.
 ///
 /// Caller-saved registers come first, since they need no push and pop. RBP comes
 /// last, and only where it is not the frame pointer. No value ever sits in EFLAGS
@@ -224,6 +224,16 @@ pub fn allocatable_order(class: RegClass, uses_frame_pointer: bool) -> Vec<Reg> 
     }
 }
 
+/// The register each colour stands for: [`allocatable_order`], which `BLITZ_STRESS`
+/// shuffles.
+pub fn colour_order(class: RegClass, uses_frame_pointer: bool) -> Vec<Reg> {
+    let mut order = allocatable_order(class, uses_frame_pointer);
+    if stress::choice(Part::Regs, 0).is_some_and(|r| r.is_multiple_of(2)) {
+        order.sort_by_key(|&reg| stress::choice(Part::Regs, 16 + reg as u64));
+    }
+    order
+}
+
 /// How many values of `class` can be live at once.
 ///
 /// One for `Flags`: a second comparison overwrites the first one's result.
@@ -233,6 +243,17 @@ pub fn available_colors(class: RegClass, uses_frame_pointer: bool) -> u32 {
         RegClass::GPR => 14,
         RegClass::XMM => 16,
         RegClass::Flags => 1,
+    }
+}
+
+/// How many values of `class` the passes in front of the allocator plan for:
+/// [`available_colors`], which `BLITZ_STRESS` moves. Too few makes them split what would
+/// have fitted, and too many leaves the excess to the allocator's own spilling.
+pub fn planned_colors(class: RegClass, uses_frame_pointer: bool) -> u32 {
+    let real = available_colors(class, uses_frame_pointer);
+    match stress::choice(Part::Regs, 1 + class as u64) {
+        Some(r) if class != RegClass::Flags => real - 7 + (r % 10) as u32,
+        _ => real,
     }
 }
 

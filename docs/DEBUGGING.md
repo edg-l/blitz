@@ -242,6 +242,11 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   against program shape, and a full sweep fails if one was never used. **A new pass
   calls `trace::fired` where it commits and gets a name in that list.** Reaching a
   transform is not testing it: plant a bug in it and see the sweep fail.
+- `BLITZ_STRESS=<seed>` -- varies the register count the splitter plans for, the order
+  registers are handed out in, the scheduler's order, which equal form extraction takes and
+  which passes run. A finding of `tests/hunt.sh` names the seed it needs. Narrow it with
+  `BLITZ_STRESS=<seed>:regs` (or `order`, `forms`, `passes`), and check whether it also
+  fails with no seed.
 - `BLITZ_VERIFY=run` -- runs the function's IR on a few inputs after every pass
   (`compile::interp`) and names the first stage that changed the answer, or the
   e-class whose forms are not equal. `BLITZ_VERIFY_SEED=<n>` picks other inputs and
