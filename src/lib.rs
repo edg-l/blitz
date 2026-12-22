@@ -7,7 +7,7 @@
 //!
 //! Optimization and instruction selection share one e-graph. Algebraic
 //! rewrites, strength reduction, constant folding and x86 instruction selection
-//! all compete in the same equality-saturation pass, and a cost model picks the
+//! all compete in the same e-graph, and a cost model picks the
 //! winner; there is no later selection phase to undo the optimizer's work.
 //!
 //! # Building a function
@@ -76,7 +76,7 @@
 //! |---|---|
 //! | [`ir`] | IR types, [`ir::builder::FunctionBuilder`], the CFG |
 //! | [`compile`] | The pipeline entry points and its passes |
-//! | [`egraph`] | Equality saturation, rewrite rules, cost-based extraction |
+//! | [`egraph`] | The e-graph, its rewrite rules, cost-based extraction |
 //! | [`schedule`] | List scheduling with a register-pressure heuristic |
 //! | [`regalloc`] | Function-scope Chaitin-Briggs allocation |
 //! | [`x86`] | Instruction encoding, registers, the SysV ABI |
@@ -88,7 +88,8 @@
 //! `BLITZ_VERIFY=1` checks the IR at every pass boundary and the machine code
 //! after branch relaxation, panicking with the name of the stage that produced
 //! bad IR. `BLITZ_VERIFY=strict` also requires every e-class reference in the
-//! CFG to be canonical.
+//! CFG to be canonical. `BLITZ_VERIFY=run` interprets the function on a few
+//! inputs after every pass and names the first stage that changed its result.
 //!
 //! `BLITZ_DEBUG` traces a phase: `sched`, `liveness`, `regalloc`, `asm`, `licm`,
 //! `egraph`, `split`, `stats`, or `all`. `BLITZ_DEBUG_FN=name` narrows it to one

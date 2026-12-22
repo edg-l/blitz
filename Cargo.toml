@@ -1,8 +1,8 @@
 [package]
 name = "blitzgen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "An optimizing x86-64 compiler backend: e-graph IR with equality saturation for instruction selection, a DAG scheduler, and a graph-coloring register allocator"
+description = "An optimizing x86-64 Linux compiler backend: an e-graph IR that optimizes and selects instructions together, a vectorizer, and a graph-coloring register allocator"
 repository = "https://github.com/edg-l/blitz"
 license = "MIT OR Apache-2.0"
 readme = "README.md"

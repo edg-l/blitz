@@ -1,0 +1,50 @@
+# Changelog
+
+## 0.2.0 (2026-12-22)
+
+Generated code is about twice as fast. Over the 24 benchmark loops, blitz takes 1.00 times
+the cycles of `gcc -O2`, down from 2.11. Against `clang -O2` it takes 1.28 times, down
+from 2.70.
+
+### Upgrading from 0.1.0
+
+- `CompileOptions` lost `opt_goal` and `saturation_limit`, and gained a switch for each new
+  pass. Code that builds it from `CompileOptions::default()` or `CompileOptions::o0()` and
+  does not set those two fields needs no change.
+- `Type` has a new variant, `V128`, so an exhaustive `match` on it needs another arm.
+- A function whose signature the calling convention cannot implement is now a
+  `CompileError`, for example one with three return values. `0.1.0` accepted that one.
+- No `FunctionBuilder` method was removed.
+- The compiler's internal modules (`egraph`, `regalloc`, `x86`) changed a lot. They are
+  public but not stable.
+
+### Added
+
+- A vectorizer for SSE2. It handles sums and other reductions, arrays of records, nested
+  loops with constant outer lengths, lengths known only at run time, and pointers that may
+  overlap.
+- More loop optimizations: strength reduction, stored values carried in a register to the
+  next iteration, and state machines specialized per state.
+- If-conversion, and load, operate and store combined into one instruction.
+- `FunctionBuilder::uint_to_float` and `float_to_uint`.
+- `BLITZ_VERIFY=run`, which runs a function after every pass and names the pass that changed
+  its result.
+- Twelve runnable examples, among them a small language and a Brainfuck compiler.
+
+### Fixed
+
+`0.1.0` compiled these to wrong code:
+
+- `select` on an integer comparison with the constant on the left.
+- The sign of a subtraction that wrapped, as in `a - b < 0`.
+- A subtraction and a comparison of the same two values with a call between them. At `-O0`
+  this did not compile.
+
+### Known problems
+
+- Very large functions with many live values can fail to compile at `-O1`, with an error
+  from the register allocator.
+
+## 0.1.0 (2026-08-08)
+
+First release.

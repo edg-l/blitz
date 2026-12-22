@@ -1,9 +1,9 @@
 //! Rewrite rules for lane-wise vector values (`ir::vector`).
 //!
-//! Two kinds, as for scalars. [`RULES`] states equalities between pure vector
+//! Two kinds, as for scalars. `RULES` states equalities between pure vector
 //! values -- the forms SSE2 lacks written as forms it has: a multiply by a
 //! constant as shifts and adds, a byte shift as a word shift and a mask, a splat
-//! of a constant as a constant. [`isel`] gives each pure op the SSE2
+//! of a constant as a constant. `isel` gives each pure op the SSE2
 //! instruction that computes it. Extraction then chooses among every form a
 //! class holds by the cost model, which is the point of stating them as
 //! equalities rather than lowering one fixed sequence.

@@ -23,7 +23,7 @@ On its own set of 24 small benchmark loops, the code it generates runs **level w
 ## Quick start
 
 ```console
-$ cargo add --git https://github.com/edg-l/blitz blitzgen
+$ cargo add blitzgen
 ```
 
 ```rust
@@ -58,10 +58,6 @@ $ cargo run
 $ cc main.c add.o -o demo && ./demo
 42
 ```
-
-The git version is the one described here. The `0.1.0` release on crates.io is from
-August 2026 and runs this example too, but it predates the vectorizer and most of the
-loop optimizations.
 
 ## What it is good at
 
@@ -236,6 +232,8 @@ against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had
 internal assertions switched on.
 
 You need Rust 1.88 or newer and a linker such as `cc` for the object files.
+
+The [changelog](CHANGELOG.md) lists what each release changed.
 
 ## Contributing
 
