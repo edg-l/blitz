@@ -45,6 +45,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
 - [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
+- [Branches in a vectorized body, as masks: 7.6%](#branches-in-a-vectorized-body-as-masks-76)
 - [Records: interleaved loads and stores](#records-interleaved-loads-and-stores)
 - [Reductions over add, and, or, xor, and masked steps](#reductions-over-add-and-or-xor-and-masked-steps)
 - [Vectorizer legality as one dependence rule](#vectorizer-legality-as-one-dependence-rule)
@@ -337,7 +338,47 @@ codesize    matmul_rt O1 insts 128 -> 144, the vector loop and its fold
 
 Most loops the old recognizer refused still are, for reasons outside it: a
 recurrence that is not a reduction (`lo = (lo + buf[i]) ^ mixed`), a value
-that is not lane-wise (a division, a gather), or a body that branches.
+that is not lane-wise (a division, a gather), or a body that branches (since done, below).
+
+## Branches in a vectorized body, as masks: 7.6%
+
+`vectorize::flatten` reads a loop body whose arms only compute as one straight line, each
+join parameter a `Select`, and the translator says a `Select` as a compare mask and a
+blend. The function's own blocks do not change, so the scalar loop that runs the tail keeps
+the branches `ifconv` decided to keep. `step_of` reads `c ? p + a : p - b` as
+`p + (c ? a : -b)`. Compares are `pcmpgt` and `pcmpeq`, on values exactly a lane wide or
+extended from one.
+
+```
+cycles, 3 rounds: branchy_filter -64.6%  call_inlinable -55.0%  bitscan -6.8%
+                  geomean over 24 -7.56%, the other 21 are the same code
+instructions      branchy_filter 102M -> 43M (clang held to one vector: 40M)
+```
+
+`pandn` for the case that is zero where the mask is set, and subtracting the choice when
+both sides subtract, took `branchy_filter`'s vector loop from 46M to 43M instructions and
+about 6% of its cycles. What is left against clang there is that it unrolls by two.
+
+**A heavy arm that is almost never taken loses, and there is no limit against it.** Every
+lane computes both arms, so the vector loop pays for work a predicted branch skips. One
+`if (v > k) t = t + ...` over 1024 elements, millions of cycles, scalar then vector:
+
+```
+operations in the arm     4            8            12           20            28
+never taken          21.8 -> 13.4  21.9 -> 16.8  21.8 -> 22.7  21.8 -> 39.0  21.9 -> 55.6
+always taken         63.0 -> 13.4  83.4 -> 16.8  83.7 -> 22.7  146  -> 39.0  216  -> 55.8
+```
+
+Break-even at never taken is 12 operations, three for each lane. A limit there would be
+safe and would give up `x0.26` on every bigger arm that does run: at 28 operations the masks
+win once about one element in six takes the arm, before counting a single misprediction.
+Nothing here says how often a branch is taken. If profiles or `__builtin_expect` ever do,
+this is where to use them.
+
+Control is kept as a tree of the branches taken, whose two sides merge once they are at
+one block. The first version matched nested diamonds, and refused every `a && b`, whose two
+tests share the arm that does nothing: 120 of 400 generated programs.
+
 
 ## Unsigned counters and `!=` tests
 

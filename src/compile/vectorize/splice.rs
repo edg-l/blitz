@@ -126,6 +126,7 @@ pub(super) fn splice(
         induction: None,
         substitution,
         uniform: BTreeSet::new(),
+        joins: &plan.joins,
         groups,
         loads: loaded_fields(egraph, groups),
         group_fields: HashMap::new(),

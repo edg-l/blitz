@@ -48,6 +48,7 @@ use crate::compile::indvar::{
 };
 use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
+use super::flatten::Joins;
 use super::group::{Group, Member, group_moves, groups_of, store_effects};
 use super::splice::{block_params, constant, enter_instead, lanes_add, loaded_fields};
 use super::translate::{Placed, Translator};
@@ -535,6 +536,7 @@ fn splice_outer(
         induction: None,
         substitution,
         uniform: shape.uniform.clone(),
+        joins: &Joins::default(),
         groups,
         loads: loaded_fields(egraph, groups),
         group_fields: HashMap::new(),

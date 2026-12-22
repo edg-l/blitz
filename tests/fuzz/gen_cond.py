@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Generate loops whose `if`s choose what a total adds or an element becomes, with
+their answer.
+
+`vectorize::flatten` runs both arms in every lane and picks with a mask, which is
+wrong first where a comparison's order, sign or width is, or where an arm that
+leaves the total alone is forgotten. So these vary: the element type; every
+comparison, against constants at, around and past the type's ends, another array and the
+counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `?:`;
+one to three totals under add, subtract, and, or, xor; a condition or an arm that
+reads a value an earlier `if` chose; elements stored from a choice; lengths around a
+vector's; and near misses, which are a total used as a condition, one reset in an
+arm, a store in an arm, a way out, and a division in an arm.
+
+Free of undefined behavior by construction. Signed values stay under 2^20 wherever
+they are added or multiplied and loops run at most 70 times; the ends of the type only
+meet comparisons, bitwise operations and unsigned arithmetic. The program is run here
+to get its answer.
+"""
+import swarm
+
+from gen_main import main
+
+BITS = {"char": 8, "unsigned char": 8, "short": 16, "unsigned short": 16,
+        "int": 32, "unsigned int": 32}
+COMPARE = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
+           ">=": lambda a, b: a >= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
+COMBINE = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "&": lambda a, b: a & b,
+           "|": lambda a, b: a | b, "^": lambda a, b: a ^ b}
+
+
+def signed(ty):
+    return not ty.startswith("unsigned")
+
+
+def fit(ty, v):
+    v &= (1 << BITS[ty]) - 1
+    return v - (1 << BITS[ty]) if signed(ty) and v >> (BITS[ty] - 1) else v
+
+
+def literal(v):
+    return "(-2147483647 - 1)" if v == -(1 << 31) else f"({v})"
+
+
+class Leave(Exception):
+    pass
+
+
+class Gen:
+    def __init__(self, seed):
+        self.r = swarm.source(seed)
+
+    # A value or statement is a pair: its C text and a function of the environment.
+
+    def constant(self, compared):
+        """One the element may meet: near the ends of its type where only compared."""
+        r = self.r
+        top = 1 << (BITS[self.ty] - 1)
+        if compared and BITS[self.ty] < 32 and r.random() < 0.25:
+            # Past the type's ends, where a comparison is decided before it runs.
+            k = r.choice([top, 2 * top - 1, 2 * top, 2 * top + 3, -1, -top - 1, -2 * top + 5])
+            return literal(k), lambda e: k
+        ends = [0, 1, 2, top - 1, top - 2]
+        ends += [-1, -top, 1 - top] if signed(self.ty) else [top, top + 1, 2 * top - 1]
+        k = r.choice(ends) if compared and r.random() < 0.5 else r.randrange(-90 if signed(self.ty) else 0, 100)
+        if self.ty == "unsigned int":
+            return f"(unsigned int){k}u" if k >= 1 << 31 else f"(unsigned int){k}", lambda e: k
+        return literal(k), lambda e: k
+
+    def element(self):
+        name = self.r.choice(["v", "v", "w"])
+        return name, lambda e: e[name]
+
+    def comparison(self):
+        r = self.r
+        op = r.choice(list(COMPARE))
+        a = self.element()
+        kind = r.random()
+        if kind < 0.6:
+            b = self.constant(True)
+        elif kind < 0.9 or BITS[self.ty] < 32:
+            b = self.element()
+        else:
+            b = f"({self.ty})i", lambda e: e["i"]
+        if self.chosen and r.random() < 0.2:
+            a = "c", lambda e: e["c"]
+        if r.random() < 0.2:
+            a, b = b, a
+        return f"{a[0]} {op} {b[0]}", lambda e: COMPARE[op](a[1](e), b[1](e))
+
+    def condition(self):
+        a = self.comparison()
+        k = self.r.random()
+        if k < 0.8:
+            return a
+        b = self.comparison()
+        if k < 0.9:
+            return f"{a[0]} && {b[0]}", lambda e: a[1](e) and b[1](e)
+        return f"{a[0]} || {b[0]}", lambda e: a[1](e) or b[1](e)
+
+    def value(self):
+        """What a total combines: in range for a sum of 70 of them."""
+        r = self.r
+        k = r.choice([1, 2, 3, 5, 8])
+        options = [
+            self.constant(False),
+            (f"({self.sum}){k}", lambda e: k),
+            ("i", lambda e: e["i"]),
+            (f"({self.sum})s * {k}", lambda e: e["s"] * k),
+        ]
+        if BITS[self.ty] < 32 or not signed(self.ty):
+            options += [(f"v * {k}", lambda e: e["v"] * k), ("w", lambda e: e["w"]),
+                        ("(v + w)", lambda e: e["v"] + e["w"])]
+        else:
+            options += [("(v & 65535)", lambda e: e["v"] & 65535), ("(w & 4095)", lambda e: e["w"] & 4095)]
+        if self.chosen and (BITS[self.ty] < 32 or not signed(self.ty)):
+            options.append(("c", lambda e: e["c"]))
+        text, f = r.choice(options)
+        return f"({self.sum})({text})", f
+
+    def update(self, t):
+        ops = "+-" if self.kind[t] == "+" else self.kind[t]
+        op = self.r.choice(ops)
+        value = self.value()
+        name = f"t{t}"
+
+        def run(e):
+            e[name] = fit(self.sum, COMBINE[op](e[name], value[1](e)))
+        return [f"{name} = {name} {op} {value[0]};"], run
+
+    def arm(self, targets, depth):
+        """A sequence of statements for one side."""
+        r = self.r
+        parts = []
+        for _ in range(r.choice([0, 1, 1, 1, 2])):
+            if depth < 2 and r.random() < 0.3:
+                parts.append(self.choice(targets, depth + 1))
+            else:
+                parts.append(self.update(r.choice(targets)))
+        return self.sequence(parts)
+
+    def sequence(self, parts):
+        def run(e):
+            for _, f in parts:
+                f(e)
+        return [line for lines, _ in parts for line in lines], run
+
+    def choice(self, targets, depth=0):
+        r = self.r
+        cond = self.condition()
+        yes = self.arm(targets, depth)
+        if not yes[0]:
+            yes = self.update(r.choice(targets))
+        no = self.arm(targets, depth) if r.random() < 0.6 else ([], lambda e: None)
+        lines = [f"if ({cond[0]}) {{"] + ["    " + x for x in yes[0]]
+        if no[0]:
+            lines += ["} else {"] + ["    " + x for x in no[0]]
+        lines.append("}")
+        return lines, lambda e: yes[1](e) if cond[1](e) else no[1](e)
+
+    def pick(self):
+        """An element or a constant: ((condition, yes, no), the value as an element)."""
+        cond, yes = self.comparison(), self.element()
+        no = self.r.choice([self.element(), self.constant(False)])
+        return (cond[0], yes[0], no[0]), lambda e: fit(self.ty, (yes if cond[1](e) else no)[1](e))
+
+    def near_miss(self):
+        r = self.r
+        k = r.randrange(0, 60)
+        kind = r.choice(["reads", "reset", "store", "leave", "divide"])
+
+        def run(e):
+            if kind == "reads" and e["t0"] > k:
+                e["t0"] = fit(self.sum, e["t0"] - k)
+            elif kind == "reset" and e["v"] > k:
+                e["t0"] = k
+            elif kind == "store" and e["v"] > k:
+                e["b"][e["i"]] = 7
+            elif kind == "leave" and e["v"] == k:
+                raise Leave
+            elif kind == "divide" and e["v"] != 0:
+                e["t0"] = fit(self.sum, e["t0"] ^ (100 // abs(e["v"]) * (1 if e["v"] > 0 else -1)))
+        text = {
+            "reads": (f"t0 > {k}", f"t0 = t0 - {k};"),
+            "reset": (f"v > {k}", f"t0 = {k};"),
+            "store": (f"v > {k}", "b[i] = 7;"),
+            "leave": (f"v == {k}", "break;"),
+            "divide": ("v != 0", f"t0 = t0 ^ ({self.sum})(100 / v);"),
+        }[kind]
+        return [f"if ({text[0]}) {{", f"    {text[1]}", "}"], run
+
+    def program(self):
+        r = self.r
+        self.ty = r.choice(["int"] * 4 + ["unsigned int"] * 3 + list(BITS) * 2)
+        self.sum = "unsigned int" if self.ty == "unsigned int" or r.random() < 0.3 else "int"
+        self.chosen = False
+        n = r.choice([0, 1, 3, 4, 5, 8, 15, 16, 17, 33, 64, 67])
+        totals = r.randrange(1, 4) if BITS[self.ty] == 32 or r.random() < 0.3 else 0
+        self.kind = [r.choice("++++&|^") for _ in range(totals)]
+        s = r.randrange(0, 100)
+        parts = []
+        stores = totals == 0 or r.random() < 0.3
+        if r.random() < 0.4:
+            (cond, yes, no), picked = self.pick()
+
+            def choose(e):
+                e["c"] = picked(e)
+            parts.append(([f"{self.ty} c = {no};", f"if ({cond}) {{", f"    c = {yes};", "}"]
+                          if r.random() < 0.5 else
+                          [f"{self.ty} c = {cond} ? {yes} : {no};"], choose))
+            self.chosen = True
+        if totals:
+            for _ in range(r.randrange(1, 4)):
+                targets = r.sample(range(totals), r.randrange(1, totals + 1))
+                parts.append(self.choice(targets) if r.random() < 0.8 else self.update(targets[0]))
+            if r.random() < 0.15:
+                parts.append(self.near_miss())
+        if stores:
+            (cond, yes, no), stored = self.pick()
+
+            def store(e):
+                e["b"][e["i"]] = stored(e)
+            parts.append(([f"b[i] = {cond} ? {yes} : {no};"], store))
+        body = self.sequence(parts)
+
+        top = 1 << (BITS[self.ty] - 1)
+        k1, k2, k3 = (r.randrange(1, 60) | 1 for _ in range(3))
+        # Small values, with one in eight at an end of the type.
+        def cell(i, k):
+            if i % 8 == k % 8:
+                return fit(self.ty, top - (i & 1))
+            return fit(self.ty, (i * k + k3) % 120 - (50 if signed(self.ty) else 0))
+        def fill(name, k):
+            low = "- 50" if signed(self.ty) else "+ 0"
+            end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i & 1))"
+            return [f"    {name}[i] = (i * {k} + {k3}) % 120 {low};",
+                    f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }"]
+        a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], [5] * 70
+        starts = [r.choice([0, 1, 1000, -1 if self.sum == "int" else 77]) for _ in range(totals)]
+        e = {"s": s, "b": b, **{f"t{t}": v for t, v in enumerate(starts)}}
+        try:
+            for i in range(n):
+                e.update(i=i, v=a[i], w=w[i])
+                body[1](e)
+        except Leave:
+            pass
+        check = 0
+        for v in b:
+            check = (check * 31 + v) & 0xFFFFFFFF
+
+        fmt = "%d" if self.sum == "int" else "%u"
+        expect = "".join(f"// OUTPUT: {e[f't{t}']}\n" for t in range(totals)) + f"// OUTPUT: {check}\n"
+        out = [f'    printf("{fmt}\\n", t{t});' for t in range(totals)]
+        limit = str(n) if r.random() < 0.5 else "n"
+        ty = self.ty
+        lines = [f"__attribute__((noinline)) void f({ty}* a, {ty}* w0, {ty}* b, int n, int s) {{"]
+        lines += [f"    {self.sum} t{t} = {v};" for t, v in enumerate(starts)]
+        lines += [f"    for (int i = 0; i < {limit}; i = i + 1) {{", f"        {ty} v = a[i];",
+                  f"        {ty} w = w0[i];"]
+        lines += ["        " + x for x in body[0]] + ["    }"] + out + ["}", ""]
+        lines += ["int main(int argc, char** argv) {", f"    {ty} a[70];", f"    {ty} w[70];", f"    {ty} b[70];",
+                  "    for (int i = 0; i < 70; i = i + 1) {"]
+        lines += ["    " + x for x in fill("a", k1) + fill("w", k2)] + ["        b[i] = 5;", "    }"]
+        lines += [f"    f(a, w, b, {n}, {s});", "    unsigned int check = 0;",
+                  "    for (int i = 0; i < 70; i = i + 1) {",
+                  "        check = check * 31 + (unsigned int)b[i];", "    }",
+                  '    printf("%u\\n", check);', "    return 0;", "}"]
+        return f"{expect}// EXIT: 0\n\nextern int printf(char* fmt, ...);\n\n" + "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    main(Gen)

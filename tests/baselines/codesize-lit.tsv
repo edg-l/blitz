@@ -191,7 +191,7 @@ control/compound_assign_complex.c	O1	42	156	0	0	1	1
 control/constant_index_stores_then_call.c	O0	70	310	17	21	10	10
 control/constant_index_stores_then_call.c	O1	14	63	0	0	1	0
 control/continue_basic.c	O0	72	311	20	25	8	9
-control/continue_basic.c	O1	18	44	0	0	1	0
+control/continue_basic.c	O1	45	172	0	0	3	0
 control/deeply_nested_if.c	O0	115	524	28	34	10	10
 control/deeply_nested_if.c	O1	18	47	0	0	0	0
 control/do_while_break.c	O0	50	207	14	17	6	7
@@ -249,7 +249,7 @@ control/increment_decrement.c	O1	16	45	0	0	0	0
 control/logical_and_or.c	O0	16	58	3	5	4	4
 control/logical_and_or.c	O1	4	10	0	0	0	0
 control/loop_rotation.c	O0	60	252	17	21	8	10
-control/loop_rotation.c	O1	16	36	0	0	3	0
+control/loop_rotation.c	O1	35	148	0	0	4	0
 control/main_falls_off_end.c	O0	788	4964	247	291	91	96
 control/main_falls_off_end.c	O1	19	93	0	0	1	1
 control/mixed_operators.c	O0	161	813	42	53	20	22
@@ -529,9 +529,9 @@ inline/inline_conditional_result.c	O1	34	95	0	0	2	0
 inline/inline_cross_block_call_args.c	O0	117	509	28	31	23	17
 inline/inline_cross_block_call_args.c	O1	27	119	0	0	6	3
 inline/inline_in_loop_body.c	O0	65	266	16	22	10	11
-inline/inline_in_loop_body.c	O1	18	47	0	0	2	2
+inline/inline_in_loop_body.c	O1	36	156	0	0	2	1
 inline/inline_into_loop.c	O0	56	230	15	18	9	10
-inline/inline_into_loop.c	O1	13	34	0	0	1	0
+inline/inline_into_loop.c	O1	30	146	0	0	2	0
 inline/inline_large_body.c	O0	117	482	25	37	25	21
 inline/inline_large_body.c	O1	2	3	0	0	0	0
 inline/inline_many_args.c	O0	131	643	34	37	23	13
@@ -625,7 +625,7 @@ licm/constant_across_call.c	O1	36	110	0	0	9	4
 licm/correctness_sum.c	O0	72	310	21	21	9	10
 licm/correctness_sum.c	O1	9	40	0	0	0	0
 licm/nested_loop.c	O0	62	262	18	21	8	10
-licm/nested_loop.c	O1	10	27	0	0	1	0
+licm/nested_loop.c	O1	23	91	0	0	0	0
 licm/no_hoist_load.c	O0	100	495	26	32	16	18
 licm/no_hoist_load.c	O1	49	194	0	0	7	0
 licm/no_hoist_loop_dep.c	O0	42	170	11	14	7	8
@@ -711,7 +711,7 @@ optimization/lsr_exit_test.c	O1	491	1977	3	13	58	1
 optimization/lsr_running_sum.c	O0	465	1965	117	137	99	92
 optimization/lsr_running_sum.c	O1	184	650	0	0	47	10
 optimization/mask_sink.c	O0	618	2772	166	194	119	116
-optimization/mask_sink.c	O1	206	744	0	0	51	10
+optimization/mask_sink.c	O1	231	856	0	0	52	10
 optimization/memory_update.c	O0	362	1809	87	112	66	58
 optimization/memory_update.c	O1	87	327	0	0	25	11
 optimization/return_tail_duplicated.c	O0	118	503	28	34	28	25
@@ -732,6 +732,8 @@ optimization/value_range.c	O0	576	2475	138	162	133	120
 optimization/value_range.c	O1	185	671	0	0	60	13
 optimization/vectorize_against_counter.c	O0	529	3040	127	166	100	98
 optimization/vectorize_against_counter.c	O1	186	757	2	6	35	2
+optimization/vectorize_branches.c	O0	775	4068	216	259	127	126
+optimization/vectorize_branches.c	O1	209	750	0	0	52	2
 optimization/vectorize_dependence.c	O0	432	1832	99	131	93	92
 optimization/vectorize_dependence.c	O1	250	1107	4	12	33	0
 optimization/vectorize_descending.c	O0	441	2541	111	137	82	86
@@ -829,7 +831,7 @@ regalloc/loop_counter_blockparam_remat.c	O1	153	767	0	0	22	0
 regalloc/loop_latch_param_passthrough.c	O0	829	5057	207	286	135	128
 regalloc/loop_latch_param_passthrough.c	O1	116	604	0	0	15	0
 regalloc/many_cross_block_values.c	O0	142	730	41	47	25	24
-regalloc/many_cross_block_values.c	O1	31	103	0	0	5	3
+regalloc/many_cross_block_values.c	O1	62	265	0	0	7	3
 regalloc/mixed_pressure_seed12.c	O0	1357	8142	353	465	223	202
 regalloc/mixed_pressure_seed12.c	O1	244	1080	6	18	29	7
 regalloc/multi_block_param_group.c	O0	1681	10498	400	579	305	277

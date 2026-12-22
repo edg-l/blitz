@@ -3887,6 +3887,11 @@ fn e2e_vector_ops_match_scalar_reference() {
                 );
             }
         }
+        if lanes != Lanes::I64x2 {
+            let signed = c_type(lanes, true);
+            push("eq", VecOp::Eq(lanes), Shape::Binary, signed, "-(x == y)");
+            push("gt", VecOp::Gt(lanes), Shape::Binary, signed, "-(x > y)");
+        }
         if matches!(lanes, Lanes::I16x8 | Lanes::I32x4) {
             push(
                 "sar",
@@ -3901,6 +3906,7 @@ fn e2e_vector_ops_match_scalar_reference() {
         ("and", VecOp::And, "x & y"),
         ("or", VecOp::Or, "x | y"),
         ("xor", VecOp::Xor, "x ^ y"),
+        ("andnot", VecOp::AndNot, "~x & y"),
     ] {
         cases.push(Case {
             name: name.into(),

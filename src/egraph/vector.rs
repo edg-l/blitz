@@ -22,6 +22,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("vec_mul_const", mul_const),
     ("vec_byte_shift", byte_shift),
     ("vec_mul_dwords", mul_dwords),
+    ("vec_and_not", and_not),
 ];
 
 fn vec_node(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
@@ -169,6 +170,32 @@ fn mul_dwords(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     )]
 }
 
+/// `x ^ (x & m)` is `!m & x`, one instruction: a lane-wise choice whose value is
+/// zero where the mask is set.
+fn and_not(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Vec(VecOp::Xor)) {
+        return smallvec![];
+    }
+    let [a, b] = [snap.children[0], snap.children[1]].map(|c| egraph.find_immutable(c));
+    let mask = [(a, b), (b, a)].into_iter().find_map(|(x, masked)| {
+        egraph.class(masked).nodes.iter().find_map(|n| {
+            if n.op != Op::Pure(PureOp::Vec(VecOp::And)) {
+                return None;
+            }
+            let [p, q] = [n.children[0], n.children[1]].map(|c| egraph.find_immutable(c));
+            if p == x {
+                Some((q, x))
+            } else {
+                (q == x).then_some((p, x))
+            }
+        })
+    });
+    match mask {
+        Some((m, x)) => smallvec![vec_node(egraph, VecOp::AndNot, &[m, x])],
+        None => smallvec![],
+    }
+}
+
 /// A byte shift, which SSE2 lacks, as the word shift that moves the same bits
 /// and a mask clearing what crossed from the neighbouring byte.
 fn byte_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
@@ -219,6 +246,9 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::InterleaveLow(l) => two(SseOp::Punpckl(l)),
         VecOp::InterleaveHigh(l) => two(SseOp::Punpckh(l)),
         VecOp::MulEvenU32 => two(SseOp::Pmuludq),
+        VecOp::AndNot => two(SseOp::Pandn),
+        VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
+        VecOp::Gt(l) if l != Lanes::I64x2 => two(SseOp::Pcmpgt(l)),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
         _ => None,
     };

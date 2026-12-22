@@ -1,7 +1,7 @@
 //! Counted loops done a vector at a time.
 //!
 //! One shape, which the byte copy and the byte fill are both cases of: a loop
-//! whose body is a straight-line chain of blocks, whose only effects are loads
+//! whose body is a straight line, or branches around values alone ([`flatten`]), whose only effects are loads
 //! and stores `a[i] = f(...)` stepping a whole number of elements, and where
 //! every `f` is built from the counter, values the loop does not change,
 //! constants and those loads. Each store becomes a store of sixteen bytes, its value the same
@@ -44,6 +44,15 @@
 //! byte lanes from the start, sixteen per instruction, and no lane is ever
 //! widened or narrowed. A right shift or a division would let high bits reach
 //! low ones, and refuses the loop.
+//!
+//! # Branches
+//!
+//! An `if` whose arms only compute is a choice every lane makes for itself: both
+//! arms run and a compare mask picks. [`flatten`] says such a body as one
+//! straight line with a `Select` for each choice, and a reduction one arm steps
+//! and the other leaves alone combines the identity there. A comparison reads
+//! whole values rather than low bits, so the values compared must be a lane
+//! wide, or extended from one that is.
 //!
 //! # The rewrite leaves the original loop alone
 //!
@@ -110,12 +119,14 @@ use super::indvar::{
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
+mod flatten;
 mod group;
 mod outer;
 mod reduce;
 mod splice;
 mod translate;
 
+use flatten::{Body, Joins, body_of};
 use group::{Group, group_moves, groups_of};
 use reduce::{Reduction, ReductionKind, reductions_of};
 use splice::splice;
@@ -414,35 +425,7 @@ struct Plan {
     vec_bound: VecBound,
     /// What must not hold on entry for the vector loop to run at all.
     checks: Vec<OverlapCheck>,
-}
-
-/// The body's effects in the order they run, if the loop has the shape: loads
-/// and stores of integers alone.
-///
-/// The body is a chain: from the header's taken successor, unconditional jumps
-/// lead block by block back to the header, every block on the way in the loop
-/// and taking no parameters, and the chain covers the whole loop. A frontend's
-/// `for` is three such blocks -- test, body, increment. Anything that branches
-/// is control flow inside the loop, and a store under an `if` is not a store
-/// every lane makes.
-fn body_of(func: &Function, loop_info: &LoopInfo) -> Result<Vec<EffectfulOp>, String> {
-    let (inside, _) = header_test(func, loop_info)?;
-    let header_id = func.blocks[loop_info.header_idx].id;
-    let blocks = chain(func, inside, header_id, &loop_info.body)?;
-    if blocks.len() + 1 != loop_info.body.len() {
-        return Err("the loop has blocks off the body's chain".into());
-    }
-    let effects = effects_of(func, &blocks);
-    for op in &effects {
-        match op {
-            EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
-                return Err(format!("a {ty:?} store"));
-            }
-            EffectfulOp::Store { .. } | EffectfulOp::Load { .. } => {}
-            other => return Err(format!("the body has a {other:?}")),
-        }
-    }
-    Ok(effects)
+    joins: Joins,
 }
 
 /// The header's two successors, `(taken, not taken)`, when the header does
@@ -516,12 +499,12 @@ fn vectorize_loop(
     }
     // Shape first: `header_edges` can insert a preheader, and that is wasted
     // on a loop refused for its body.
-    body_of(func, loop_info)?;
+    body_of(func, egraph, loop_info)?;
     let edges = header_edges(func, egraph, loop_info).ok_or("no single preheader")?;
     let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
         .ok_or("no counter stepped by one to a limit the loop does not change")?;
-    let effects = body_of(func, loop_info)?;
-    let reductions = reductions_of(func, egraph, loop_info)?;
+    let Body { effects, joins } = body_of(func, egraph, loop_info)?;
+    let reductions = reductions_of(func, egraph, loop_info, &joins)?;
     let store_lanes: Vec<Lanes> = effects
         .iter()
         .filter_map(|op| match op {
@@ -619,6 +602,7 @@ fn vectorize_loop(
         loop_defined,
         vec_bound,
         checks,
+        joins,
     };
 
     let header_id = func.blocks[loop_info.header_idx].id;
@@ -687,6 +671,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
         ),
         ("vec-bitwise", reduces(&|r| !adds(r))),
         ("vec-masked", reduces(&|r| r.mask.is_some())),
+        ("vec-branches", !plan.joins.is_empty()),
         ("vec-records-load", records(false)),
         ("vec-records-store", records(true)),
     ];

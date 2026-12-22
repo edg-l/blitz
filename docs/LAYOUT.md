@@ -123,12 +123,13 @@ Source (C via tinyc)
     and the loop's shape; `splice.rs` the vector loop put in front of the scalar
     one; `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
+    `flatten.rs` a body's `if`s said as `Select`s, which become masks;
     `outer.rs` a loop holding one inner loop, its values uniform or varying
     across lanes): a loop whose body is a
-    straight-line chain storing `a[i] = f(...)` and reducing `p = p op g`,
+    straight line, or branches around values alone, storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
-    constants, loads; add, sub, mul, and/or/xor, shl, truncation and
-    extension), with accesses grouped into records (fields of one stride,
+    constants, loads; add, sub, mul, and/or/xor, shl, truncation,
+    extension and a choice by a compare), with accesses grouped into records (fields of one stride,
     de-interleaved by even/odd lane picks), becomes a
     `V128` loop **spliced in front of** the original, which is then the scalar
     tail -- why the tail is free, why a short trip count needs no case, and why
@@ -198,7 +199,8 @@ Source (C via tinyc)
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
-  calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `oracles.sh` (the
+  calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
+  (totals and stored values chosen by `if`s), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -219,7 +221,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of the last five) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

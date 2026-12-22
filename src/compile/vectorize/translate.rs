@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use smallvec::smallvec;
 
 use crate::egraph::{EGraph, ENode};
+use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -12,6 +13,7 @@ use crate::ir::vector::{Lanes, VecOp};
 
 use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
+use super::flatten::Joins;
 use super::group::{Group, deinterleave};
 
 /// An effect of a vector body, keyed by the position of the scalar effect it
@@ -42,6 +44,8 @@ pub(super) struct Translator<'a> {
     /// Values the loop defines that are the same in every lane, which a
     /// lane-wise expression splats like an invariant.
     pub(super) uniform: BTreeSet<ClassId>,
+    /// What each parameter of a block inside the body holds.
+    pub(super) joins: &'a Joins,
     pub(super) groups: &'a [Group],
     /// Each lane-typed load the body makes, by result class: its group and
     /// field.
@@ -106,7 +110,7 @@ impl Translator<'_> {
     }
 
     pub(super) fn of(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
-        let c = egraph.unionfind.find_immutable(c);
+        let c = self.joins.resolve(egraph, c);
         if let Some(&done) = self.memo.get(&c) {
             return done;
         }
@@ -190,8 +194,115 @@ impl Translator<'_> {
             Op::Pure(PureOp::Trunc(_) | PureOp::Sext(_) | PureOp::Zext(_)) => {
                 self.of(egraph, child(0))
             }
+            Op::Pure(PureOp::Select(cc)) => {
+                let (mask, picks_first) = self.mask(egraph, cc, child(0))?;
+                let (a, b) = (self.of(egraph, child(1))?, self.of(egraph, child(2))?);
+                let (yes, no) = if picks_first { (a, b) } else { (b, a) };
+                // `no ^ ((yes ^ no) & mask)`, which the rules shorten where
+                // one side is zero.
+                let differ = Self::vec(egraph, VecOp::Xor, &[yes, no]);
+                let flip = Self::vec(egraph, VecOp::And, &[differ, mask]);
+                Some(Self::vec(egraph, VecOp::Xor, &[no, flip]))
+            }
             _ => None,
         }
+    }
+
+    /// `a cc b` as a comparison of values exactly a lane wide: itself, or for
+    /// two values extended from that width, or one and a constant in its range,
+    /// the comparison before the extension. Sign extension keeps both orders.
+    /// Zero extension makes every value positive, where the signed order is the
+    /// unsigned one.
+    fn at_lane_width(
+        &self,
+        egraph: &mut EGraph,
+        a: ClassId,
+        b: ClassId,
+        cc: CondCode,
+    ) -> Option<(ClassId, ClassId, CondCode)> {
+        let lane = self.lanes.lane_type();
+        if egraph.class(a).ty == lane {
+            return Some((a, b, cc));
+        }
+        let sides = [a, b].map(|c| self.joins.resolve(egraph, c));
+        // The value before its extension, and whether that kept the sign.
+        let extended = sides.map(|c| {
+            let node = single_node(egraph, c)?;
+            let signed = match node.op {
+                Op::Pure(PureOp::Sext(_)) => true,
+                Op::Pure(PureOp::Zext(_)) => false,
+                _ => return None,
+            };
+            (egraph.class(node.children[0]).ty == lane).then_some((node.children[0], signed))
+        });
+        let signed = extended.iter().flatten().next()?.1;
+        let bits = lane.bit_width();
+        let range = if signed {
+            -(1i64 << (bits - 1))..1 << (bits - 1)
+        } else {
+            0..1 << bits
+        };
+        let mut narrow = |k: usize| match extended[k] {
+            Some((c, s)) => (s == signed).then_some(c),
+            None => {
+                let (v, _) = egraph.get_constant(sides[k])?;
+                let up = 64 - bits;
+                range
+                    .contains(&v)
+                    .then(|| egraph.add_op(PureOp::Iconst(v << up >> up, lane.clone()), &[]))
+            }
+        };
+        let (a, b) = (narrow(0)?, narrow(1)?);
+        let cc = match cc {
+            CondCode::Slt if !signed => CondCode::Ult,
+            CondCode::Sle if !signed => CondCode::Ule,
+            CondCode::Sgt if !signed => CondCode::Ugt,
+            CondCode::Sge if !signed => CondCode::Uge,
+            cc => cc,
+        };
+        Some((a, b, cc))
+    }
+
+    /// Lanes of all ones where a comparison comes out one way and of zeros
+    /// where it comes out the other, and whether the ones are where `cc` holds.
+    ///
+    /// A comparison reads whole values, not their low bits, so the values
+    /// compared have to be exactly a lane wide.
+    fn mask(
+        &mut self,
+        egraph: &mut EGraph,
+        cc: CondCode,
+        flags: ClassId,
+    ) -> Option<(ClassId, bool)> {
+        let lanes = self.lanes;
+        let node = single_node(egraph, flags)?;
+        if !matches!(node.op, Op::Pure(PureOp::Icmp(_))) || lanes == Lanes::I64x2 {
+            return None;
+        }
+        let (a, b, cc) = self.at_lane_width(egraph, node.children[0], node.children[1], cc)?;
+        let (mut a, mut b) = (self.of(egraph, a)?, self.of(egraph, b)?);
+        if matches!(
+            cc,
+            CondCode::Ult | CondCode::Ule | CondCode::Ugt | CondCode::Uge
+        ) {
+            // Flipping the top bit turns the unsigned order into the signed one.
+            let top = lanes.splat_bits(1 << (lanes.lane_bits() - 1));
+            let top = Self::vec(egraph, VecOp::Const(top), &[]);
+            a = Self::vec(egraph, VecOp::Xor, &[a, top]);
+            b = Self::vec(egraph, VecOp::Xor, &[b, top]);
+        }
+        let (op, args, holds) = match cc {
+            CondCode::Eq => (VecOp::Eq(lanes), [a, b], true),
+            CondCode::Ne => (VecOp::Eq(lanes), [a, b], false),
+            CondCode::Sgt | CondCode::Ugt => (VecOp::Gt(lanes), [a, b], true),
+            CondCode::Sle | CondCode::Ule => (VecOp::Gt(lanes), [a, b], false),
+            CondCode::Slt | CondCode::Ult => (VecOp::Gt(lanes), [b, a], true),
+            CondCode::Sge | CondCode::Uge => (VecOp::Gt(lanes), [b, a], false),
+            CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => {
+                return None;
+            }
+        };
+        Some((Self::vec(egraph, op, &args), holds))
     }
 }
 

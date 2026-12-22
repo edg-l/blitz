@@ -30,6 +30,10 @@ pub enum SseBinary {
     /// each picked by two bits of `imm`.
     Shufps(u8),
     Pmuludq,
+    Pcmpeq(Lanes),
+    /// `pcmpgt{b,w,d}`: all ones where `dst` is greater, signed.
+    Pcmpgt(Lanes),
+    Pandn,
 }
 
 impl SseBinary {
@@ -76,6 +80,16 @@ impl SseBinary {
             SseBinary::Punpckh(Lanes::I64x2) => 0x6D,
             SseBinary::Shufps(_) => 0xC6,
             SseBinary::Pmuludq => 0xF4,
+            SseBinary::Pandn => 0xDF,
+            SseBinary::Pcmpeq(Lanes::I8x16) => 0x74,
+            SseBinary::Pcmpeq(Lanes::I16x8) => 0x75,
+            SseBinary::Pcmpeq(Lanes::I32x4) => 0x76,
+            SseBinary::Pcmpgt(Lanes::I8x16) => 0x64,
+            SseBinary::Pcmpgt(Lanes::I16x8) => 0x65,
+            SseBinary::Pcmpgt(Lanes::I32x4) => 0x66,
+            SseBinary::Pcmpeq(Lanes::I64x2) | SseBinary::Pcmpgt(Lanes::I64x2) => {
+                unreachable!("SSE2 compares lanes of up to 32 bits")
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ use crate::ir::vector::{Lanes, VecOp};
 use crate::compile::indvar::{header_arg, induction_vars, single_node};
 use crate::compile::licm::LoopInfo;
 
+use super::flatten::Joins;
 use super::translate::Translator;
 
 /// A header parameter the loop only combines into: `p = p op g` on the back
@@ -125,54 +126,139 @@ impl Reduction {
 /// `c` as `p op g`: a tree of one operation holding `p` once, and for a sum
 /// subtractions that do not subtract `p`, with `g` the other leaves. So
 /// `(p + a) - b` is `p + a - b`, which `p = p + a - b` in a loop body is.
-pub(super) fn step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combine, Vec<Term>)> {
-    struct Chain<'a> {
-        egraph: &'a EGraph,
-        p: ClassId,
-        combine: Combine,
-        terms: Vec<Term>,
-        found: u32,
-    }
-    impl Chain<'_> {
-        fn collect(&mut self, c: ClassId, negated: bool, depth: u32) -> Option<()> {
-            let c = self.egraph.unionfind.find_immutable(c);
-            if c == self.p {
-                self.found += 1;
-                return (!negated).then_some(());
-            }
-            let node = single_node(self.egraph, c).filter(|_| depth < 8);
-            let subtracts = match node.map(|n| &n.op) {
-                Some(op) if Combine::of(op) == Some(self.combine) => Some(false),
-                Some(Op::Pure(PureOp::Sub)) if self.combine == Combine::Add => Some(true),
-                _ => None,
-            };
-            match (node, subtracts) {
-                (Some(n), Some(subtracts)) => {
-                    let [a, b] = [n.children[0], n.children[1]];
-                    self.collect(a, negated, depth + 1)?;
-                    self.collect(b, negated ^ subtracts, depth + 1)
-                }
-                _ => {
-                    self.terms.push(Term { class: c, negated });
-                    Some(())
-                }
-            }
-        }
+///
+/// A `Select` between two such trees is one too: `c ? p + a : p - b` combines
+/// `c ? a : -b` into `p`, and a side that leaves `p` alone combines the
+/// operation's identity.
+pub(super) fn step_of(
+    egraph: &mut EGraph,
+    joins: &Joins,
+    p: ClassId,
+    c: ClassId,
+) -> Option<(Combine, Vec<Term>)> {
+    let combine = combine_in(egraph, joins, p, c, 0)?;
+    let ty = egraph.class(p).ty.clone();
+    let chain = Chain {
+        joins,
+        p,
+        ty,
+        combine,
+    };
+    let terms = chain.around(egraph, c, 0)?;
+    (!terms.is_empty()).then_some((combine, terms))
+}
+
+/// The operation at the root of `c`, or of the first arm that has one where `c`
+/// is a choice.
+fn combine_in(
+    egraph: &EGraph,
+    joins: &Joins,
+    p: ClassId,
+    c: ClassId,
+    depth: u32,
+) -> Option<Combine> {
+    let c = joins.resolve(egraph, c);
+    if c == p || depth == MAX_DEPTH {
+        return None;
     }
     let node = single_node(egraph, c)?;
-    let combine = match node.op {
-        Op::Pure(PureOp::Sub) => Combine::Add,
-        ref op => Combine::of(op)?,
-    };
-    let mut chain = Chain {
-        egraph,
-        p,
-        combine,
-        terms: Vec::new(),
-        found: 0,
-    };
-    chain.collect(c, false, 0)?;
-    (chain.found == 1 && !chain.terms.is_empty()).then_some((combine, chain.terms))
+    match node.op {
+        Op::Pure(PureOp::Select(_)) => [node.children[1], node.children[2]]
+            .into_iter()
+            .find_map(|arm| combine_in(egraph, joins, p, arm, depth + 1)),
+        Op::Pure(PureOp::Sub) => Some(Combine::Add),
+        ref op => Combine::of(op),
+    }
+}
+
+/// How deep in a step's expression `p` is looked for.
+const MAX_DEPTH: u32 = 8;
+
+/// The search for `p` in a step, and what is combined into it there.
+struct Chain<'a> {
+    joins: &'a Joins,
+    p: ClassId,
+    ty: Type,
+    combine: Combine,
+}
+
+impl Chain<'_> {
+    /// The terms `c` combines into `p`, if it holds `p` exactly once and does
+    /// not subtract it.
+    fn around(&self, egraph: &mut EGraph, c: ClassId, depth: u32) -> Option<Vec<Term>> {
+        let mut terms = Vec::new();
+        let found = self.collect(egraph, c, false, depth, &mut terms)?;
+        (found == 1).then_some(terms)
+    }
+
+    /// Appends the leaves of `c` to `terms`. Returns how often it met `p`.
+    fn collect(
+        &self,
+        egraph: &mut EGraph,
+        c: ClassId,
+        negated: bool,
+        depth: u32,
+        terms: &mut Vec<Term>,
+    ) -> Option<u32> {
+        let c = self.joins.resolve(egraph, c);
+        if c == self.p {
+            return (!negated).then_some(1);
+        }
+        if let Some(node) = single_node(egraph, c)
+            .filter(|_| depth < MAX_DEPTH)
+            .cloned()
+        {
+            let subtracts = match node.op {
+                ref op if Combine::of(op) == Some(self.combine) => Some(false),
+                Op::Pure(PureOp::Sub) if self.combine == Combine::Add => Some(true),
+                _ => None,
+            };
+            if let Some(subtracts) = subtracts {
+                let [a, b] = [node.children[0], node.children[1]];
+                let left = self.collect(egraph, a, negated, depth + 1, terms)?;
+                let right = self.collect(egraph, b, negated ^ subtracts, depth + 1, terms)?;
+                return Some(left + right);
+            }
+            if let Op::Pure(PureOp::Select(cc)) = node.op
+                && let Some(yes) = self.around(egraph, node.children[1], depth + 1)
+                && let Some(no) = self.around(egraph, node.children[2], depth + 1)
+            {
+                if negated {
+                    return None;
+                }
+                // `c ? p : p - a` subtracts `c ? 0 : a`.
+                let subtracts = yes.iter().chain(&no).all(|t| t.negated);
+                let [yes, no] = [yes, no].map(|mut side| {
+                    for t in &mut side {
+                        t.negated ^= subtracts;
+                    }
+                    self.total(egraph, &side)
+                });
+                terms.push(Term {
+                    class: egraph.add_op(PureOp::Select(cc), &[node.children[0], yes, no]),
+                    negated: subtracts,
+                });
+                return Some(1);
+            }
+        }
+        terms.push(Term { class: c, negated });
+        Some(0)
+    }
+
+    /// `terms` combined into one scalar value.
+    fn total(&self, egraph: &mut EGraph, terms: &[Term]) -> ClassId {
+        let identity = self.combine.identity() as i64;
+        let identity = egraph.add_op(PureOp::Iconst(identity, self.ty.clone()), &[]);
+        let mut total = None;
+        for t in terms {
+            total = Some(match (total, t.negated) {
+                (None, false) => t.class,
+                (acc, true) => egraph.add_op(PureOp::Sub, &[acc.unwrap_or(identity), t.class]),
+                (Some(acc), false) => egraph.add_op(self.combine.scalar(), &[acc, t.class]),
+            });
+        }
+        total.unwrap_or(identity)
+    }
 }
 
 /// `c` as `(p op g) & mask` with `mask` a constant that commutes with
@@ -180,10 +266,12 @@ pub(super) fn step_of(egraph: &EGraph, p: ClassId, c: ClassId) -> Option<(Combin
 /// for a sum the low `k` bits, since the sum's low bits depend only on the
 /// operands' low bits.
 pub(super) fn masked_step_of(
-    egraph: &EGraph,
+    egraph: &mut EGraph,
+    joins: &Joins,
     p: ClassId,
     c: ClassId,
 ) -> Option<(Combine, Vec<Term>, ClassId)> {
+    let c = joins.resolve(egraph, c);
     let node = single_node(egraph, c)?;
     if node.op != Op::Pure(PureOp::And) {
         return None;
@@ -194,7 +282,7 @@ pub(super) fn masked_step_of(
         (Some((v, _)), None) => (b, a, v),
         _ => return None,
     };
-    let (combine, terms) = step_of(egraph, p, inner)?;
+    let (combine, terms) = step_of(egraph, joins, p, inner)?;
     let low_bits = value == -1 || (value > 0 && (value as u64 + 1).is_power_of_two());
     (combine != Combine::Add || low_bits).then_some((combine, terms, mask))
 }
@@ -203,8 +291,9 @@ pub(super) fn masked_step_of(
 /// as a reduction, or why one is not.
 pub(super) fn reductions_of(
     func: &Function,
-    egraph: &EGraph,
+    egraph: &mut EGraph,
     loop_info: &LoopInfo,
+    joins: &Joins,
 ) -> Result<Vec<Reduction>, String> {
     let header = &func.blocks[loop_info.header_idx];
     let ivs: BTreeSet<usize> = induction_vars(func, egraph, loop_info)
@@ -223,18 +312,19 @@ pub(super) fn reductions_of(
             .block_param_class(header.id, param_idx as u32)
             .ok_or("a header parameter with no class")?;
         let back = header_arg(func, latch, header.id, param_idx).ok_or("no back-edge value")?;
-        let (combine, terms, mask) =
-            match (step_of(egraph, p, back), masked_step_of(egraph, p, back)) {
-                (Some((combine, terms)), _) => (combine, terms, None),
-                (None, Some((combine, terms, mask))) => (combine, terms, Some(mask)),
-                (None, None) => {
-                    let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
-                    return Err(format!(
-                        "a recurrence by {}, which does not reassociate",
-                        op.as_deref().unwrap_or("more than one operation")
-                    ));
-                }
-            };
+        let (combine, terms, mask) = if let Some((combine, terms)) = step_of(egraph, joins, p, back)
+        {
+            (combine, terms, None)
+        } else if let Some((combine, terms, mask)) = masked_step_of(egraph, joins, p, back) {
+            (combine, terms, Some(mask))
+        } else {
+            let back = joins.resolve(egraph, back);
+            let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
+            return Err(format!(
+                "a recurrence by {}, which does not reassociate",
+                op.as_deref().unwrap_or("more than one operation")
+            ));
+        };
         let lanes = Lanes::of(ty).ok_or("a reduction of a non-integer")?;
         if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
             return Err("a reduction narrower than 32 bits".into());

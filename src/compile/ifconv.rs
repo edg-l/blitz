@@ -388,7 +388,7 @@ fn class_type(egraph: &EGraph, class: ClassId) -> Type {
 }
 
 /// The condition codes a `cmov` can test in one instruction.
-fn is_integer_cc(cc: CondCode) -> bool {
+pub(super) fn is_integer_cc(cc: CondCode) -> bool {
     !matches!(
         cc,
         CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe
@@ -398,7 +398,7 @@ fn is_integer_cc(cc: CondCode) -> bool {
 /// The flags a branch on `cond` tests. A comparison already is one; a bare
 /// integer is the truthiness test `cond != 0`, which the builder gives the
 /// branch's `Ne`.
-fn flags_of(egraph: &mut EGraph, cond: ClassId) -> ClassId {
+pub(super) fn flags_of(egraph: &mut EGraph, cond: ClassId) -> ClassId {
     let ty = class_type(egraph, cond);
     if ty == Type::Flags {
         return cond;

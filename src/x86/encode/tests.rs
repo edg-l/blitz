@@ -1216,6 +1216,18 @@ fn sse2_integer_encodings_match_the_assembler() {
         &bin(SseBinary::Pmuludq, Reg::XMM0, Reg::XMM15),
         &[0x66, 0x41, 0x0F, 0xF4, 0xC7],
     );
+    check(
+        &bin(SseBinary::Pcmpgt(Lanes::I32x4), Reg::XMM2, Reg::XMM10),
+        &[0x66, 0x41, 0x0F, 0x66, 0xD2],
+    );
+    check(
+        &bin(SseBinary::Pandn, Reg::XMM1, Reg::XMM2),
+        &[0x66, 0x0F, 0xDF, 0xCA],
+    );
+    check(
+        &bin(SseBinary::Pcmpeq(Lanes::I8x16), Reg::XMM9, Reg::XMM1),
+        &[0x66, 0x44, 0x0F, 0x74, 0xC9],
+    );
 
     let shift = |op, lanes, dst, imm| {
         let mut e = enc();

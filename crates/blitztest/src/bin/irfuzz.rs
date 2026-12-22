@@ -523,7 +523,7 @@ impl Gen {
         let lanes = Lanes::ALL[(s.ty % 4) as usize];
         let by = (t % lanes.lane_bits() as u64) as u8;
         let ty = lanes.lane_type();
-        let (op, arity) = match r % 18 {
+        let (op, arity) = match r % 19 {
             0 => {
                 let a = self.value(p, &ty);
                 let v = self.b.vec(VecOp::Splat(lanes), &[a]);
@@ -569,6 +569,10 @@ impl Gen {
             16 => (
                 [VecOp::SumBytes, VecOp::SumWordPairs, VecOp::MulEvenU32][(t % 3) as usize].clone(),
                 [1, 1, 2][(t % 3) as usize],
+            ),
+            18 if lanes != Lanes::I64x2 => (
+                [VecOp::Eq(lanes), VecOp::Gt(lanes), VecOp::AndNot][(t % 3) as usize].clone(),
+                2,
             ),
             17 if matches!(lanes, Lanes::I32x4 | Lanes::I64x2) || t % 4 > 1 => (
                 [

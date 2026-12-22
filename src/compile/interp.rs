@@ -1195,6 +1195,18 @@ fn pairwise(a: u128, b: u128, l: Lanes, f: impl Fn(u64, u64) -> u64) -> Value {
     )
 }
 
+/// All ones in each lane where `holds` of the two signed values, else zero.
+fn lane_mask(a: u128, b: u128, l: Lanes, holds: impl Fn(i64, i64) -> bool) -> Value {
+    let bits = l.lane_bits();
+    pairwise(a, b, l, |x, y| {
+        if holds(signed(x, bits), signed(y, bits)) {
+            u64::MAX
+        } else {
+            0
+        }
+    })
+}
+
 fn interleave(a: u128, b: u128, l: Lanes, high: bool) -> Value {
     let half = l.count() as usize / 2;
     let skip = if high { half } else { 0 };
@@ -1468,6 +1480,9 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
         VecOp::InterleaveLow(l) => two().map(|(a, b)| interleave(a, b, *l, false)),
         VecOp::InterleaveHigh(l) => two().map(|(a, b)| interleave(a, b, *l, true)),
         VecOp::MulEvenU32 => two().map(|(a, b)| multiply_even_dwords(a, b)),
+        VecOp::AndNot => two().map(|(a, b)| Value::Vec(!a & b)),
+        VecOp::Eq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
+        VecOp::Gt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
     }
 }
 
@@ -1606,6 +1621,9 @@ fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
         SseOp::Psadbw => two().map(|(a, b)| sum_bytes(a, b)),
         SseOp::Pmaddwd => two().map(|(a, b)| multiply_add_words(a, b)),
         SseOp::Pmuludq => two().map(|(a, b)| multiply_even_dwords(a, b)),
+        SseOp::Pandn => two().map(|(a, b)| Value::Vec(!a & b)),
+        SseOp::Pcmpeq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
+        SseOp::Pcmpgt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
         SseOp::Punpckl(l) => two().map(|(a, b)| interleave(a, b, *l, false)),
         SseOp::Punpckh(l) => two().map(|(a, b)| interleave(a, b, *l, true)),
         SseOp::Shufps(imm) => two().map(|(a, b)| pick_dwords(a, b, *imm)),

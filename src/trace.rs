@@ -68,7 +68,7 @@ const CATEGORIES: [&str; 24] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 51] = [
+pub const TRANSFORMS: [&str; 52] = [
     "tail-loop",
     "inline",
     "store-forwarding",
@@ -98,6 +98,7 @@ pub const TRANSFORMS: [&str; 51] = [
     "vec-sum-words",
     "vec-bitwise",
     "vec-masked",
+    "vec-branches",
     "vec-records-load",
     "vec-records-store",
     "vec-outer",
