@@ -162,7 +162,7 @@ Source (C via tinyc)
 - `src/inline/` -- Function inlining pass
 - `src/emit/` -- Machine-level passes and ELF emission
   - `peephole.rs` -- Per-block peephole over the lowered instructions
-  - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding
+  - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding, and zero extensions of what is already zero-extended
   - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction (`BLITZ_PASSES=-mem-fold`)
   - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)

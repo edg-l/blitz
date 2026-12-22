@@ -95,8 +95,11 @@ where one target and one e-graph can do what gcc and clang do not.
 
 - A zeroing loop gcc turns into `rep stos` (`state_machine`'s `kept[i] = 0`).
 - An `and 0xff` before a byte store, which the store's truncation makes redundant.
-- A 32-bit value zero-extended by `mov` for an index when its producer already cleared
-  the upper half.
+- A byte load widened into a different register: `movzx ecx, byte [m]; ...; movzx eax, cl`.
+  `emit::dead_inst` drops the second only when both name one register, so the two
+  values would have to be coalesced.
+- `cmp` of the same operands twice in `mixed_width`'s inner loop, with an `lea` between
+  that writes no flags.
 - A 64-bit store of a small constant through a register (`tests/lit/asm/store_imm.c`).
 - A byte or word updated in place: `emit::mem_fold` leaves three instructions because
   the flags differ.
@@ -105,14 +108,6 @@ where one target and one e-graph can do what gcc and clang do not.
   own entry test instead.
 - The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
   `flags_remat` then emits a `cmp` of the same operands.
-- A loop whose body is its own header (`header: ...; branch header, exit`) closes on a
-  `jmp` instead of its conditional.
-- `base + i * 8 + 16` as a returned value takes two `lea`s where one
-  `lea 16(base,i,8)` does it.
-- `i + 1` computed in the block that still reads `i` is scheduled above that read and costs
-  a copy per iteration. In `examples/checksum.rs` that was 24.6us against 14.8us with the
-  increment in its own block. It hides from tinyc, whose `for` always has one.
-- A byte load is followed by a second `movzx` of the same register (`checksum.rs`).
 - The splitter may pick an ALU pair VReg as a victim: correct, possibly wasteful.
 
 Not on this list: spill traffic. 28 of the 1022 innermost-loop instructions over the

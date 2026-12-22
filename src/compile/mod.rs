@@ -1007,7 +1007,11 @@ pub fn compile(
     let mut total_insts = 0usize;
     for (block_idx, insts) in block_vreg_insts.iter().enumerate() {
         let sched = if opts.enable_list_scheduling {
-            schedule(&ScheduleDag::build(insts))
+            let mut dag = ScheduleDag::build(insts);
+            for (param, next) in cfg::overwritten_params(func, block_idx) {
+                dag.read_before_overwritten(param, next);
+            }
+            schedule(&dag)
         } else {
             schedule_in_order(insts)
         };
@@ -1061,6 +1065,10 @@ pub fn compile(
     // and pure ops that are inputs to a Call must come before the Call. The
     // scheduler doesn't know about effectful ops, so we reorder the schedule
     // here so the regalloc sees correct liveness.
+    //
+    // The groups each block was sorted by, for `populate_effectful_operands`,
+    // which places the stores among them.
+    let mut block_groups: Vec<BTreeMap<VReg, usize>> = vec![BTreeMap::new(); func.blocks.len()];
     for (block_idx, block) in func.blocks.iter().enumerate() {
         let has_branch = block
             .ops
@@ -1083,8 +1091,21 @@ pub fn compile(
         };
 
         let sched = &block_schedules[block_idx];
-        let vreg_group =
+        let mut vreg_group =
             assign_barrier_groups(sched, &vreg_to_result_of_barrier, &vreg_to_arg_of_barrier);
+        if opts.enable_list_scheduling {
+            barrier::sink_terminator_values(
+                sched,
+                &block.ops[..block.non_term_count()],
+                &vreg_to_result_of_barrier,
+                &vreg_to_arg_of_barrier,
+                match block.ops.last() {
+                    Some(EffectfulOp::Branch { cond, .. }) => cond.vreg(),
+                    _ => None,
+                },
+                &mut vreg_group,
+            );
+        }
 
         // Identify the branch condition's flags-producing instruction so it
         // sorts to the end of its barrier group, next to the branch, where no
@@ -1186,6 +1207,7 @@ pub fn compile(
                 crate::trace::format_schedule(&block_schedules[block_idx], Some(&vreg_group)),
             );
         }
+        block_groups[block_idx] = vreg_group;
     }
 
     // Hoist Param and BlockParam ops to the front of their block's schedule.
@@ -1327,15 +1349,12 @@ pub fn compile(
             let non_term_count = block.non_term_count();
             if non_term_count > 0 {
                 let non_term_ops = &block.ops[..non_term_count];
-                let block_map = &block_class_to_vreg_snapshot[block_idx];
-                let (result_map, arg_map) =
-                    build_barrier_context(block, &egraph, block_map, &block_schedules[block_idx]);
-                let mut vreg_group =
-                    assign_barrier_groups(&block_schedules[block_idx], &result_map, &arg_map);
+                let vreg_group = &mut block_groups[block_idx];
+                barrier::group_by_position(&block_schedules[block_idx], vreg_group);
                 populate_effectful_operands(
                     &mut block_schedules[block_idx],
                     non_term_ops,
-                    &mut vreg_group,
+                    vreg_group,
                     &mut next_vreg,
                 );
             }
@@ -2318,7 +2337,13 @@ pub fn compile(
         }
         let frame_pointer = frame_layout.uses_frame_pointer;
         let mut dead = if opts.enable_dead_insts {
-            crate::emit::dead_inst::dead_value_moves(&scratch, &scratch_labels, frame_pointer)
+            let mut dead =
+                crate::emit::dead_inst::dead_value_moves(&scratch, &scratch_labels, frame_pointer);
+            dead.extend(crate::emit::dead_inst::redundant_extensions(
+                &scratch,
+                &scratch_labels,
+            ));
+            dead
         } else {
             BTreeSet::new()
         };

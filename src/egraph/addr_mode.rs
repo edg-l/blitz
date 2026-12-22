@@ -45,6 +45,33 @@ fn addr(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         && d >= i32::MIN as i64
         && d <= i32::MAX as i64
     {
+        // Add(Addr{s, d0}(b, i), Iconst(d)) -> Addr{s, d0 + d}(b, i)
+        //
+        // Every `Addr` is priced zero, and extraction keeps the first of equals.
+        // This form comes first because the one below names an address inside an
+        // address, which takes a `lea` of its own.
+        let base_canon = egraph.unionfind.find_immutable(base);
+        let inner: Vec<ENode> = egraph
+            .class(base_canon)
+            .nodes
+            .iter()
+            .filter(|n| n.children.get(1).is_some_and(|&i| i != ClassId::NONE))
+            .cloned()
+            .collect();
+        for node in inner {
+            if let Op::Pure(PureOp::Addr { scale, disp }) = node.op
+                && scale != 1
+                && let Some(disp) = i64::from(disp)
+                    .checked_add(d)
+                    .and_then(|sum| i32::try_from(sum).ok())
+            {
+                let addr = egraph.add(ENode {
+                    op: Op::Pure(PureOp::Addr { scale, disp }),
+                    children: node.children,
+                });
+                equal.push(addr);
+            }
+        }
         let addr = egraph.add(ENode {
             op: Op::Pure(PureOp::Addr {
                 scale: 1,

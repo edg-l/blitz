@@ -674,6 +674,28 @@ pub(super) fn commit_effectful_vregs(
     Ok(())
 }
 
+/// Each parameter an edge out of `block_idx` writes, as its VReg and the VReg of
+/// the value written, where the two differ.
+pub(super) fn overwritten_params(func: &Function, block_idx: usize) -> Vec<(VReg, VReg)> {
+    let Some(terminator) = func.blocks[block_idx].ops.last() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (target, args) in super::barrier::terminator_edges(terminator) {
+        let Some(target) = func.blocks.iter().find(|b| b.id == target) else {
+            continue;
+        };
+        for (pidx, arg) in args.as_committed().into_iter().flatten().enumerate() {
+            if let Some(param) = target.param_vreg(pidx as u32)
+                && param != arg.vreg
+            {
+                out.push((param, arg.vreg));
+            }
+        }
+    }
+    out
+}
+
 /// Commit linearization's choice of VReg for every block parameter into the CFG.
 ///
 /// The destination end of the phi seam, as [`commit_terminator_arg_vregs`] is

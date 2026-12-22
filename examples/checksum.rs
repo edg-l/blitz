@@ -70,7 +70,6 @@ fn checksum() -> Function {
     let (header, state) = b.create_block_with_params(&[Type::I64, Type::I32, Type::I32]);
     let (i, lo, hi) = (state[0], state[1], state[2]);
     let body = b.create_block();
-    let increment = b.create_block();
     let exit = b.create_block();
 
     let start = b.iconst(0, Type::I64);
@@ -91,10 +90,6 @@ fn checksum() -> Function {
     let lo_next = b.and(sum, mask);
     let sum = b.add(hi, lo_next);
     let hi_next = b.and(sum, mask);
-    b.jump(increment, &[]);
-
-    // A block of its own, the way a frontend lowers the third part of a `for`.
-    b.set_block(increment);
     let step = b.iconst(1, Type::I64);
     let i_next = b.add(i, step);
     b.jump(header, &[i_next, lo_next, hi_next]);

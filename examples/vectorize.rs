@@ -3,8 +3,7 @@
 //! cargo run --example vectorize -- --asm
 //!
 //! The IR darkens one row of 1024 pixels byte by byte. The vectorizer rewrites it with SSE2:
-//! look for `paddb` in the listing. It needs loop bounds that are constants, like the 1024
-//! here.
+//! look for `paddb` in the listing.
 
 use blitzgen::compile::{CompileOptions, compile};
 use blitzgen::ir::builder::FunctionBuilder;

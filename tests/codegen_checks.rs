@@ -402,7 +402,7 @@ fn asm_addr_mode_scaled() {
     );
 }
 
-/// base+idx*8+16 -> lea [rdi+rsi*8] then lea [rcx+0x10]
+/// base+idx*8+16 -> one lea [rdi+rsi*8+0x10]
 #[test]
 fn asm_addr_mode_full() {
     let mut b = FunctionBuilder::new("addr_full", &[Type::I64, Type::I64], &[Type::I64]);
@@ -417,8 +417,7 @@ fn asm_addr_mode_full() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // CHECK: lea    {{[a-z0-9]+}},[rdi+rsi*8]
-        // CHECK-NEXT: lea    rax,[{{[a-z0-9]+}}+0x10]
+        // CHECK: lea    rax,[rdi+rsi*8+0x10]
         // CHECK-NOT: shl
         // CHECK-NEXT: ret
         ",
@@ -585,8 +584,8 @@ fn asm_counted_loop() {
         // CHECK: lea    {{[a-z0-9]+}},
         // CHECK: lea    {{[a-z0-9]+}},
         // CHECK: cmp    {{[a-z0-9]+}},{{[a-z0-9]+}}
-        // CHECK-NEXT: jge
-        // CHECK: jmp
+        // CHECK-NEXT: jl
+        // CHECK-NOT: jmp
         // CHECK: ret
         ",
     );

@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::cost::CostModel;
 use crate::egraph::egraph::EGraph;
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 // ── ClassVRegMap ──────────────────────────────────────────────────────────────
@@ -532,6 +532,12 @@ pub fn extract_with_policy(
                             child_cost_sum += ext.cost;
                             if needs_reg && is_constant(&ext.op) {
                                 child_cost_sum += cost_model.const_materialization();
+                            }
+                            // An address folds into the access that uses it. Any
+                            // other reader wants it in a register, which takes a
+                            // `lea`.
+                            if needs_reg && matches!(ext.op, Op::Pure(PureOp::Addr { .. })) {
+                                child_cost_sum += cost_model.cost(&Op::Mach(MachOp::X86Lea2));
                             }
                         }
                         None => {

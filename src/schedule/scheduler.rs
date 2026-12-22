@@ -104,6 +104,45 @@ impl ScheduleDag {
             preds,
         }
     }
+
+    /// Order every reader of `param` before the instruction that computes `next`,
+    /// the value an edge out of this block writes over `param`.
+    ///
+    /// Computed first, `next` is live together with `param`, the two cannot share
+    /// a register, and the edge copies one to the other. On a loop's back edge
+    /// that is a copy per iteration. A reader that itself depends on `next` is
+    /// left alone.
+    pub fn read_before_overwritten(&mut self, param: VReg, next: VReg) {
+        let Some(def) = self.nodes.iter().position(|n| n.dst == next) else {
+            return;
+        };
+        // A pair's register is written by the instruction and not by the
+        // projection that names its value.
+        let def = match (&self.nodes[def].op, &self.preds[def][..]) {
+            (Op::Pure(PureOp::Proj0), &[pair]) => pair,
+            _ => def,
+        };
+        if !matches!(
+            self.nodes[def].op,
+            Op::Mach(_) | Op::Pure(PureOp::Addr { .. })
+        ) {
+            return;
+        }
+        let mut after = BTreeSet::from([def]);
+        let mut work = vec![def];
+        while let Some(node) = work.pop() {
+            work.extend(self.succs[node].iter().filter(|&&s| after.insert(s)));
+        }
+        for reader in 0..self.nodes.len() {
+            if self.nodes[reader].operands.contains(&param)
+                && !after.contains(&reader)
+                && !self.succs[reader].contains(&def)
+            {
+                self.succs[reader].push(def);
+                self.preds[def].push(reader);
+            }
+        }
+    }
 }
 
 /// Returns true if the op has side effects that must be ordered.

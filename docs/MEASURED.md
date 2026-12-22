@@ -65,6 +65,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **Registers, spills and copies**
 
+- [A loop's next index, computed after the last read of the old one](#a-loops-next-index-computed-after-the-last-read-of-the-old-one)
 - [Early-barrier spills deleted](#early-barrier-spills-deleted)
 - [Two-address results coalesced with their operand](#two-address-results-coalesced-with-their-operand)
 - [Slot routing ranked by cost, not by count](#slot-routing-ranked-by-cost-not-by-count)
@@ -595,12 +596,41 @@ it back, so the rule that exists to remove a copy adds one. And `x * 7` went
 from `shl; sub` to `imul`, because `imul r, r, imm` is the non-destructive form
 -- undoing a choice this document already records as worth 1.1% of cycles.
 
-**What is left, if anything.** The `Addr`-priced-at-0 half is real and separate:
-an address that is a block argument is a `lea` and nothing says so. Alone it
+**What is left, if anything.** An address read by another node is charged the `lea` it
+takes, in `extract`. An address that is a block argument is a `lea` too, and nothing says so. Alone it
 measured `-0.04%` instructions, so it is a correctness-of-model fix with no
 payoff, and the case that wants it -- `p + 4` on a strength-reduced pointer --
 is better fixed by making the update and the parameter share a register than by
 pricing.
+
+## A loop's next index, computed after the last read of the old one
+
+`i + 1` computed above a load that still reads `i` is live together with `i`. The two then
+take two registers, and the back edge copies one to the other. The copy also keeps a loop
+that is its own header from closing on its conditional branch. Two places decide the order:
+`ScheduleDag::read_before_overwritten` inside a barrier group, `sink_terminator_values`
+between groups. Over the `-O1` codesize rows that changed, together with one `lea` for
+`base + i*8 + 16` and no second `movzx` after a byte load:
+
+```
+copies  2473 -> 2267  -8.3%    better 75  worse 0
+insts  13775 -> 13523 -1.8%    better 79  worse 0
+```
+
+`examples/checksum.rs` written with its increment in the loop body: 24.6us to 14.8us.
+The kernels do not move: tinyc gives every `for` an increment block of its own, which had
+hidden this. 18 of 24 are faster, none by 2%, and the geomean is +0.25% because of one row.
+
+**That row, `mixed_width` at +8.8%, is placement.** Its inner loop is the same instructions
+at another address. With the inner loop run 8 times as often, clean runs still differ by
+7%. With it removed, the code that did change takes the same cycles on 5.5% fewer instructions.
+The same loop assembled by hand at 16 offsets in a 64-byte line spans 8.4%, and the start
+of the line is among the slower ones.
+
+**The barrier groups were derived twice**, once to sort the block and once to place its
+stores. As soon as the two disagreed, a store went behind a load it had to precede. The
+groups the block was sorted by are now kept, and `group_by_position` asserts that they
+still match the order.
 
 ## If-conversion's speculation budget
 

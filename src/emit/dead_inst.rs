@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::x86::inst::{LabelId, MachInst, Operand};
+use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
 /// Whether this instruction may be removed when its results are dead.
@@ -128,6 +128,177 @@ fn dead_value_moves_round(
                 live.remove(&r);
             }
             live.extend(insts[i].uses());
+        }
+    }
+    found
+}
+
+/// The register a zero-extending instruction writes and how many of its low bits
+/// can be set. The rest of the 64 are zero.
+///
+/// A 32-bit destination clears the upper half (Intel SDM vol. 1, 3.4.1.1). `cmov`
+/// and the shifts by `cl` are left out: they are the forms with a case that writes
+/// nothing, and no kernel needs them.
+fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
+    let (dst, bits) = match inst {
+        MachInst::MovzxBR { dst, .. } | MachInst::MovzxBRM { dst, .. } => (dst, 8),
+        MachInst::MovzxWR { dst, .. } | MachInst::MovzxWRM { dst, .. } => (dst, 16),
+        MachInst::MovRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::MovRM {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::MovRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Lea {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::AddRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::AddRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::SubRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::SubRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::AndRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::AndRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::OrRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::OrRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::XorRR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::XorRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Imul2RR {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Imul3RRI {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Inc {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Dec {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Neg {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Not {
+            size: OpSize::S32,
+            dst,
+            ..
+        } => (dst, 32),
+        _ => return None,
+    };
+    match dst {
+        Operand::Reg(r) => Some((*r, bits)),
+        Operand::VReg(_) => None,
+    }
+}
+
+/// Indices into `insts` of zero extensions of a register onto itself that clear
+/// bits already clear.
+///
+/// A byte load is `movzx`, because the plain form would leave the upper bits
+/// alone. The extension of its result is a node of its own and lowers to a second
+/// `movzx`. The two are often in different blocks of the CFG with nothing but a
+/// fallthrough between them. A block entered only from the one laid out before
+/// it therefore starts with what that one established, and any other with
+/// nothing.
+pub fn redundant_extensions(
+    insts: &[MachInst],
+    labels: &BTreeMap<LabelId, usize>,
+) -> BTreeSet<usize> {
+    let leaders = crate::verify::block_leaders(insts, labels);
+    let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    for (block, succs) in succs.iter().enumerate() {
+        for &succ in succs {
+            preds[succ].push(block);
+        }
+    }
+
+    let mut found = BTreeSet::new();
+    let mut width: BTreeMap<Reg, u32> = BTreeMap::new();
+    for (block, range) in blocks.into_iter().enumerate() {
+        if block == 0 || preds[block] != [block - 1] {
+            width.clear();
+        }
+        for i in range {
+            let inst = &insts[i];
+            let def = zero_extended_def(inst);
+            let onto_itself = match inst {
+                MachInst::MovzxBR { dst, src }
+                | MachInst::MovzxWR { dst, src }
+                | MachInst::MovRR { dst, src, .. } => dst == src,
+                _ => false,
+            };
+            if let Some((reg, bits)) = def
+                && onto_itself
+                && width.get(&reg).is_some_and(|&known| known <= bits)
+            {
+                found.insert(i);
+                continue;
+            }
+            for reg in inst.defs() {
+                width.remove(&reg);
+            }
+            width.extend(def);
         }
     }
     found
@@ -248,6 +419,35 @@ mod tests {
             dst: Operand::Reg(dst),
             addr: Addr::new(Some(Reg::RSP), None, 1, 0),
         }
+    }
+
+    /// The second `movzx` goes across a fallthrough. It stays where another path
+    /// joins in between or something wrote the register.
+    #[test]
+    fn a_zero_extension_is_redundant_only_after_one_on_every_path() {
+        let rax = || Operand::Reg(Reg::RAX);
+        let load = MachInst::MovzxBRM {
+            dst: rax(),
+            addr: Addr::new(Some(Reg::RDI), None, 1, 0),
+        };
+        let extend = MachInst::MovzxBR {
+            dst: rax(),
+            src: rax(),
+        };
+        let add = MachInst::AddRR {
+            size: OpSize::S32,
+            dst: rax(),
+            src: Operand::Reg(Reg::RCX),
+        };
+        let back = MachInst::Jmp { target: 1 };
+        let run = |insts: &[&MachInst], label_at: usize| {
+            let insts: Vec<MachInst> = insts.iter().map(|&i| i.clone()).collect();
+            redundant_extensions(&insts, &BTreeMap::from([(1, label_at)]))
+        };
+        let ret = MachInst::Ret;
+        assert_eq!(run(&[&load, &extend, &ret], 1), BTreeSet::from([1]));
+        assert_eq!(run(&[&load, &extend, &back], 1), BTreeSet::new());
+        assert_eq!(run(&[&load, &add, &extend, &ret], 0), BTreeSet::new());
     }
 
     fn dead_in(insts: &[MachInst], frame_pointer: bool) -> BTreeSet<usize> {

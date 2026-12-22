@@ -127,6 +127,119 @@ pub(super) fn build_barrier_maps(
     (vreg_to_result, vreg_to_arg)
 }
 
+/// Bring the groups a block was sorted by up to date with what has moved or been
+/// inserted since: parameters hoisted to the front, and comparisons re-emitted.
+///
+/// An instruction with no group takes that of the one before it. Deriving the
+/// groups again from the operands would answer for a different order, and a store
+/// placed by that answer can pass a load it has to precede.
+pub(super) fn group_by_position(sched: &[ScheduledInst], vreg_group: &mut BTreeMap<VReg, usize>) {
+    let mut current = 0;
+    for inst in sched {
+        if matches!(
+            inst.op,
+            Op::Pure(PureOp::Param(..)) | Op::Pure(PureOp::BlockParam(..))
+        ) {
+            vreg_group.insert(inst.dst, 0);
+            continue;
+        }
+        let group = *vreg_group.entry(inst.dst).or_insert(current);
+        debug_assert!(
+            group >= current,
+            "{:?} is in barrier group {group}, after an instruction in group {current}",
+            inst.dst
+        );
+        current = group;
+    }
+}
+
+/// The last barrier that reads each VReg, over the block's effectful ops.
+fn last_barrier_reads(non_term_ops: &[EffectfulOp]) -> BTreeMap<VReg, usize> {
+    let mut last = BTreeMap::new();
+    for (barrier_k, op) in non_term_ops.iter().enumerate() {
+        let read: Vec<&EffOperand> = match op {
+            EffectfulOp::Load { addr, .. } => vec![addr],
+            EffectfulOp::Store { addr, val, .. } => vec![addr, val],
+            EffectfulOp::Call { args, .. } => args.iter().collect(),
+            _ => Vec::new(),
+        };
+        for vreg in read.into_iter().flat_map(EffOperand::role_vregs) {
+            last.insert(vreg, barrier_k);
+        }
+    }
+    last
+}
+
+/// Move each value only the terminator reads to the group of the last reader of
+/// its operands.
+///
+/// `i + 1` on a loop's back edge is the shape. Computed before the load that
+/// still reads `i`, it is live at once with `i`, the two cannot share a register,
+/// and the edge copies one to the other every iteration.
+///
+/// The group chosen is the earliest at which some operand has had its last
+/// read, so no operand is live into a later group than it was. The order inside a
+/// group is `ScheduleDag::read_before_overwritten`'s.
+pub(super) fn sink_terminator_values(
+    sched: &[ScheduledInst],
+    non_term_ops: &[EffectfulOp],
+    vreg_to_result: &BTreeMap<VReg, usize>,
+    vreg_to_arg: &BTreeMap<VReg, usize>,
+    branch_cond: Option<VReg>,
+    vreg_group: &mut BTreeMap<VReg, usize>,
+) {
+    let barrier_reads = last_barrier_reads(non_term_ops);
+    let by_dst: BTreeMap<VReg, &ScheduledInst> = sched.iter().map(|i| (i.dst, i)).collect();
+    let mut readers: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
+    for inst in sched {
+        for &operand in &inst.operands {
+            readers.entry(operand).or_default().push(inst.dst);
+        }
+    }
+    for root in sched {
+        let v = root.dst;
+        if readers.contains_key(&v)
+            || barrier_reads.contains_key(&v)
+            || vreg_to_result.contains_key(&v)
+            || vreg_to_arg.contains_key(&v)
+            || branch_cond == Some(v)
+        {
+            continue;
+        }
+        // The value half of a pair moves with the instruction that writes it. A
+        // pair whose flags are read too stays where they need it.
+        let computed_by = match (&root.op, &root.operands[..]) {
+            (Op::Pure(PureOp::Proj0), &[pair]) if readers[&pair].len() == 1 => by_dst.get(&pair),
+            (Op::Mach(_) | Op::Pure(PureOp::Addr { .. }), _) => Some(&root),
+            _ => None,
+        };
+        let Some(inst) = computed_by else { continue };
+        if !matches!(inst.op, Op::Mach(_) | Op::Pure(PureOp::Addr { .. }))
+            || matches!(inst.op, Op::Mach(MachOp::X86Idiv(..) | MachOp::X86Div(..)))
+        {
+            continue;
+        }
+        let last_read = |operand: &VReg| {
+            let by_inst = readers[operand]
+                .iter()
+                .filter(|&&reader| reader != inst.dst)
+                .filter_map(|reader| vreg_group.get(reader).copied())
+                .max();
+            let by_barrier = barrier_reads.get(operand).map(|k| k + 1);
+            by_inst.max(by_barrier)
+        };
+        let Some(Some(group)) = inst.operands.iter().map(last_read).min() else {
+            continue;
+        };
+        if group <= vreg_group[&v] {
+            continue;
+        }
+        for moved in [v, inst.dst] {
+            vreg_group.insert(moved, group);
+        }
+    }
+}
+
 /// Assign each scheduled instruction to a barrier group and return the group mapping.
 pub(super) fn assign_barrier_groups(
     sched: &[ScheduledInst],
