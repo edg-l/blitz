@@ -203,50 +203,8 @@ fn reduce_loop(
             continue;
         };
 
-        let header_id = func.blocks[loop_info.header_idx].id;
-        let param_idx = func.blocks[loop_info.header_idx].param_types.len() as u32;
-        func.blocks[loop_info.header_idx]
-            .param_types
-            .push(Type::I64);
-        let pointer = egraph.add_op(PureOp::BlockParam(header_id, param_idx, Type::I64), &[]);
-
-        let stepped = egraph.add_op(PureOp::Iconst(step, Type::I64), &[]);
-        let next = egraph.add_op(PureOp::Add, &[pointer, stepped]);
-
-        push_header_arg(func, edges.preheader_idx, header_id, entry_value);
-        for &latch_idx in &edges.latch_indices {
-            push_header_arg(func, latch_idx, header_id, next);
-        }
-
-        // Each address of the group is the pointer plus its constant offset,
-        // which instruction selection folds into the access's addressing mode.
-        let uses: BTreeMap<ClassId, ClassId> = group
-            .members
-            .iter()
-            .map(|&(member, offset)| {
-                let at = if offset == 0 {
-                    pointer
-                } else {
-                    let k = egraph.add_op(PureOp::Iconst(offset, Type::I64), &[]);
-                    egraph.add_op(PureOp::Add, &[pointer, k])
-                };
-                (member, at)
-            })
-            .collect();
-        for &block_idx in &loop_info.body {
-            for op in &mut func.blocks[block_idx].ops {
-                let operand = match op {
-                    EffectfulOp::Load { addr: a, .. } | EffectfulOp::Store { addr: a, .. } => a,
-                    _ => continue,
-                };
-                if let EffOperand::Class(c) = *operand
-                    && let Some(&at) = uses.get(&egraph.unionfind.find_immutable(c))
-                {
-                    *operand = EffOperand::Class(at);
-                }
-            }
-        }
-
+        let (pointer, param_idx) =
+            step_pointer(func, egraph, loop_info, &edges, &group, entry_value);
         if trace {
             eprintln!(
                 "[lsr]     {addr:?} -> param {param_idx} stepping by {step}, saves {saved}, \
@@ -295,6 +253,63 @@ fn reduce_loop(
         reduced += reduce_multiples(func, egraph, loop_info, &edges, &loop_defined, room, trace);
     }
     reduced
+}
+
+/// Adds a header parameter that enters as `entry_value` and advances by the
+/// group's step, and makes each address of the group an offset from it. Returns
+/// the parameter and its index.
+fn step_pointer(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    edges: &HeaderEdges,
+    group: &Group,
+    entry_value: ClassId,
+) -> (ClassId, u32) {
+    let header_id = func.blocks[loop_info.header_idx].id;
+    let param_idx = func.blocks[loop_info.header_idx].param_types.len() as u32;
+    func.blocks[loop_info.header_idx]
+        .param_types
+        .push(Type::I64);
+    let pointer = egraph.add_op(PureOp::BlockParam(header_id, param_idx, Type::I64), &[]);
+
+    let stepped = egraph.add_op(PureOp::Iconst(group.step, Type::I64), &[]);
+    let next = egraph.add_op(PureOp::Add, &[pointer, stepped]);
+
+    push_header_arg(func, edges.preheader_idx, header_id, entry_value);
+    for &latch_idx in &edges.latch_indices {
+        push_header_arg(func, latch_idx, header_id, next);
+    }
+
+    // Each address of the group is the pointer plus its constant offset,
+    // which instruction selection folds into the access's addressing mode.
+    let uses: BTreeMap<ClassId, ClassId> = group
+        .members
+        .iter()
+        .map(|&(member, offset)| {
+            let at = if offset == 0 {
+                pointer
+            } else {
+                let k = egraph.add_op(PureOp::Iconst(offset, Type::I64), &[]);
+                egraph.add_op(PureOp::Add, &[pointer, k])
+            };
+            (member, at)
+        })
+        .collect();
+    for &block_idx in &loop_info.body {
+        for op in &mut func.blocks[block_idx].ops {
+            let operand = match op {
+                EffectfulOp::Load { addr: a, .. } | EffectfulOp::Store { addr: a, .. } => a,
+                _ => continue,
+            };
+            if let EffOperand::Class(c) = *operand
+                && let Some(&at) = uses.get(&egraph.unionfind.find_immutable(c))
+            {
+                *operand = EffOperand::Class(at);
+            }
+        }
+    }
+    (pointer, param_idx)
 }
 
 /// Carry each `iv * k` the body reads as a header parameter stepping by

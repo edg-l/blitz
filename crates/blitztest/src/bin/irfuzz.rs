@@ -165,6 +165,74 @@ impl Gen {
         self.b.elem_addr(base, i, 1 << (pick >> 40 & 3))
     }
 
+    /// A conversion, comparison or arithmetic over doubles.
+    fn float(&mut self, s: &Step) {
+        let [p, q, r, t] = s.args;
+        let to = [Type::I32, Type::I64][(q & 1) as usize].clone();
+        let v = match r % 6 {
+            0 => {
+                let from = [Type::I32, Type::I64][(t & 1) as usize].clone();
+                let a = self.value(p, &from);
+                self.b.int_to_float(a, Type::F64)
+            }
+            1 => {
+                let a = self.value(p, &Type::F64);
+                let v = self.b.float_to_int(a, to.clone());
+                return self.keep(&to, v);
+            }
+            2 => {
+                let (a, b) = (self.value(p, &Type::F64), self.value(q, &Type::F64));
+                let cc = FLOAT_CONDITIONS[(t % 6) as usize];
+                let flags = self.b.fcmp(cc, a, b);
+                let (x, y) = (self.value(t >> 3, &to), self.value(t >> 9, &to));
+                let v = self.b.select(cc, flags, x, y);
+                return self.keep(&to, v);
+            }
+            k => {
+                let (a, b) = (self.value(p, &Type::F64), self.value(q, &Type::F64));
+                match k {
+                    3 => self.b.fadd(a, b),
+                    4 => self.b.fsub(a, b),
+                    _ => self.b.fmul(a, b),
+                }
+            }
+        };
+        self.keep(&Type::F64, v);
+    }
+
+    /// One address read twice with something in between that may or may not have
+    /// written it.
+    fn reread(&mut self, s: &Step, ty: &Type) {
+        let [p, q, r, t] = s.args;
+        let at = self.address(p);
+        let v = self.value(q, ty);
+        if r & 2 == 0 {
+            self.b.store(at, v);
+        } else {
+            let v = self.b.load(at, ty.clone());
+            self.keep(ty, v);
+        }
+        let other = INTS[(t % 4) as usize].clone();
+        match r >> 2 & 3 {
+            0 => {
+                self.b.call("callee", &[at], &[]);
+            }
+            1 => {
+                let near = self.b.offset(at, (t >> 2) as i64 % 9 - 4);
+                let v = self.value(t >> 8, &other);
+                self.b.store(near, v);
+            }
+            2 => {
+                let elsewhere = self.address(t >> 2);
+                let v = self.value(q >> 9, &other);
+                self.b.store(elsewhere, v);
+            }
+            _ => {}
+        }
+        let v = self.b.load(at, ty.clone());
+        self.keep(ty, v);
+    }
+
     fn step(&mut self, s: &Step) {
         let mut s = *s;
         if self.bytes {
@@ -277,38 +345,7 @@ impl Gen {
                 };
                 self.keep(&ty, v);
             }
-            26 | 27 => {
-                let to = [Type::I32, Type::I64][(q & 1) as usize].clone();
-                let v = match r % 6 {
-                    0 => {
-                        let from = [Type::I32, Type::I64][(t & 1) as usize].clone();
-                        let a = self.value(p, &from);
-                        self.b.int_to_float(a, Type::F64)
-                    }
-                    1 => {
-                        let a = self.value(p, &Type::F64);
-                        let v = self.b.float_to_int(a, to.clone());
-                        return self.keep(&to, v);
-                    }
-                    2 => {
-                        let (a, b) = (self.value(p, &Type::F64), self.value(q, &Type::F64));
-                        let cc = FLOAT_CONDITIONS[(t % 6) as usize];
-                        let flags = self.b.fcmp(cc, a, b);
-                        let (x, y) = (self.value(t >> 3, &to), self.value(t >> 9, &to));
-                        let v = self.b.select(cc, flags, x, y);
-                        return self.keep(&to, v);
-                    }
-                    k => {
-                        let (a, b) = (self.value(p, &Type::F64), self.value(q, &Type::F64));
-                        match k {
-                            3 => self.b.fadd(a, b),
-                            4 => self.b.fsub(a, b),
-                            _ => self.b.fmul(a, b),
-                        }
-                    }
-                };
-                self.keep(&Type::F64, v);
-            }
+            26 | 27 => self.float(s),
             28 | 29 => self.vector(s),
             30 | 31 => {
                 let at = self.address(p);
@@ -320,37 +357,7 @@ impl Gen {
                 let v = self.value(q, &ty);
                 self.b.store(at, v);
             }
-            33 if r & 1 == 0 => {
-                // One address read twice with something in between that may or
-                // may not have written it.
-                let at = self.address(p);
-                let v = self.value(q, &ty);
-                if r & 2 == 0 {
-                    self.b.store(at, v);
-                } else {
-                    let v = self.b.load(at, ty.clone());
-                    self.keep(&ty, v);
-                }
-                let other = INTS[(t % 4) as usize].clone();
-                match r >> 2 & 3 {
-                    0 => {
-                        self.b.call("callee", &[at], &[]);
-                    }
-                    1 => {
-                        let near = self.b.offset(at, (t >> 2) as i64 % 9 - 4);
-                        let v = self.value(t >> 8, &other);
-                        self.b.store(near, v);
-                    }
-                    2 => {
-                        let elsewhere = self.address(t >> 2);
-                        let v = self.value(q >> 9, &other);
-                        self.b.store(elsewhere, v);
-                    }
-                    _ => {}
-                }
-                let v = self.b.load(at, ty.clone());
-                self.keep(&ty, v);
-            }
+            33 if r & 1 == 0 => self.reread(s, &ty),
             33 => {
                 let a = self.value(p, &Type::I64);
                 let b = self.value(q, &ty);

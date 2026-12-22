@@ -106,6 +106,15 @@ impl Frame<'_> {
         v
     }
 
+    /// Returns the store of `value` to `slot`.
+    fn store(&mut self, value: VReg, slot: u32, class: RegClass) -> ScheduledInst {
+        ScheduledInst {
+            op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
+            dst: self.fresh_sink(),
+            operands: vec![value],
+        }
+    }
+
     /// A scratch no instruction reads: the dead destination of a spill store.
     fn fresh_sink(&mut self) -> VReg {
         let v = VReg(self.next_vreg);
@@ -550,52 +559,92 @@ fn expand(
     if let Op::Pure(PureOp::Param(param_idx, _)) = &inst.op
         && let Some(ArgLoc::Reg(abi_reg)) = ctx.arg_locs.get(*param_idx as usize)
     {
-        let class = ctx.class_of(inst.dst);
-        let tmp = frame.fresh_like(inst.dst);
-        frame.assignment.insert(tmp, Assignment::Reg(*abi_reg));
-        out.push(ScheduledInst {
-            op: inst.op.clone(),
-            dst: tmp,
-            operands: vec![],
-        });
-        if let Some(&slot) = frame.slot.get(&inst.dst) {
-            let sink = frame.fresh_sink();
-            out.push(ScheduledInst {
-                op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
-                dst: sink,
-                operands: vec![tmp],
-            });
-        }
+        define(inst, vec![], *abi_reg, out, frame, ctx);
         return Ok(());
     }
 
-    let division = inst.op.is_division();
-    // An ABI register is where a value has to be *at a call*, not a property it
-    // carries everywhere. A call's own barrier honours it; any other instruction
-    // reads the value out of its slot into whatever register is free, because
-    // two of its operands can carry the same colour -- a call result and some
-    // other call's first floating-point argument are both XMM0, and adding them
-    // loaded both into it and added the second to itself.
-    let calls = inst.op.is_call();
+    let mut taken = reserved_registers(inst, frame);
+    let operands = load_operands(inst, &mut taken, out, frame, ctx)?;
 
-    // What this instruction has already committed, so a scratch does not land
-    // on a register one of its arguments needs.
+    // Nothing to store: the op names no value, or its result is EFLAGS, which
+    // no register holds. The op is asked rather than the class map, because the
+    // map answers for a VReg and a comparison's dst can reach it as an ordinary
+    // GPR from a block that saw it only as an operand -- storing that dst then
+    // writes whatever the scratch register happened to hold.
+    if inst.op.has_no_result() || inst.op.produces_flags() || ctx.is_flags(inst.dst) {
+        out.push(ScheduledInst {
+            op: inst.op.clone(),
+            dst: inst.dst,
+            operands,
+        });
+        return Ok(());
+    }
+
+    if let Some(halves) = ctx.pairs.halves.get(&inst.dst) {
+        return expand_pair(inst, operands, halves, taken, out, frame, ctx);
+    }
+
+    let reg = match frame.precolored.get(&inst.dst) {
+        Some(&reg) => reg,
+        None => ctx.pick(ctx.class_of(inst.dst), &taken, &inst.op)?,
+    };
+    define(inst, operands, reg, out, frame, ctx);
+    Ok(())
+}
+
+/// Emits `inst` writing `reg`, and the store of what it wrote to its slot.
+fn define(
+    inst: &ScheduledInst,
+    operands: Vec<VReg>,
+    reg: Reg,
+    out: &mut Vec<ScheduledInst>,
+    frame: &mut Frame<'_>,
+    ctx: &Ctx<'_>,
+) {
+    let tmp = frame.fresh_like(inst.dst);
+    frame.assignment.insert(tmp, Assignment::Reg(reg));
+    out.push(ScheduledInst {
+        op: inst.op.clone(),
+        dst: tmp,
+        operands,
+    });
+    if let Some(&slot) = frame.slot.get(&inst.dst) {
+        out.push(frame.store(tmp, slot, ctx.class_of(inst.dst)));
+    }
+}
+
+/// Returns the registers `inst` commits before any scratch is picked, which a
+/// scratch must not land on.
+fn reserved_registers(inst: &ScheduledInst, frame: &Frame<'_>) -> BTreeSet<Reg> {
     let mut taken: BTreeSet<Reg> = BTreeSet::new();
-    if calls {
-        for &op in &inst.operands {
-            if let Some(&r) = frame.precolored.get(&op) {
-                taken.insert(r);
-            }
-        }
+    if inst.op.is_call() {
+        let colours = inst.operands.iter().filter_map(|v| frame.precolored.get(v));
+        taken.extend(colours);
     }
-    if let Some(&r) = frame.precolored.get(&inst.dst) {
-        taken.insert(r);
+    taken.extend(frame.precolored.get(&inst.dst));
+    if inst.op.is_division() {
+        taken.extend([Reg::RAX, Reg::RDX]);
     }
-    if division {
-        taken.insert(Reg::RAX);
-        taken.insert(Reg::RDX);
-    }
+    taken
+}
 
+/// Loads each operand of `inst` out of its slot and returns what holds it.
+///
+/// An ABI register is where a value has to be *at a call*, not a property it
+/// carries everywhere. A call's own barrier honours it; any other instruction
+/// reads the value out of its slot into whatever register is free, because
+/// two of its operands can carry the same colour -- a call result and some
+/// other call's first floating-point argument are both XMM0, and adding them
+/// loaded both into it and added the second to itself.
+fn load_operands(
+    inst: &ScheduledInst,
+    taken: &mut BTreeSet<Reg>,
+    out: &mut Vec<ScheduledInst>,
+    frame: &mut Frame<'_>,
+    ctx: &Ctx<'_>,
+) -> Result<Vec<VReg>, String> {
+    let division = inst.op.is_division();
+    let calls = inst.op.is_call();
     // The registers earlier operands of this instruction have committed to.
     // `taken` cannot answer that: it is seeded with every operand's colour up
     // front, so that a scratch does not land on one an operand still needs.
@@ -649,7 +698,7 @@ fn expand(
         let reg = match colour {
             _ if division && idx == 0 => Reg::RAX,
             Some(r) => r,
-            None => ctx.pick(class, &taken, &inst.op)?,
+            None => ctx.pick(class, taken, &inst.op)?,
         };
         committed.insert(reg);
         taken.insert(reg);
@@ -662,91 +711,59 @@ fn expand(
         });
         operands.push(tmp);
     }
+    Ok(operands)
+}
 
-    // Nothing to store: the op names no value, or its result is EFLAGS, which
-    // no register holds. The op is asked rather than the class map, because the
-    // map answers for a VReg and a comparison's dst can reach it as an ordinary
-    // GPR from a block that saw it only as an operand -- storing that dst then
-    // writes whatever the scratch register happened to hold.
-    if inst.op.has_no_result() || inst.op.produces_flags() || ctx.is_flags(inst.dst) {
-        out.push(ScheduledInst {
-            op: inst.op.clone(),
-            dst: inst.dst,
-            operands,
-        });
-        return Ok(());
-    }
-
-    // A pair-producing op writes its halves where its projections can still see
-    // them: in the registers it just wrote, with nothing in between. Each
-    // projection is emitted here and its slot filled from the register the
-    // projection copies out of.
-    if let Some(halves) = ctx.pairs.halves.get(&inst.dst) {
-        let pair_reg = if division {
-            Reg::RAX
-        } else {
-            ctx.pick(ctx.class_of(inst.dst), &taken, &inst.op)?
-        };
-        taken.insert(pair_reg);
-        let pair = frame.fresh_like(inst.dst);
-        frame.assignment.insert(pair, Assignment::Reg(pair_reg));
-        frame.emitted_pair.insert(inst.dst, pair);
-        out.push(ScheduledInst {
-            op: inst.op.clone(),
-            dst: pair,
-            operands,
-        });
-        // The projections follow it directly: lowering takes a division's two
-        // results out of RAX and RDX as one parallel copy, asserts on anything
-        // standing between the division and them, and resolves that copy
-        // through R11. Distinct registers, none of them R11, for the same
-        // reason.
-        taken.insert(Reg::R11);
-        let mut copied = Vec::with_capacity(halves.len());
-        for projected in halves {
-            let class = ctx.class_of(inst.dst);
-            let reg = ctx.pick(class, &taken, &inst.op)?;
-            taken.insert(reg);
-            let half = frame.fresh_like(inst.dst);
-            frame.assignment.insert(half, Assignment::Reg(reg));
-            out.push(ScheduledInst {
-                op: Op::Pure(projected.half.clone()),
-                dst: half,
-                operands: vec![pair],
-            });
-            copied.push((half, class, projected.slot));
-        }
-        for (half, class, slot) in copied {
-            let sink = frame.fresh_sink();
-            out.push(ScheduledInst {
-                op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
-                dst: sink,
-                operands: vec![half],
-            });
-        }
-        return Ok(());
-    }
-
+/// Emits a pair-producing op, its projections and the stores of its halves.
+///
+/// A pair-producing op writes its halves where its projections can still see
+/// them: in the registers it just wrote, with nothing in between. Each
+/// projection is emitted here and its slot filled from the register the
+/// projection copies out of.
+fn expand_pair(
+    inst: &ScheduledInst,
+    operands: Vec<VReg>,
+    halves: &[Projected],
+    mut taken: BTreeSet<Reg>,
+    out: &mut Vec<ScheduledInst>,
+    frame: &mut Frame<'_>,
+    ctx: &Ctx<'_>,
+) -> Result<(), String> {
     let class = ctx.class_of(inst.dst);
-    let dst_reg = match frame.precolored.get(&inst.dst) {
-        Some(&r) => r,
-        None => ctx.pick(class, &taken, &inst.op)?,
+    let pair_reg = if inst.op.is_division() {
+        Reg::RAX
+    } else {
+        ctx.pick(class, &taken, &inst.op)?
     };
-    let tmp = frame.fresh_like(inst.dst);
-    frame.assignment.insert(tmp, Assignment::Reg(dst_reg));
+    let pair = frame.fresh_like(inst.dst);
+    frame.assignment.insert(pair, Assignment::Reg(pair_reg));
+    frame.emitted_pair.insert(inst.dst, pair);
     out.push(ScheduledInst {
         op: inst.op.clone(),
-        dst: tmp,
+        dst: pair,
         operands,
     });
-
-    if let Some(&slot) = frame.slot.get(&inst.dst) {
-        let sink = frame.fresh_sink();
+    // The projections follow it directly: lowering takes a division's two
+    // results out of RAX and RDX as one parallel copy, asserts on anything
+    // standing between the division and them, and resolves that copy
+    // through R11. Distinct registers, none of them R11, for the same
+    // reason.
+    taken.extend([pair_reg, Reg::R11]);
+    let mut copied = Vec::with_capacity(halves.len());
+    for projected in halves {
+        let reg = ctx.pick(class, &taken, &inst.op)?;
+        taken.insert(reg);
+        let half = frame.fresh_like(inst.dst);
+        frame.assignment.insert(half, Assignment::Reg(reg));
         out.push(ScheduledInst {
-            op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
-            dst: sink,
-            operands: vec![tmp],
+            op: Op::Pure(projected.half.clone()),
+            dst: half,
+            operands: vec![pair],
         });
+        copied.push((half, projected.slot));
+    }
+    for (half, slot) in copied {
+        out.push(frame.store(half, slot, class));
     }
     Ok(())
 }

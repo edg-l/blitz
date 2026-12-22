@@ -40,10 +40,8 @@ Emitted code stays identical (`tests/run_identity.sh` against
 `~/.cache/blitz-perf/tinyc-cleanup-ref`, lit and generated programs) unless an item says
 otherwise. In order:
 
-1. Functions over 150 lines split, and `clippy::too_many_lines` on at that length so they
-   do not grow back.
-2. Test scripts that repeat each other.
-3. Profile compile time.
+1. Test scripts that repeat each other.
+2. Profile compile time.
 
 ## Roadmap
 

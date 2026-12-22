@@ -375,229 +375,138 @@ pub fn peephole(insts: Vec<MachInst>, tail: &[MachInst]) -> Vec<MachInst> {
     let mut result = Vec::with_capacity(body_len);
     let insts: Vec<MachInst> = insts.into_iter().chain(tail.iter().cloned()).collect();
     let mut i = 0;
-
     while i < body_len {
-        match &insts[i] {
-            // 8. A definition nothing reads before the block overwrites it.
-            _ if def_dead(&insts, i) => {
-                i += 1;
-                continue;
-            }
-
-            // 9. An address that is a bare register is a copy of it. The move
-            // runs on any execution port rather than the address unit, and it
-            // is a byte shorter wherever the address needs a SIB byte (an RSP
-            // base) or a zero displacement (an RBP or R13 base), which is
-            // where this shape comes from: the address of a stack object.
-            MachInst::Lea { size, dst, addr }
-                if addr.base.is_some() && addr.index.is_none() && addr.disp == 0 =>
-            {
-                push_inst(
-                    &mut result,
-                    MachInst::MovRR {
-                        size: *size,
-                        dst: dst.clone(),
-                        src: Operand::Reg(addr.base.expect("base is some")),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 0. Redundant round-trip mov elimination: mov rA, rB; mov rB, rA -> mov rA, rB.
-            // Only for S64 (S32 zero-extends upper 32 bits).
-            MachInst::MovRR {
-                size: OpSize::S64,
-                dst: dst_a,
-                src: src_b,
-            } if dst_a != src_b
-                && i + 1 < body_len
-                && matches!(
-                    &insts[i + 1],
-                    MachInst::MovRR { size: OpSize::S64, dst, src }
-                    if dst == src_b && src == dst_a
-                ) =>
-            {
-                push_inst(&mut result, insts[i].clone());
-                i += 2;
-                continue;
-            }
-
-            // 10. `mov rD, rS; add rD, rT` -> `lea rD, [rS+rT]`, and the same
-            // for a constant addend, where nothing reads the flags the add
-            // would have written.
-            MachInst::MovRR { .. }
-                if i + 1 < body_len
-                    && flags_dead_after(&insts, i + 1)
-                    && copy_add_to_lea(&insts[i], &insts[i + 1]).is_some() =>
-            {
-                push_inst(
-                    &mut result,
-                    copy_add_to_lea(&insts[i], &insts[i + 1]).expect("the guard just built it"),
-                );
-                i += 2;
-                continue;
-            }
-
-            // 11. `mov rX, k; mov [addr], rX` -> `mov [addr], k` where the
-            // register carried the constant nowhere else. See
-            // `const_store_to_imm`.
-            MachInst::MovRI {
-                dst: Operand::Reg(r),
-                ..
-            } if i + 1 < body_len
-                && const_store_to_imm(
-                    &insts[i],
-                    &insts[i + 1],
-                    reg_dead_from(&insts, i + 2, *r),
-                )
-                .is_some() =>
-            {
-                push_inst(
-                    &mut result,
-                    const_store_to_imm(&insts[i], &insts[i + 1], true)
-                        .expect("the guard just built it"),
-                );
-                i += 2;
-                continue;
-            }
-
-            // 2. mov rX, 0  ->  xor rX, rX (zero idiom, shorter encoding).
-            // Only safe when flags are not live (xor clobbers flags).
-            MachInst::MovRI { size, dst, imm: 0 } if flags_dead_after(&insts, i) => {
-                push_inst(
-                    &mut result,
-                    MachInst::XorRR {
-                        size: *size,
-                        dst: dst.clone(),
-                        src: dst.clone(),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 3. cmp rX, 0 followed by Jcc  ->  test rX, rX followed by Jcc.
-            MachInst::CmpRI { size, dst, imm: 0 }
-                if i + 1 < insts.len() && is_flag_consumer(&insts[i + 1]) =>
-            {
-                push_inst(
-                    &mut result,
-                    MachInst::TestRR {
-                        size: *size,
-                        dst: dst.clone(),
-                        src: dst.clone(),
-                    },
-                );
-                // The Jcc itself will be pushed on the next iteration.
-                i += 1;
-                continue;
-            }
-
-            // 4. add rX, 1  ->  inc rX  (when flags are dead).
-            MachInst::AddRI { size, dst, imm: 1 } if flags_dead_after(&insts, i) => {
-                push_inst(
-                    &mut result,
-                    MachInst::Inc {
-                        size: *size,
-                        dst: dst.clone(),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 5. sub rX, 1  ->  dec rX  (when flags are dead).
-            MachInst::SubRI { size, dst, imm: 1 } if flags_dead_after(&insts, i) => {
-                push_inst(
-                    &mut result,
-                    MachInst::Dec {
-                        size: *size,
-                        dst: dst.clone(),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 6. add rX, -1  ->  dec rX  (when flags are dead).
-            MachInst::AddRI { size, dst, imm: -1 } if flags_dead_after(&insts, i) => {
-                push_inst(
-                    &mut result,
-                    MachInst::Dec {
-                        size: *size,
-                        dst: dst.clone(),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 7. sub rX, -1  ->  inc rX  (when flags are dead).
-            MachInst::SubRI { size, dst, imm: -1 } if flags_dead_after(&insts, i) => {
-                push_inst(
-                    &mut result,
-                    MachInst::Inc {
-                        size: *size,
-                        dst: dst.clone(),
-                    },
-                );
-                i += 1;
-                continue;
-            }
-
-            // 8. Store-load forwarding: mov [addr], rX; mov rY, [addr] -> mov [addr], rX; mov rY, rX.
-            // Same size, same address. Avoids the redundant memory round-trip.
-            MachInst::MovMR { size, addr, src }
-                if i + 1 < body_len && reloads_stored_bytes(&insts[i + 1], *size, addr) =>
-            {
-                push_inst(&mut result, insts[i].clone());
-                // Replace the load with a reg-reg move.
-                if let MachInst::MovRM { size: s2, dst, .. } = &insts[i + 1] {
-                    push_inst(
-                        &mut result,
-                        MachInst::MovRR {
-                            size: *s2,
-                            dst: dst.clone(),
-                            src: src.clone(),
-                        },
-                    );
-                }
-                i += 2;
-                continue;
-            }
-
-            // 12. The same forwarding through a stored immediate:
-            // `mov [addr], k; mov rY, [addr]` -> `mov [addr], k; mov rY, k`.
-            // At every size a `mov rY, k` writes the bytes of `rY` that a load
-            // of the stored bytes would: both zero-extend at 32 bits and both
-            // leave the upper bits alone below that.
-            MachInst::MovMI { size, addr, imm }
-                if i + 1 < body_len && reloads_stored_bytes(&insts[i + 1], *size, addr) =>
-            {
-                push_inst(&mut result, insts[i].clone());
-                if let MachInst::MovRM { size: s2, dst, .. } = &insts[i + 1] {
-                    push_inst(
-                        &mut result,
-                        MachInst::MovRI {
-                            size: *s2,
-                            dst: dst.clone(),
-                            imm: i64::from(*imm),
-                        },
-                    );
-                }
-                i += 2;
-                continue;
-            }
-
-            _ => {
-                push_inst(&mut result, insts[i].clone());
-                i += 1;
-            }
+        if def_dead(&insts, i) {
+            i += 1;
+        } else if let Some(pair) = (i + 1 < body_len)
+            .then(|| rewrite_pair(&insts, i))
+            .flatten()
+        {
+            pair.into_iter()
+                .flatten()
+                .for_each(|inst| push_inst(&mut result, inst));
+            i += 2;
+        } else {
+            let inst = rewrite_one(&insts, i).unwrap_or_else(|| insts[i].clone());
+            push_inst(&mut result, inst);
+            i += 1;
         }
     }
-
     result
+}
+
+/// Returns what instructions `i` and `i + 1` become together, or `None` when no
+/// rewrite takes both.
+fn rewrite_pair(insts: &[MachInst], i: usize) -> Option<[Option<MachInst>; 2]> {
+    let (first, second) = (&insts[i], &insts[i + 1]);
+    match first {
+        // 0. A round trip. Only for S64, since an S32 move zero-extends.
+        MachInst::MovRR {
+            size: OpSize::S64,
+            dst: a,
+            src: b,
+        } if a != b
+            && matches!(second, MachInst::MovRR { size: OpSize::S64, dst, src }
+                if dst == b && src == a) =>
+        {
+            Some([Some(first.clone()), None])
+        }
+
+        // 10. A copy and an add, where nothing reads the flags the add writes.
+        MachInst::MovRR { .. } if flags_dead_after(insts, i + 1) => {
+            copy_add_to_lea(first, second).map(|lea| [Some(lea), None])
+        }
+
+        // 11. A constant stored from a register that carried it nowhere else.
+        MachInst::MovRI {
+            dst: Operand::Reg(r),
+            ..
+        } => {
+            let dead = reg_dead_from(insts, i + 2, *r);
+            const_store_to_imm(first, second, dead).map(|store| [Some(store), None])
+        }
+
+        // 8. A reload of the bytes just stored, from a register.
+        MachInst::MovMR { size, addr, src } if reloads_stored_bytes(second, *size, addr) => {
+            let MachInst::MovRM { size, dst, .. } = second else {
+                unreachable!("reloads_stored_bytes admits loads alone");
+            };
+            let copy = MachInst::MovRR {
+                size: *size,
+                dst: dst.clone(),
+                src: src.clone(),
+            };
+            Some([Some(first.clone()), Some(copy)])
+        }
+
+        // 12. The same through a stored immediate. At every size a `mov rY, k`
+        // writes the bytes of `rY` that a load of the stored bytes would: both
+        // zero-extend at 32 bits and both leave the upper bits alone below that.
+        MachInst::MovMI { size, addr, imm } if reloads_stored_bytes(second, *size, addr) => {
+            let MachInst::MovRM { size, dst, .. } = second else {
+                unreachable!("reloads_stored_bytes admits loads alone");
+            };
+            let copy = MachInst::MovRI {
+                size: *size,
+                dst: dst.clone(),
+                imm: i64::from(*imm),
+            };
+            Some([Some(first.clone()), Some(copy)])
+        }
+
+        _ => None,
+    }
+}
+
+/// Returns the shorter or cheaper form of instruction `i`, if it has one.
+fn rewrite_one(insts: &[MachInst], i: usize) -> Option<MachInst> {
+    let inst = match &insts[i] {
+        // 9. The move runs on any execution port rather than the address unit,
+        // and it is a byte shorter wherever the address needs a SIB byte (an RSP
+        // base) or a zero displacement (an RBP or R13 base), which is where this
+        // shape comes from: the address of a stack object.
+        MachInst::Lea { size, dst, addr } if addr.index.is_none() && addr.disp == 0 => {
+            MachInst::MovRR {
+                size: *size,
+                dst: dst.clone(),
+                src: Operand::Reg(addr.base?),
+            }
+        }
+
+        // 3. The flag consumer itself is left as it is.
+        MachInst::CmpRI { size, dst, imm: 0 } if insts.get(i + 1).is_some_and(is_flag_consumer) => {
+            MachInst::TestRR {
+                size: *size,
+                dst: dst.clone(),
+                src: dst.clone(),
+            }
+        }
+
+        // 2, 4 to 7. These write flags the original did not, or fewer of them.
+        MachInst::MovRI { size, dst, imm: 0 } if flags_dead_after(insts, i) => MachInst::XorRR {
+            size: *size,
+            dst: dst.clone(),
+            src: dst.clone(),
+        },
+        MachInst::AddRI { size, dst, imm: 1 } | MachInst::SubRI { size, dst, imm: -1 }
+            if flags_dead_after(insts, i) =>
+        {
+            MachInst::Inc {
+                size: *size,
+                dst: dst.clone(),
+            }
+        }
+        MachInst::SubRI { size, dst, imm: 1 } | MachInst::AddRI { size, dst, imm: -1 }
+            if flags_dead_after(insts, i) =>
+        {
+            MachInst::Dec {
+                size: *size,
+                dst: dst.clone(),
+            }
+        }
+        _ => return None,
+    };
+    Some(inst)
 }
 
 #[cfg(test)]

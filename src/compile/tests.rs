@@ -3707,6 +3707,7 @@ fn e2e_vector_block_params_rotate_at_both_levels() {
 // SSE2 lacks and the rules supply (a byte shift, a multiply by a constant), a
 // splat, a lane extract, `psadbw`, and a constant loaded from `.rodata`.
 #[test]
+#[expect(clippy::too_many_lines, reason = "mostly the table of cases")]
 fn e2e_vector_ops_match_scalar_reference() {
     use crate::ir::vector::{Lanes, VecOp};
 

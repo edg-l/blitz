@@ -93,6 +93,7 @@ impl CostModel {
     /// Cost of a single node (not including children).
     ///
     /// Returns `f64::INFINITY` for generic IR ops that have no x86-64 encoding.
+    #[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
     pub fn cost(&self, op: &Op) -> f64 {
         match op {
             // ── Constants: free (materialized as immediate or folded into insn) ──

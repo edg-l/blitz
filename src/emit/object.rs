@@ -517,171 +517,107 @@ impl ObjectFile {
         layout: &SectionLayout,
         offsets: &SectionOffsets,
     ) {
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: 0,
-                sh_type: SHT_NULL,
+        /// A section with no flags, link or entries, aligned to a byte.
+        fn section(sh_name: u32, sh_type: u32, sh_offset: usize, sh_size: usize) -> Elf64Shdr {
+            Elf64Shdr {
+                sh_name,
+                sh_type,
                 sh_flags: 0,
                 sh_addr: 0,
-                sh_offset: 0,
-                sh_size: 0,
+                sh_offset: sh_offset as u64,
+                sh_size: sh_size as u64,
                 sh_link: 0,
                 sh_info: 0,
-                sh_addralign: 0,
+                sh_addralign: 1,
                 sh_entsize: 0,
             }
-            .to_bytes(),
-        );
+        }
+        let named = |name: Option<u32>| name.expect("a section that is present has a name");
 
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_text,
-                sh_type: SHT_PROGBITS,
-                sh_flags: SHF_ALLOC | SHF_EXECINSTR,
-                sh_addr: 0,
-                sh_offset: offsets.off_text as u64,
-                sh_size: offsets.text_len as u64,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: super::align::FETCH_LINE as u64,
-                sh_entsize: 0,
-            }
-            .to_bytes(),
-        );
-
+        let mut headers = vec![Elf64Shdr {
+            sh_addralign: 0,
+            ..section(0, SHT_NULL, 0, 0)
+        }];
+        headers.push(Elf64Shdr {
+            sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+            sh_addralign: super::align::FETCH_LINE as u64,
+            ..section(
+                names.name_text,
+                SHT_PROGBITS,
+                offsets.off_text,
+                offsets.text_len,
+            )
+        });
         if offsets.has_rodata {
-            buf.extend_from_slice(
-                &Elf64Shdr {
-                    sh_name: names.name_rodata.unwrap(),
-                    sh_type: SHT_PROGBITS,
-                    sh_flags: SHF_ALLOC,
-                    sh_addr: 0,
-                    sh_offset: offsets.off_rodata as u64,
-                    sh_size: offsets.rodata_len as u64,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_addralign: 1,
-                    sh_entsize: 0,
-                }
-                .to_bytes(),
-            );
+            headers.push(Elf64Shdr {
+                sh_flags: SHF_ALLOC,
+                ..section(
+                    named(names.name_rodata),
+                    SHT_PROGBITS,
+                    offsets.off_rodata,
+                    offsets.rodata_len,
+                )
+            });
         }
-
         if offsets.has_data {
-            buf.extend_from_slice(
-                &Elf64Shdr {
-                    sh_name: names.name_data.unwrap(),
-                    sh_type: SHT_PROGBITS,
-                    sh_flags: SHF_ALLOC | SHF_WRITE,
-                    sh_addr: 0,
-                    sh_offset: offsets.off_data as u64,
-                    sh_size: offsets.data_len as u64,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_addralign: 8,
-                    sh_entsize: 0,
-                }
-                .to_bytes(),
-            );
+            headers.push(Elf64Shdr {
+                sh_flags: SHF_ALLOC | SHF_WRITE,
+                sh_addralign: 8,
+                ..section(
+                    named(names.name_data),
+                    SHT_PROGBITS,
+                    offsets.off_data,
+                    offsets.data_len,
+                )
+            });
         }
-
         if offsets.has_bss {
-            buf.extend_from_slice(
-                &Elf64Shdr {
-                    sh_name: names.name_bss.unwrap(),
-                    sh_type: SHT_NOBITS,
-                    sh_flags: SHF_ALLOC | SHF_WRITE,
-                    sh_addr: 0,
-                    sh_offset: 0,
-                    sh_size: offsets.bss_size as u64,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_addralign: 8,
-                    sh_entsize: 0,
-                }
-                .to_bytes(),
-            );
+            headers.push(Elf64Shdr {
+                sh_flags: SHF_ALLOC | SHF_WRITE,
+                sh_addralign: 8,
+                ..section(named(names.name_bss), SHT_NOBITS, 0, offsets.bss_size)
+            });
         }
-
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_rela_text,
-                sh_type: SHT_RELA,
-                sh_flags: 0,
-                sh_addr: 0,
-                sh_offset: offsets.off_rela as u64,
-                sh_size: offsets.rela_len as u64,
-                sh_link: layout.sec_symtab as u32,
-                sh_info: layout.sec_text as u32,
-                sh_addralign: 8,
-                sh_entsize: 24,
-            }
-            .to_bytes(),
-        );
-
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_symtab,
-                sh_type: SHT_SYMTAB,
-                sh_flags: 0,
-                sh_addr: 0,
-                sh_offset: offsets.off_symtab as u64,
-                sh_size: offsets.symtab_len as u64,
-                sh_link: layout.sec_strtab as u32,
-                sh_info: offsets.symtab_sh_info,
-                sh_addralign: 8,
-                sh_entsize: 24,
-            }
-            .to_bytes(),
-        );
-
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_strtab,
-                sh_type: SHT_STRTAB,
-                sh_flags: 0,
-                sh_addr: 0,
-                sh_offset: offsets.off_strtab as u64,
-                sh_size: offsets.strtab_len as u64,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 1,
-                sh_entsize: 0,
-            }
-            .to_bytes(),
-        );
-
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_shstrtab,
-                sh_type: SHT_STRTAB,
-                sh_flags: 0,
-                sh_addr: 0,
-                sh_offset: offsets.off_shstrtab as u64,
-                sh_size: offsets.shstrtab_len as u64,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 1,
-                sh_entsize: 0,
-            }
-            .to_bytes(),
-        );
-
-        buf.extend_from_slice(
-            &Elf64Shdr {
-                sh_name: names.name_note_gnu_stack,
-                sh_type: SHT_PROGBITS,
-                sh_flags: 0,
-                sh_addr: 0,
-                sh_offset: 0,
-                sh_size: 0,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 1,
-                sh_entsize: 0,
-            }
-            .to_bytes(),
-        );
+        headers.push(Elf64Shdr {
+            sh_link: layout.sec_symtab as u32,
+            sh_info: layout.sec_text as u32,
+            sh_addralign: 8,
+            sh_entsize: 24,
+            ..section(
+                names.name_rela_text,
+                SHT_RELA,
+                offsets.off_rela,
+                offsets.rela_len,
+            )
+        });
+        headers.push(Elf64Shdr {
+            sh_link: layout.sec_strtab as u32,
+            sh_info: offsets.symtab_sh_info,
+            sh_addralign: 8,
+            sh_entsize: 24,
+            ..section(
+                names.name_symtab,
+                SHT_SYMTAB,
+                offsets.off_symtab,
+                offsets.symtab_len,
+            )
+        });
+        headers.push(section(
+            names.name_strtab,
+            SHT_STRTAB,
+            offsets.off_strtab,
+            offsets.strtab_len,
+        ));
+        headers.push(section(
+            names.name_shstrtab,
+            SHT_STRTAB,
+            offsets.off_shstrtab,
+            offsets.shstrtab_len,
+        ));
+        headers.push(section(names.name_note_gnu_stack, SHT_PROGBITS, 0, 0));
+        for header in headers {
+            buf.extend_from_slice(&header.to_bytes());
+        }
     }
 
     fn write_elf_header(&self, buf: &mut [u8], shoff: u64, layout: &SectionLayout) {

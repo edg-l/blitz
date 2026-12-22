@@ -50,6 +50,7 @@ members = ["crates/tinyc", "crates/blitztest"]
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
+too_many_lines = "warn"
 dbg_macro = "warn"
 redundant_clone = "warn"
 todo = "warn"

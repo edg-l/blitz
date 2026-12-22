@@ -454,181 +454,116 @@ impl<'b> FnCtx<'b> {
         span: Span,
     ) -> Result<(Value, CType), TinyErr> {
         match op {
-            // Shift operators: promote independently, result type is promoted left type.
-            BinOp::Shl => {
+            // Shifts promote each side alone, and the result has the left's type.
+            BinOp::Shl | BinOp::Shr => {
                 let (l, lt) = self.emit_promote(l, &lt);
                 let (r, rt) = self.emit_promote(r, &rt);
                 let r = self.emit_convert(r, &rt, &lt);
-                Ok((self.builder.shl(l, r), lt))
+                let shifted = match op {
+                    BinOp::Shl => self.builder.shl(l, r),
+                    _ if lt.is_signed() => self.builder.sar(l, r),
+                    _ => self.builder.shr(l, r),
+                };
+                Ok((shifted, lt))
             }
-            BinOp::Shr => {
-                let (l, lt) = self.emit_promote(l, &lt);
-                let (r, rt) = self.emit_promote(r, &rt);
-                let r = self.emit_convert(r, &rt, &lt);
-                if lt.is_signed() {
-                    Ok((self.builder.sar(l, r), lt))
-                } else {
-                    Ok((self.builder.shr(l, r), lt))
-                }
+            BinOp::Add if lt.is_pointer() && rt.is_integer() => {
+                self.emit_ptr_arith(l, &lt, r, span, &rt, false)
             }
-            BinOp::Add => {
-                if lt.is_pointer() && rt.is_integer() {
-                    self.emit_ptr_arith(l, &lt, r, span, &rt, false)
-                } else if lt.is_integer() && rt.is_pointer() {
-                    self.emit_ptr_arith(r, &rt, l, span, &lt, false)
-                } else {
-                    let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
-                    if common.is_float() {
-                        Ok((self.builder.fadd(l, r), common))
-                    } else {
-                        Ok((self.builder.add(l, r), common))
-                    }
-                }
+            BinOp::Add if lt.is_integer() && rt.is_pointer() => {
+                self.emit_ptr_arith(r, &rt, l, span, &lt, false)
             }
-            BinOp::Sub => {
-                if lt.is_pointer() && rt.is_integer() {
-                    self.emit_ptr_arith(l, &lt, r, span, &rt, true)
-                } else if lt.is_pointer() && rt.is_pointer() {
-                    // C17 6.5.6p9: the difference of two pointers into the same
-                    // array is the number of *elements* between them, and its
-                    // type is ptrdiff_t. Subtracting the addresses gives bytes,
-                    // which is the same answer only for a one-byte pointee.
-                    let pointee = lt.pointee().clone();
-                    if pointee == CType::Void {
-                        return Err(err(span, "pointer arithmetic on void* is not allowed"));
-                    }
-                    let elem_size = self.pointee_elem_size(&pointee)?;
-                    let bytes = self.builder.sub(l, r);
-                    // C17 6.5.6p9 defines the difference only for pointers into
-                    // the same array, so the byte distance is an exact multiple
-                    // of the element size and the division has no remainder to
-                    // round. That makes an arithmetic shift right exact where a
-                    // signed division would emit its whole rounding sequence.
-                    let result = if elem_size == 1 {
-                        bytes
-                    } else if elem_size > 0 && elem_size.count_ones() == 1 {
-                        let sh = self
-                            .builder
-                            .iconst(elem_size.trailing_zeros() as i64, Type::I64);
-                        self.builder.sar(bytes, sh)
-                    } else {
-                        let scale = self.builder.iconst(elem_size, Type::I64);
-                        self.builder.sdiv(bytes, scale)
-                    };
-                    Ok((result, CType::Long))
-                } else {
-                    let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
-                    if common.is_float() {
-                        Ok((self.builder.fsub(l, r), common))
-                    } else {
-                        Ok((self.builder.sub(l, r), common))
-                    }
-                }
+            BinOp::Sub if lt.is_pointer() && rt.is_integer() => {
+                self.emit_ptr_arith(l, &lt, r, span, &rt, true)
+            }
+            BinOp::Sub if lt.is_pointer() && rt.is_pointer() => {
+                self.emit_ptr_difference(l, &lt, r, span)
             }
             _ => {
                 let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
-                match op {
-                    BinOp::Mul => {
-                        if common.is_float() {
-                            Ok((self.builder.fmul(l, r), common))
-                        } else {
-                            Ok((self.builder.mul(l, r), common))
-                        }
-                    }
-                    BinOp::Div => {
-                        if common.is_float() {
-                            Ok((self.builder.fdiv(l, r), common))
-                        } else if common.is_unsigned() {
-                            Ok((self.builder.udiv(l, r), common))
-                        } else {
-                            Ok((self.builder.sdiv(l, r), common))
-                        }
-                    }
-                    BinOp::Mod => {
-                        if common.is_float() {
-                            return Err(err(
-                                span,
-                                "modulo operator '%' not supported on float types (use fmod from libm)",
-                            ));
-                        }
-                        if common.is_unsigned() {
-                            Ok((self.builder.urem(l, r), common))
-                        } else {
-                            Ok((self.builder.srem(l, r), common))
-                        }
-                    }
-                    BinOp::Eq => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Eq, l, r), CType::Int))
-                        } else {
-                            Ok((self.emit_icmp_val(CondCode::Eq, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::Ne => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Ne, l, r), CType::Int))
-                        } else {
-                            Ok((self.emit_icmp_val(CondCode::Ne, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::Lt => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Ult, l, r), CType::Int))
-                        } else {
-                            let cc = if common.is_unsigned() {
-                                CondCode::Ult
-                            } else {
-                                CondCode::Slt
-                            };
-                            Ok((self.emit_icmp_val(cc, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::Gt => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Ugt, l, r), CType::Int))
-                        } else {
-                            let cc = if common.is_unsigned() {
-                                CondCode::Ugt
-                            } else {
-                                CondCode::Sgt
-                            };
-                            Ok((self.emit_icmp_val(cc, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::Le => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Ule, l, r), CType::Int))
-                        } else {
-                            let cc = if common.is_unsigned() {
-                                CondCode::Ule
-                            } else {
-                                CondCode::Sle
-                            };
-                            Ok((self.emit_icmp_val(cc, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::Ge => {
-                        if common.is_float() {
-                            Ok((self.emit_fcmp_val(CondCode::Uge, l, r), CType::Int))
-                        } else {
-                            let cc = if common.is_unsigned() {
-                                CondCode::Uge
-                            } else {
-                                CondCode::Sge
-                            };
-                            Ok((self.emit_icmp_val(cc, l, r), CType::Int))
-                        }
-                    }
-                    BinOp::BitAnd => Ok((self.builder.and(l, r), common)),
-                    BinOp::BitOr => Ok((self.builder.or(l, r), common)),
-                    BinOp::BitXor => Ok((self.builder.xor(l, r), common)),
-                    BinOp::Add | BinOp::Sub | BinOp::Shl | BinOp::Shr => {
-                        unreachable!("matched above")
-                    }
-                    BinOp::And | BinOp::Or => {
-                        unreachable!("the short-circuit operators are compiled by compile_binop")
-                    }
+                match comparison(op, &common) {
+                    Some(cc) if common.is_float() => Ok((self.emit_fcmp_val(cc, l, r), CType::Int)),
+                    Some(cc) => Ok((self.emit_icmp_val(cc, l, r), CType::Int)),
+                    None if common.is_float() => Ok((self.emit_float_op(op, l, r, span)?, common)),
+                    None => Ok((self.emit_int_op(op, l, r, common.is_unsigned()), common)),
                 }
+            }
+        }
+    }
+
+    fn emit_ptr_difference(
+        &mut self,
+        l: Value,
+        lt: &CType,
+        r: Value,
+        span: Span,
+    ) -> Result<(Value, CType), TinyErr> {
+        // C17 6.5.6p9: the difference of two pointers into the same
+        // array is the number of *elements* between them, and its
+        // type is ptrdiff_t. Subtracting the addresses gives bytes,
+        // which is the same answer only for a one-byte pointee.
+        let pointee = lt.pointee().clone();
+        if pointee == CType::Void {
+            return Err(err(span, "pointer arithmetic on void* is not allowed"));
+        }
+        let elem_size = self.pointee_elem_size(&pointee)?;
+        let bytes = self.builder.sub(l, r);
+        // C17 6.5.6p9 defines the difference only for pointers into
+        // the same array, so the byte distance is an exact multiple
+        // of the element size and the division has no remainder to
+        // round. That makes an arithmetic shift right exact where a
+        // signed division would emit its whole rounding sequence.
+        let result = if elem_size == 1 {
+            bytes
+        } else if elem_size > 0 && elem_size.count_ones() == 1 {
+            let sh = self
+                .builder
+                .iconst(elem_size.trailing_zeros() as i64, Type::I64);
+            self.builder.sar(bytes, sh)
+        } else {
+            let scale = self.builder.iconst(elem_size, Type::I64);
+            self.builder.sdiv(bytes, scale)
+        };
+        Ok((result, CType::Long))
+    }
+
+    fn emit_float_op(
+        &mut self,
+        op: BinOp,
+        l: Value,
+        r: Value,
+        span: Span,
+    ) -> Result<Value, TinyErr> {
+        match op {
+            BinOp::Add => Ok(self.builder.fadd(l, r)),
+            BinOp::Sub => Ok(self.builder.fsub(l, r)),
+            BinOp::Mul => Ok(self.builder.fmul(l, r)),
+            BinOp::Div => Ok(self.builder.fdiv(l, r)),
+            BinOp::Mod => Err(err(
+                span,
+                "modulo operator '%' not supported on float types (use fmod from libm)",
+            )),
+            _ => Err(err(span, format!("operator {op:?} needs integer operands"))),
+        }
+    }
+
+    fn emit_int_op(&mut self, op: BinOp, l: Value, r: Value, unsigned: bool) -> Value {
+        match op {
+            BinOp::Add => self.builder.add(l, r),
+            BinOp::Sub => self.builder.sub(l, r),
+            BinOp::Mul => self.builder.mul(l, r),
+            BinOp::Div if unsigned => self.builder.udiv(l, r),
+            BinOp::Div => self.builder.sdiv(l, r),
+            BinOp::Mod if unsigned => self.builder.urem(l, r),
+            BinOp::Mod => self.builder.srem(l, r),
+            BinOp::BitAnd => self.builder.and(l, r),
+            BinOp::BitOr => self.builder.or(l, r),
+            BinOp::BitXor => self.builder.xor(l, r),
+            BinOp::Shl | BinOp::Shr => unreachable!("apply_binop shifts before converting"),
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                unreachable!("apply_binop compiles a comparison as one")
+            }
+            BinOp::And | BinOp::Or => {
+                unreachable!("the short-circuit operators are compiled by compile_binop")
             }
         }
     }
@@ -786,4 +721,24 @@ impl<'b> FnCtx<'b> {
         self.builder.set_block(merge_block);
         Ok((result, result_ty))
     }
+}
+
+/// Returns the condition a comparison operator tests on operands of type
+/// `common`, or `None` for any other operator. An ordered float comparison sets
+/// the flags an unsigned integer one does.
+fn comparison(op: BinOp, common: &CType) -> Option<CondCode> {
+    let unsigned = common.is_float() || common.is_unsigned();
+    Some(match (op, unsigned) {
+        (BinOp::Eq, _) => CondCode::Eq,
+        (BinOp::Ne, _) => CondCode::Ne,
+        (BinOp::Lt, true) => CondCode::Ult,
+        (BinOp::Lt, false) => CondCode::Slt,
+        (BinOp::Gt, true) => CondCode::Ugt,
+        (BinOp::Gt, false) => CondCode::Sgt,
+        (BinOp::Le, true) => CondCode::Ule,
+        (BinOp::Le, false) => CondCode::Sle,
+        (BinOp::Ge, true) => CondCode::Uge,
+        (BinOp::Ge, false) => CondCode::Sge,
+        _ => return None,
+    })
 }

@@ -37,185 +37,128 @@ fn format_context(lines: &[&str], pos: usize) -> String {
 /// Run CHECK directives against output text.
 pub fn run_checks(output: &str, checks: &[&CheckPattern]) -> Result<(), CheckError> {
     let lines: Vec<&str> = output.lines().collect();
+    // The first line no directive has claimed yet.
     let mut pos: usize = 0;
-    let mut check_idx = 0;
-
-    while check_idx < checks.len() {
-        let check = checks[check_idx];
-
+    let mut idx = 0;
+    while idx < checks.len() {
+        let check = checks[idx];
+        let mut used = 1;
         match &check.kind {
-            CheckKind::Check => {
-                let found = lines[pos..]
-                    .iter()
-                    .position(|line| check.regex.is_match(line));
-                match found {
-                    Some(offset) => {
-                        pos = pos + offset + 1;
-                    }
-                    None => {
-                        let ctx = format_context(&lines, pos);
-                        return Err(CheckError {
-                            message: format!(
-                                "CHECK: pattern not found after line {}\n{}",
-                                pos + 1,
-                                ctx
-                            ),
-                            check_line: check.line_no,
-                            pattern: check.raw.clone(),
-                        });
-                    }
-                }
-                check_idx += 1;
-            }
+            CheckKind::Check => pos = find_from(&lines, pos, check, "CHECK")?,
+            CheckKind::CheckLabel => pos = find_from(&lines, pos, check, "CHECK-LABEL")?,
             CheckKind::CheckNext => {
-                if pos >= lines.len() {
-                    return Err(CheckError {
-                        message: "CHECK-NEXT: no more output lines".into(),
-                        check_line: check.line_no,
-                        pattern: check.raw.clone(),
-                    });
-                }
-                if !check.regex.is_match(lines[pos]) {
-                    return Err(CheckError {
-                        message: format!(
-                            "CHECK-NEXT: expected on next line (line {}), got: '{}'",
-                            pos + 1,
-                            lines[pos]
-                        ),
-                        check_line: check.line_no,
-                        pattern: check.raw.clone(),
-                    });
-                }
+                check_next(&lines, pos, check)?;
                 pos += 1;
-                check_idx += 1;
             }
             CheckKind::CheckNot => {
-                // Scan from pos to the position of the NEXT Check/CheckLabel, or end.
-                let scan_end = find_next_positive_check_end(checks, check_idx, &lines, pos);
-                for (i, line) in lines[pos..scan_end].iter().enumerate() {
-                    if check.regex.is_match(line) {
-                        return Err(CheckError {
-                            message: format!(
-                                "CHECK-NOT: pattern found but should not be present (line {}): '{}'",
-                                pos + i + 1,
-                                line
-                            ),
-                            check_line: check.line_no,
-                            pattern: check.raw.clone(),
-                        });
-                    }
-                }
-                // Don't advance pos for CHECK-NOT
-                check_idx += 1;
+                let end = find_next_positive_check_end(checks, idx, &lines, pos);
+                check_not(&lines[..end], pos, check)?;
             }
-            CheckKind::CheckLabel => {
-                let found = lines[pos..]
-                    .iter()
-                    .position(|line| check.regex.is_match(line));
-                match found {
-                    Some(offset) => {
-                        pos = pos + offset + 1;
-                    }
-                    None => {
-                        let ctx = format_context(&lines, pos);
-                        return Err(CheckError {
-                            message: format!(
-                                "CHECK-LABEL: pattern not found after line {}\n{}",
-                                pos + 1,
-                                ctx
-                            ),
-                            check_line: check.line_no,
-                            pattern: check.raw.clone(),
-                        });
-                    }
-                }
-                check_idx += 1;
-            }
-            CheckKind::CheckCount { n } => {
-                let count = lines[pos..]
-                    .iter()
-                    .filter(|line| check.regex.is_match(line))
-                    .count();
-                if count != *n {
-                    return Err(CheckError {
-                        message: format!(
-                            "CHECK-COUNT-{}: expected {} occurrences but found {}",
-                            n, n, count
-                        ),
-                        check_line: check.line_no,
-                        pattern: check.raw.clone(),
-                    });
-                }
-                // Don't advance pos for CHECK-COUNT
-                check_idx += 1;
-            }
+            CheckKind::CheckCount { n } => check_count(&lines[pos..], *n, check)?,
             CheckKind::CheckDag => {
-                // Collect all consecutive CHECK-DAG directives.
-                let dag_start = check_idx;
-                let mut dag_end = check_idx;
-                while dag_end < checks.len() && matches!(checks[dag_end].kind, CheckKind::CheckDag)
-                {
-                    dag_end += 1;
-                }
-                let dag_group = &checks[dag_start..dag_end];
-
-                // For each DAG pattern, find the first unmatched line in [pos..] that matches it.
-                // No two patterns may claim the same line.
-                let mut used: Vec<bool> = vec![false; lines.len()];
-                let mut max_matched_line = pos;
-
-                for dag_check in dag_group {
-                    let found = lines[pos..]
-                        .iter()
-                        .enumerate()
-                        .position(|(i, line)| !used[pos + i] && dag_check.regex.is_match(line));
-                    match found {
-                        Some(offset) => {
-                            let abs = pos + offset;
-                            used[abs] = true;
-                            if abs + 1 > max_matched_line {
-                                max_matched_line = abs + 1;
-                            }
-                        }
-                        None => {
-                            return Err(CheckError {
-                                message: "CHECK-DAG: pattern not found in remaining output".into(),
-                                check_line: dag_check.line_no,
-                                pattern: dag_check.raw.clone(),
-                            });
-                        }
-                    }
-                }
-
-                pos = max_matched_line;
-                check_idx = dag_end;
+                let is_dag = |c: &&&CheckPattern| matches!(c.kind, CheckKind::CheckDag);
+                used = checks[idx..].iter().take_while(is_dag).count();
+                pos = check_dag(&lines, pos, &checks[idx..idx + used])?;
             }
-            CheckKind::CheckSame => {
-                if pos == 0 {
-                    return Err(CheckError {
-                        message: "CHECK-SAME: no previous line to match against".into(),
-                        check_line: check.line_no,
-                        pattern: check.raw.clone(),
-                    });
-                }
-                let prev_line = lines[pos - 1];
-                if !check.regex.is_match(prev_line) {
-                    return Err(CheckError {
-                        message: format!(
-                            "CHECK-SAME: pattern not found on line {} (same line as previous check): '{}'",
-                            pos, prev_line
-                        ),
-                        check_line: check.line_no,
-                        pattern: check.raw.clone(),
-                    });
-                }
-                // Don't advance pos for CHECK-SAME
-                check_idx += 1;
-            }
+            CheckKind::CheckSame => check_same(&lines, pos, check)?,
+        }
+        idx += used;
+    }
+    Ok(())
+}
+
+fn failure(check: &CheckPattern, message: String) -> CheckError {
+    CheckError {
+        message,
+        check_line: check.line_no,
+        pattern: check.raw.clone(),
+    }
+}
+
+/// Returns the line after the first match at or after `pos`.
+fn find_from(
+    lines: &[&str],
+    pos: usize,
+    check: &CheckPattern,
+    directive: &str,
+) -> Result<usize, CheckError> {
+    let mut rest = lines[pos..].iter();
+    match rest.position(|line| check.regex.is_match(line)) {
+        Some(offset) => Ok(pos + offset + 1),
+        None => {
+            let context = format_context(lines, pos);
+            let line = pos + 1;
+            let message = format!("{directive}: pattern not found after line {line}\n{context}");
+            Err(failure(check, message))
         }
     }
+}
 
-    Ok(())
+fn check_next(lines: &[&str], pos: usize, check: &CheckPattern) -> Result<(), CheckError> {
+    let Some(line) = lines.get(pos) else {
+        return Err(failure(check, "CHECK-NEXT: no more output lines".into()));
+    };
+    if check.regex.is_match(line) {
+        return Ok(());
+    }
+    let at = pos + 1;
+    let message = format!("CHECK-NEXT: expected on next line (line {at}), got: '{line}'");
+    Err(failure(check, message))
+}
+
+/// Fails when a line from `pos` on matches.
+fn check_not(lines: &[&str], pos: usize, check: &CheckPattern) -> Result<(), CheckError> {
+    let mut rest = lines.iter().enumerate().skip(pos);
+    match rest.find(|(_, line)| check.regex.is_match(line)) {
+        None => Ok(()),
+        Some((i, line)) => {
+            let at = i + 1;
+            let message =
+                format!("CHECK-NOT: pattern found but should not be present (line {at}): '{line}'");
+            Err(failure(check, message))
+        }
+    }
+}
+
+fn check_count(rest: &[&str], n: usize, check: &CheckPattern) -> Result<(), CheckError> {
+    let count = rest.iter().filter(|l| check.regex.is_match(l)).count();
+    if count == n {
+        return Ok(());
+    }
+    let message = format!("CHECK-COUNT-{n}: expected {n} occurrences but found {count}");
+    Err(failure(check, message))
+}
+
+/// Matches a run of CHECK-DAG directives in any order, each on a line of its own.
+/// Returns the line after the last one matched.
+fn check_dag(lines: &[&str], pos: usize, group: &[&CheckPattern]) -> Result<usize, CheckError> {
+    let mut used = vec![false; lines.len()];
+    let mut end = pos;
+    for check in group {
+        let found = (pos..lines.len()).find(|&i| !used[i] && check.regex.is_match(lines[i]));
+        let Some(at) = found else {
+            let message = "CHECK-DAG: pattern not found in remaining output".into();
+            return Err(failure(check, message));
+        };
+        used[at] = true;
+        end = end.max(at + 1);
+    }
+    Ok(end)
+}
+
+fn check_same(lines: &[&str], pos: usize, check: &CheckPattern) -> Result<(), CheckError> {
+    let Some(before) = pos.checked_sub(1) else {
+        let message = "CHECK-SAME: no previous line to match against".into();
+        return Err(failure(check, message));
+    };
+    let line = lines[before];
+    if check.regex.is_match(line) {
+        return Ok(());
+    }
+    let message = format!(
+        "CHECK-SAME: pattern not found on line {pos} (same line as previous check): '{line}'"
+    );
+    Err(failure(check, message))
 }
 
 /// Find the end of the scan range for CHECK-NOT: the line where the next

@@ -25,7 +25,7 @@
 //!   even when the loop does not. That is proved, not assumed: the address on
 //!   entry must evaluate to a constant offset inside one stack slot.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
 use crate::ir::effectful::{EffOperand, EffectfulOp};
@@ -79,16 +79,11 @@ struct Access {
     ty: Type,
 }
 
-fn carry_loop(
-    func: &mut Function,
-    egraph: &mut EGraph,
+/// Returns the loads and stores of the loop, or why it is not one to look at.
+fn accesses(
+    func: &Function,
     loop_info: &LoopInfo,
-    trace: bool,
-) -> Result<usize, &'static str> {
-    if loop_info.header_idx == 0 {
-        return Err("the entry block has no preheader to seed from");
-    }
-
+) -> Result<(Vec<Access>, Vec<Access>), &'static str> {
     let mut loads: Vec<Access> = Vec::new();
     let mut stores: Vec<Access> = Vec::new();
     for &block in &loop_info.body {
@@ -113,13 +108,21 @@ fn carry_loop(
             }
         }
     }
-    if loads.is_empty() || stores.is_empty() {
-        return Err("no load and store to pair");
-    }
+    Ok((loads, stores))
+}
 
+/// Pairs each load with the store whose previous iteration it reads, when no
+/// other store can have written those bytes in between.
+fn pairs_of(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+    loop_defined: &BTreeSet<ClassId>,
+    loads: &[Access],
+    stores: &[Access],
+) -> Vec<(Access, Access)> {
     let ivs = induction_vars(func, egraph, loop_info);
     let param_steps: BTreeMap<ClassId, i64> = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let rpo = compute_rpo(func);
     let idom = compute_idom(func, &rpo);
     let alias = AliasInfo::new();
@@ -132,9 +135,8 @@ fn carry_loop(
             .all(|&latch| dominates(s.block, latch, &idom))
     };
 
-    // Each load paired with the store whose previous iteration it reads.
     let mut pairs: Vec<(Access, Access)> = Vec::new();
-    for load in &loads {
+    for load in loads {
         let paired = ivs.iter().filter(|iv| iv.step != 0).find_map(|iv| {
             let mut form = |c: ClassId| {
                 loop_linear_form(
@@ -142,7 +144,7 @@ fn carry_loop(
                     c,
                     iv,
                     &param_steps,
-                    &loop_defined,
+                    loop_defined,
                     &mut invariant_cache,
                 )
             };
@@ -167,6 +169,26 @@ fn carry_loop(
             pairs.push((load.clone(), store));
         }
     }
+    pairs
+}
+
+fn carry_loop(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    trace: bool,
+) -> Result<usize, &'static str> {
+    if loop_info.header_idx == 0 {
+        return Err("the entry block has no preheader to seed from");
+    }
+
+    let (loads, stores) = accesses(func, loop_info)?;
+    if loads.is_empty() || stores.is_empty() {
+        return Err("no load and store to pair");
+    }
+
+    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let pairs = pairs_of(func, egraph, loop_info, &loop_defined, &loads, &stores);
     if pairs.is_empty() {
         return Err("no load reads what the previous iteration stored");
     }

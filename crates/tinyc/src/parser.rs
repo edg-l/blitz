@@ -763,206 +763,125 @@ impl Parser {
         self.parse_expr_bp(BP_ASSIGN)
     }
 
-    /// Binding powers of the binary operators, C17 6.5.5 through 6.5.14,
-    /// tightest last. Every left power is above `BP_TERNARY`, so an operand
-    /// parsed at the assignment level still takes all of them.
-    fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
-        match tok {
-            Token::Or => Some((3, 4)),
-            Token::And => Some((5, 6)),
-            Token::Pipe => Some((7, 8)),
-            Token::Caret => Some((9, 10)),
-            Token::Amp => Some((11, 12)),
-            Token::Eq | Token::Ne => Some((13, 14)),
-            Token::Lt | Token::Gt | Token::Le | Token::Ge => Some((15, 16)),
-            Token::Shl | Token::Shr => Some((17, 18)),
-            Token::Plus | Token::Minus => Some((19, 20)),
-            Token::Star | Token::Slash | Token::Percent => Some((21, 22)),
-            _ => None,
-        }
+    /// Returns a binary operator and its left binding power, C17 6.5.5 through
+    /// 6.5.14, tightest last. Its right operand binds one tighter, since all of
+    /// them associate to the left. Every power is above `BP_TERNARY`, so an
+    /// operand parsed at the assignment level still takes all of them.
+    fn infix_op(tok: &Token) -> Option<(BinOp, u8)> {
+        Some(match tok {
+            Token::Or => (BinOp::Or, 3),
+            Token::And => (BinOp::And, 5),
+            Token::Pipe => (BinOp::BitOr, 7),
+            Token::Caret => (BinOp::BitXor, 9),
+            Token::Amp => (BinOp::BitAnd, 11),
+            Token::Eq => (BinOp::Eq, 13),
+            Token::Ne => (BinOp::Ne, 13),
+            Token::Lt => (BinOp::Lt, 15),
+            Token::Gt => (BinOp::Gt, 15),
+            Token::Le => (BinOp::Le, 15),
+            Token::Ge => (BinOp::Ge, 15),
+            Token::Shl => (BinOp::Shl, 17),
+            Token::Shr => (BinOp::Shr, 17),
+            Token::Plus => (BinOp::Add, 19),
+            Token::Minus => (BinOp::Sub, 19),
+            Token::Star => (BinOp::Mul, 21),
+            Token::Slash => (BinOp::Div, 21),
+            Token::Percent => (BinOp::Mod, 21),
+            _ => return None,
+        })
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Result<SpannedExpr, TinyErr> {
         let mut lhs = self.parse_prefix()?;
-
         loop {
-            let op_span = *self.span();
-
-            // Postfix operators bind tighter than any prefix or binary one.
-            if self.at(Token::LBracket) {
-                if BP_POSTFIX <= min_bp {
-                    break;
+            let span = *self.span();
+            let left = Box::new(lhs);
+            let expr = match self.peek() {
+                Token::LBracket
+                | Token::Dot
+                | Token::Arrow
+                | Token::Increment
+                | Token::Decrement
+                    if BP_POSTFIX > min_bp =>
+                {
+                    self.parse_postfix(left, span)?
                 }
-                self.advance();
-                let index = self.parse_expr()?;
-                self.expect(Token::RBracket)?;
-                lhs = SpannedExpr::new(
-                    Expr::Index {
-                        base: Box::new(lhs),
-                        index: Box::new(index),
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            // Postfix `.field`
-            if self.at(Token::Dot) {
-                if BP_POSTFIX <= min_bp {
-                    break;
-                }
-                self.advance();
-                let field = self.expect_ident("field name after '.'")?;
-                lhs = SpannedExpr::new(
-                    Expr::FieldAccess {
-                        expr: Box::new(lhs),
-                        field,
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            // Postfix `->field` desugars to `(*lhs).field`
-            if self.at(Token::Arrow) {
-                if BP_POSTFIX <= min_bp {
-                    break;
-                }
-                self.advance();
-                let field = self.expect_ident("field name after '->'")?;
-                let deref = SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(lhs),
-                    },
-                    op_span,
-                );
-                lhs = SpannedExpr::new(
-                    Expr::FieldAccess {
-                        expr: Box::new(deref),
-                        field,
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            // Postfix `++` and `--`
-            if self.at(Token::Increment) {
-                if BP_POSTFIX <= min_bp {
-                    break;
-                }
-                self.advance();
-                lhs = SpannedExpr::new(Expr::PostIncrement(Box::new(lhs)), op_span);
-                continue;
-            }
-            if self.at(Token::Decrement) {
-                if BP_POSTFIX <= min_bp {
-                    break;
-                }
-                self.advance();
-                lhs = SpannedExpr::new(Expr::PostDecrement(Box::new(lhs)), op_span);
-                continue;
-            }
-
-            // Ternary operator: cond ? then : else, below `||`. Taken at the
-            // assignment level too, since an assignment-expression includes a
-            // conditional-expression.
-            if self.at(Token::Question) {
-                if BP_TERNARY <= min_bp {
-                    break;
-                }
-                self.advance();
-                let then_expr = self.parse_expr()?;
-                self.expect(Token::Colon)?;
-                // Right-associative, and a conditional-expression rather than
-                // an expression (6.5.15): `f(a ? b : c, d)` passes two.
-                let else_expr = self.parse_assignment_expr()?;
-                lhs = SpannedExpr::new(
+                // Taken at the assignment level too, since an
+                // assignment-expression includes a conditional-expression.
+                Token::Question if BP_TERNARY > min_bp => {
+                    self.advance();
+                    let then_expr = self.parse_expr()?;
+                    self.expect(Token::Colon)?;
+                    // Right-associative, and a conditional-expression rather than
+                    // an expression (6.5.15): `f(a ? b : c, d)` passes two.
+                    let else_expr = self.parse_assignment_expr()?;
                     Expr::Ternary {
-                        cond: Box::new(lhs),
+                        cond: left,
                         then_expr: Box::new(then_expr),
                         else_expr: Box::new(else_expr),
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            // Assignment, right-associative: `a = b = c` stores c in b, then
-            // b's new value in a. Taken at the assignment level and below; the
-            // target is checked to be an lvalue when it is compiled.
-            if let Some(op) = Self::assignment_op(self.peek()) {
-                if min_bp > BP_ASSIGN {
-                    break;
+                    }
                 }
-                self.advance();
-                let value = self.parse_assignment_expr()?;
-                lhs = SpannedExpr::new(
-                    Expr::Assign {
-                        target: Box::new(lhs),
-                        op,
-                        value: Box::new(value),
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            // Comma operator: left-to-right sequencing, returns rightmost value (lowest precedence)
-            if self.at(Token::Comma) {
-                if min_bp > BP_COMMA {
-                    break;
+                Token::Comma if min_bp == BP_COMMA => {
+                    self.advance();
+                    Expr::Comma(left, Box::new(self.parse_assignment_expr()?))
                 }
-                self.advance();
-                let rhs = self.parse_assignment_expr()?;
-                lhs = SpannedExpr::new(Expr::Comma(Box::new(lhs), Box::new(rhs)), op_span);
-                continue;
-            }
-
-            // Infix binary operators.
-            if let Some((l_bp, r_bp)) = Self::infix_bp(self.peek()) {
-                if l_bp <= min_bp {
-                    break;
+                tok => {
+                    // Right-associative: `a = b = c` stores c in b, then b's new
+                    // value in a. The target is checked to be an lvalue when it
+                    // is compiled.
+                    if let Some(op) = Self::assignment_op(tok)
+                        && min_bp <= BP_ASSIGN
+                    {
+                        self.advance();
+                        Expr::Assign {
+                            target: left,
+                            op,
+                            value: Box::new(self.parse_assignment_expr()?),
+                        }
+                    } else if let Some((op, power)) = Self::infix_op(tok)
+                        && power > min_bp
+                    {
+                        self.advance();
+                        Expr::BinOp {
+                            op,
+                            lhs: left,
+                            rhs: Box::new(self.parse_expr_bp(power + 1)?),
+                        }
+                    } else {
+                        return Ok(*left);
+                    }
                 }
-                let op_tok = self.advance().token.clone();
-                let rhs = self.parse_expr_bp(r_bp)?;
-                let op = match op_tok {
-                    Token::Plus => BinOp::Add,
-                    Token::Minus => BinOp::Sub,
-                    Token::Star => BinOp::Mul,
-                    Token::Slash => BinOp::Div,
-                    Token::Percent => BinOp::Mod,
-                    Token::Eq => BinOp::Eq,
-                    Token::Ne => BinOp::Ne,
-                    Token::Lt => BinOp::Lt,
-                    Token::Gt => BinOp::Gt,
-                    Token::Le => BinOp::Le,
-                    Token::Ge => BinOp::Ge,
-                    Token::And => BinOp::And,
-                    Token::Or => BinOp::Or,
-                    Token::Amp => BinOp::BitAnd,
-                    Token::Pipe => BinOp::BitOr,
-                    Token::Caret => BinOp::BitXor,
-                    Token::Shl => BinOp::Shl,
-                    Token::Shr => BinOp::Shr,
-                    _ => unreachable!(),
-                };
-                lhs = SpannedExpr::new(
-                    Expr::BinOp {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    op_span,
-                );
-                continue;
-            }
-
-            break;
+            };
+            lhs = SpannedExpr::new(expr, span);
         }
+    }
 
-        Ok(lhs)
+    /// Parses the postfix operator the parser stands at, applied to `base`.
+    fn parse_postfix(&mut self, base: Box<SpannedExpr>, span: Span) -> Result<Expr, TinyErr> {
+        Ok(match self.advance().token.clone() {
+            Token::LBracket => {
+                let index = Box::new(self.parse_expr()?);
+                self.expect(Token::RBracket)?;
+                Expr::Index { base, index }
+            }
+            Token::Dot => Expr::FieldAccess {
+                expr: base,
+                field: self.expect_ident("field name after '.'")?,
+            },
+            // `p->field` is `(*p).field`.
+            Token::Arrow => {
+                let field = self.expect_ident("field name after '->'")?;
+                let op = UnaryOp::Deref;
+                let deref = SpannedExpr::new(Expr::UnaryOp { op, expr: base }, span);
+                Expr::FieldAccess {
+                    expr: Box::new(deref),
+                    field,
+                }
+            }
+            Token::Increment => Expr::PostIncrement(base),
+            Token::Decrement => Expr::PostDecrement(base),
+            other => unreachable!("{other:?} is not a postfix operator"),
+        })
     }
 
     fn parse_prefix(&mut self) -> Result<SpannedExpr, TinyErr> {

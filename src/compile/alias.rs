@@ -85,6 +85,7 @@ impl AliasInfo {
     ///
     /// Exhaustively enumerates every Op variant — no wildcard arm — so new Op
     /// additions cause a compile error rather than silently falling through.
+    #[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
     fn classify_op(&self, op: &Op, children: &[ClassId], egraph: &EGraph, depth: u32) -> AddrBase {
         match op {
             // ── Address-producing ops: propagate base ─────────────────────────

@@ -12,6 +12,7 @@
 //! that loses a parameter needs the class re-emitted in it, and this is the pass
 //! that decides re-emission.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::EGraph;
@@ -19,7 +20,7 @@ use crate::egraph::extract::{
     ClassVRegMap, ExtractionResult, VReg, VRegInst, build_vreg_types, vreg_insts_for_block,
 };
 use crate::ir::effectful::{BlockId, EffectfulOp};
-use crate::ir::function::Function;
+use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -122,7 +123,7 @@ fn addr_fold(extraction: &ExtractionResult, class: ClassId) -> Option<AddrFold> 
 /// A class some other reference also needs is emitted anyway, and then a
 /// register already holds it.
 fn fold_candidates(
-    block: &crate::ir::function::BasicBlock,
+    block: &BasicBlock,
     egraph: &EGraph,
     other_roots: &BTreeSet<ClassId>,
 ) -> BTreeSet<ClassId> {
@@ -143,6 +144,160 @@ fn fold_candidates(
         .collect()
 }
 
+/// Which VReg carries each class, while block after block is emitted.
+///
+/// A class is in the map while a block may read it from the register its emitter
+/// left it in, and out of the map while a block has to emit it again.
+///
+/// Which classes a block must re-emit is a question about their *emitters*:
+/// one that does not dominate this block, or a value that lives in a fixed
+/// physical register no block boundary preserves. Asked of every class in
+/// turn it costs the whole function at every block; asked of every emitter it
+/// costs one dominance test per block that has emitted anything, and the
+/// classes come along in a list. `reemit_per_block` is the sublist that has
+/// to be re-emitted even under a dominating emitter, so the common case
+/// touches no class at all.
+struct Scope {
+    class_to_vreg: ClassVRegMap,
+    /// The block that first emitted each class.
+    emitted_in: BTreeMap<ClassId, usize>,
+    /// The same record by emitting block.
+    emitted_by: Vec<Vec<ClassId>>,
+    /// The part of `emitted_by` no block boundary preserves.
+    reemit_per_block: Vec<Vec<ClassId>>,
+    /// The blocks with an entry in `emitted_by`.
+    emitter_blocks: Vec<usize>,
+    /// The blocks with an entry in `reemit_per_block`. There are very few.
+    reemit_emitters: Vec<usize>,
+    /// Emitter blocks whose classes are out of the map right now.
+    ///
+    /// A block re-emits a class whose emitter does not dominate it, and the map
+    /// is what tells the emission walk that. Taking every such class out and
+    /// putting it back around each block is the same answer recomputed from
+    /// nothing 3763 times: 29.7 million removals on one function, against 2419
+    /// changes in *which emitters* are out of scope. So the map is carried from
+    /// block to block and only the difference is paid -- a bucket leaves when
+    /// its emitter stops dominating and comes back, with the VRegs it had, when
+    /// it starts again.
+    emitter_removed: Vec<bool>,
+    /// The VReg each class of those blocks had when it was taken out.
+    removed_vregs: BTreeMap<ClassId, VReg>,
+    /// The same for the classes taken out for the current block alone.
+    reemit_removed: BTreeMap<ClassId, VReg>,
+}
+
+impl Scope {
+    fn new(blocks: usize) -> Self {
+        Self {
+            class_to_vreg: ClassVRegMap::new(),
+            emitted_in: BTreeMap::new(),
+            emitted_by: vec![Vec::new(); blocks],
+            reemit_per_block: vec![Vec::new(); blocks],
+            emitter_blocks: Vec::new(),
+            reemit_emitters: Vec::new(),
+            emitter_removed: vec![false; blocks],
+            removed_vregs: BTreeMap::new(),
+            reemit_removed: BTreeMap::new(),
+        }
+    }
+
+    /// Brings the map to `block_idx`: classes emitted in blocks that do not
+    /// dominate it are out, and so are those no block boundary preserves.
+    fn enter(&mut self, block_idx: usize, dom: &DomOrder) {
+        for &emitter in &self.emitter_blocks {
+            let out_of_scope = !dom.dominates(emitter, block_idx);
+            if out_of_scope == self.emitter_removed[emitter] {
+                continue;
+            }
+            self.emitter_removed[emitter] = out_of_scope;
+            if out_of_scope {
+                for &cid in &self.emitted_by[emitter] {
+                    if let Some(vreg) = self.class_to_vreg.remove(cid) {
+                        self.removed_vregs.insert(cid, vreg);
+                    }
+                }
+            } else {
+                for &cid in &self.emitted_by[emitter] {
+                    if let Some(vreg) = self.removed_vregs.remove(&cid) {
+                        self.class_to_vreg.insert_single(cid, vreg);
+                    }
+                }
+            }
+        }
+        for &emitter in &self.reemit_emitters {
+            if emitter == block_idx || self.emitter_removed[emitter] {
+                continue;
+            }
+            for &cid in &self.reemit_per_block[emitter] {
+                if let Some(vreg) = self.class_to_vreg.remove(cid) {
+                    self.reemit_removed.insert(cid, vreg);
+                }
+            }
+        }
+    }
+
+    /// Whether a class was already in the map when the current block started.
+    ///
+    /// Every class the map holds is one some block emitted, and what is out of
+    /// scope is exactly what the two removal records name. `emitted_in` does not
+    /// learn about the current block until [`Scope::leave`].
+    fn was_pre_emitted(&self, cid: ClassId) -> bool {
+        self.emitted_in.contains_key(&cid)
+            && !self.removed_vregs.contains_key(&cid)
+            && !self.reemit_removed.contains_key(&cid)
+    }
+
+    /// Records what `block_idx` emitted and puts back what was out for it alone.
+    /// `block_local` says which classes no block boundary preserves.
+    fn leave(
+        &mut self,
+        block_idx: usize,
+        newly_emitted: &[ClassId],
+        block_local: impl Fn(ClassId) -> bool,
+    ) {
+        for &cid in newly_emitted {
+            // The *first* block to emit a class owns it. A later block that
+            // re-emits it gets a VReg of its own, but the record of where the
+            // class came from must not move, or every dominance question asked
+            // about it afterwards is asked about the wrong block.
+            let Entry::Vacant(owner) = self.emitted_in.entry(cid) else {
+                continue;
+            };
+            owner.insert(block_idx);
+            if self.emitted_by[block_idx].is_empty() {
+                self.emitter_blocks.push(block_idx);
+            }
+            self.emitted_by[block_idx].push(cid);
+            if block_local(cid) {
+                if self.reemit_per_block[block_idx].is_empty() {
+                    self.reemit_emitters.push(block_idx);
+                }
+                self.reemit_per_block[block_idx].push(cid);
+            }
+        }
+        // A class whose emitter still does not dominate must not be left in the
+        // map holding the VReg this block minted for it: the one it had when it
+        // went out of scope is the one waiting to come back.
+        for (cid, vreg) in std::mem::take(&mut self.reemit_removed) {
+            self.class_to_vreg.insert_single(cid, vreg);
+        }
+        for cid in newly_emitted {
+            if self.removed_vregs.contains_key(cid) {
+                self.class_to_vreg.remove(*cid);
+            }
+        }
+    }
+
+    /// Returns the function-wide map, with every class still held out put back,
+    /// and the block that first emitted each class.
+    fn finish(mut self) -> (ClassVRegMap, BTreeMap<ClassId, usize>) {
+        for (cid, vreg) in self.removed_vregs {
+            self.class_to_vreg.insert_single(cid, vreg);
+        }
+        (self.class_to_vreg, self.emitted_in)
+    }
+}
+
 /// Build the per-block `VRegInst` lists and everything derived from that choice.
 pub(super) fn linearize(
     func: &Function,
@@ -157,19 +312,14 @@ pub(super) fn linearize(
     // bodies and dominant definitions are visited before their uses.
     // Classes shared between blocks are only emitted by the first block that
     // reaches them (DFS deduplication).
-    // DO NOT pre-populate class_to_vreg here — let the DFS assign VRegs
-    // naturally so that param/block-param VRegInsts appear in the scheduled
-    // list and regalloc can see them.
-    let mut class_to_vreg = ClassVRegMap::new();
-    let mut next_vreg: u32 = 0;
-
-    // Compute RPO block ordering (indices into func.blocks).
+    // The map starts empty, so that the walk assigns the VRegs of parameters too
+    // and their instructions appear in the schedule regalloc reads.
     let rpo_order = compute_rpo(func);
-    // Predecessor counts per block index. Used by block_param_fixup to
-    // distinguish loop headers / merge points (multi-pred, need phi storage)
-    // from pass-through blocks (single-pred, the block param IS its sole
-    // predecessor's argument and doesn't need a fresh VReg).
     let block_preds = cfg::predecessor_indices(func);
+    let idom = compute_idom(func, &rpo_order);
+    let dom = DomOrder::new(&idom);
+    let mut scope = Scope::new(func.blocks.len());
+    let mut next_vreg: u32 = 0;
 
     // Every block param's VReg, recorded as linearization decides it -- both the
     // fresh ones above and the ones that reuse an inst already in the block.
@@ -182,41 +332,6 @@ pub(super) fn linearize(
     // generated programs at -O1). The decision is made here and only here, so
     // it is recorded here rather than reconstructed downstream.
     let mut block_param_vregs: BTreeMap<(BlockId, u32), VReg> = BTreeMap::new();
-
-    let idom = compute_idom(func, &rpo_order);
-    let dom = DomOrder::new(&idom);
-    let mut class_emitted_in: BTreeMap<ClassId, usize> = BTreeMap::new();
-
-    // The same record as `class_emitted_in`, indexed by the emitting block.
-    //
-    // Which classes a block must re-emit is a question about their *emitters*:
-    // one that does not dominate this block, or a value that lives in a fixed
-    // physical register no block boundary preserves. Asked of every class in
-    // turn it costs the whole function at every block; asked of every emitter it
-    // costs one dominance test per block that has emitted anything, and the
-    // classes come along in a list. `reemit_per_block` is the sublist that has
-    // to be re-emitted even under a dominating emitter, so the common case
-    // touches no class at all.
-    let mut emitted_by: Vec<Vec<ClassId>> = vec![Vec::new(); func.blocks.len()];
-    let mut reemit_per_block: Vec<Vec<ClassId>> = vec![Vec::new(); func.blocks.len()];
-    let mut emitter_blocks: Vec<usize> = Vec::new();
-    // Emitter blocks whose classes are out of the map right now, and the VReg
-    // each of those classes had when it was taken out.
-    //
-    // A block re-emits a class whose emitter does not dominate it, and the map
-    // is what tells the emission walk that. Taking every such class out and
-    // putting it back around each block is the same answer recomputed from
-    // nothing 3763 times: 29.7 million removals on one function, against 2419
-    // changes in *which emitters* are out of scope. So the map is carried from
-    // block to block and only the difference is paid -- a bucket leaves when
-    // its emitter stops dominating and comes back, with the VRegs it had, when
-    // it starts again.
-    let mut emitter_removed: Vec<bool> = vec![false; func.blocks.len()];
-    let mut removed_vregs: BTreeMap<ClassId, VReg> = BTreeMap::new();
-    // Emitter blocks with at least one class that must be re-emitted even under
-    // a dominating emitter. Those depend on which block is being processed, so
-    // they are taken out and put back per block -- there are very few.
-    let mut reemit_emitters: Vec<usize> = Vec::new();
 
     // A division leaves its quotient in RAX and its remainder in RDX; the pair
     // VReg holds neither. Only the projections adjacent to the division read
@@ -262,77 +377,33 @@ pub(super) fn linearize(
         &div_classes,
     );
 
-    // Build per-block VRegInst lists in RPO order, stored by block index.
+    // EFLAGS: any arithmetic instruction clobbers them. A division's pair lives
+    // in RAX and RDX, which no block boundary preserves.
+    let block_local = |cid: ClassId| {
+        let ty = &egraph.classes[cid.0 as usize].ty;
+        matches!(ty, Type::Flags)
+            || matches!(ty, Type::Pair(_, b) if **b == Type::Flags)
+            || div_classes.contains(&cid)
+    };
+
     let mut block_vreg_insts: Vec<Vec<VRegInst>> = vec![Vec::new(); func.blocks.len()];
-    // Snapshot of class_to_vreg AT THE END of each block's processing (before
-    // `removed` is restored). Captures the block-local view: classes re-emitted
-    // in a block point to that block's VReg, not the globally-restored one.
-    let mut block_class_to_vreg_snapshot: Vec<ClassVRegMap> =
-        vec![ClassVRegMap::new(); func.blocks.len()];
+    let mut block_snapshots = vec![ClassVRegMap::new(); func.blocks.len()];
     // VReg -> type, accumulated as each VReg is minted.
     let mut vreg_types: BTreeMap<VReg, Type> = BTreeMap::new();
     let mut folded_addrs: Vec<BTreeMap<ClassId, AddrFold>> =
         vec![BTreeMap::new(); func.blocks.len()];
     for &block_idx in &rpo_order {
-        // Bring the scope to this block: classes emitted in non-dominating
-        // blocks are out of the map, so they get fresh VRegs here, and classes
-        // whose value lives in a fixed physical register are out of it too,
-        // since no such register survives a block boundary.
-        for &emitter in &emitter_blocks {
-            let out_of_scope = !dom.dominates(emitter, block_idx);
-            if out_of_scope == emitter_removed[emitter] {
-                continue;
-            }
-            emitter_removed[emitter] = out_of_scope;
-            if out_of_scope {
-                for &cid in &emitted_by[emitter] {
-                    if let Some(vreg) = class_to_vreg.remove(cid) {
-                        removed_vregs.insert(cid, vreg);
-                    }
-                }
-            } else {
-                for &cid in &emitted_by[emitter] {
-                    if let Some(vreg) = removed_vregs.remove(&cid) {
-                        class_to_vreg.insert_single(cid, vreg);
-                    }
-                }
-            }
-        }
-
-        // Flags are clobbered by any arithmetic instruction and a division's
-        // pair lives in RAX and RDX, so those are re-emitted in every block that
-        // names them, dominating emitter or not.
-        let mut reemit_removed: Vec<(ClassId, VReg)> = Vec::new();
-        for &emitter in &reemit_emitters {
-            if emitter == block_idx || emitter_removed[emitter] {
-                continue;
-            }
-            for &cid in &reemit_per_block[emitter] {
-                if let Some(vreg) = class_to_vreg.remove(cid) {
-                    reemit_removed.push((cid, vreg));
-                }
-            }
-        }
+        scope.enter(block_idx, &dom);
 
         let block = &func.blocks[block_idx];
-        let roots = collect_block_roots(block, egraph);
-        // Also include the block param ClassIds as roots for this block so
-        // they get VRegs assigned (even though BlockParam emits no instructions).
-        let block_id = block.id;
-        let mut all_roots: Vec<ClassId> = Vec::new();
-        for pidx in 0..block.param_types.len() as u32 {
-            if let Some(&cid) = block_param_map.get(&(block_id, pidx)) {
-                all_roots.push(cid);
-            }
-        }
-        // Include LICM-hoisted roots for this block (invariant classes to emit here).
-        if let Some(hoisted) = extra_roots.get(&block_idx) {
-            all_roots.extend(hoisted.iter().copied());
-        }
-        // Classes this block is the nearest common dominator of the users of.
-        if let Some(placed) = placement.get(&block_idx) {
-            all_roots.extend(placed.iter().copied());
-        }
+        // What the block computes besides what its own effects name: its
+        // parameters, so that they get VRegs, what LICM hoisted here, and the
+        // classes it is the nearest common dominator of the users of.
+        let mut roots: Vec<ClassId> = (0..block.param_types.len() as u32)
+            .filter_map(|pidx| block_param_map.get(&(block.id, pidx)).copied())
+            .collect();
+        roots.extend(extra_roots.get(&block_idx).into_iter().flatten());
+        roots.extend(placement.get(&block_idx).into_iter().flatten());
         // Every parameter is a root of the entry block, whether or not the entry
         // block uses it.
         //
@@ -345,61 +416,24 @@ pub(super) fn linearize(
         // never held it. Emitting at entry, which dominates everything, leaves
         // exactly one VReg per parameter.
         if block_idx == 0 {
-            all_roots.extend(
-                func.param_class_ids
-                    .iter()
-                    .map(|&cid| egraph.unionfind.find_immutable(cid)),
-            );
+            let params = func.param_class_ids.iter();
+            roots.extend(params.map(|&cid| egraph.unionfind.find_immutable(cid)));
         }
-        let other_roots: BTreeSet<ClassId> = all_roots
-            .iter()
-            .map(|&c| egraph.unionfind.find_immutable(c))
-            .collect();
-        all_roots.extend(roots);
-        all_roots.sort_by_key(|c| c.0);
-        all_roots.dedup();
-        // Whether a class was already in the map when this block started. Every
-        // class the map holds is one some block emitted, and what is out of
-        // scope right now is exactly what the two removal records name, so
-        // between them they answer it -- `class_emitted_in` does not learn about
-        // this block until the end of the iteration.
-        let reemit_removed_set: BTreeSet<ClassId> =
-            reemit_removed.iter().map(|(cid, _)| *cid).collect();
-        let was_pre_emitted = |cid: ClassId| {
-            class_emitted_in.contains_key(&cid)
-                && !removed_vregs.contains_key(&cid)
-                && !reemit_removed_set.contains(&cid)
-        };
-
-        // An address only this block's loads and stores name, which the block
-        // computes itself, is encoded in the accesses: the block emits its base
-        // and index and never the address. One available from a dominating block
-        // stays a register -- folding it would keep two values live across
-        // whatever separates the two instead of one.
-        let mut folds: BTreeMap<ClassId, AddrFold> = BTreeMap::new();
-        for class in fold_candidates(block, egraph, &other_roots) {
-            if was_pre_emitted(class) {
-                continue;
+        let folds = fold_addresses(block, egraph, extraction, &scope, &roots);
+        roots.extend(collect_block_roots(block, egraph));
+        roots.retain(|c| !folds.contains_key(c));
+        for fold in folds.values() {
+            if let FoldBase::Class(base) = fold.base {
+                roots.push(base);
             }
-            if let Some(fold) = addr_fold(extraction, class) {
-                folds.insert(class, fold);
-            }
+            roots.extend(fold.index);
         }
-        if !folds.is_empty() {
-            all_roots.retain(|c| !folds.contains_key(c));
-            for fold in folds.values() {
-                if let FoldBase::Class(base) = fold.base {
-                    all_roots.push(base);
-                }
-                all_roots.extend(fold.index);
-            }
-            all_roots.sort_by_key(|c| c.0);
-            all_roots.dedup();
-        }
+        roots.sort_by_key(|c| c.0);
+        roots.dedup();
         folded_addrs[block_idx] = folds;
 
         let (mut insts, newly_emitted) =
-            vreg_insts_for_block(extraction, &all_roots, &mut class_to_vreg, &mut next_vreg);
+            vreg_insts_for_block(extraction, &roots, &mut scope.class_to_vreg, &mut next_vreg);
 
         // Every VReg this block minted, recorded with its class's type here and
         // not later: a re-emission's VReg is about to be replaced in the map by
@@ -408,156 +442,52 @@ pub(super) fn linearize(
         // still names it. Reading the types back out of the snapshots afterwards
         // means reading the whole function once per block.
         for &cid in &newly_emitted {
-            if let Some(vreg) = class_to_vreg.lookup_any(cid) {
+            if let Some(vreg) = scope.class_to_vreg.lookup_any(cid) {
                 let canon = egraph.unionfind.find_immutable(cid);
                 vreg_types.insert(vreg, egraph.class(canon).ty.clone());
             }
         }
 
-        // Per-block fixup: ensure block params of this block use Op::BlockParam,
-        // not whatever the global extraction chose. The global extraction picks
-        // one op per e-class, but BlockParam is only meaningful in its own block.
-        // Only fix up VRegInsts that were emitted in THIS block (not ones from
-        // prior blocks -- cross-block splitting handles those via spill/reload).
         for pidx in 0..block.param_types.len() as u32 {
-            if let Some(&cid) = block_param_map.get(&(block_id, pidx)) {
-                let canon = egraph.unionfind.find_immutable(cid);
-                if let Some(vreg) =
-                    class_to_vreg.lookup(canon, ProgramPoint::block_entry(block_idx))
-                {
-                    if let Some(inst) = insts.iter_mut().find(|i| i.dst == vreg) {
-                        inst.op = Op::Pure(PureOp::BlockParam(
-                            block_id,
-                            pidx,
-                            block.param_types[pidx as usize].clone(),
-                        ));
-                        inst.operands.clear();
-                        block_param_vregs.insert((block_id, pidx), vreg);
-                    } else if was_pre_emitted(canon) && block_preds[block_idx].len() <= 1 {
-                        // Pass-through: the canonical class was already emitted
-                        // in a dominating block (survived this block's filter)
-                        // AND this block has at most one predecessor, so the
-                        // param and the dominating definition are one class and
-                        // no phi storage is needed.
-                        // Skipping prevents creating a dead BlockParam VReg
-                        // that the regalloc places in a caller-saved register,
-                        // only to be clobbered by a subsequent call in this
-                        // block — later users (including Ret) would then find
-                        // the dead VReg instead of the live dominating one.
-                        //
-                        // Multi-predecessor blocks (loop headers, merge points)
-                        // still need the else branch: each predecessor passes
-                        // a distinct value via phi copy into a shared storage
-                        // slot, so a fresh VReg local to this block is
-                        // required.
-                        //
-                        // The param still needs a recorded VReg even though it
-                        // gets no BlockParam of its own: it is the dominating
-                        // definition's, and once the splitter truncates that
-                        // VReg's segment to its defining block, nothing else
-                        // can name it here.
-                        block_param_vregs.insert((block_id, pidx), vreg);
-                        continue;
-                    } else {
-                        // The VReg was emitted by a non-dominating prior block.
-                        // Allocate a fresh VReg local to this block to avoid
-                        // outer/inner loop header param aliasing.
-                        let fresh_vreg = VReg(next_vreg);
-                        next_vreg += 1;
-                        // Rewrite all operand references to the old vreg in
-                        // this block's insts to use the fresh VReg.
-                        for inst in insts.iter_mut() {
-                            for operand in inst.operands.iter_mut() {
-                                if *operand == Some(vreg) {
-                                    *operand = Some(fresh_vreg);
-                                }
-                            }
-                        }
-                        // Add a BlockParam instruction for the fresh VReg.
-                        insts.push(VRegInst {
-                            dst: fresh_vreg,
-                            op: Op::Pure(PureOp::BlockParam(
-                                block_id,
-                                pidx,
-                                block.param_types[pidx as usize].clone(),
-                            )),
-                            operands: vec![],
-                        });
-                        block_param_vregs.insert((block_id, pidx), fresh_vreg);
-                    }
-                }
-            }
+            let Some(&cid) = block_param_map.get(&(block.id, pidx)) else {
+                continue;
+            };
+            let canon = egraph.unionfind.find_immutable(cid);
+            let entry = ProgramPoint::block_entry(block_idx);
+            let Some(vreg) = scope.class_to_vreg.lookup(canon, entry) else {
+                continue;
+            };
+            let passes_through = scope.was_pre_emitted(canon) && block_preds[block_idx].len() <= 1;
+            let vreg = param_vreg(
+                block,
+                pidx,
+                vreg,
+                passes_through,
+                &mut insts,
+                &mut next_vreg,
+            );
+            block_param_vregs.insert((block.id, pidx), vreg);
         }
-
         block_vreg_insts[block_idx] = insts;
 
-        // Track newly emitted classes for dominator filtering. `vreg_insts_for_block`
-        // returns exactly the classes it added, so this costs what the block
-        // emitted rather than what the function has emitted so far.
-        for &cid in &newly_emitted {
-            // The *first* block to emit a class owns it. A later block that
-            // re-emits it gets a VReg of its own, but the record of where the
-            // class came from must not move, or every dominance question asked
-            // about it afterwards is asked about the wrong block.
-            if let std::collections::btree_map::Entry::Vacant(slot) = class_emitted_in.entry(cid) {
-                slot.insert(block_idx);
-                if emitted_by[block_idx].is_empty() && reemit_per_block[block_idx].is_empty() {
-                    emitter_blocks.push(block_idx);
-                }
-                emitted_by[block_idx].push(cid);
-                // EFLAGS: any arithmetic instruction clobbers them. A division's
-                // pair lives in RAX and RDX, which no block boundary preserves.
-                let ty = &egraph.classes[cid.0 as usize].ty;
-                if matches!(ty, Type::Flags)
-                    || matches!(ty, Type::Pair(_, b) if **b == Type::Flags)
-                    || div_classes.contains(&cid)
-                {
-                    if reemit_per_block[block_idx].is_empty() {
-                        reemit_emitters.push(block_idx);
-                    }
-                    reemit_per_block[block_idx].push(cid);
-                }
-            }
-        }
-
-        // Snapshot class_to_vreg BEFORE restore: this is the block-local view.
+        // Taken before the scope is restored: this is the block-local view.
         // Later block lowering uses this so classes re-emitted in a block
         // resolve to that block's VReg, not a stale cross-block one.
         //
         // Only the block's own roots: every question ever asked of a snapshot is
         // "which VReg carries a class this block's effectful ops or terminator
-        // name", and those classes are exactly `all_roots`. The children the
+        // name", and those classes are exactly `roots`. The children the
         // emission walk gave VRegs to along the way are named by the schedule,
         // never by the CFG, so copying the whole map here would be a copy of the
         // function per block.
-        let mut snapshot = ClassVRegMap::new();
-        for &cid in &all_roots {
-            if let Some(vreg) = class_to_vreg.lookup_any(cid) {
-                snapshot.insert_full_range_shared(cid, vreg);
+        for &cid in &roots {
+            if let Some(vreg) = scope.class_to_vreg.lookup_any(cid) {
+                block_snapshots[block_idx].insert_full_range_shared(cid, vreg);
             }
         }
-        block_class_to_vreg_snapshot[block_idx] = snapshot;
-
-        // Put back the per-block re-emitted classes, and take the block's own
-        // copy of an out-of-scope class back out. The scope carries over to the
-        // next block, so a class whose emitter still does not dominate must not
-        // be left in the map holding the VReg this block minted for it -- the
-        // one it had when it went out of scope is the one waiting to come back.
-        for (cid, vreg) in reemit_removed {
-            class_to_vreg.insert_single(cid, vreg);
-        }
-        for &cid in &newly_emitted {
-            if removed_vregs.contains_key(&cid) {
-                class_to_vreg.remove(cid);
-            }
-        }
+        scope.leave(block_idx, &newly_emitted, block_local);
     }
-
-    // Every class the scope still holds out belongs in the function-wide map the
-    // later passes read, which is the whole of it rather than any block's view.
-    for (cid, vreg) in std::mem::take(&mut removed_vregs) {
-        class_to_vreg.insert_single(cid, vreg);
-    }
+    let (class_to_vreg, class_emitted_in) = scope.finish();
 
     // The function-wide map on top of what the blocks recorded as they emitted.
     //
@@ -586,13 +516,87 @@ pub(super) fn linearize(
         next_vreg,
         rpo_order,
         block_vreg_insts,
-        block_snapshots: block_class_to_vreg_snapshot,
+        block_snapshots,
         block_param_vregs,
         vreg_types,
         class_emitted_in,
         idom,
         folded_addrs,
     }
+}
+
+/// Returns the addresses `block`'s loads and stores encode themselves.
+///
+/// An address only this block's loads and stores name, which the block
+/// computes itself, is encoded in the accesses: the block emits its base
+/// and index and never the address. One available from a dominating block
+/// stays a register -- folding it would keep two values live across
+/// whatever separates the two instead of one.
+fn fold_addresses(
+    block: &BasicBlock,
+    egraph: &EGraph,
+    extraction: &ExtractionResult,
+    scope: &Scope,
+    other_roots: &[ClassId],
+) -> BTreeMap<ClassId, AddrFold> {
+    let canon = |&c: &ClassId| egraph.unionfind.find_immutable(c);
+    let other_roots: BTreeSet<ClassId> = other_roots.iter().map(canon).collect();
+    fold_candidates(block, egraph, &other_roots)
+        .into_iter()
+        .filter(|&class| !scope.was_pre_emitted(class))
+        .filter_map(|class| Some((class, addr_fold(extraction, class)?)))
+        .collect()
+}
+
+/// Returns the VReg parameter `pidx` of `block` is in, making `insts` define it
+/// as a parameter. `vreg` is the one its class has where the block starts.
+///
+/// The extraction picks one op per e-class, and `BlockParam` is only meaningful
+/// in its own block. An instruction emitted here is turned into one. A class an
+/// earlier block emitted is left to cross-block splitting.
+fn param_vreg(
+    block: &BasicBlock,
+    pidx: u32,
+    vreg: VReg,
+    passes_through: bool,
+    insts: &mut Vec<VRegInst>,
+    next_vreg: &mut u32,
+) -> VReg {
+    let ty = block.param_types[pidx as usize].clone();
+    let op = Op::Pure(PureOp::BlockParam(block.id, pidx, ty));
+    if let Some(inst) = insts.iter_mut().find(|i| i.dst == vreg) {
+        inst.op = op;
+        inst.operands.clear();
+        return vreg;
+    }
+    if passes_through {
+        // A dominating block emitted the class and this block has one
+        // predecessor at most: the parameter and that definition are one value,
+        // and no phi copy needs storage. A `BlockParam` of its own would be a
+        // dead VReg that later users in the block find instead of the live one.
+        // With several predecessors each passes its own value by a copy, which
+        // takes a VReg local to this block.
+        //
+        // The parameter's VReg is recorded all the same: once the splitter
+        // truncates the definition's segment to its own block, nothing else can
+        // name it here.
+        return vreg;
+    }
+    // A block that does not dominate this one emitted the VReg. One of the
+    // block's own keeps an outer and an inner loop's parameters apart.
+    let fresh = VReg(*next_vreg);
+    *next_vreg += 1;
+    for operand in insts.iter_mut().flat_map(|inst| &mut inst.operands) {
+        if *operand == Some(vreg) {
+            *operand = Some(fresh);
+        }
+    }
+    insts.push(VRegInst {
+        dst: fresh,
+        op,
+        operands: vec![],
+    });
+    fresh
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
