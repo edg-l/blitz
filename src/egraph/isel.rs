@@ -726,8 +726,7 @@ fn choose(egraph: &mut EGraph, cc: CondCode, flags: ClassId, t: ClassId, f: Clas
     egraph.add_op(PureOp::Select(cc), &[flags, t, f])
 }
 
-/// `Sub(0, Select(flags, 1, 0))` -> `X86SbbSelf(flags)` when the flags come
-/// from an unsigned-below compare.
+/// `Sub(0, Select(Ult)(flags, 1, 0))` -> `X86SbbSelf(flags)`.
 ///
 /// `sbb r, r` subtracts a register from itself with borrow, so it leaves `-CF`:
 /// all ones when the carry flag is set, zero when it is clear. After
@@ -736,7 +735,8 @@ fn choose(egraph: &mut EGraph, cc: CondCode, flags: ClassId, t: ClassId, f: Clas
 /// constants into registers, the `cmov`, and the subtract -- and it holds no
 /// register but its own result across the compare.
 ///
-/// Only `Ult`. The other conditions are not the carry flag: `Ugt` and `Ule`
+/// Only `Ult`, and the select is what says so: one class of flags answers every
+/// condition asked of its two operands. The other conditions are not the carry flag: `Ugt` and `Ule`
 /// would need the compare's operands swapped, which is a different compare,
 /// and the signed ones are not carry at all.
 ///
@@ -745,9 +745,9 @@ fn choose(egraph: &mut EGraph, cc: CondCode, flags: ClassId, t: ClassId, f: Clas
 /// `Sub(0, Sext(Select(..)))`, and extending a value that is already 0 or 1
 /// leaves it 0 or 1 whichever way the extension fills.
 fn carry_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    /// The flags class of a `Select(flags, 1, 0)` in `class`, looking through
+    /// The flags class of a `Select(Ult)(flags, 1, 0)` in `class`, looking through
     /// up to `exts` extensions.
-    fn zero_one_select_flags(egraph: &EGraph, class: ClassId, exts: u32) -> Option<ClassId> {
+    fn below_as_zero_one(egraph: &EGraph, class: ClassId, exts: u32) -> Option<ClassId> {
         let canon = egraph.unionfind.find_immutable(class);
         if canon == ClassId::NONE {
             return None;
@@ -755,7 +755,7 @@ fn carry_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         let mut extended = None;
         for node in &egraph.class(canon).nodes {
             match &node.op {
-                Op::Pure(PureOp::Select(_))
+                Op::Pure(PureOp::Select(CondCode::Ult))
                     if node.children.len() == 3
                         && egraph.get_constant(node.children[1]).map(|(v, _)| v) == Some(1)
                         && egraph.get_constant(node.children[2]).map(|(v, _)| v) == Some(0) =>
@@ -770,7 +770,7 @@ fn carry_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                 _ => {}
             }
         }
-        extended.and_then(|inner| zero_one_select_flags(egraph, inner, exts - 1))
+        extended.and_then(|inner| below_as_zero_one(egraph, inner, exts - 1))
     }
 
     let mut equal = Equivalents::new();
@@ -783,12 +783,9 @@ fn carry_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
 
     // The flags class, taken before `egraph.add` invalidates the borrow.
-    let Some(flags) = zero_one_select_flags(egraph, snap.children[1], 1) else {
+    let Some(flags) = below_as_zero_one(egraph, snap.children[1], 1) else {
         return equal;
     };
-    if find_cc_in_class(egraph, flags) != Some(CondCode::Ult) {
-        return equal;
-    }
 
     let ty = egraph
         .class(egraph.unionfind.find_immutable(class_id))
@@ -1009,26 +1006,6 @@ fn conv(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 
     equal.push(machine_node);
     equal
-}
-
-/// Search the flags class for an Icmp node and extract its condition code.
-pub(crate) fn find_cc_in_class(egraph: &EGraph, flags_class: ClassId) -> Option<CondCode> {
-    let canon = egraph.unionfind.find_immutable(flags_class);
-    if canon == ClassId::NONE {
-        return None;
-    }
-    let class = egraph.class(canon);
-    for node in &class.nodes {
-        if let Op::Pure(PureOp::Icmp(cc)) = &node.op {
-            return Some(*cc);
-        }
-        if let Op::Pure(PureOp::Fcmp(cc)) = &node.op {
-            return Some(*cc);
-        }
-        // Also look through Proj1 -> X86Sub nodes: the cc comes from the original Icmp
-        // which is in the same e-class after merging, so the Icmp node is found above.
-    }
-    None
 }
 
 #[cfg(test)]
