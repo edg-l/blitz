@@ -42,7 +42,7 @@ wrong.
 ## Roadmap
 
 A known bug comes before any item here. In order: the features a real program or kernel needs
-come first, then speed.
+come first, then speed, then what waits for a use.
 
 ### Features
 
@@ -71,13 +71,6 @@ come first, then speed.
 
 4. **Thread-local variables: what is left.** `thread_local_addr` has the two models a program
   needs. The two for shared libraries need position-independent code first.
-
-5. **Windows programs.** A function or a call can follow the Windows convention
-  (`CallConv::Win64`, `ms_abi` in tinyc), and that is all there is. *First*: a COFF object
-  writer beside `emit/elf.rs`, linked with `lld-link` or mingw and run under Wine. Then unwind
-  tables in `.pdata` and `.xdata`, a stack probe (`__chkstk`) for frames over a page, and
-  the convention as a default of the whole module. An `ms_abi` function that calls a SysV one
-  saves ten XMM registers, as gcc's does. In a Windows program nothing is SysV.
 
 ### Speed
 
@@ -214,6 +207,16 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   definitions, SysV struct passing, `sizeof(expr)`.
 - DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
 - Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists.
+
+### Later
+
+- **Windows programs**, once blitz has a use there. The convention is in (`CallConv::Win64`), and
+  machine code needs nothing else. *First*: a COFF object writer beside `emit/elf.rs`, the
+  convention as a default of the whole module, and a stack probe for frames over a page,
+  linked with `lld-link` or mingw and run under Wine. Then unwind tables in `.pdata` and `.xdata`,
+  which allow fewer shapes of prologue and epilogue than DWARF does. tinyc needs a target
+  setting: `long` has 32 bits there, and a struct by value follows other rules. Thread-local
+  variables and CodeView debug info can wait. It is a second platform to test with every change.
 
 ## How to work
 
