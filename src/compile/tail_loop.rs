@@ -18,7 +18,8 @@ use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, PureOp};
 use crate::trace;
 
-use super::tail_call::{frame_escapes, returns_call_result};
+use super::escape::frame_escapes;
+use super::tail_call::returns_call_result;
 
 /// Turns every self tail call of `func` into a jump. Returns whether there was one.
 pub(super) fn run_tail_loop(func: &mut Function) -> bool {

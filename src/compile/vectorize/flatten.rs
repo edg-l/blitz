@@ -32,9 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::alias::{AddrBase, AliasInfo};
 use crate::compile::cfg::successor_ids;
+use crate::compile::escape::escaped_slots;
 use crate::compile::ifconv::{flags_of, is_integer_cc};
 use crate::compile::licm::LoopInfo;
-use crate::compile::tail_call::frame_escapes;
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
@@ -169,8 +169,8 @@ fn blocks_of(
 #[derive(Default)]
 pub(super) struct Frame {
     pub(super) alias: AliasInfo,
-    /// Whether other code has the address of a local, found when first asked for.
-    escapes: OnceCell<bool>,
+    /// The locals whose address other code may have, found when first asked for.
+    escaped: OnceCell<BTreeSet<u32>>,
 }
 
 /// What one address is known to hold.
@@ -256,9 +256,13 @@ impl Memory<'_> {
     /// Whether a store to `addr`, which every round reads, can be added without anyone
     /// seeing it: an element of a local whose address no other code has.
     fn may_store(&self, func: &Function, egraph: &EGraph, addr: ClassId) -> bool {
-        let Frame { alias, escapes } = self.frame;
-        matches!(alias.classify(addr, egraph), AddrBase::StackSlot(_))
-            && !*escapes.get_or_init(|| frame_escapes(func, egraph))
+        let Frame { alias, escaped } = self.frame;
+        let AddrBase::StackSlot(slot) = alias.classify(addr, egraph) else {
+            return false;
+        };
+        !escaped
+            .get_or_init(|| escaped_slots(func, egraph))
+            .contains(&slot)
     }
 
     /// Records a store, and forgets what it may have changed.

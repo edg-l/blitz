@@ -16,7 +16,7 @@ remove the flaws that hide whether a new idea works, and they create forms to
 choose from. Whichever measures faster stays.
 
 **Cycles rank.** The measure is `bash tests/run_perf.sh`: cycles against `gcc -O2`
-and `clang -O2` over the 24 `live` kernels, which seed their data from `argc` so no
+and `clang -O2` over the `live` kernels, which seed their data from `argc` so no
 compiler can fold them (`bench`'s kernels can be folded and are not ranked).
 Instruction counts invert on latency trades and ignore how often code runs; IPC rises
 when a compiler emits more, cheaper instructions; wall clock varies by up to 45%.

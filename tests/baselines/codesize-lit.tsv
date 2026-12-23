@@ -758,8 +758,8 @@ optimization/specialize_irreducible.c	O0	272	1548	83	93	41	39
 optimization/specialize_irreducible.c	O1	59	187	0	0	14	5
 optimization/specialize_state_machine.c	O0	381	2174	117	135	47	47
 optimization/specialize_state_machine.c	O1	141	533	1	5	17	5
-optimization/store_in_arms.c	O0	1065	5562	281	352	180	179
-optimization/store_in_arms.c	O1	496	2082	0	0	95	4
+optimization/store_in_arms.c	O0	1377	7171	357	449	235	233
+optimization/store_in_arms.c	O1	623	2691	0	0	120	6
 optimization/string_dedup.c	O0	21	92	5	4	6	3
 optimization/string_dedup.c	O1	10	53	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	28	125	7	5	8	4

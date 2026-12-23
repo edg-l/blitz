@@ -37,6 +37,7 @@ pub mod dse;
 mod edge_copies;
 mod effectful;
 mod error;
+mod escape;
 mod flags_remat;
 pub mod forward;
 mod ifconv;

@@ -9,6 +9,8 @@
 // OUTPUT: 705348
 // OUTPUT: 570939
 // OUTPUT: 2457
+// OUTPUT: 4020
+// OUTPUT: 5613
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -92,6 +94,40 @@ __attribute__((noinline)) int local(int* from, int n) {
     return sum;
 }
 
+// Handing out one array says nothing about the array beside it.
+// CHECK-LABEL: # beside_shared
+// CHECK: pcmpgtd
+// CHECK: ret
+__attribute__((noinline)) int beside_shared(int* from) {
+    int shared[64];
+    int best[64];
+    after_store(shared, from, 64);
+    for (int i = 0; i < 64; i = i + 1) {
+        best[i] = 20;
+    }
+    for (int i = 0; i < 64; i = i + 1) {
+        if (shared[i] > best[i]) {
+            best[i] = shared[i];
+        }
+    }
+    return best[5] * 100 + best[9];
+}
+
+// An array handed out may be read by whoever has it.
+// CHECK-LABEL: # shared
+// CHECK-NOT: pcmpgtd
+// CHECK: ret
+__attribute__((noinline)) int shared(int* from) {
+    int best[64];
+    after_store(best, from, 64);
+    for (int i = 0; i < 64; i = i + 1) {
+        if (from[i] > best[i]) {
+            best[i] = from[i] - 1;
+        }
+    }
+    return best[5] * 100 + best[9];
+}
+
 // The second store to the element is spelled another way, and what the round read
 // before it is out of date.
 // CHECK-LABEL: # respelled
@@ -139,5 +175,7 @@ int main() {
     printf("%d\n", check(to));
     printf("%d\n", local(from, 64));
     printf("%d\n", respelled(from, 63));
+    printf("%d\n", beside_shared(from));
+    printf("%d\n", shared(from));
     return 0;
 }

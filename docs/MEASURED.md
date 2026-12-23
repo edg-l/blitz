@@ -512,6 +512,11 @@ Two pointers cannot show a mistake there, since the loop compares them on entry;
 array indexed two ways can (`b[i]` and `b[i + 2 - 2]`), and `gen_cond.py` missed it until it
 spelled indices both ways.
 
+**Escape is asked of each slot, not of the frame.** The `clamp` kernel passes one array to a
+function and updates another under an `if`. While any array handed out counted for all of
+them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
+(`compile::escape`), where clang has 5.7M. No other program changed.
+
 
 ## Unsigned counters and `!=` tests
 

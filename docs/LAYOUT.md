@@ -176,6 +176,7 @@ Source (C via tinyc)
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
+  - `escape.rs` -- Which stack slots other code can reach, each judged on its own. Asked by the tail-call passes and by the vectorizer before it adds a store
   - `tail_call.rs` -- Which calls leave the function by a jump, decided before the frame layout so that a function with no other call needs no stack alignment; a pointer to a local that escapes keeps every call a call
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
     on the emitted item lists after allocation, so nothing in the e-graph or the

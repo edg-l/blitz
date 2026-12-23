@@ -13,12 +13,10 @@
 //! given to an earlier call is reachable too, so any escape anywhere in the
 //! function keeps every call a call.
 
-use std::collections::BTreeSet;
-
+use super::escape::frame_escapes;
 use crate::egraph::egraph::EGraph;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, Op, PseudoOp};
 use crate::x86::abi::ArgLoc;
 use crate::x86::inst::LabelId;
 
@@ -110,82 +108,5 @@ pub(super) fn returns_call_result(
         (None, None) => true,
         (Some(v), Some(r)) => egraph.find_immutable(v.class()) == egraph.find_immutable(r.class()),
         _ => false,
-    }
-}
-
-/// Whether a value computed from the address of a stack slot is stored or passed
-/// to a call. Loading and storing *through* one is not an escape.
-pub(super) fn frame_escapes(func: &Function, egraph: &EGraph) -> bool {
-    if func.stack_slots.is_empty() {
-        return false;
-    }
-    let derived = stack_derived(func, egraph);
-    let is_derived = |class: ClassId| derived.contains(&egraph.find_immutable(class));
-    func.blocks
-        .iter()
-        .flat_map(|block| &block.ops)
-        .any(|op| match op {
-            EffectfulOp::Store { val, .. } => is_derived(val.class()),
-            EffectfulOp::Call { args, .. } => args.iter().any(|arg| is_derived(arg.class())),
-            // Through its address, never storing it.
-            EffectfulOp::Sync { op, args, .. } => {
-                let values = args.iter().skip(usize::from(op.has_address()));
-                values.map(EffOperand::class).any(is_derived)
-            }
-            EffectfulOp::Load { .. }
-            | EffectfulOp::Branch { .. }
-            | EffectfulOp::Jump { .. }
-            | EffectfulOp::Ret { .. } => false,
-        })
-}
-
-/// Every class with a stack address among its operands, however far back,
-/// followed through block parameters.
-fn stack_derived(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
-    let mut derived: BTreeSet<ClassId> = BTreeSet::new();
-    loop {
-        let before = derived.len();
-        for index in 0..egraph.arena_len() {
-            let id = ClassId(index as u32);
-            if egraph.find_immutable(id) != id || derived.contains(&id) {
-                continue;
-            }
-            let from_stack = egraph.class(id).nodes.iter().any(|node| {
-                matches!(node.op, Op::Pseudo(PseudoOp::StackAddr(_)))
-                    || node.children.iter().any(|&child| {
-                        child != ClassId::NONE && derived.contains(&egraph.find_immutable(child))
-                    })
-            });
-            if from_stack {
-                derived.insert(id);
-            }
-        }
-        for (target, args) in func.blocks.iter().flat_map(|b| edges(b.ops.last())) {
-            for (index, arg) in args.class_ids().enumerate() {
-                if derived.contains(&egraph.find_immutable(arg))
-                    && let Some(param) = egraph.block_param_class(target, index as u32)
-                {
-                    derived.insert(egraph.find_immutable(param));
-                }
-            }
-        }
-        if derived.len() == before {
-            return derived;
-        }
-    }
-}
-
-/// The blocks a terminator passes arguments to, with those arguments.
-fn edges(terminator: Option<&EffectfulOp>) -> Vec<(BlockId, &TermArgs)> {
-    match terminator {
-        Some(EffectfulOp::Jump { target, args }) => vec![(*target, args)],
-        Some(EffectfulOp::Branch {
-            bb_true,
-            bb_false,
-            true_args,
-            false_args,
-            ..
-        }) => vec![(*bb_true, true_args), (*bb_false, false_args)],
-        _ => Vec::new(),
     }
 }
