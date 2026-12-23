@@ -14,10 +14,14 @@
 //! instructions that neither read nor write EFLAGS may lie between it and the
 //! store; every reader after the store then sees the same flags.
 //!
-//! **A load alone is not folded into the operation reading it.** `add d, [m]`
+//! **A load alone is not folded into the integer operation reading it.** `add d, [m]`
 //! saves one instruction and no cycles, and where `m` was just stored to it can
 //! double the time: Zen 4 forwards a store to a plain `mov` at almost no cost, and
 //! to no other instruction.
+//!
+//! **A scalar floating-point operation does take its load.** Vector registers have no
+//! such shortcut: a chain through memory runs at the same speed either way, and
+//! `addsd x, [m]` is one operation less for the front end.
 //!
 //! **A load into a vector register does fold.** `mov r, [m]; movd x, r` is
 //! `movss x, [m]`, which clears the lanes above as `movd` does. It saves the trip
@@ -31,7 +35,7 @@ use std::ops::Range;
 
 use crate::emit::dead_inst::live_out_sets;
 use crate::x86::addr::Addr;
-use crate::x86::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
+use crate::x86::inst::{AluOp, FloatOp, LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::{Reg, RegSet};
 
 /// Replaces each foldable store in `insts` with the memory form and adds the load
@@ -56,6 +60,7 @@ pub fn fold_memory_updates(
         for at in block.range.clone() {
             block.fold_into_store(at);
             block.fold_into_vector_load(at);
+            block.fold_into_float(at);
         }
     }
 }
@@ -98,19 +103,16 @@ impl Block<'_> {
         !self.live_out.contains(reg)
     }
 
-    /// The load `value = [addr]` that reaches `at`, if the access can move down to
-    /// `at` and nothing between reads `value`.
+    /// The load `value = [addr]` of `size`, into a register of either file, that
+    /// reaches `at`, if the access can move down to `at` and nothing between reads
+    /// `value`.
     fn load_reaching(&self, at: usize, value: Reg, size: OpSize) -> Option<(usize, Addr)> {
         let mut written: Vec<Reg> = Vec::new();
         for (i, inst) in self.before(at) {
-            if let MachInst::MovRM {
-                size: s,
-                dst: Operand::Reg(d),
-                addr,
-            } = inst
-                && *d == value
+            if let Some((d, s, addr)) = plain_load(inst)
+                && d == value
             {
-                let moves = *s == size && !written.iter().any(|r| reads(addr, *r));
+                let moves = s == size && !written.iter().any(|r| reads(addr, *r));
                 return moves.then(|| (i, addr.clone()));
             }
             let defs = inst.defs();
@@ -145,6 +147,27 @@ impl Block<'_> {
         self.insts[at] = match size {
             OpSize::S32 => MachInst::MovssRM { dst, addr },
             _ => MachInst::MovsdRM { dst, addr },
+        };
+        self.removed.insert(load_at);
+        Some(())
+    }
+
+    /// `movsd y, [m]; addsd x, y` becomes `addsd x, [m]`.
+    fn fold_into_float(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let (op, double, dst, value) = scalar_float(&self.insts[at])?;
+        if dst == value || !self.dead_after(at, value) {
+            return None;
+        }
+        let size = if double { OpSize::S64 } else { OpSize::S32 };
+        let (load_at, addr) = self.load_reaching(at, value, size)?;
+        self.insts[at] = MachInst::FloatRM {
+            op,
+            double,
+            dst: Operand::Reg(dst),
+            addr,
         };
         self.removed.insert(load_at);
         Some(())
@@ -231,6 +254,39 @@ impl Block<'_> {
         };
         self.removed.extend([load_at, op_at]);
         Some(())
+    }
+}
+
+/// The register a load fills, how much it reads and where from.
+fn plain_load(inst: &MachInst) -> Option<(Reg, OpSize, &Addr)> {
+    let (dst, size, addr) = match inst {
+        MachInst::MovRM { size, dst, addr } => (dst, *size, addr),
+        MachInst::MovssRM { dst, addr } => (dst, OpSize::S32, addr),
+        MachInst::MovsdRM { dst, addr } => (dst, OpSize::S64, addr),
+        _ => return None,
+    };
+    match dst {
+        Operand::Reg(dst) => Some((*dst, size, addr)),
+        Operand::VReg(_) => None,
+    }
+}
+
+/// `dst = dst op src` on an `f64`, or on an `f32` when the flag is false.
+fn scalar_float(inst: &MachInst) -> Option<(FloatOp, bool, Reg, Reg)> {
+    let (op, double, dst, src) = match inst {
+        MachInst::AddsdRR { dst, src } => (FloatOp::Add, true, dst, src),
+        MachInst::SubsdRR { dst, src } => (FloatOp::Sub, true, dst, src),
+        MachInst::MulsdRR { dst, src } => (FloatOp::Mul, true, dst, src),
+        MachInst::DivsdRR { dst, src } => (FloatOp::Div, true, dst, src),
+        MachInst::AddssRR { dst, src } => (FloatOp::Add, false, dst, src),
+        MachInst::SubssRR { dst, src } => (FloatOp::Sub, false, dst, src),
+        MachInst::MulssRR { dst, src } => (FloatOp::Mul, false, dst, src),
+        MachInst::DivssRR { dst, src } => (FloatOp::Div, false, dst, src),
+        _ => return None,
+    };
+    match (dst, src) {
+        (Operand::Reg(dst), Operand::Reg(src)) => Some((op, double, *dst, *src)),
+        _ => None,
     }
 }
 
@@ -524,6 +580,47 @@ mod tests {
         // `movd` of a value loaded 64 bits wide reads half of it.
         let mixed = vec![wide, movd(Reg::RCX)];
         assert_eq!(fold(mixed.clone()), mixed);
+    }
+
+    #[test]
+    fn a_scalar_float_operation_takes_its_load() {
+        let xmm = |r| Operand::Reg(r);
+        let load = |dst, base| MachInst::MovsdRM {
+            dst: xmm(dst),
+            addr: at(base),
+        };
+        let sub = |dst, src| MachInst::SubsdRR {
+            dst: xmm(dst),
+            src: xmm(src),
+        };
+        let folded = MachInst::FloatRM {
+            op: FloatOp::Sub,
+            double: true,
+            dst: xmm(Reg::XMM0),
+            addr: at(Reg::RDI),
+        };
+        assert_eq!(
+            fold(vec![load(Reg::XMM1, Reg::RDI), sub(Reg::XMM0, Reg::XMM1)]),
+            vec![folded]
+        );
+        // The first operand is the one written, so its load has to stay.
+        let first = vec![load(Reg::XMM0, Reg::RDI), sub(Reg::XMM0, Reg::XMM1)];
+        assert_eq!(fold(first.clone()), first);
+        let stored_between = vec![
+            load(Reg::XMM1, Reg::RDI),
+            store(Reg::RSI, Reg::RDX),
+            sub(Reg::XMM0, Reg::XMM1),
+        ];
+        assert_eq!(fold(stored_between.clone()), stored_between);
+        // An `f32` load leaves zeros where an `f64` operation reads.
+        let narrow = vec![
+            MachInst::MovssRM {
+                dst: xmm(Reg::XMM1),
+                addr: at(Reg::RDI),
+            },
+            sub(Reg::XMM0, Reg::XMM1),
+        ];
+        assert_eq!(fold(narrow.clone()), narrow);
     }
 
     #[test]

@@ -1415,3 +1415,55 @@ fn alu_memory_forms() {
         check(&e.buf, bytes);
     }
 }
+
+/// The bytes are GNU as's for the instruction beside each.
+#[test]
+fn scalar_float_operations_from_memory() {
+    let cases: [(MachInst, &[u8]); 4] = [
+        // addsd xmm0,[rdi]
+        (
+            MachInst::FloatRM {
+                op: FloatOp::Add,
+                double: true,
+                dst: Operand::Reg(Reg::XMM0),
+                addr: Addr::new(Some(Reg::RDI), None, 1, 0),
+            },
+            &[0xF2, 0x0F, 0x58, 0x07],
+        ),
+        // subss xmm9,[r13]
+        (
+            MachInst::FloatRM {
+                op: FloatOp::Sub,
+                double: false,
+                dst: Operand::Reg(Reg::XMM9),
+                addr: Addr::new(Some(Reg::R13), None, 1, 0),
+            },
+            &[0xF3, 0x45, 0x0F, 0x5C, 0x4D, 0x00],
+        ),
+        // mulsd xmm3,[rsp+r12*8+16]
+        (
+            MachInst::FloatRM {
+                op: FloatOp::Mul,
+                double: true,
+                dst: Operand::Reg(Reg::XMM3),
+                addr: Addr::new(Some(Reg::RSP), Some(Reg::R12), 8, 16),
+            },
+            &[0xF2, 0x42, 0x0F, 0x59, 0x5C, 0xE4, 0x10],
+        ),
+        // divss xmm12,[rbp+rax*8-4]
+        (
+            MachInst::FloatRM {
+                op: FloatOp::Div,
+                double: false,
+                dst: Operand::Reg(Reg::XMM12),
+                addr: Addr::new(Some(Reg::RBP), Some(Reg::RAX), 8, -4),
+            },
+            &[0xF3, 0x44, 0x0F, 0x5E, 0x64, 0xC5, 0xFC],
+        ),
+    ];
+    for (inst, bytes) in cases {
+        let mut e = enc();
+        e.encode_inst(&inst);
+        check(&e.buf, bytes);
+    }
+}

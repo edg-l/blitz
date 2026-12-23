@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::ir::condcode::CondCode;
 
 use super::addr::Addr;
-use super::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
+use super::inst::{AluOp, FloatOp, LabelId, MachInst, OpSize, Operand};
 use super::reg::Reg;
 use crate::ir::machine_code::MachineCode;
 
@@ -526,6 +526,12 @@ impl Encoder {
             }
             MachInst::MovsdRR { dst, src } => self.encode_movsd_rr(reg(dst), reg(src)),
             MachInst::MovsdRM { dst, addr } => self.encode_movsd_rm(reg(dst), addr),
+            MachInst::FloatRM {
+                op,
+                double,
+                dst,
+                addr,
+            } => self.encode_float_rm(*op, *double, reg(dst), addr),
             MachInst::MovsdMR { addr, src } => self.encode_movsd_mr(addr, reg(src)),
             MachInst::MovssRR { dst, src } => self.encode_movss_rr(reg(dst), reg(src)),
             MachInst::MovssRM { dst, addr } => self.encode_movss_rm(reg(dst), addr),

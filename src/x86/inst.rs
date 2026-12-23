@@ -168,6 +168,15 @@ impl AluOp {
     }
 }
 
+/// A scalar floating-point operation of two values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
 /// A physical register or virtual register operand.
 ///
 /// Before register allocation operands may be `VReg`. After allocation they
@@ -704,6 +713,14 @@ pub enum MachInst {
         src: Operand,
     },
 
+    /// `dst = dst op [addr]`, on an `f64` when `double` and an `f32` otherwise.
+    FloatRM {
+        op: FloatOp,
+        double: bool,
+        dst: Operand,
+        addr: Addr,
+    },
+
     // ── FP comparison ─────────────────────────────────────────────────────────
     UcomisdRR {
         src1: Operand,
@@ -818,6 +835,7 @@ impl MachInst {
             | MachInst::MovzxBRM { addr, .. }
             | MachInst::MovzxWRM { addr, .. }
             | MachInst::MovsdRM { addr, .. }
+            | MachInst::FloatRM { addr, .. }
             | MachInst::MovdquRM { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
@@ -951,6 +969,7 @@ impl MachInst {
             MachInst::MovzxBRM { dst, .. } => collect(&[dst]),
             MachInst::MovzxWRM { dst, .. } => collect(&[dst]),
             MachInst::MovsdRM { dst, .. } => collect(&[dst]),
+            MachInst::FloatRM { dst, .. } => collect(&[dst]),
             MachInst::MovdquRM { dst, .. } => collect(&[dst]),
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
             MachInst::AluMR { .. } | MachInst::AluMI { .. } => Vec::new(),
@@ -1094,6 +1113,11 @@ impl MachInst {
             MachInst::MovzxBRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovzxWRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovsdRM { dst: _, addr, .. } => addr_regs(addr),
+            MachInst::FloatRM { dst, addr, .. } => {
+                let mut regs = collect(&[dst]);
+                regs.extend(addr_regs(addr));
+                regs
+            }
             MachInst::MovdquRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovssRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovMR { addr, src, .. } | MachInst::AluMR { addr, src, .. } => {

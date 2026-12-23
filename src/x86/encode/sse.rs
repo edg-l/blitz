@@ -164,6 +164,18 @@ impl Encoder {
         self.encode_sse_mr(0xF3, 0x11, addr, src);
     }
 
+    /// `addsd`, `subsd`, `mulsd`, `divsd` and their `ss` forms, from memory.
+    pub fn encode_float_rm(&mut self, op: FloatOp, double: bool, dst: Reg, addr: &Addr) {
+        let prefix = if double { 0xF2 } else { 0xF3 };
+        let opcode = match op {
+            FloatOp::Add => 0x58,
+            FloatOp::Mul => 0x59,
+            FloatOp::Sub => 0x5C,
+            FloatOp::Div => 0x5E,
+        };
+        self.encode_sse_rm(prefix, opcode, dst, addr);
+    }
+
     pub fn encode_addsd_rr(&mut self, dst: Reg, src: Reg) {
         self.encode_sse_rr(0xF2, 0x58, dst, src);
     }

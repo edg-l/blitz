@@ -18,7 +18,7 @@ wrong.
   were chosen for what the others lacked, before anything was timed, so they are the fairest guess at
   code nobody tuned for. Compare a new figure only with one over the same kernels.
   Worst against gcc: `blend_pixels` (`x1.47`), `big_multiply` (`x1.37`),
-  `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.28`), `heat_grid` (`x1.26`).
+  `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.28`).
   Worst against clang: `particles` (`x3.71`), `crc_bits` (`x3.0`), `blend_pixels` (`x1.96`),
   `heat_grid` (`x1.93`), `tail_recursion` (`x1.83`), `nested_carried` (`x1.81`).
   gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
@@ -86,10 +86,10 @@ where one target and one e-graph can do what gcc and clang do not.
   loops, not yet timed by hand:
   - `big_multiply`: `out[i + j]` and `b[j]` keep a 32-bit index, a pointer and `i + j` alive, with a
     `mov r32, r32` a round to extend the index. gcc steps two pointers and tests one.
-  - `heat_grid`: a pointer for each row of loads, where gcc has one index over three bases.
   - `edit_distance`: a compare of two bytes becomes 0 or 1 through a `cmovne`, not `setne`.
   - `tree_walk` (`x1.29`) has not been looked at.
-  *First*: `big_multiply` and `heat_grid`: time the loop by hand with each of those removed.
+  *First*: `big_multiply`. By hand, removing every copy and stepping one index takes it from 37.3M
+  cycles to 27.6M, and gcc's is 27.6M; one repair at a time is worth 0% to 4%.
 
 6. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

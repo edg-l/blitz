@@ -46,6 +46,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
 - [Two flaws the new kernels showed](#two-flaws-the-new-kernels-showed)
 - [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
@@ -520,6 +521,21 @@ function and updates another under an `if`. While any array handed out counted f
 them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
 (`compile::escape`), where clang has 5.7M. No other program changed.
 
+
+## A scalar float operation takes its load, an integer one does not
+
+A chain through one memory cell on Zen 4, cycles a round:
+
+```
+                          load apart   folded
+integer add                     1.01     7.72
+addsd, mulsd, addss, mulss     12.01    12.01
+```
+
+The fast path from a store to a `mov` is for general registers only, so `mem_fold` folds a load into
+scalar float arithmetic and still not into integer arithmetic. `heat_grid -18.0%`,
+`float_reduce -1.0%`; no other kernel's code changes. One index over three bases instead of a
+pointer a row was worth the same 20% by hand, and nothing on top of the folding.
 
 ## Two flaws the new kernels showed
 
