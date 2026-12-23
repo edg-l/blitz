@@ -15,8 +15,9 @@
 //! store; every reader after the store then sees the same flags.
 //!
 //! **A load alone is not folded into the operation reading it.** `add d, [m]`
-//! saves one instruction and measured no cycles; `docs/MEASURED.md` has the
-//! numbers.
+//! saves one instruction and no cycles, and where `m` was just stored to it can
+//! double the time: Zen 4 forwards a store to a plain `mov` at almost no cost, and
+//! to no other instruction.
 //!
 //! **A load into a vector register does fold.** `mov r, [m]; movd x, r` is
 //! `movss x, [m]`, which clears the lanes above as `movd` does. It saves the trip

@@ -77,24 +77,17 @@ come first, then speed, then what waits for a use.
 Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-6. **A global's address inside the access that uses it.** `one = one + 1` is a `lea`, a load, a
-  `lea` and a store where gcc has `add qword [rip+one], 1`, since `x86::Addr` cannot hold a
-  symbol. The same goes for a thread-local one (`mov eax, fs:[x@tpoff]`, where blitz loads the
-  thread pointer first), and for an index into a global array in a program at a fixed address
-  (`mov eax, [table+rdi*4]`), which also frees a register. *First*: patch the hot loops of the
-  kernels that use globals by hand and time them.
-
-7. **A multiple of the counter by a value the loop does not change.** `b[k * n + j]` does an
+5. **A multiple of the counter by a value the loop does not change.** `b[k * n + j]` does an
   `imul` and a `movsxd` every round, since `compile::lsr` takes constant strides only. The
   vectorized product with a size argument takes 47M cycles where the same one of constant size
   takes 38M. *First*: a running sum stepped by `n * 4`, with the sign extension taken off as
   it is for a constant stride.
 
-8. **Programs that are not ours.** Every number above is from 24 kernels written for this
+6. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-9. **Vectorizer: what is left.** Legality is one rule
+7. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.

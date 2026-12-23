@@ -100,6 +100,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 - [A load repeated under a branch, forwarded](#a-load-repeated-under-a-branch-forwarded)
 - [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
+- [A global's address inside its access, and what folding a load costs](#a-globals-address-inside-its-access-and-what-folding-a-load-costs)
 - [A scalar SSE result merged into its register's old contents](#a-scalar-sse-result-merged-into-its-registers-old-contents)
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
 - [Tail call optimization](#tail-call-optimization)
@@ -266,6 +267,28 @@ be 16-byte aligned.
 A label no branch targets does not start a block in `verify::block_leaders`.
 Every IR block binds one, and splitting there hid loads from the arithmetic
 right after them.
+
+## A global's address inside its access, and what folding a load costs
+
+`mov rcx, [rip+x]` in place of `lea r8, [rip+x]; mov rcx, [r8]` was worth nothing on Zen 4: 420.9M
+cycles against 420.9M for a random number generator whose state is a global, called 60M times.
+The same with a counter in place, `add qword [rip+n], 1`, was 421.9M. It saves a `lea` and a
+register, so it is a matter of size. No kernel in `live` or `bench` has a global. Not built.
+
+What did move cycles was the load. The generator is `state = state * K + C`, and gcc and clang
+fold the load into the multiply:
+
+| form | cycles |
+|---|---|
+| `imul rax, [state]`, as gcc and clang have it | 620M to 653M |
+| `mov rcx, [state]; imul rax, rcx`, as blitz has it | 421M |
+
+The processor hands a value just stored to a plain `mov` at almost no cost, and to an operation
+that reads memory only after the usual forwarding delay. Through a pointer, `x = *p op K; *p =
+x + 77` took 301M with the load apart, and folded 601M for `imul` and 489M for `add` and `xor`. So
+"a load alone is not folded" is worth up to half the time of a chain through memory, and never
+fold one that may read what the last round stored. An update in place, `xor [p], r`, was as fast
+as the three instructions.
 
 ## Loops whose length is known only at run time
 
