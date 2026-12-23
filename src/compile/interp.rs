@@ -40,7 +40,7 @@ use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
-use crate::ir::vector::{Lanes, SseOp, VecOp};
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, SseOp, VecOp};
 
 type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<NodeHasher>>;
 type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<NodeHasher>>;
@@ -1267,6 +1267,57 @@ fn lane_mask(a: u128, b: u128, l: Lanes, holds: impl Fn(i64, i64) -> bool) -> Va
     })
 }
 
+/// A float operation on each pair of lanes. A smaller or a larger one is an operand as it
+/// is, whichever NaN that may be, and arithmetic makes a new value.
+fn float_lanes(a: u128, b: u128, l: FloatLanes, op: FloatOp) -> Value {
+    let less = |x, y| float_holds(x, y, l, FloatCmp::Lt);
+    pairwise(a, b, l.lanes(), |x, y| {
+        let arithmetic = match op {
+            FloatOp::Add => PureOp::Fadd,
+            FloatOp::Sub => PureOp::Fsub,
+            FloatOp::Mul => PureOp::Fmul,
+            FloatOp::Div => PureOp::Fdiv,
+            FloatOp::Min => return if less(x, y) { x } else { y },
+            FloatOp::Max => return if less(y, x) { x } else { y },
+        };
+        let operands = [x, y].map(|v| match l {
+            FloatLanes::F32x4 => Value::F32(v as u32),
+            FloatLanes::F64x2 => Value::F64(v),
+        });
+        match float_op(&arithmetic, &operands) {
+            Some(Value::F32(r)) => u64::from(r),
+            Some(Value::F64(r)) => r,
+            other => unreachable!("two floats give a float, not {other:?}"),
+        }
+    })
+}
+
+/// Whether the comparison holds of the bits of two floats.
+fn float_holds(x: u64, y: u64, l: FloatLanes, cmp: FloatCmp) -> bool {
+    let value = |v: u64| match l {
+        FloatLanes::F32x4 => f64::from(f32::from_bits(v as u32)),
+        FloatLanes::F64x2 => f64::from_bits(v),
+    };
+    let (x, y) = (value(x), value(y));
+    match cmp {
+        FloatCmp::Eq => x == y,
+        FloatCmp::Lt => x < y,
+        FloatCmp::Le => x <= y,
+        FloatCmp::Unordered => x.is_nan() || y.is_nan(),
+    }
+}
+
+/// All ones in each lane where the comparison holds, else zero.
+fn float_mask(a: u128, b: u128, l: FloatLanes, cmp: FloatCmp) -> Value {
+    pairwise(a, b, l.lanes(), |x, y| {
+        if float_holds(x, y, l, cmp) {
+            u64::MAX
+        } else {
+            0
+        }
+    })
+}
+
 fn interleave(a: u128, b: u128, l: Lanes, high: bool) -> Value {
     let half = l.count() as usize / 2;
     let skip = if high { half } else { 0 };
@@ -1347,9 +1398,16 @@ fn int(args: &[Value], i: usize) -> Option<u64> {
     }
 }
 
+/// What a vector instruction reads above a scalar float, so that one whose answer
+/// depends on it is seen to be wrong.
+const ABOVE_A_SCALAR: u128 = 0xA5A5_5A5A_C3C3_3C3C;
+
 fn vector(args: &[Value], i: usize) -> Option<u128> {
     match args.get(i) {
         Some(Value::Vec(x)) => Some(*x),
+        // A scalar's register holds nothing in particular above it.
+        Some(Value::F32(x)) => Some(ABOVE_A_SCALAR << 32 | u128::from(*x)),
+        Some(Value::F64(x)) => Some(ABOVE_A_SCALAR << 64 | u128::from(*x)),
         _ => None,
     }
 }
@@ -1546,6 +1604,12 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
         VecOp::Pack(l) => two().and_then(|(a, b)| pack(a, b, *l)),
         VecOp::MulEvenU32 => two().map(|(a, b)| multiply_even_dwords(a, b)),
         VecOp::AndNot => two().map(|(a, b)| Value::Vec(!a & b)),
+        VecOp::SplatFloat(l) => {
+            let low = vector(args, 0)? as i64;
+            Some(Value::Vec(l.lanes().splat_bits(low)))
+        }
+        VecOp::Float(op, l) => two().map(|(a, b)| float_lanes(a, b, *l, *op)),
+        VecOp::FloatCmp(cmp, l) => two().map(|(a, b)| float_mask(a, b, *l, *cmp)),
         VecOp::Eq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
         VecOp::Gt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
     }
@@ -1700,6 +1764,8 @@ fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
         SseOp::Pmaddwd => two().map(|(a, b)| multiply_add_words(a, b)),
         SseOp::Pmuludq => two().map(|(a, b)| multiply_even_dwords(a, b)),
         SseOp::Pandn => two().map(|(a, b)| Value::Vec(!a & b)),
+        SseOp::Float(op, l) => two().map(|(a, b)| float_lanes(a, b, *l, *op)),
+        SseOp::FloatCmp(cmp, l) => two().map(|(a, b)| float_mask(a, b, *l, *cmp)),
         SseOp::Pcmpeq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
         SseOp::Pcmpgt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
         SseOp::Punpckl(l) => two().map(|(a, b)| interleave(a, b, *l, false)),

@@ -47,6 +47,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("inverse", inverse),
     ("double_negation", double_negation),
     ("constant_folding", constant_folding),
+    ("float_constant_conversion", float_constant_conversion),
     ("commutativity", commutativity),
     ("reassociation", reassociation),
     ("shift_combining", shift_combining),
@@ -252,6 +253,35 @@ fn double_negation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 }
 
 // ── Constant folding ──────────────────────────────────────────────────────────
+
+/// A constant float converted to the other width is a constant of that width, rounded to
+/// nearest as the conversion at run time rounds it. A NaN is left to the instruction.
+fn float_constant_conversion(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(
+        snap.op,
+        Op::Pure(PureOp::FloatTrunc) | Op::Pure(PureOp::FloatExt)
+    ) {
+        return smallvec![];
+    }
+    let from = egraph.unionfind.find_immutable(snap.children[0]);
+    let constant = egraph.class(from).nodes.iter().find_map(|n| match &n.op {
+        Op::Pure(PureOp::Fconst(bits, Type::F64)) => {
+            let x = f64::from_bits(*bits);
+            let narrow = u64::from((x as f32).to_bits());
+            (!x.is_nan()).then_some(PureOp::Fconst(narrow, Type::F32))
+        }
+        Op::Pure(PureOp::Fconst(bits, Type::F32)) => {
+            let x = f32::from_bits(*bits as u32);
+            let wide = f64::from(x).to_bits();
+            (!x.is_nan()).then_some(PureOp::Fconst(wide, Type::F64))
+        }
+        _ => None,
+    });
+    match constant {
+        Some(k) => smallvec![egraph.add_op(k, &[])],
+        None => smallvec![],
+    }
+}
 
 fn constant_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     if snap.children.len() != 2 {

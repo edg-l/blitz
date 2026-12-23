@@ -328,7 +328,7 @@ fn lanes_of(effects: &[EffectfulOp], body_range: &Range<usize>) -> Result<Lanes,
                 return Err("a store inside the inner loop".into());
             }
             EffectfulOp::Store { ty, .. } => {
-                let lanes = Lanes::of(ty).ok_or_else(|| format!("a {ty:?} store"))?;
+                let lanes = Lanes::holding(ty).ok_or_else(|| format!("a {ty:?} store"))?;
                 counts.insert(lanes.count());
             }
             EffectfulOp::Load { .. } => {}

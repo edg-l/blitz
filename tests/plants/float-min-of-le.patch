@@ -1,0 +1,14 @@
+A choice by `<=` is made by `minps`, which picks the other zero of two.
+check: bash tests/fuzz/run_fuzz.sh 300 float
+
+--- a/src/compile/vectorize/translate.rs
++++ b/src/compile/vectorize/translate.rs
+@@ -450,7 +450,7 @@
+ /// them this choice exactly, for a NaN and for zeros of either sign.
+ fn min_or_max(egraph: &mut EGraph, mask: ClassId, yes: ClassId, no: ClassId) -> Option<ClassId> {
+     let node = single_node(egraph, mask)?;
+-    let Op::Pure(PureOp::Vec(VecOp::FloatCmp(FloatCmp::Lt, lanes))) = node.op else {
++    let Op::Pure(PureOp::Vec(VecOp::FloatCmp(FloatCmp::Lt | FloatCmp::Le, lanes))) = node.op else {
+         return None;
+     };
+     let [less, more] = [node.children[0], node.children[1]].map(|c| egraph.find_immutable(c));

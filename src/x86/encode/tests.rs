@@ -1,5 +1,7 @@
 use super::*;
 use crate::ir::condcode::CondCode;
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
+use crate::x86::inst::{SseBinary, SseShift};
 
 fn enc() -> Encoder {
     Encoder::new()
@@ -445,11 +447,7 @@ fn punpcklqdq_rr() {
     // punpcklqdq xmm0, xmm0  ->  66 0F 6C ModRM(C0). One register named twice
     // is the broadcast: both lanes end up holding the low quadword.
     let mut e = enc();
-    e.encode_sse_binary(
-        crate::x86::inst::SseBinary::Punpckl(crate::ir::vector::Lanes::I64x2),
-        Reg::XMM0,
-        Reg::XMM0,
-    );
+    e.encode_sse_binary(SseBinary::Punpckl(Lanes::I64x2), Reg::XMM0, Reg::XMM0);
     check(&e.buf, &[0x66, 0x0F, 0x6C, 0xC0]);
 }
 
@@ -457,11 +455,7 @@ fn punpcklqdq_rr() {
 fn punpcklqdq_rr_xmm8_xmm15() {
     // REX: R=1 (xmm8 hw=8), B=1 (xmm15 hw=15) => 0x45, after the 66 prefix.
     let mut e = enc();
-    e.encode_sse_binary(
-        crate::x86::inst::SseBinary::Punpckl(crate::ir::vector::Lanes::I64x2),
-        Reg::XMM8,
-        Reg::XMM15,
-    );
+    e.encode_sse_binary(SseBinary::Punpckl(Lanes::I64x2), Reg::XMM8, Reg::XMM15);
     check(&e.buf, &[0x66, 0x45, 0x0F, 0x6C, 0xC7]);
 }
 
@@ -1173,67 +1167,134 @@ fn pxor_rr_low_and_extended_registers() {
 
 // SSE2 integer instructions, bytes from GNU `as` ───────────────────────────
 
+fn sse_binary(op: SseBinary, dst: Reg, src: Reg) -> Vec<u8> {
+    let mut e = enc();
+    e.encode_sse_binary(op, dst, src);
+    e.buf
+}
+
+#[test]
+fn float_lane_encodings_match_the_assembler() {
+    let (single, double) = (FloatLanes::F32x4, FloatLanes::F64x2);
+    check(
+        &sse_binary(SseBinary::Float(FloatOp::Add, single), Reg::XMM1, Reg::XMM9),
+        &[0x41, 0x0F, 0x58, 0xC9],
+    );
+    check(
+        &sse_binary(
+            SseBinary::Float(FloatOp::Sub, double),
+            Reg::XMM10,
+            Reg::XMM2,
+        ),
+        &[0x66, 0x44, 0x0F, 0x5C, 0xD2],
+    );
+    check(
+        &sse_binary(SseBinary::Float(FloatOp::Mul, single), Reg::XMM3, Reg::XMM3),
+        &[0x0F, 0x59, 0xDB],
+    );
+    check(
+        &sse_binary(SseBinary::Float(FloatOp::Div, double), Reg::XMM1, Reg::XMM2),
+        &[0x66, 0x0F, 0x5E, 0xCA],
+    );
+    check(
+        &sse_binary(SseBinary::Float(FloatOp::Min, single), Reg::XMM8, Reg::XMM1),
+        &[0x44, 0x0F, 0x5D, 0xC1],
+    );
+    check(
+        &sse_binary(
+            SseBinary::Float(FloatOp::Max, double),
+            Reg::XMM0,
+            Reg::XMM15,
+        ),
+        &[0x66, 0x41, 0x0F, 0x5F, 0xC7],
+    );
+    check(
+        &sse_binary(
+            SseBinary::FloatCmp(FloatCmp::Lt, single),
+            Reg::XMM1,
+            Reg::XMM9,
+        ),
+        &[0x41, 0x0F, 0xC2, 0xC9, 0x01],
+    );
+    check(
+        &sse_binary(
+            SseBinary::FloatCmp(FloatCmp::Unordered, double),
+            Reg::XMM2,
+            Reg::XMM3,
+        ),
+        &[0x66, 0x0F, 0xC2, 0xD3, 0x03],
+    );
+    check(
+        &sse_binary(
+            SseBinary::FloatCmp(FloatCmp::Eq, single),
+            Reg::XMM9,
+            Reg::XMM10,
+        ),
+        &[0x45, 0x0F, 0xC2, 0xCA, 0x00],
+    );
+    check(
+        &sse_binary(
+            SseBinary::FloatCmp(FloatCmp::Le, double),
+            Reg::XMM0,
+            Reg::XMM1,
+        ),
+        &[0x66, 0x0F, 0xC2, 0xC1, 0x02],
+    );
+}
+
 #[test]
 fn sse2_integer_encodings_match_the_assembler() {
-    use crate::ir::vector::Lanes;
-    use crate::x86::inst::{SseBinary, SseShift};
-
-    let bin = |op, dst, src| {
-        let mut e = enc();
-        e.encode_sse_binary(op, dst, src);
-        e.buf
-    };
     // paddd xmm1, xmm9: REX.B for the extended source.
     check(
-        &bin(SseBinary::Padd(Lanes::I32x4), Reg::XMM1, Reg::XMM9),
+        &sse_binary(SseBinary::Padd(Lanes::I32x4), Reg::XMM1, Reg::XMM9),
         &[0x66, 0x41, 0x0F, 0xFE, 0xC9],
     );
     check(
-        &bin(SseBinary::Psub(Lanes::I8x16), Reg::XMM10, Reg::XMM2),
+        &sse_binary(SseBinary::Psub(Lanes::I8x16), Reg::XMM10, Reg::XMM2),
         &[0x66, 0x44, 0x0F, 0xF8, 0xD2],
     );
     check(
-        &bin(SseBinary::Punpckl(Lanes::I8x16), Reg::XMM3, Reg::XMM3),
+        &sse_binary(SseBinary::Punpckl(Lanes::I8x16), Reg::XMM3, Reg::XMM3),
         &[0x66, 0x0F, 0x60, 0xDB],
     );
     check(
-        &bin(SseBinary::Psadbw, Reg::XMM11, Reg::XMM12),
+        &sse_binary(SseBinary::Psadbw, Reg::XMM11, Reg::XMM12),
         &[0x66, 0x45, 0x0F, 0xF6, 0xDC],
     );
     check(
-        &bin(SseBinary::Pmaddwd, Reg::XMM1, Reg::XMM9),
+        &sse_binary(SseBinary::Pmaddwd, Reg::XMM1, Reg::XMM9),
         &[0x66, 0x41, 0x0F, 0xF5, 0xC9],
     );
     check(
-        &bin(SseBinary::Punpckh(Lanes::I64x2), Reg::XMM2, Reg::XMM3),
+        &sse_binary(SseBinary::Punpckh(Lanes::I64x2), Reg::XMM2, Reg::XMM3),
         &[0x66, 0x0F, 0x6D, 0xD3],
     );
     check(
-        &bin(SseBinary::Pack(Lanes::I16x8), Reg::XMM1, Reg::XMM9),
+        &sse_binary(SseBinary::Pack(Lanes::I16x8), Reg::XMM1, Reg::XMM9),
         &[0x66, 0x41, 0x0F, 0x67, 0xC9],
     );
     check(
-        &bin(SseBinary::Pack(Lanes::I32x4), Reg::XMM2, Reg::XMM3),
+        &sse_binary(SseBinary::Pack(Lanes::I32x4), Reg::XMM2, Reg::XMM3),
         &[0x66, 0x0F, 0x6B, 0xD3],
     );
     check(
-        &bin(SseBinary::Shufps(0x88), Reg::XMM8, Reg::XMM1),
+        &sse_binary(SseBinary::Shufps(0x88), Reg::XMM8, Reg::XMM1),
         &[0x44, 0x0F, 0xC6, 0xC1, 0x88],
     );
     check(
-        &bin(SseBinary::Pmuludq, Reg::XMM0, Reg::XMM15),
+        &sse_binary(SseBinary::Pmuludq, Reg::XMM0, Reg::XMM15),
         &[0x66, 0x41, 0x0F, 0xF4, 0xC7],
     );
     check(
-        &bin(SseBinary::Pcmpgt(Lanes::I32x4), Reg::XMM2, Reg::XMM10),
+        &sse_binary(SseBinary::Pcmpgt(Lanes::I32x4), Reg::XMM2, Reg::XMM10),
         &[0x66, 0x41, 0x0F, 0x66, 0xD2],
     );
     check(
-        &bin(SseBinary::Pandn, Reg::XMM1, Reg::XMM2),
+        &sse_binary(SseBinary::Pandn, Reg::XMM1, Reg::XMM2),
         &[0x66, 0x0F, 0xDF, 0xCA],
     );
     check(
-        &bin(SseBinary::Pcmpeq(Lanes::I8x16), Reg::XMM9, Reg::XMM1),
+        &sse_binary(SseBinary::Pcmpeq(Lanes::I8x16), Reg::XMM9, Reg::XMM1),
         &[0x66, 0x44, 0x0F, 0x74, 0xC9],
     );
 

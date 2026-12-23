@@ -4,7 +4,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
 use crate::ir::machine_code::MachineCode;
 use crate::ir::types::Type;
-use crate::ir::vector::Lanes;
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 
 use super::addr::Addr;
 use super::reg::Reg;
@@ -14,8 +14,8 @@ pub type LabelId = u32;
 pub type Symbol = String;
 
 /// A two-register SSE instruction, `dst = dst op src`: `66 0F op /r` for the
-/// SSE2 integer ops, and `0F C6 /r ib` for `shufps`, which carries an
-/// immediate and no prefix.
+/// SSE2 integer ops and the ones on doubles, and no prefix for those on floats of 32 bits.
+/// `shufps` and the comparisons carry an immediate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseBinary {
     Padd(Lanes),
@@ -39,13 +39,17 @@ pub enum SseBinary {
     /// `pcmpgt{b,w,d}`: all ones where `dst` is greater, signed.
     Pcmpgt(Lanes),
     Pandn,
+    Float(FloatOp, FloatLanes),
+    FloatCmp(FloatCmp, FloatLanes),
 }
 
 impl SseBinary {
     /// The mandatory prefix before `0F`, if any.
     pub fn prefix(self) -> Option<u8> {
         match self {
-            SseBinary::Shufps(_) => None,
+            SseBinary::Shufps(_)
+            | SseBinary::Float(_, FloatLanes::F32x4)
+            | SseBinary::FloatCmp(_, FloatLanes::F32x4) => None,
             _ => Some(0x66),
         }
     }
@@ -54,6 +58,7 @@ impl SseBinary {
     pub fn imm(self) -> Option<u8> {
         match self {
             SseBinary::Shufps(imm) => Some(imm),
+            SseBinary::FloatCmp(cmp, _) => Some(cmp.predicate().0),
             _ => None,
         }
     }
@@ -91,6 +96,8 @@ impl SseBinary {
             }
             SseBinary::Pmuludq => 0xF4,
             SseBinary::Pandn => 0xDF,
+            SseBinary::Float(op, _) => float_opcode(op),
+            SseBinary::FloatCmp(..) => 0xC2,
             SseBinary::Pcmpeq(Lanes::I8x16) => 0x74,
             SseBinary::Pcmpeq(Lanes::I16x8) => 0x75,
             SseBinary::Pcmpeq(Lanes::I32x4) => 0x76,
@@ -175,13 +182,16 @@ impl AluOp {
     }
 }
 
-/// A scalar floating-point operation of two values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FloatOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
+/// The opcode byte after `0F` of a float operation, the same for a scalar and for lanes.
+pub fn float_opcode(op: FloatOp) -> u8 {
+    match op {
+        FloatOp::Add => 0x58,
+        FloatOp::Mul => 0x59,
+        FloatOp::Sub => 0x5C,
+        FloatOp::Min => 0x5D,
+        FloatOp::Div => 0x5E,
+        FloatOp::Max => 0x5F,
+    }
 }
 
 /// A physical register or virtual register operand.

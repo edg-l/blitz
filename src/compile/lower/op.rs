@@ -86,6 +86,12 @@ impl PlacedOp<'_> {
                 dst: Operand::Reg(self.dst()?),
                 imm: *value,
             }]),
+            // Clearing a register needs no unit and no other register.
+            PureOp::Fconst(0, _) => {
+                let dst = Operand::Reg(self.dst()?);
+                let src = dst.clone();
+                Ok(vec![MachInst::PxorRR { dst, src }])
+            }
             PureOp::Fconst(bits, _) => Ok(vec![
                 MachInst::MovRI {
                     size: OpSize::S64,
@@ -535,6 +541,8 @@ impl PlacedOp<'_> {
             SseOp::Punpckh(l) => return self.sse_binary(SseBinary::Punpckh(l)),
             SseOp::Pack(l) => return self.sse_binary(SseBinary::Pack(l)),
             SseOp::Shufps(imm) => return self.sse_binary(SseBinary::Shufps(imm)),
+            SseOp::Float(op, l) => return self.sse_binary(SseBinary::Float(op, l)),
+            SseOp::FloatCmp(cmp, l) => return self.sse_binary(SseBinary::FloatCmp(cmp, l)),
             SseOp::PsllI(lanes, imm) => return shift(SseShift::Left, lanes, imm),
             SseOp::PsrlI(lanes, imm) => return shift(SseShift::RightLogical, lanes, imm),
             SseOp::PsraI(lanes, imm) => return shift(SseShift::RightArith, lanes, imm),

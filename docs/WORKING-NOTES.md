@@ -11,15 +11,16 @@ wrong.
 
 ## Where it stands
 
-- **`x0.79` against `gcc -O2` (14.2), `x1.04` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.75` against `gcc -O2` (14.2), `x0.99` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
   By age: the first 24 are `x0.78` and `x0.97`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.89` and `x1.19`, but
-  **`x1.05` and `x1.40` without `blend_pixels`**, which alone is `x0.15`. Those 12
+  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.76` and `x1.02`, but
+  **`x1.01` and `x1.21` without `blend_pixels`, `heat_grid` and `particles`**, which blitz vectorizes
+  and `gcc -O2` does not. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
-  Worst against clang: `particles` (`x3.71`), `crc_bits` (`x2.93`), `nested_carried` (`x1.81`),
+  Worst against gcc: `struct_fields` (`x1.28`), `read_numbers` (`x1.16`).
+  Worst against clang: `crc_bits` (`x2.96`), `nested_carried` (`x1.81`),
   `tail_recursion` (`x1.80`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
@@ -126,11 +127,10 @@ where one target and one e-graph can do what gcc and clang do not.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
-  Also refused, each now with a kernel: floating-point stores (`heat_grid`, `particles`). **Next**: clang's
-  vector loop takes `particles` from 10.3M cycles to 3.3M and `heat_grid` from 6.3M to 4.3M; blitz takes 11.1M
-  and 6.5M. It needs float lanes in `ir::vector` (add, sub, mul, compare) and lanes picked by a
-  float comparison in `vectorize/flatten.rs`. Sums stay scalar: adding floats in another order changes the result.
-  *First*: `heat_grid`, which has no branch.
+  Floats have lanes of their own (`FloatLanes`). One total over a loop of floats stays scalar, since adding
+  in another order changes the result. `heat_grid` is still `x1.21` against clang, which does two vectors
+  a round in a loop of runtime length, as in *First* below. Not there yet: conversions between floats and
+  integers or of one width to the other, and choices by a float where an integer of another width is stored.
   A narrow store computed from a wider value goes through lanes twice as wide (`vectorize/widen.rs`). Not there yet:
   the loop's counter, a `Select` or a reduction in the wide lanes, and values needing four times the width.
   *First*: a second accumulator for a loop of runtime length, which needs a loop for the

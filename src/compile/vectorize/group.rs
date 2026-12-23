@@ -106,7 +106,7 @@ pub(super) fn groups_of(
             EffectfulOp::Store { val, ty, .. } => (true, val.class(), ty),
             _ => unreachable!("`body_of` admits only loads and stores"),
         };
-        if Lanes::of(ty) != Some(lanes) || scalar(position) {
+        if Lanes::holding(ty) != Some(lanes) || scalar(position) {
             continue;
         }
         let kind = if is_store { "store" } else { "load" };

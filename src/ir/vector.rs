@@ -60,6 +60,12 @@ impl Lanes {
         }
     }
 
+    /// The lanes as wide as a scalar type, integer or float. A load, a store or a
+    /// shuffle moves the bits and does not ask which.
+    pub fn holding(ty: &Type) -> Option<Lanes> {
+        Lanes::of(ty).or_else(|| FloatLanes::of(ty).map(FloatLanes::lanes))
+    }
+
     /// `b`, `w`, `d`, `q`: the suffix SSE mnemonics give the lane width.
     pub fn suffix(self) -> char {
         match self {
@@ -83,6 +89,96 @@ impl Lanes {
     pub fn iota_bits(self) -> u128 {
         let bits = self.lane_bits();
         (0..self.count()).fold(0, |acc, i| acc | ((i as u128) << (i * bits)))
+    }
+}
+
+/// How an operation on floats divides a `V128`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FloatLanes {
+    F32x4,
+    F64x2,
+}
+
+impl FloatLanes {
+    pub fn of(ty: &Type) -> Option<FloatLanes> {
+        match ty {
+            Type::F32 => Some(FloatLanes::F32x4),
+            Type::F64 => Some(FloatLanes::F64x2),
+            _ => None,
+        }
+    }
+
+    /// The integer lanes of the same width, which a comparison's mask is in.
+    pub fn lanes(self) -> Lanes {
+        match self {
+            FloatLanes::F32x4 => Lanes::I32x4,
+            FloatLanes::F64x2 => Lanes::I64x2,
+        }
+    }
+
+    /// The scalar type one lane holds.
+    pub fn lane_type(self) -> Type {
+        match self {
+            FloatLanes::F32x4 => Type::F32,
+            FloatLanes::F64x2 => Type::F64,
+        }
+    }
+
+    /// `ps` or `pd`: the suffix SSE mnemonics give the lane type.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            FloatLanes::F32x4 => "ps",
+            FloatLanes::F64x2 => "pd",
+        }
+    }
+}
+
+/// Arithmetic on two floats, scalar or lane by lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FloatOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    /// `a < b ? a : b`, so `b` where either is a NaN or both are zeros.
+    Min,
+    /// `a > b ? a : b`, so `b` where either is a NaN or both are zeros.
+    Max,
+}
+
+impl FloatOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatOp::Add => "add",
+            FloatOp::Sub => "sub",
+            FloatOp::Mul => "mul",
+            FloatOp::Div => "div",
+            FloatOp::Min => "min",
+            FloatOp::Max => "max",
+        }
+    }
+}
+
+/// A comparison of two floats. The first three are false of a NaN. The negations are
+/// left out, since a mask can be read the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FloatCmp {
+    Eq,
+    Lt,
+    Le,
+    /// Either operand is a NaN.
+    Unordered,
+}
+
+impl FloatCmp {
+    /// `cmpps`'s immediate, and the name it is written with.
+    pub fn predicate(self) -> (u8, &'static str) {
+        match self {
+            FloatCmp::Eq => (0, "eq"),
+            FloatCmp::Lt => (1, "lt"),
+            FloatCmp::Le => (2, "le"),
+            FloatCmp::Unordered => (3, "unord"),
+        }
     }
 }
 
@@ -149,6 +245,11 @@ pub enum VecOp {
     Gt(Lanes),
     /// The bits of the second operand the first does not have: `!a & b`.
     AndNot,
+    /// Every lane the scalar float operand.
+    SplatFloat(FloatLanes),
+    Float(FloatOp, FloatLanes),
+    /// All ones in each lane where the comparison holds, else zero.
+    FloatCmp(FloatCmp, FloatLanes),
 }
 
 impl VecOp {
@@ -181,9 +282,20 @@ impl VecOp {
                 );
                 Type::V128
             }
+            VecOp::SplatFloat(lanes) => {
+                expect(1);
+                assert!(
+                    child_types[0] == lanes.lane_type(),
+                    "{self:?} takes its lane type, got {:?}",
+                    child_types[0]
+                );
+                Type::V128
+            }
             VecOp::Add(_)
             | VecOp::Sub(_)
             | VecOp::Mul(_)
+            | VecOp::Float(..)
+            | VecOp::FloatCmp(..)
             | VecOp::And
             | VecOp::Or
             | VecOp::Xor
@@ -269,6 +381,10 @@ pub enum SseOp {
     Pcmpgt(Lanes),
     /// `pandn`: `!dst & src`.
     Pandn,
+    /// `addps`, `mulpd` and the like.
+    Float(FloatOp, FloatLanes),
+    /// `cmpps`, `cmppd`.
+    FloatCmp(FloatCmp, FloatLanes),
 }
 
 impl SseOp {
@@ -291,6 +407,8 @@ impl SseOp {
             | SseOp::Pmuludq
             | SseOp::Pcmpeq(_)
             | SseOp::Pcmpgt(_)
+            | SseOp::Float(..)
+            | SseOp::FloatCmp(..)
             | SseOp::Pandn => 2,
             SseOp::PsllI(..)
             | SseOp::PsrlI(..)
@@ -311,7 +429,8 @@ impl SseOp {
         )
     }
 
-    /// Whether the two operands may trade places.
+    /// Whether the two operands may trade places. No float operation's do: of two NaNs
+    /// the result is the first.
     pub fn commutes(&self) -> bool {
         matches!(
             self,
@@ -356,6 +475,13 @@ impl SseOp {
             | SseOp::Pcmpgt(_)
             | SseOp::Pandn => (1.0, 0.33, 4.0),
             SseOp::Pmullw => (3.0, 0.5, 4.0),
+            SseOp::Float(op, lanes) => match (op, lanes) {
+                (FloatOp::Div, FloatLanes::F32x4) => (10.5, 3.5, 3.0),
+                (FloatOp::Div, FloatLanes::F64x2) => (13.0, 5.0, 4.0),
+                (FloatOp::Min | FloatOp::Max, _) => (1.0, 0.5, 3.0),
+                _ => (3.0, 0.5, 3.0),
+            },
+            SseOp::FloatCmp(..) => (1.0, 0.5, 4.0),
             SseOp::Psadbw => (3.0, 1.0, 4.0),
             SseOp::Pmaddwd | SseOp::Pmuludq => (3.0, 0.5, 4.0),
             SseOp::Punpckl(_) | SseOp::Punpckh(_) | SseOp::Shufps(_) | SseOp::Pack(_) => {
@@ -387,6 +513,8 @@ impl SseOp {
             SseOp::Pcmpeq(l) => format!("x86_pcmpeq{}", l.suffix()),
             SseOp::Pcmpgt(l) => format!("x86_pcmpgt{}", l.suffix()),
             SseOp::Pandn => "x86_pandn".into(),
+            SseOp::Float(op, l) => format!("x86_{}{}", op.name(), l.suffix()),
+            SseOp::FloatCmp(cmp, l) => format!("x86_cmp{}{}", cmp.predicate().1, l.suffix()),
             SseOp::PsllI(l, n) => format!("x86_psll{}({n})", l.suffix()),
             SseOp::PsrlI(l, n) => format!("x86_psrl{}({n})", l.suffix()),
             SseOp::PsraI(l, n) => format!("x86_psra{}({n})", l.suffix()),
@@ -434,6 +562,9 @@ impl std::fmt::Display for VecOp {
             VecOp::Eq(l) => write!(f, "veq.{l:?}"),
             VecOp::Gt(l) => write!(f, "vgt.{l:?}"),
             VecOp::AndNot => write!(f, "vandnot"),
+            VecOp::SplatFloat(l) => write!(f, "vsplat.{l:?}"),
+            VecOp::Float(op, l) => write!(f, "v{}.{l:?}", op.name()),
+            VecOp::FloatCmp(cmp, l) => write!(f, "v{}.{l:?}", cmp.predicate().1),
             VecOp::Shuffle32(imm) => write!(f, "vshuffle32(0x{imm:02x})"),
             VecOp::Extract0(l) => write!(f, "vextract0.{l:?}"),
         }

@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compile::alias::{AddrBase, AliasInfo};
 use crate::compile::cfg::successor_ids;
 use crate::compile::escape::escaped_slots;
-use crate::compile::ifconv::{flags_of, is_integer_cc};
+use crate::compile::ifconv::flags_of;
 use crate::compile::licm::LoopInfo;
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
@@ -120,7 +120,7 @@ pub(super) fn body_of(
             .ok_or("the body holds a loop")?;
         entered.insert(idx);
         let args = control
-            .args_to(egraph, id)?
+            .args_to(egraph, id)
             .expect("a block control is at is passed something");
         for (i, arg) in args.into_iter().enumerate() {
             if let Some(param) = egraph.block_param_class(id, i as u32) {
@@ -135,7 +135,7 @@ pub(super) fn body_of(
             memory.run(func, egraph, op, (&control, id), &mut body)?;
         }
         let next = after(egraph, last)?;
-        control = control.moved(egraph, id, &next)?;
+        control = control.moved(egraph, id, &next);
     }
     if entered.len() != loop_info.body.len() {
         return Err("the loop has blocks the body does not reach".into());
@@ -219,7 +219,7 @@ impl Memory<'_> {
                 });
                 body.effects.push(op.clone());
             }
-            EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
+            EffectfulOp::Store { ty, .. } if Lanes::holding(ty).is_none() => {
                 return Err(format!("a {ty:?} store"));
             }
             EffectfulOp::Store { addr, val, ty, .. } => {
@@ -231,7 +231,7 @@ impl Memory<'_> {
                     if !old.stored && !self.may_store(func, egraph, addr.class()) {
                         return Err("a store under a branch to memory others may see".into());
                     }
-                    value = control.value_after(egraph, at, value, old.value)?;
+                    value = control.value_after(egraph, at, value, old.value);
                     body.branch_store = true;
                 }
                 self.store(egraph, addr.class(), ty, value);
@@ -311,13 +311,10 @@ fn after(egraph: &mut EGraph, terminator: &EffectfulOp) -> Result<Control, Strin
             false_args,
             ..
         } => {
-            if !is_integer_cc(*cc) {
-                return Err("a floating-point condition".into());
-            }
             let flags = flags_of(egraph, cond.class());
             let yes = Control::At(*bb_true, true_args.class_ids().collect());
             let no = Control::At(*bb_false, false_args.class_ids().collect());
-            Control::choice(egraph, *cc, flags, yes, no)
+            Ok(Control::choice(egraph, *cc, flags, yes, no))
         }
         _ => Err("the body leaves the function".into()),
     }
@@ -332,10 +329,10 @@ impl Control {
         flags: ClassId,
         yes: Control,
         no: Control,
-    ) -> Result<Control, String> {
-        Ok(match (yes, no) {
+    ) -> Control {
+        match (yes, no) {
             (Control::At(a, yes), Control::At(b, no)) if a == b => {
-                Control::At(a, select_each(egraph, cc, flags, &yes, &no)?)
+                Control::At(a, select_each(egraph, cc, flags, &yes, &no))
             }
             (yes, no) => Control::Choice {
                 cc,
@@ -343,7 +340,7 @@ impl Control {
                 yes: Box::new(yes),
                 no: Box::new(no),
             },
-        })
+        }
     }
 
     /// Appends the block at the end of every path.
@@ -360,13 +357,13 @@ impl Control {
     /// Returns what `block` is passed, if a path leads there. On a path that leads
     /// elsewhere the values are never read, so a branch with one side at `block` is
     /// that side.
-    fn args_to(&self, egraph: &mut EGraph, block: BlockId) -> Result<Option<Vec<ClassId>>, String> {
+    fn args_to(&self, egraph: &mut EGraph, block: BlockId) -> Option<Vec<ClassId>> {
         match self {
-            Control::At(at, args) => Ok((*at == block).then(|| args.clone())),
+            Control::At(at, args) => (*at == block).then(|| args.clone()),
             Control::Choice { cc, flags, yes, no } => {
-                match (yes.args_to(egraph, block)?, no.args_to(egraph, block)?) {
-                    (Some(yes), Some(no)) => select_each(egraph, *cc, *flags, &yes, &no).map(Some),
-                    (yes, no) => Ok(yes.or(no)),
+                match (yes.args_to(egraph, block), no.args_to(egraph, block)) {
+                    (Some(yes), Some(no)) => Some(select_each(egraph, *cc, *flags, &yes, &no)),
+                    (yes, no) => yes.or(no),
                 }
             }
         }
@@ -379,25 +376,26 @@ impl Control {
         block: BlockId,
         new: ClassId,
         old: ClassId,
-    ) -> Result<ClassId, String> {
+    ) -> ClassId {
         match self {
-            Control::At(at, _) => Ok(if *at == block { new } else { old }),
+            Control::At(at, _) if *at == block => new,
+            Control::At(..) => old,
             Control::Choice { cc, flags, yes, no } => {
-                let yes = yes.value_after(egraph, block, new, old)?;
-                let no = no.value_after(egraph, block, new, old)?;
-                Ok(select_each(egraph, *cc, *flags, &[yes], &[no])?[0])
+                let yes = yes.value_after(egraph, block, new, old);
+                let no = no.value_after(egraph, block, new, old);
+                select_each(egraph, *cc, *flags, &[yes], &[no])[0]
             }
         }
     }
 
     /// Returns this with every path at `block` moved on to `next`.
-    fn moved(self, egraph: &mut EGraph, block: BlockId, next: &Control) -> Result<Control, String> {
+    fn moved(self, egraph: &mut EGraph, block: BlockId, next: &Control) -> Control {
         match self {
-            Control::At(at, _) if at == block => Ok(next.clone()),
-            Control::At(..) => Ok(self),
+            Control::At(at, _) if at == block => next.clone(),
+            Control::At(..) => self,
             Control::Choice { cc, flags, yes, no } => {
-                let yes = yes.moved(egraph, block, next)?;
-                let no = no.moved(egraph, block, next)?;
+                let yes = yes.moved(egraph, block, next);
+                let no = no.moved(egraph, block, next);
                 Control::choice(egraph, cc, flags, yes, no)
             }
         }
@@ -411,17 +409,15 @@ fn select_each(
     flags: ClassId,
     yes: &[ClassId],
     no: &[ClassId],
-) -> Result<Vec<ClassId>, String> {
+) -> Vec<ClassId> {
     yes.iter()
         .zip(no)
         .map(|(&a, &b)| {
             let [a, b] = [a, b].map(|c| egraph.unionfind.find_immutable(c));
             if a == b {
-                Ok(a)
-            } else if egraph.class(a).ty.is_integer() {
-                Ok(egraph.add_op(PureOp::Select(cc), &[flags, a, b]))
+                a
             } else {
-                Err("a branch picks a value that is not an integer".into())
+                egraph.add_op(PureOp::Select(cc), &[flags, a, b])
             }
         })
         .collect()

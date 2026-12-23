@@ -9,7 +9,7 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
-use crate::ir::vector::{Lanes, VecOp};
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, VecOp};
 
 use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
@@ -145,8 +145,13 @@ impl Translator<'_> {
     pub(super) fn translate(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
         let lanes = self.lanes;
         let ty = egraph.class(c).ty.clone();
-        // Narrower than a lane, the value's low bits are not the lane's.
-        if !ty.is_integer() || ty.bit_width() < lanes.lane_bits() {
+        let floats = FloatLanes::of(&ty);
+        let fits = match floats {
+            Some(floats) => floats.lanes() == lanes,
+            // Narrower than a lane, the value's low bits are not the lane's.
+            None => ty.is_integer() && ty.bit_width() >= lanes.lane_bits(),
+        };
+        if !fits {
             return None;
         }
         if c == self.counter {
@@ -173,7 +178,8 @@ impl Translator<'_> {
             )
         {
             let scalar = self.scalar(egraph, c)?;
-            return Some(Self::vec(egraph, VecOp::Splat(lanes), &[scalar]));
+            let splat = floats.map_or(VecOp::Splat(lanes), VecOp::SplatFloat);
+            return Some(Self::vec(egraph, splat, &[scalar]));
         }
 
         let node = single_node(egraph, c)?.clone();
@@ -184,6 +190,10 @@ impl Translator<'_> {
             Op::Pure(PureOp::And) => Some(VecOp::And),
             Op::Pure(PureOp::Or) => Some(VecOp::Or),
             Op::Pure(PureOp::Xor) => Some(VecOp::Xor),
+            Op::Pure(PureOp::Fadd) => floats.map(|l| VecOp::Float(FloatOp::Add, l)),
+            Op::Pure(PureOp::Fsub) => floats.map(|l| VecOp::Float(FloatOp::Sub, l)),
+            Op::Pure(PureOp::Fmul) => floats.map(|l| VecOp::Float(FloatOp::Mul, l)),
+            Op::Pure(PureOp::Fdiv) => floats.map(|l| VecOp::Float(FloatOp::Div, l)),
             // SSE2 multiplies 16-bit lanes, and the e-graph builds 32-bit
             // ones from `pmuludq`; other widths need a constant factor, which
             // it turns into shifts and adds.
@@ -230,7 +240,10 @@ impl Translator<'_> {
                 let (mask, picks_first) = self.mask(egraph, cc, child(0))?;
                 let (a, b) = (self.of(egraph, child(1))?, self.of(egraph, child(2))?);
                 let (yes, no) = if picks_first { (a, b) } else { (b, a) };
-                Some(blend(egraph, mask, yes, no))
+                Some(
+                    min_or_max(egraph, mask, yes, no)
+                        .unwrap_or_else(|| blend(egraph, mask, yes, no)),
+                )
             }
             _ => None,
         }
@@ -353,6 +366,12 @@ impl Translator<'_> {
     ) -> Option<(ClassId, bool)> {
         let lanes = self.lanes;
         let node = single_node(egraph, flags)?;
+        if let Op::Pure(PureOp::Fcmp(_)) = node.op {
+            let [a, b] = [node.children[0], node.children[1]];
+            let floats = FloatLanes::of(&egraph.class(egraph.unionfind.find_immutable(a)).ty)?;
+            let (a, b) = (self.of(egraph, a)?, self.of(egraph, b)?);
+            return compare_float_lanes(egraph, floats, cc, a, b);
+        }
         if !matches!(node.op, Op::Pure(PureOp::Icmp(_))) || lanes == Lanes::I64x2 {
             return None;
         }
@@ -395,6 +414,54 @@ pub(super) fn compare_lanes(
     Some((Translator::vec(egraph, op, &args), holds))
 }
 
+/// [`compare_lanes`] for floats, with `cc` read as the scalar comparison sets the flags:
+/// a NaN sets the ones of "below" and of "equal" both.
+fn compare_float_lanes(
+    egraph: &mut EGraph,
+    lanes: FloatLanes,
+    cc: CondCode,
+    a: ClassId,
+    b: ClassId,
+) -> Option<(ClassId, bool)> {
+    let (cmp, args, holds) = match cc {
+        CondCode::Ugt => (FloatCmp::Lt, [b, a], true),
+        CondCode::Ule => (FloatCmp::Lt, [b, a], false),
+        CondCode::Uge => (FloatCmp::Le, [b, a], true),
+        CondCode::Ult => (FloatCmp::Le, [b, a], false),
+        CondCode::OrdEq => (FloatCmp::Eq, [a, b], true),
+        CondCode::UnordNe => (FloatCmp::Eq, [a, b], false),
+        CondCode::Parity => (FloatCmp::Unordered, [a, b], true),
+        CondCode::NotParity => (FloatCmp::Unordered, [a, b], false),
+        // The equal flag alone is set by a NaN too. The signed codes read flags a float
+        // comparison clears.
+        CondCode::Eq
+        | CondCode::Ne
+        | CondCode::Slt
+        | CondCode::Sle
+        | CondCode::Sgt
+        | CondCode::Sge => return None,
+    };
+    let mask = Translator::vec(egraph, VecOp::FloatCmp(cmp, lanes), &args);
+    Some((mask, holds))
+}
+
+/// The choice between two values by which of them is less, as one operation. `minps`
+/// and `maxps` give their second operand where a comparison with `<` fails, which makes
+/// them this choice exactly, for a NaN and for zeros of either sign.
+fn min_or_max(egraph: &mut EGraph, mask: ClassId, yes: ClassId, no: ClassId) -> Option<ClassId> {
+    let node = single_node(egraph, mask)?;
+    let Op::Pure(PureOp::Vec(VecOp::FloatCmp(FloatCmp::Lt, lanes))) = node.op else {
+        return None;
+    };
+    let [less, more] = [node.children[0], node.children[1]].map(|c| egraph.find_immutable(c));
+    let op = match [yes, no].map(|c| egraph.find_immutable(c)) {
+        [a, b] if [a, b] == [less, more] => FloatOp::Min,
+        [a, b] if [a, b] == [more, less] => FloatOp::Max,
+        _ => return None,
+    };
+    Some(Translator::vec(egraph, VecOp::Float(op, lanes), &[yes, no]))
+}
+
 /// `yes` in the lanes `mask` is ones in and `no` in the others.
 ///
 /// Built as `no ^ ((yes ^ no) & mask)`, which the rules shorten where one side is zero.
@@ -429,4 +496,63 @@ pub(super) fn offset(egraph: &mut EGraph, addr: ClassId, bytes: i64) -> ClassId 
     let ty = egraph.class(addr).ty.clone();
     let k = egraph.add_op(PureOp::Iconst(bytes, ty), &[]);
     egraph.add_op(PureOp::Add, &[addr, k])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `cc` holds after `ucomisd` of `a` with `b`.
+    fn after_ucomis(cc: CondCode, a: f64, b: f64) -> bool {
+        let unordered = a.is_nan() || b.is_nan();
+        let (zero, carry) = (a == b || unordered, a < b || unordered);
+        match cc {
+            CondCode::Ugt => !carry && !zero,
+            CondCode::Uge => !carry,
+            CondCode::Ult => carry,
+            CondCode::Ule => carry || zero,
+            CondCode::OrdEq => zero && !unordered,
+            CondCode::UnordNe => !zero || unordered,
+            CondCode::Parity => unordered,
+            CondCode::NotParity => !unordered,
+            _ => unreachable!("{cc:?} is not one a float comparison is read with"),
+        }
+    }
+
+    #[test]
+    fn a_float_mask_says_what_the_scalar_flags_say() {
+        let values = [f64::NAN, -1.0, -0.0, 0.0, 1.0];
+        for cc in [
+            CondCode::Ugt,
+            CondCode::Uge,
+            CondCode::Ult,
+            CondCode::Ule,
+            CondCode::OrdEq,
+            CondCode::UnordNe,
+            CondCode::Parity,
+            CondCode::NotParity,
+        ] {
+            let mut g = EGraph::new();
+            let [a, b] = [1, 2].map(|bits| Translator::vec(&mut g, VecOp::Const(bits), &[]));
+            let (mask, holds) = compare_float_lanes(&mut g, FloatLanes::F64x2, cc, a, b)
+                .unwrap_or_else(|| panic!("{cc:?} has no mask"));
+            let node = single_node(&g, mask).expect("one comparison").clone();
+            let Op::Pure(PureOp::Vec(VecOp::FloatCmp(cmp, _))) = node.op else {
+                panic!("{cc:?} is {:?}", node.op);
+            };
+            for (x, y) in values
+                .iter()
+                .flat_map(|x| values.iter().map(move |y| (*x, *y)))
+            {
+                let [p, q] = [0, 1].map(|k| if node.children[k] == a { x } else { y });
+                let ones = match cmp {
+                    FloatCmp::Eq => p == q,
+                    FloatCmp::Lt => p < q,
+                    FloatCmp::Le => p <= q,
+                    FloatCmp::Unordered => p.is_nan() || q.is_nan(),
+                };
+                assert_eq!(ones == holds, after_ucomis(cc, x, y), "{x} {cc:?} {y}");
+            }
+        }
+    }
 }

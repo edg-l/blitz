@@ -7,9 +7,15 @@
 - `EffectfulOp::Load` has a new field, `within`: the object the load reads a part of.
 - `FunctionBuilder::load_field` promises that the whole aggregate can be read. Use `load` on the
   field's address where only the front of it was allocated.
+- `x86::inst::FloatOp` is now `ir::vector::FloatOp`, and `VecOp` and `SseOp` have new variants for
+  floats.
 
 ### Changed
 
+- Loops that compute and store `float` or `double` values are vectorized, also where `if`s choose the
+  value, and so is a nest that computes one float total per element. Every element is rounded as the
+  scalar loop rounds it. A single total over the loop stays scalar.
+- A constant converted between `float` and `double` is a constant of the other type.
 - An `if` that picks one of two fields of a struct loads both and picks without a branch, as in a
   search tree's step to its left or right child. Lookups with random keys take 14% to 62% fewer
   cycles, and a tree that has become a list takes 31% more.

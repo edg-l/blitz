@@ -64,6 +64,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
+- [Floats in lanes: 3.5 times on `particles`](#floats-in-lanes-35-times-on-particles)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
@@ -2768,6 +2769,39 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+
+## Floats in lanes: 3.5 times on `particles`
+
+Loops that store floats, and nests with one float total per element, run in `FloatLanes`. Millions of cycles:
+
+| kernel | scalar | lanes | gcc -O2 | clang -O2 |
+|---|---|---|---|---|
+| `particles`, two `if`s a round | 11.1 | 3.15 | 10.2 | 3.25 |
+| `heat_grid`, a stencil of doubles | 6.52 | 5.01 | 6.28 | 4.28 |
+
+`y[i] = y[i] + a * x[i]` through two pointers, so with the overlap check on entry, against
+the scalar loop:
+
+| elements | 2 | 4 | 8 | 16 | 64 | 512 |
+|---|---|---|---|---|---|---|
+| `float` | 0% | -19% | -58% | -79% | -88% | -90% |
+| `double` | +8% | -15% | -58% | -74% | -79% | -81% |
+
+clang's loop does two vectors a round and takes 25% fewer cycles than ours from 64 elements on.
+
+**What a comparison means for a NaN decides the instruction.**
+
+- SSE2 has a mask for `<`, `<=`, `==` and unordered. The flags `ucomiss` leaves also state the
+  opposites, which hold for a NaN, so those take the same mask and swap the two values.
+- `minps(a, b)` is `a < b ? a : b` exactly, NaN and zeros included, and `maxps` is the same for `>`.
+  With `<=` in place of `<`, the other of two zeros is picked, so those keep a mask.
+- No float operation commutes. Of two NaNs, x86 returns the first operand.
+
+**What the tests missed at first.** Taking `minps` for `<=` passed 300 programs: the only
+difference is the sign of a zero, so a quarter of `gen_float.py`'s programs now hold mostly zeros.
+Taking `!(a <= b)` for `a > b` passed as well. A unit test compares every condition code
+with every pair of a NaN, both zeros and two numbers. `BLITZ_VERIFY=run` had to learn that a
+smaller or larger one returns its operand's NaN as it is, where arithmetic makes one.
 
 ## Both children loaded and one picked: 14% to 62% on a search tree
 

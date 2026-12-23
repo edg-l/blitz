@@ -95,7 +95,7 @@ Source (C via tinyc)
 
 ## Source
 
-- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `machine_code.rs` (code from outside the compiler that a function runs, and the registers it takes), `vector.rs` (`Lanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
+- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `machine_code.rs` (code from outside the compiler that a function runs, and the registers it takes), `vector.rs` (`Lanes` and `FloatLanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
   `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
   | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args). A new op states its
   type in `op/typing.rs` and its register classes in `op/classes.rs`
@@ -141,7 +141,7 @@ Source (C via tinyc)
     straight line, or branches around values and stores, storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shifts, truncation,
-    extension and a choice by a compare), with accesses grouped into records (fields of one stride,
+    extension, float add, sub, mul and div, and a choice by a compare), with accesses grouped into records (fields of one stride,
     de-interleaved by even/odd lane picks) or gathered a lane at a time, becomes a
     `V128` loop **spliced in front of** the original, which is then the scalar
     tail -- why the tail is free, why a short trip count needs no case, and why
@@ -224,7 +224,8 @@ Source (C via tinyc)
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
   calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
-  linked structs whose `if`s choose which field to read), `oracles.sh` (the
+  linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
+  NaNs and zeros of both signs), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -252,7 +253,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

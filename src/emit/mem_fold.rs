@@ -34,8 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::emit::dead_inst::live_out_sets;
+use crate::ir::vector::FloatOp;
 use crate::x86::addr::Addr;
-use crate::x86::inst::{AluOp, FloatOp, LabelId, MachInst, OpSize, Operand};
+use crate::x86::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::{Reg, RegSet};
 
 /// Replaces each foldable store in `insts` with the memory form and adds the load

@@ -507,7 +507,7 @@ fn class_type(egraph: &EGraph, class: ClassId) -> Type {
 }
 
 /// The condition codes a `cmov` can test in one instruction.
-pub(super) fn is_integer_cc(cc: CondCode) -> bool {
+fn is_integer_cc(cc: CondCode) -> bool {
     !matches!(
         cc,
         CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe

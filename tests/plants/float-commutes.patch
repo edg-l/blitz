@@ -1,0 +1,13 @@
+Float subtraction in lanes may trade its operands for a register.
+check: bash tests/fuzz/run_fuzz.sh 300 float
+
+--- a/src/ir/vector.rs
++++ b/src/ir/vector.rs
+@@ -443,6 +443,7 @@
+                 | SseOp::Pmaddwd
+                 | SseOp::Pmuludq
+                 | SseOp::Pcmpeq(_)
++                | SseOp::Float(..)
+         )
+     }
+ 

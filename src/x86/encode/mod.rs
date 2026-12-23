@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use crate::ir::condcode::CondCode;
 
 use super::addr::Addr;
-use super::inst::{AluOp, FloatOp, LabelId, MachInst, OpSize, Operand};
+use super::inst::{AluOp, LabelId, MachInst, OpSize, Operand, float_opcode};
 use super::reg::Reg;
 use crate::ir::machine_code::MachineCode;
+use crate::ir::vector::FloatOp;
 
 // ── Relocation ────────────────────────────────────────────────────────────────
 

@@ -46,6 +46,10 @@
 //! value exactly a lane wide, or extended from one that is. Any other is computed in
 //! lanes twice as wide and packed ([`widen`]). A division refuses the loop.
 //!
+//! Floats are computed in lanes of their own type, each operation the one the scalar loop
+//! makes, so every element rounds the same. A sum of floats across iterations stays
+//! scalar, since another order would round it differently.
+//!
 //! A load from an address the loop does not move is read once and splatted.
 //!
 //! # Branches
@@ -118,7 +122,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
-use crate::ir::vector::Lanes;
+use crate::ir::vector::{FloatLanes, Lanes};
 
 use super::cfg::predecessor_indices;
 use super::dependence::{Access, OverlapCheck, overlap_checks};
@@ -607,7 +611,7 @@ fn vectorize_loop(
     let store_lanes: Vec<Lanes> = effects
         .iter()
         .filter_map(|op| match op {
-            EffectfulOp::Store { ty, .. } => Lanes::of(ty),
+            EffectfulOp::Store { ty, .. } => Lanes::holding(ty),
             _ => None,
         })
         .collect();
@@ -649,7 +653,7 @@ fn vectorize_loop(
     });
 
     let uniform = |at: usize| {
-        matches!(&effects[at], EffectfulOp::Load { ty, .. } if ty.is_integer())
+        matches!(&effects[at], EffectfulOp::Load { ty, .. } if Lanes::holding(ty).is_some())
             && accesses[at].per_iteration(&iv) == Some(0)
     };
     let groups = groups_of(&effects, &accesses, &iv, lanes, &uniform, true)?;
@@ -717,7 +721,7 @@ fn vectorize_loop(
     {
         egraph.add_upper_bound(counter, largest);
     }
-    count_shape(&plan, spliced);
+    count_shape(&plan, egraph, spliced);
     if branch_store {
         crate::trace::fired("vec-branch-store");
     }
@@ -745,8 +749,17 @@ fn vectorize_loop(
     ))
 }
 
+fn stores_floats(groups: &[Group], egraph: &EGraph) -> bool {
+    let float = |c| {
+        let class = egraph.unionfind.find_immutable(c);
+        FloatLanes::of(&egraph.class(class).ty).is_some()
+    };
+    let stores = groups.iter().filter(|g| g.is_store);
+    stores.flat_map(|g| &g.members).any(|m| float(m.value))
+}
+
 /// Records which of the vectorizer's cases a loop was, for `BLITZ_DEBUG=fired`.
-fn count_shape(plan: &Plan, counter_in_lanes: bool) {
+fn count_shape(plan: &Plan, egraph: &EGraph, counter_in_lanes: bool) {
     let counter = &plan.counter;
     let records = |stores: bool| {
         plan.groups
@@ -785,6 +798,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
         ("vec-min-max", reduces(&picks)),
         ("vec-masked", reduces(&|r| r.mask.is_some())),
         ("vec-branches", !plan.joins.is_empty()),
+        ("vec-floats", stores_floats(&plan.groups, egraph)),
         ("vec-uniform-load", !plan.uniform_loads.is_empty()),
         ("vec-records-load", records(false)),
         ("vec-records-store", records(true)),

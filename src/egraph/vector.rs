@@ -13,12 +13,13 @@ use smallvec::smallvec;
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
-use crate::ir::vector::{Lanes, SseOp, VecOp};
+use crate::ir::vector::{FloatLanes, Lanes, SseOp, VecOp};
 
 /// The pure-level equalities, run with the other algebraic families.
 pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("vec_identity", identity),
     ("vec_splat_const", splat_const),
+    ("vec_splat_float_const", splat_float_const),
     ("vec_mul_const", mul_const),
     ("vec_fold_offset", fold_offset),
     ("vec_byte_shift", byte_shift),
@@ -93,6 +94,25 @@ fn splat_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
     match egraph.get_constant(snap.children[0]) {
         Some((k, _)) => smallvec![vec_node(egraph, VecOp::Const(lanes.splat_bits(k)), &[])],
+        None => smallvec![],
+    }
+}
+
+/// `splat(k)` for a constant float `k` is the constant vector of its bits.
+fn splat_float_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Vec(VecOp::SplatFloat(lanes))) = snap.op else {
+        return smallvec![];
+    };
+    let scalar = egraph.find_immutable(snap.children[0]);
+    let bits = egraph.class(scalar).nodes.iter().find_map(|n| match n.op {
+        Op::Pure(PureOp::Fconst(bits, _)) => Some(bits),
+        _ => None,
+    });
+    match bits {
+        Some(bits) => {
+            let every = lanes.lanes().splat_bits(bits as i64);
+            smallvec![vec_node(egraph, VecOp::Const(every), &[])]
+        }
         None => smallvec![],
     }
 }
@@ -316,6 +336,12 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::AndNot => two(SseOp::Pandn),
         VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
         VecOp::Gt(l) if l != Lanes::I64x2 => two(SseOp::Pcmpgt(l)),
+        // A scalar float is lane 0 of its register.
+        VecOp::SplatFloat(FloatLanes::F32x4) => one(SseOp::Pshufd(0)),
+        // `0x44` is the low half twice, and does not need the operand's register.
+        VecOp::SplatFloat(FloatLanes::F64x2) => one(SseOp::Pshufd(0x44)),
+        VecOp::Float(op, l) => two(SseOp::Float(op, l)),
+        VecOp::FloatCmp(cmp, l) => two(SseOp::FloatCmp(cmp, l)),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
         VecOp::Insert0(l @ (Lanes::I32x4 | Lanes::I64x2)) => one(SseOp::FromGpr(l)),
         _ => None,

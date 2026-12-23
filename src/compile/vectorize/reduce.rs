@@ -390,6 +390,7 @@ pub(super) fn reductions_of(
         if ivs.contains(&param_idx) {
             continue;
         }
+        let lanes = Lanes::of(ty).ok_or("a reduction of a non-integer")?;
         let p = egraph
             .block_param_class(header.id, param_idx as u32)
             .ok_or("a header parameter with no class")?;
@@ -407,7 +408,6 @@ pub(super) fn reductions_of(
                 op.as_deref().unwrap_or("more than one operation")
             ));
         };
-        let lanes = Lanes::of(ty).ok_or("a reduction of a non-integer")?;
         if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
             return Err("a reduction narrower than 32 bits".into());
         }

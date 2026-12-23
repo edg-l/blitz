@@ -1,0 +1,14 @@
+`!(a <= b)` is taken for `a > b`, which differ for a NaN.
+unit: vectorize::translate
+
+--- a/src/compile/vectorize/translate.rs
++++ b/src/compile/vectorize/translate.rs
+@@ -427,7 +427,7 @@
+         CondCode::Ugt => (FloatCmp::Lt, [b, a], true),
+         CondCode::Ule => (FloatCmp::Lt, [b, a], false),
+         CondCode::Uge => (FloatCmp::Le, [b, a], true),
+-        CondCode::Ult => (FloatCmp::Le, [b, a], false),
++        CondCode::Ult => (FloatCmp::Lt, [a, b], true),
+         CondCode::OrdEq => (FloatCmp::Eq, [a, b], true),
+         CondCode::UnordNe => (FloatCmp::Eq, [a, b], false),
+         CondCode::Parity => (FloatCmp::Unordered, [a, b], true),

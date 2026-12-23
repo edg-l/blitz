@@ -1,0 +1,14 @@
+`minps` with its operands the other way round, which differs for a NaN and for zeros of both signs.
+check: bash tests/fuzz/run_fuzz.sh 300 float
+
+--- a/src/compile/vectorize/translate.rs
++++ b/src/compile/vectorize/translate.rs
+@@ -459,7 +459,7 @@
+         [a, b] if [a, b] == [more, less] => FloatOp::Max,
+         _ => return None,
+     };
+-    Some(Translator::vec(egraph, VecOp::Float(op, lanes), &[yes, no]))
++    Some(Translator::vec(egraph, VecOp::Float(op, lanes), &[no, yes]))
+ }
+ 
+ /// `yes` in the lanes `mask` is ones in and `no` in the others.

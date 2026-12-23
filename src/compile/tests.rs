@@ -3788,7 +3788,7 @@ fn e2e_vector_block_params_rotate_at_both_levels() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "mostly the table of cases")]
 fn e2e_vector_ops_match_scalar_reference() {
-    use crate::ir::vector::{Lanes, VecOp};
+    use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, VecOp};
 
     enum Shape {
         /// `out = op(a, b)`.
@@ -3947,6 +3947,42 @@ fn e2e_vector_ops_match_scalar_reference() {
             c_lane: format!("{v} < {low} ? {low} : {v} > {high} ? {high} : {v}"),
         });
     }
+    for (lanes, t, word) in [
+        (FloatLanes::F32x4, "float", "uint32_t"),
+        (FloatLanes::F64x2, "double", "uint64_t"),
+    ] {
+        let operands = format!("{t} f = (({t}*)a)[i], g = (({t}*)b)[i];");
+        let mut push = |name: &str, op, c_lane: String| {
+            cases.push(Case {
+                name: format!("{name}_{t}"),
+                op,
+                shape: Shape::Binary,
+                c_type: word,
+                c_lane,
+            });
+        };
+        for (op, c) in [
+            (FloatOp::Add, "f + g"),
+            (FloatOp::Sub, "f - g"),
+            (FloatOp::Mul, "f * g"),
+            (FloatOp::Div, "f / g"),
+            (FloatOp::Min, "f < g ? f : g"),
+            (FloatOp::Max, "f > g ? f : g"),
+        ] {
+            let bits =
+                format!("({{ {operands} {t} r = {c}; {word} w; memcpy(&w, &r, sizeof w); w; }})");
+            push(op.name(), VecOp::Float(op, lanes), bits);
+        }
+        for (cmp, c) in [
+            (FloatCmp::Eq, "f == g"),
+            (FloatCmp::Lt, "f < g"),
+            (FloatCmp::Le, "f <= g"),
+            (FloatCmp::Unordered, "f != f || g != g"),
+        ] {
+            let mask = format!("({{ {operands} -({word})({c}); }})");
+            push(cmp.predicate().1, VecOp::FloatCmp(cmp, lanes), mask);
+        }
+    }
     // Lane i of the result is lane 3 - i of the operand.
     cases.push(Case {
         name: "shuffle".into(),
@@ -4063,6 +4099,15 @@ fn e2e_vector_ops_match_scalar_reference() {
     }
     c.push_str("#include <stdio.h>\nint main(void) {\n    uint8_t a[16], b[16];\n");
     c.push_str("    for (int j = 0; j < 16; j++) { a[j] = (uint8_t)(j * 37 + 11); b[j] = (uint8_t)(j * 91 + 200); }\n");
+    c.push_str(&calls);
+    // Floats that are equal, ordered either way, and not numbers.
+    c.push_str("    float s[8] = {1, 0.0f, 2, __builtin_nanf(\"\"), 1, -0.0f, 3, 1};\n");
+    c.push_str("    memcpy(a, s, 16); memcpy(b, s + 4, 16);\n");
+    c.push_str(&calls);
+    c.push_str("    double d[4] = {-2, __builtin_nan(\"\"), 5, 5};\n");
+    c.push_str("    memcpy(a, d, 16); memcpy(b, d + 2, 16);\n");
+    c.push_str(&calls);
+    c.push_str("    memcpy(a, d + 1, 16); memcpy(b, d + 2, 16);\n");
     c.push_str(&calls);
     c.push_str("    return 0;\n}\n");
 
