@@ -46,7 +46,9 @@ class Oracle:
         self.cc, self.blitz, self.opt = cc, blitz, opt
         self.want_compile_failure = want_compile_failure
         self.ub_check = False
-        self.dir = tempfile.mkdtemp(prefix="reduce_")
+        # Deleted with the oracle.
+        self.work = tempfile.TemporaryDirectory(prefix="reduce_")
+        self.dir = self.work.name
 
     def _build_run(self, compiler_cmd, binary):
         built = run(compiler_cmd)
