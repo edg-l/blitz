@@ -89,7 +89,7 @@ impl LateReads {
 }
 
 /// What an effectful op reads.
-fn operands(op: &EffectfulOp) -> Vec<&EffOperand> {
+pub(super) fn operands(op: &EffectfulOp) -> Vec<&EffOperand> {
     match op {
         EffectfulOp::Load { addr, .. } => vec![addr],
         EffectfulOp::Store { addr, val, .. } => vec![addr, val],

@@ -1,0 +1,13 @@
+Loads, stores and calls are placed in any order their operands allow.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/compile/list_schedule.rs
++++ b/src/compile/list_schedule.rs
+@@ -141,7 +141,6 @@
+             let defined = unit.reads.iter().filter_map(|r| units.of.get(r).copied());
+             let mut preds: BTreeSet<usize> = defined.filter(|&p| p != u).collect();
+             // An effectful op's unit has the op's own position.
+-            preds.extend(unit.effect.and_then(|k| k.checked_sub(1)));
+             for p in preds {
+                 units.before(p, u);
+             }

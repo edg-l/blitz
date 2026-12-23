@@ -65,7 +65,7 @@ fn parse(spec: &str) -> Result<Stress, String> {
 }
 
 /// Returns a number that depends on every bit of both arguments (SplitMix64's finalizer).
-fn mix(seed: u64, salt: u64) -> u64 {
+pub(crate) fn mix(seed: u64, salt: u64) -> u64 {
     let mut z = seed
         .wrapping_mul(0x9e37_79b9_7f4a_7c15)
         .wrapping_add(salt.wrapping_mul(0xd6e8_feb8_6659_fd93));

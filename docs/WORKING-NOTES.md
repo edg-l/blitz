@@ -11,15 +11,15 @@ wrong.
 
 ## Where it stands
 
-- **`x0.80` against `gcc -O2` (14.2), `x1.06` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.79` against `gcc -O2` (14.2), `x1.04` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
-  By age: the first 24 are `x0.79` and `x0.99`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.56` and `x1.04`; the last 12 `x0.90` and `x1.21`, but
-  **`x1.06` and `x1.43` without `blend_pixels`**, which alone is `x0.15`. Those 12
+  By age: the first 24 are `x0.78` and `x0.97`; `matmul_arg`,
+  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.90` and `x1.20`, but
+  **`x1.06` and `x1.42` without `blend_pixels`**, which alone is `x0.15`. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `struct_fields` and `tree_walk` (`x1.28`), `edit_distance` (`x1.27`), `read_numbers` (`x1.17`).
-  Worst against clang: `particles` (`x3.71`), `crc_bits` (`x2.99`), `nested_carried` (`x1.81`),
+  Worst against gcc: `tree_walk` and `edit_distance` (`x1.28`), `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
+  Worst against clang: `particles` (`x3.71`), `crc_bits` (`x2.93`), `nested_carried` (`x1.81`),
   `tail_recursion` (`x1.80`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
@@ -96,15 +96,10 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
   has an order worth 10%, and lost it when blocks were joined.
 
-6. **One ordering step, from the end of the block.** The order is decided twice today: `schedule` by data dependence,
-  then `order_by_barriers` by groups between effectful ops. A prototype replaces both group rules with one list
-  scheduler that works backwards with the loads, stores and calls as nodes. It passes every lit test, and most of
-  what the groups decide by hand follows from one rule: place an instruction late when that frees at least as many
-  registers as the expression it heads holds. Numbers and the failed variants: `docs/MEASURED.md`, "Ordering a
-  block from its end". `blend_pixels`, the one kernel it hurt, is vectorized now and no longer
-  depends on where its counter steps.
-  *First*: apply `~/.cache/blitz-perf/backward/prototype.patch`, without `BLITZ_STEP`,
-  delete the groups and `sort_by_group`, and run the fuzz sweep, which the prototype has not seen.
+6. **Compile time of one large block.** 1000 statements in one block, each reading two of the last 40 values, take
+  54s, 250 take 1.6s: the allocator. `Attempt::run` counts neighbours in a `BTreeSet` lookup per edge
+  (`spill_choice`, 27%), and `add_clique` is 20%. `tests/run_scaling.sh` does not see it, since it adds loops.
+  *First*: a second scaling program with one growing block, then a bit matrix or sorted vectors for the graph.
 
 7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
@@ -164,8 +159,8 @@ where one target and one e-graph can do what gcc and clang do not.
 - `compile::carry` proves its preheader load safe only inside a stack slot, so an array
   behind a pointer keeps reloading what it stored. Guard the first load with the loop's
   own entry test instead.
-- The scheduler can put an `add` between a `sub` and the `cmov` reading its flags, and
-  `flags_remat` then emits a `cmp` of the same operands.
+- `and ecx, 1` followed by `test ecx, ecx`: a logic instruction sets every flag the `test` does, so the compare with
+  zero is the pair's own flags (`crc_bits`, once per bit).
 - `BLITZ_DEBUG=waste` lists what is left over the `live` kernels: mostly register copies
   whose value could have been computed in place, and loops closed by a `jmp`.
 - `BLITZ_VERIFY` does not check that loads and stores keep their order.

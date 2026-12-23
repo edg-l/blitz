@@ -76,14 +76,13 @@ pub struct CompileOptions {
     ///
     /// `BLITZ_PASSES=-fast-regalloc` puts `-O0` back on the colouring path.
     pub enable_fast_regalloc: bool,
-    /// Order each block with the list scheduler. Off, a block keeps the order
-    /// linearization emitted it in (`schedule::scheduler::schedule_in_order`):
-    /// a second implementation of the scheduler's contract with no DAG and no
-    /// heuristic. Off at `-O0`, for the reason `regalloc::fast` is on there:
-    /// the two levels then disagree about any scheduling bug instead of
-    /// giving the same wrong answer, which is the comparison `run_diff.sh`
-    /// already makes. `BLITZ_PASSES=+list-sched` at `-O0` and `-list-sched`
-    /// at `-O1` swap them.
+    /// Order each block with the list scheduler (`compile::list_schedule`). Off, an
+    /// instruction goes in the earliest place between two effectful ops that its
+    /// dependences allow: a second implementation of the same contract, with no
+    /// heuristic. Off at `-O0`, for the reason `regalloc::fast` is on there: the two
+    /// levels then disagree about any scheduling bug instead of giving the same wrong
+    /// answer, which is the comparison `run_diff.sh` already makes.
+    /// `BLITZ_PASSES=+list-sched` at `-O0` and `-list-sched` at `-O1` swap them.
     pub enable_list_scheduling: bool,
     /// Extract the cheapest node of each class. Off, extraction keeps the
     /// first legal one (`extract::ExtractPolicy::FirstLegal`), the operation as

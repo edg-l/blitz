@@ -21,6 +21,12 @@
 - A loop that walks down a column, `b[k * n + j]`, adds to a pointer where it multiplied and
   is about a quarter faster. A matrix product of variable size gains a fifth.
 
+- A narrow element computed from a wider value, `out[i] = (a[i] * w + b[i] * v) >> 8`, is
+  vectorized, and runs about 6 times faster.
+
+- Instructions are ordered from the end of a block, together with its loads, stores and calls.
+  Fewer values go to the stack, and the benchmark programs take 2.5% fewer cycles.
+
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.

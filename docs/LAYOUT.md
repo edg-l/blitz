@@ -104,13 +104,14 @@ Source (C via tinyc)
   - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in
   - Rule families, one file each: `algebraic.rs`, `strength.rs`, `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`, and `vector.rs` (lane algebra, a constant multiply as shifts and adds, and SSE2 selection); `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
   - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
-- `src/schedule/` -- DAG scheduler
+- `src/schedule/` -- `ScheduledInst`, an instruction with its registers named, and a block of them as linearization left it
 - `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
   - `mod.rs` -- `compile`, the phases in order, one call each. `module.rs` runs it over a module, after the passes that see every function (`run_module_passes`)
   - `options.rs` -- `CompileOptions` and `PASSES`, the table of `BLITZ_PASSES` names; `error.rs` -- `CompileError` and `DiagnosticSink`
   - `ir_passes.rs` -- The order of the IR passes, the rewrite, extraction, and `linearize_function`
   - `state.rs` -- `FnState`, the function between linearization and allocation; `LowerCtx`, the allocated function lowering reads
-  - `order.rs` -- Each block's instruction order: the schedule, barrier groups, flags, and the operands of effectful ops
+  - `order.rs` -- Each block's instruction order: `list_schedule` or, at `-O0`, barrier groups; then flags, and the operands of effectful ops
+  - `list_schedule.rs` -- The order at `-O1`, decided from the block's last instruction backwards with loads, stores and calls as nodes, by how many registers are held
   - `allocate.rs` -- The split-and-recolour loop around the allocator, and the checks on what it returns
   - `blocks.rs` -- Lowers each block: entry parameter moves, runs of pure ops, effectful ops, the terminator
   - `body.rs` -- `Body`, the machine code of all blocks: jump cleanup, dead instructions, loop padding, encoding, and the `stats`, `waste`, `slots` and `asm` reports
@@ -162,7 +163,7 @@ Source (C via tinyc)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
   - `store_join.rs` -- Stores to one address that end every way into a join become one at the join, of a parameter that carries the value, so the arms are left only a choice. On at -O1 (`BLITZ_PASSES=-store-join`)
   - `block_join.rs` -- A block that is the only way into the next becomes one block with it, so that ordering and register placement see both. Last of the CFG passes before the rewrite. On at -O1 (`BLITZ_PASSES=-block-join`)
-  - `late_reads.rs` -- Who still needs a value's register without naming it: the reader of a truncation, and the arithmetic a load folds into. `barrier.rs` and `order.rs` step a loop's values after them
+  - `late_reads.rs` -- Who still needs a value's register without naming it: the reader of a truncation, and the arithmetic a load folds into. `list_schedule.rs` steps a loop's values after them
   - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
   - `unroll.rs` -- A short loop with constant ends becomes one copy of its body per iteration: an innermost one where that leaves the loop around it flat, and one around a loop that steps by its counter or multiplies by it, so that each copy has a constant stride; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-unroll`)
   - `copy_loop.rs` -- What `specialize` and `unroll` share: a new name for everything a copied block defines, and operations rebuilt to read them

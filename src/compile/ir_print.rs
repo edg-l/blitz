@@ -2,11 +2,12 @@
 
 use crate::ir::function::Function;
 use crate::ir::print::{PrintableBlock, PrintableGroup, ValueNames, print_function_ir};
+use crate::schedule::scheduler::schedule_in_order;
 use crate::trace;
 
 use super::ir_passes::{linearize_function, run_ir_passes};
 use super::module::run_module_passes;
-use super::order::{order_by_barriers, schedule_blocks};
+use super::order::order_blocks;
 use super::state::FnState;
 use super::{CompileError, CompileOptions};
 
@@ -24,9 +25,10 @@ pub fn compile_to_ir_string(
 
     let passes = run_ir_passes(&mut func, &mut egraph, opts, &mut None)?;
     let linear = linearize_function(&mut func, &mut egraph, passes, opts)?;
-    let schedules = schedule_blocks(&func, &linear.lin.block_vreg_insts, opts);
+    let insts = &linear.lin.block_vreg_insts;
+    let schedules = insts.iter().map(|i| schedule_in_order(i)).collect();
     let mut st = FnState::new(&func, &egraph, opts, &linear, schedules);
-    let groups = order_by_barriers(&mut st, &linear.lin.block_snapshots);
+    let groups = order_blocks(&mut st, &linear.lin.block_snapshots);
 
     let blocks: Vec<PrintableBlock> = func
         .blocks

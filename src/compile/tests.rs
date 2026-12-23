@@ -3346,8 +3346,7 @@ fn assign_barrier_groups_load_result_anchored_at_barrier_plus_one() {
     // use this to move the LoadResult group from 1 to 2.
     let vreg_to_arg = BTreeMap::from([(VReg(0), 2usize)]);
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     // LoadResult must stay at group 1 (barrier 0 + 1), not be pushed to 2.
     assert_eq!(
@@ -3369,8 +3368,7 @@ fn assign_barrier_groups_multiple_load_results_distinct_groups() {
     let vreg_to_result = BTreeMap::from([(VReg(0), 0usize), (VReg(1), 1usize)]);
     let vreg_to_arg = BTreeMap::new();
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     assert_eq!(groups[&VReg(0)], 1, "LoadResult from barrier 0 -> group 1");
     assert_eq!(groups[&VReg(1)], 2, "LoadResult from barrier 1 -> group 2");
@@ -3399,8 +3397,7 @@ fn assign_barrier_groups_call_result_anchored_at_barrier_plus_one() {
     let vreg_to_result = BTreeMap::from([(VReg(2), 2usize)]);
     let vreg_to_arg = BTreeMap::new();
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     assert_eq!(
         groups[&VReg(2)],
@@ -3423,8 +3420,7 @@ fn assign_barrier_groups_pure_op_after_load_result_group() {
     let vreg_to_result = BTreeMap::from([(VReg(0), 0usize)]);
     let vreg_to_arg = BTreeMap::new();
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     assert_eq!(groups[&VReg(0)], 1, "LoadResult in group 1");
     assert!(
@@ -3452,8 +3448,7 @@ fn assign_barrier_groups_load_result_backward_pass_skipped() {
     // vreg_to_arg pushes VReg(0) to barrier 3, but LoadResult must stay at 1.
     let vreg_to_arg = BTreeMap::from([(VReg(0), 3usize)]);
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     // LoadResult stays pinned at 1 — backward propagation must skip it.
     assert_eq!(
@@ -3486,8 +3481,7 @@ fn assign_barrier_groups_load_result_not_pushed_behind_pure_ops() {
     let vreg_to_result = BTreeMap::from([(VReg(0), 0usize)]);
     let vreg_to_arg = BTreeMap::new();
 
-    let groups =
-        super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg, &[], &[]);
+    let groups = super::barrier::assign_barrier_groups(&sched, &vreg_to_result, &vreg_to_arg);
 
     // LoadResult must be at group 1 regardless of pure op group placements.
     assert_eq!(

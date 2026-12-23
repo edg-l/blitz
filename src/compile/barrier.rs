@@ -12,9 +12,6 @@ use crate::regalloc::interference::VRegSet;
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
-use super::flags_remat::writes_flags;
-use super::late_reads::LateReads;
-
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
 /// all non-terminator barriers. This ensures the flags-setting instruction
 /// (e.g. X86Sub) is scheduled in the last barrier group, after all calls that
@@ -168,95 +165,15 @@ pub(super) fn group_by_position(sched: &[ScheduledInst], vreg_group: &mut BTreeM
     }
 }
 
-/// Move each value only the terminator reads to the group of the last reader of
-/// its operands.
+/// Assigns each instruction the earliest group its operands and its readers among the
+/// effectful ops allow: group `k` runs before effectful op `k`.
 ///
-/// `i + 1` on a loop's back edge is the shape. Computed before the load that
-/// still reads `i`, it is live at once with `i`, the two cannot share a register,
-/// and the edge copies one to the other every iteration.
-///
-/// The group chosen is the earliest at which some operand has had its last
-/// read, so no operand is live into a later group than it was. The order inside a
-/// group is `ScheduleDag::read_before_overwritten`'s.
-pub(super) fn sink_terminator_values(
-    sched: &[ScheduledInst],
-    non_term_ops: &[EffectfulOp],
-    vreg_to_result: &BTreeMap<VReg, usize>,
-    vreg_to_arg: &BTreeMap<VReg, usize>,
-    branch_cond: Option<VReg>,
-    vreg_group: &mut BTreeMap<VReg, usize>,
-) {
-    let insts = sched.iter().map(|i| (&i.op, i.dst, i.operands.clone()));
-    let reads = LateReads::of(insts, non_term_ops);
-    let by_dst: BTreeMap<VReg, &ScheduledInst> = sched.iter().map(|i| (i.dst, i)).collect();
-    for root in sched {
-        let v = root.dst;
-        if !reads.insts(v).is_empty()
-            || reads.last_barrier(v).is_some()
-            || vreg_to_result.contains_key(&v)
-            || vreg_to_arg.contains_key(&v)
-            || branch_cond == Some(v)
-        {
-            continue;
-        }
-        // The value half of a pair moves with the instruction that writes it. A
-        // pair whose flags are read too stays where they need it.
-        let computed_by = match (&root.op, &root.operands[..]) {
-            (Op::Pure(PureOp::Proj0), &[pair]) if reads.insts(pair).len() == 1 => by_dst.get(&pair),
-            (Op::Mach(_) | Op::Pure(PureOp::Addr { .. }), _) => Some(&root),
-            _ => None,
-        };
-        let Some(inst) = computed_by else { continue };
-        if !matches!(inst.op, Op::Mach(_) | Op::Pure(PureOp::Addr { .. })) || inst.op.is_division()
-        {
-            continue;
-        }
-        let last_read = |operand: &VReg| {
-            let by_inst = reads
-                .insts(*operand)
-                .iter()
-                .filter(|&&reader| reader != inst.dst)
-                .filter_map(|reader| vreg_group.get(reader).copied())
-                .max();
-            let by_barrier = reads.last_barrier(*operand).map(|k| k + 1);
-            by_inst.max(by_barrier)
-        };
-        let Some(Some(group)) = inst.operands.iter().map(last_read).min() else {
-            continue;
-        };
-        if group <= vreg_group[&v] {
-            continue;
-        }
-        crate::trace::fired("sink-update");
-        for moved in [v, inst.dst] {
-            vreg_group.insert(moved, group);
-        }
-    }
-}
-
-/// The group after the last call of `effectful`, or the first group without one.
-fn group_after_calls(effectful: &[EffectfulOp]) -> usize {
-    let last = effectful
-        .iter()
-        .rposition(|op| matches!(op, EffectfulOp::Call { .. }));
-    last.map_or(0, |call| call + 1)
-}
-
-/// Assign each scheduled instruction to a barrier group and return the group mapping.
-///
-/// `effectful` is the block's effectful ops without the terminator. A value nothing in the
-/// block reads goes after its last call: computed before, it would have to be kept from the
-/// registers the call overwrites. It stays before the call where more than one operand would
-/// have to be kept instead. One that needs no register to compute goes last.
-///
-/// `overwritten` pairs each parameter an edge out of the block writes with the value written.
-/// Such a parameter is read by nothing after that value is computed.
+/// Nothing here weighs registers. `list_schedule` does, and this is what its order is
+/// checked against at `-O0`.
 pub(super) fn assign_barrier_groups(
     sched: &[ScheduledInst],
     vreg_to_result_of_barrier: &BTreeMap<VReg, usize>,
     vreg_to_arg_of_barrier: &BTreeMap<VReg, usize>,
-    effectful: &[EffectfulOp],
-    overwritten: &[(VReg, VReg)],
 ) -> BTreeMap<VReg, usize> {
     // Propagate barrier arg constraints to transitive operands.
     // If v3 must be ready at barrier 0, then v3's operands must also be at
@@ -341,102 +258,6 @@ pub(super) fn assign_barrier_groups(
             min_group = div_group;
         }
         vreg_group.insert(inst.dst, min_group);
-    }
-    // Backward propagation: pull definitions closer to their consumers to
-    // reduce register pressure. A value in group 0 consumed only in group 3
-    // can move to group 3, keeping its register live for less time.
-    //
-    // Build consumers map: for each VReg, which scheduled instructions use it.
-    let mut consumers: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
-    for inst in sched {
-        for &op in &inst.operands {
-            consumers.entry(op).or_default().push(inst.dst);
-        }
-    }
-    let defined: BTreeSet<VReg> = sched.iter().map(|inst| inst.dst).collect();
-    let after_calls = group_after_calls(effectful);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for inst in sched.iter().rev() {
-            let v = inst.dst;
-
-            // Moving `v` later frees one register and holds one for each operand that
-            // nothing else reads that late. A running total is where the two differ:
-            // each step would follow the next one below the last load, and every
-            // loaded value would wait there with it. A value from outside the block
-            // is not counted, since it may be live across the block anyway. An
-            // instruction with a flags half stays with whatever reads the flags.
-            let read_until = |operand: &VReg, reader: VReg| {
-                let read_by = consumers[operand].iter().filter(|&&c| c != reader);
-                let by_inst = read_by.filter_map(|c| vreg_group.get(c).copied()).max();
-                by_inst.max(vreg_to_arg_of_barrier.get(operand).copied())
-            };
-            let outlives_its_operands = |inst: &ScheduledInst, target: usize| {
-                let operands: BTreeSet<VReg> = inst.operands.iter().copied().collect();
-                !writes_flags(&inst.op)
-                    && operands
-                        .iter()
-                        .filter(|o| defined.contains(o) && read_until(o, inst.dst) < Some(target))
-                        .count()
-                        > 1
-            };
-
-            // Skip barrier results (LoadResult, CallResult): they are anchored
-            // to the group right after their producing barrier. Moving them later
-            // would let the regalloc reuse their register before consumers read it.
-            if vreg_to_result_of_barrier.contains_key(&v) {
-                continue;
-            }
-
-            // Division projections are anchored to their division for the same
-            // reason: the register they read is not theirs to keep.
-            if div_proj_source(inst).is_some() {
-                continue;
-            }
-
-            let current = *vreg_group.get(&v).unwrap_or(&0);
-
-            // Compute latest valid group: minimum of all consumers' groups.
-            let max_from_consumers = consumers
-                .get(&v)
-                .and_then(|cs| cs.iter().filter_map(|c| vreg_group.get(c)).min().copied());
-
-            // Without a consumer here, only barriers, the terminator or later blocks
-            // read it.
-            let latest = max_from_consumers.unwrap_or_else(|| {
-                if inst.op.is_rematerializable() {
-                    return effectful.len();
-                }
-                // The value half of a pair moves with the instruction that writes it.
-                let source = match (&inst.op, &inst.operands[..]) {
-                    (Op::Pure(PureOp::Proj0), [pair]) => sched.iter().find(|i| i.dst == *pair),
-                    _ => None,
-                };
-                let source = source.unwrap_or(inst);
-                let kept: BTreeSet<VReg> = source
-                    .operands
-                    .iter()
-                    .copied()
-                    .filter(|&o| defined.contains(&o) || overwritten.contains(&(o, v)))
-                    .filter(|o| read_until(o, source.dst) < Some(after_calls))
-                    .collect();
-                if kept.len() > 1 { current } else { after_calls }
-            });
-
-            // Cap: never move past a barrier that consumes this VReg.
-            let cap = vreg_to_arg_of_barrier
-                .get(&v)
-                .copied()
-                .unwrap_or(usize::MAX);
-            let target = latest.min(cap);
-
-            // Only increase (move later); never decrease below forward-pass minimum.
-            if target > current && !outlives_its_operands(inst, target) {
-                vreg_group.insert(v, target);
-                changed = true;
-            }
-        }
     }
     vreg_group
 }

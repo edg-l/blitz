@@ -39,7 +39,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [A multiply on the slow chain, shortened after allocation](#a-multiply-on-the-slow-chain-shortened-after-allocation)
 - [Joining a block with the only one it leads to: x0.977 over the 40 kernels](#joining-a-block-with-the-only-one-it-leads-to-x0977-over-the-40-kernels)
 - [A byte out of a wider value, in 16-bit lanes: `blend_pixels` 7 times faster](#a-byte-out-of-a-wider-value-in-16-bit-lanes-blend_pixels-7-times-faster)
-- [Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck](#ordering-a-block-from-its-end-29-fewer-spills-and-blend_pixels-loses-its-luck)
+- [Ordering a block from its end: 24% fewer spills and 2.5% fewer cycles](#ordering-a-block-from-its-end-24-fewer-spills-and-25-fewer-cycles)
 - [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
 - [Distribution and reassociation rules](#distribution-and-reassociation-rules)
 - [Saturating the e-graph](#saturating-the-e-graph)
@@ -1034,9 +1034,8 @@ pricing.
 
 `i + 1` computed above a load that still reads `i` is live together with `i`. The two then
 take two registers, and the back edge copies one to the other. The copy also keeps a loop
-that is its own header from closing on its conditional branch. Two places decide the order:
-`ScheduleDag::read_before_overwritten` inside a barrier group, `sink_terminator_values`
-between groups. Over the `-O1` codesize rows that changed, together with one `lea` for
+that is its own header from closing on its conditional branch. `compile::list_schedule`
+puts every reader of `i` first (`read_before_overwritten`). Over the `-O1` codesize rows that changed, together with one `lea` for
 `base + i*8 + 16` and no second `movzx` after a byte load:
 
 ```
@@ -2915,28 +2914,32 @@ cycles, blend_pixels:   scalar 19.7M   16-bit lanes 3.1M   by hand 3.0M   gcc -O
 SSE2 packs only with saturation, unsigned to bytes and signed to 16 bits. So the bits wanted are moved to the top of the
 wide lane and shifted down again, filling with zeros or with the sign, and every lane fits before it is packed.
 
-## Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck
+## Ordering a block from its end: 24% fewer spills and 2.5% fewer cycles
 
-A prototype list scheduler that places a block's last instruction first, with loads, stores and calls as nodes, in
-place of the barrier groups. Against the groups, over the 40 kernels and the programs whose size changed:
+`compile::list_schedule` places a block's last instruction first, with loads, stores and calls as nodes. It replaced
+a forward list scheduler and the groups between effectful ops that corrected it. Over the 40 kernels, and the programs
+whose size changed:
 
 ```text
-spills -29%   reloads -18%   bytes -2.5%   instructions -1.2%   copies +1.3%
-cycles +0.31% geomean; -1.2% without blend_pixels (+79%)
-matmul_rt -15%   matmul_arg -12%   funnel_mix -10%   branchy_filter -3%   pointer_chase -3%
+cycles -2.5% geomean   spills -24%   reloads -19%   wasted instructions -21%   instructions -1.0%   copies +0.6%
+branchy_filter -33%   matmul_rt -17%   matmul_arg -12%   byte_copy -8%   hash_mix -6%   state_machine +2.7%
 ```
 
 **A register's cost has to be counted for a whole expression.** Counted per instruction, a mask made of two halves of
 one loaded value seems to hold two registers, so it is computed early and waits: `branchy_filter` and `transpose`
 lost 11% to 12%. A constant holds nothing, since it is made where it is read.
 
-**Where a loop's step goes is worth 80% to one kernel and has no rule.** The code is the same instructions each time:
+**Among equals, what the next access waits for goes first.** Going backwards, an unrolled loop's running sum leads
+down to the copy before, whose loads cannot be placed until every sum of this copy is. Followed there, all sixteen loads
+of `accum_pair` ended up on top of the loop with their results on the stack (50 accesses against 10, +6%).
 
-| the step runs | `blend_pixels` | `matmul_rt` | `pointer_chase` | geomean |
-|---|---|---|---|---|
-| last | +79% | -15% | -3% | +0.31% |
-| as early as its readers allow | 0% | +1% | +5% | -0.15% |
-| after the loads | +80% | -15% | -6% | +0.54% |
+**A plain compare is flags too.** Only the flags half of a pair was kept next to its reader at first, so `crc_bits` made
+every compare twice: +14% on some runs and 0 on others, of the same binary.
+
+**Tried and dropped.** The forward scheduler's order as the input, in place of linearization's: 0.2% worse. A load
+as soon as it frees a register: `big_multiply` +27%, `edit_distance` +6%. Breaking ties by the registers held or by the
+value needed last: no difference in spills. A loop's step as early as its readers allow, or after the loads: each good for
+one kernel and bad for another.
 
 ## Better forms and better orders, searched: 2% together
 

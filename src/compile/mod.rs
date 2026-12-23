@@ -15,6 +15,7 @@ use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::source::Line;
 use crate::ir::types::Type;
+use crate::schedule::scheduler::schedule_in_order;
 use crate::trace;
 use crate::x86::abi::{FrameRules, check_signature, compute_frame_layout};
 use crate::x86::inst::{LabelId, MachInst};
@@ -51,6 +52,7 @@ mod late_reads;
 mod latency;
 mod licm;
 mod linearize;
+mod list_schedule;
 pub(crate) mod lower;
 mod lsr;
 mod mask_sink;
@@ -113,7 +115,8 @@ pub fn compile(
     let linear = linearize_function(&mut func, &mut egraph, passes, opts)?;
     let func = &func;
 
-    let schedules = order::schedule_blocks(func, &linear.lin.block_vreg_insts, opts);
+    let insts = &linear.lin.block_vreg_insts;
+    let schedules: Vec<_> = insts.iter().map(|i| schedule_in_order(i)).collect();
     if let Some(sink) = sink.as_mut() {
         let insts: usize = schedules.iter().map(Vec::len).sum();
         sink.phase_stats("schedule", &format!("insts={insts}"));
@@ -127,7 +130,7 @@ pub fn compile(
         let why = "a value needs an SSE register, and the options rule those out";
         return Err(CompileError::new("regalloc", &func.name, why));
     }
-    let mut groups = order::order_by_barriers(&mut st, &linear.lin.block_snapshots);
+    let mut groups = order::order_blocks(&mut st, &linear.lin.block_snapshots);
     order::hoist_param_markers(&mut st.schedules);
     order::rematerialize_flags(&mut st);
 

@@ -3,12 +3,12 @@ check: bash tests/lit/run_tests.sh
 
 --- a/src/regalloc/mod.rs
 +++ b/src/regalloc/mod.rs
-@@ -136,7 +136,7 @@
-         .flatten()
-         .filter_map(|i| i.op.machine_code())
-     {
--        used.extend(asm.overwritten.iter());
-+        used.extend(asm.overwritten.iter().take(0));
+@@ -135,7 +135,7 @@
+     schedules: &[Vec<ScheduledInst>],
+ ) -> Vec<Reg> {
+     let mut used: RegSet = assigned.collect();
+-    for inst in schedules.iter().flatten() {
++    for inst in schedules.iter().flatten().filter(|i| i.op.machine_code().is_none()) {
+         used = used.union(clobbered_registers(&inst.op));
      }
-     used.iter()
-         .filter(|reg| CALLEE_SAVED.contains(reg))
+     let given_back = conv.callee_saved();

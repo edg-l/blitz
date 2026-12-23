@@ -3,12 +3,12 @@ check: bash tests/run_lines.sh
 
 --- a/crates/tinyc/src/codegen/expr.rs
 +++ b/crates/tinyc/src/codegen/expr.rs
-@@ -215,7 +215,7 @@
+@@ -216,7 +216,7 @@
      }
  
      pub(super) fn compile_expr(&mut self, sexpr: &SpannedExpr) -> Result<(Value, CType), TinyErr> {
 -        let outer = self.builder.set_line(sexpr.span.line);
 +        let outer = self.builder.set_line(sexpr.span.line + 1);
-         let done = self.compile_expr_on_its_line(sexpr);
+         let done = self.compile_expr_here(sexpr);
          self.builder.set_line(outer);
          done
