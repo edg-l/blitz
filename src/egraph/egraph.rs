@@ -8,6 +8,7 @@ use crate::egraph::enode::ENode;
 use crate::egraph::known_bits::{KnownBits, type_mask};
 use crate::egraph::unionfind::UnionFind;
 use crate::ir::effectful::BlockId;
+use crate::ir::effectful::Line;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -125,6 +126,8 @@ pub struct EGraph {
     /// How deep `rewrite::on_create` is nested: a rule's result is itself a
     /// new node whose rules run before the rule returns.
     pub(crate) rewrite_depth: u32,
+    /// The source line that classes made from here on are for.
+    pub(crate) line: Line,
 }
 
 impl Default for EGraph {
@@ -145,6 +148,7 @@ impl EGraph {
             merge_rule: "",
             rewrite_on_add: false,
             rewrite_depth: 0,
+            line: Line::NONE,
         }
     }
 
@@ -223,6 +227,13 @@ impl EGraph {
         } else {
             KnownBits::unknown()
         };
+        // A constant or a parameter is made wherever it is first wanted, and belongs
+        // to no line more than to another.
+        let line = if enode.children.is_empty() {
+            Line::NONE
+        } else {
+            self.line
+        };
         let eclass = EClass {
             id: new_id,
             nodes: vec![enode.clone()],
@@ -230,6 +241,7 @@ impl EGraph {
             constant_value,
             known_bits,
             upper_bound: u64::MAX,
+            line,
         };
         self.classes.push(eclass);
         if self.rewrite_on_add {
@@ -315,6 +327,8 @@ impl EGraph {
         let bound = self.classes[a.0 as usize]
             .upper_bound
             .min(self.classes[b.0 as usize].upper_bound);
+        let line_b = self.classes[b.0 as usize].line;
+        let line = self.classes[a.0 as usize].line.or(line_b);
         let kb_a = self.classes[a.0 as usize].known_bits;
         let kb_b = self.classes[b.0 as usize].known_bits;
         let joined_kb = KnownBits::merge(&kb_a, &kb_b);
@@ -327,6 +341,7 @@ impl EGraph {
         self.classes[canonical.0 as usize].constant_value = joined_cv;
         self.classes[canonical.0 as usize].known_bits = joined_kb;
         self.classes[canonical.0 as usize].upper_bound = bound;
+        self.classes[canonical.0 as usize].line = line;
 
         self.worklist.push(canonical);
         canonical

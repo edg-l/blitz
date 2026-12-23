@@ -1,4 +1,4 @@
-// Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [--emit-ir] [--emit-asm]
+// Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]
 //        [-O0] [-O1]
 // Compiles one or more .c files to a native executable via Blitz backend + ld/cc linker.
 //
@@ -6,9 +6,12 @@
 // while debugging, set BLITZ_PASSES to signed deltas -- `BLITZ_PASSES=-licm`,
 // `BLITZ_PASSES=+inlining` -- beside BLITZ_DEBUG and BLITZ_VERIFY.
 
+use blitzgen::compile::CompileOptions;
+use blitzgen::emit::lines::SourceFile;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use tinyc::error::TinyErr;
 
 use blitzgen::compile::OptLevel;
 
@@ -20,7 +23,9 @@ enum Mode {
 }
 
 fn usage() -> ! {
-    eprintln!("Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [--emit-ir] [--emit-asm]");
+    eprintln!(
+        "Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]"
+    );
     eprintln!("       [-O0] [-O1]");
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");
@@ -41,6 +46,7 @@ fn main() {
     let mut output_path = "a.out".to_string();
     let mut mode = Mode::Compile;
     let mut compile_only = false;
+    let mut debug = false;
     let mut opt_level: Option<OptLevel> = None;
 
     let mut i = 1;
@@ -60,6 +66,10 @@ fn main() {
             }
             "-O1" => {
                 opt_level = Some(OptLevel::O1);
+                i += 1;
+            }
+            "-g" => {
+                debug = true;
                 i += 1;
             }
             "-c" => {
@@ -83,8 +93,8 @@ fn main() {
     }
 
     let mut opts = match opt_level {
-        Some(OptLevel::O0) => blitzgen::compile::CompileOptions::o0(),
-        Some(OptLevel::O1) | None => blitzgen::compile::CompileOptions::o1(),
+        Some(OptLevel::O0) => CompileOptions::o0(),
+        Some(OptLevel::O1) | None => CompileOptions::o1(),
     };
     if let Err(e) = opts.apply_pass_overrides() {
         eprintln!("tinyc: {e}");
@@ -149,7 +159,7 @@ fn main() {
         Mode::CompileOnly => {
             for input in &input_paths {
                 let src = read_source(input);
-                let obj_bytes = tinyc::compile_source_with_opts(&src, &opts).unwrap_or_else(|e| {
+                let obj_bytes = compile_file(&src, input, &opts, debug).unwrap_or_else(|e| {
                     eprintln!("tinyc: {}: {}", input, e);
                     exit(1);
                 });
@@ -170,7 +180,7 @@ fn main() {
             // Compile each input to a temp object file
             for (idx, input) in input_paths.iter().enumerate() {
                 let src = read_source(input);
-                let obj_bytes = tinyc::compile_source_with_opts(&src, &opts).unwrap_or_else(|e| {
+                let obj_bytes = compile_file(&src, input, &opts, debug).unwrap_or_else(|e| {
                     cleanup(&tmp_objs);
                     eprintln!("tinyc: {}: {}", input, e);
                     exit(1);
@@ -191,6 +201,28 @@ fn main() {
             cleanup(&tmp_objs);
         }
     }
+}
+
+/// Compiles the text `src` of the file `input` to an object file, which names that file
+/// when `debug` is set.
+fn compile_file(
+    src: &str,
+    input: &str,
+    opts: &CompileOptions,
+    debug: bool,
+) -> Result<Vec<u8>, TinyErr> {
+    /// The code for C11 (DWARF 5, table 7.17).
+    const DW_LANG_C11: u16 = 0x1d;
+    let mut object = tinyc::compile_to_object_with_opts(src, opts)?;
+    if debug {
+        let directory = std::env::current_dir().unwrap_or_default();
+        object.source = Some(SourceFile {
+            directory: directory.to_string_lossy().into_owned(),
+            name: input.to_string(),
+            language: DW_LANG_C11,
+        });
+    }
+    Ok(object.finalize())
 }
 
 fn read_source(path: &str) -> String {

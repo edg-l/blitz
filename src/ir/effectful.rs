@@ -295,6 +295,20 @@ impl SyncOp {
     }
 }
 
+/// A line of the source file, or 0 for code no line accounts for, as the DWARF line
+/// table counts them (DWARF 5, section 6.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Line(pub u32);
+
+impl Line {
+    pub const NONE: Line = Line(0);
+
+    /// This line, or `other` when there is none here.
+    pub fn or(self, other: Line) -> Line {
+        if self == Line::NONE { other } else { self }
+    }
+}
+
 /// Effectful operations that must appear in the CFG skeleton (not the e-graph).
 ///
 /// All operands that are pure computed values are referenced by `ClassId`,
@@ -308,6 +322,8 @@ pub enum EffectfulOp {
         addr: EffOperand,
         ty: Type,
         result: EffOperand,
+        /// The source line this was written on.
+        line: Line,
     },
 
     /// Store a value e-class to an address e-class.
@@ -316,6 +332,8 @@ pub enum EffectfulOp {
         addr: EffOperand,
         val: EffOperand,
         ty: Type,
+        /// The source line this was written on.
+        line: Line,
     },
 
     /// A volatile or atomic access, or a fence.
@@ -331,6 +349,8 @@ pub enum EffectfulOp {
         ty: Type,
         /// The class of the `PseudoOp::SyncResult` node standing for the result.
         result: Option<EffOperand>,
+        /// The source line this was written on.
+        line: Line,
     },
 
     /// Call a named function with the given argument e-classes.
@@ -352,6 +372,8 @@ pub enum EffectfulOp {
         /// whatever the prototype said, so a fixed declaration of a function
         /// that is really variadic must be corrected rather than trusted.
         variadic: bool,
+        /// The source line this was written on.
+        line: Line,
     },
 
     /// Conditional branch to `bb_true` or `bb_false` depending on flags.
@@ -363,13 +385,19 @@ pub enum EffectfulOp {
         bb_false: BlockId,
         true_args: TermArgs,
         false_args: TermArgs,
+        /// The source line this was written on.
+        line: Line,
     },
 
     /// Unconditional jump to `target` with block arguments.
     Jump { target: BlockId, args: TermArgs },
 
     /// Return from the function, optionally with a value.
-    Ret { val: Option<EffOperand> },
+    Ret {
+        val: Option<EffOperand>,
+        /// The source line this was written on.
+        line: Line,
+    },
 }
 
 impl EffectfulOp {
@@ -408,7 +436,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids().for_each(&mut f),
-            EffectfulOp::Ret { val } => {
+            EffectfulOp::Ret { val, .. } => {
                 if let Some(v) = val {
                     f(v.class());
                 }
@@ -455,7 +483,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids_mut().for_each(&mut f),
-            EffectfulOp::Ret { val } => {
+            EffectfulOp::Ret { val, .. } => {
                 if let Some(v) = val {
                     f(v.class_mut());
                 }
@@ -475,6 +503,38 @@ impl EffectfulOp {
             | EffectfulOp::Branch { .. }
             | EffectfulOp::Jump { .. }
             | EffectfulOp::Ret { .. } => &[],
+        }
+    }
+
+    /// Visits every block this op leads to, allowing rewrites.
+    pub fn for_each_target_mut(&mut self, mut f: impl FnMut(&mut BlockId)) {
+        match self {
+            EffectfulOp::Branch {
+                bb_true, bb_false, ..
+            } => {
+                f(bb_true);
+                f(bb_false);
+            }
+            EffectfulOp::Jump { target, .. } => f(target),
+            EffectfulOp::Load { .. }
+            | EffectfulOp::Store { .. }
+            | EffectfulOp::Sync { .. }
+            | EffectfulOp::Call { .. }
+            | EffectfulOp::Ret { .. } => {}
+        }
+    }
+
+    /// The source line this op was written on. A jump has none: it belongs to no
+    /// statement, only to the layout of the blocks.
+    pub fn line(&self) -> Line {
+        match self {
+            EffectfulOp::Load { line, .. }
+            | EffectfulOp::Store { line, .. }
+            | EffectfulOp::Sync { line, .. }
+            | EffectfulOp::Call { line, .. }
+            | EffectfulOp::Branch { line, .. }
+            | EffectfulOp::Ret { line, .. } => *line,
+            EffectfulOp::Jump { .. } => Line::NONE,
         }
     }
 

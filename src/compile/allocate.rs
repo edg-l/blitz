@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffectfulOp, Line};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::coloring::planned_colors;
@@ -332,6 +332,7 @@ fn store_slot_routed_arguments(st: &mut FnState, dom: &DomOrder) {
                 op: Op::Pseudo(PseudoOp::spill_store(arg.info.slot, arg.info.reg_class)),
                 dst: st.fresh_vreg(),
                 operands: vec![arg.vreg],
+                line: Line::NONE,
             };
             let at = last_needed(&st.schedules[block_idx], arg.vreg, arg.info.slot);
             stores.push((at, store));

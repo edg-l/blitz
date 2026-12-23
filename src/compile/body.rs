@@ -9,12 +9,14 @@ use std::slice;
 use crate::disasm::objdump_disasm;
 use crate::emit::align::LoopSpan;
 use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
+use crate::emit::lines::push_row;
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
 use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
+use crate::ir::effectful::Line;
 use crate::ir::function::Function;
 use crate::regalloc::SlotAllocator;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
@@ -111,7 +113,7 @@ impl<'a> Body<'a> {
                 .insert(self.block_label(layout_pos), flat.insts.len());
             for (item_idx, item) in items.iter().enumerate() {
                 match item {
-                    BlockItem::Inst(inst) => {
+                    BlockItem::Inst(inst, _) => {
                         flat.origin.push((layout_pos, item_idx));
                         flat.insts.push(inst.clone());
                     }
@@ -163,7 +165,10 @@ impl<'a> Body<'a> {
             if dead.contains(&idx) {
                 dead_items.insert((layout_pos, item_idx));
             } else {
-                self.items[layout_pos][item_idx] = BlockItem::Inst(inst);
+                let BlockItem::Inst(place, _) = &mut self.items[layout_pos][item_idx] else {
+                    unreachable!("an instruction came from an item that is one");
+                };
+                *place = inst;
             }
         }
         for (layout_pos, items) in self.items.iter_mut().enumerate() {
@@ -254,7 +259,7 @@ impl<'a> Body<'a> {
         // Descending, so an insertion never shifts one still to be made.
         sites.sort_by_key(|&(layout_pos, at, _)| Reverse((layout_pos, at)));
         for (layout_pos, at, size) in sites {
-            self.items[layout_pos].insert(at, BlockItem::Inst(MachInst::Nop { size }));
+            self.items[layout_pos].insert(at, BlockItem::Inst(MachInst::Nop { size }, Line::NONE));
         }
     }
 
@@ -288,12 +293,16 @@ impl<'a> Body<'a> {
             encoder.encode_inst(&inst);
             unwind.prologue(&inst, encoder.buf.len());
         }
+        // The prologue is for the line the function starts on.
+        let mut lines = Vec::new();
+        push_row(&mut lines, 0, self.func.line);
         let mut idx = 0;
         for (layout_pos, items) in self.items.iter().enumerate() {
             encoder.bind_label(self.block_label(layout_pos));
             for item in items {
                 match item {
-                    BlockItem::Inst(inst) => {
+                    BlockItem::Inst(inst, line) => {
+                        push_row(&mut lines, encoder.buf.len(), *line);
                         debug_assert_eq!(*inst, insts[idx]);
                         for torn_down in teardown_before(inst, self.frame) {
                             encoder.encode_inst(&torn_down);
@@ -317,11 +326,13 @@ impl<'a> Body<'a> {
                 offset: 0,
                 size: encoder.buf.len(),
                 unwind: unwind.finish(encoder.buf.len()),
+                lines,
             }],
             code: encoder.buf,
             externals: collect_externals(self.func),
             globals: vec![],
             rodata: vector_constants(&insts),
+            source: None,
         }
     }
 

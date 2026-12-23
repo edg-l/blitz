@@ -331,7 +331,7 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
                     .chain(result.iter_mut())
                     .for_each(EffOperand::uncommit),
                 EffectfulOp::Branch { cond, .. } => cond.uncommit(),
-                EffectfulOp::Ret { val: Some(val) } => val.uncommit(),
+                EffectfulOp::Ret { val: Some(val), .. } => val.uncommit(),
                 _ => {}
             }
         }
@@ -454,6 +454,7 @@ mod tests {
     use super::*;
     use crate::egraph::extract::{ClassVRegMap, VRegInst};
     use crate::ir::Type;
+    use crate::ir::effectful::Line;
     use crate::ir::effectful::Symbol;
     use crate::ir::function::BasicBlock;
 
@@ -480,11 +481,15 @@ mod tests {
             egraph: None,
             stack_slots: vec![],
             noinline: false,
+            line: Line::NONE,
         }
     }
 
     fn ret() -> EffectfulOp {
-        EffectfulOp::Ret { val: None }
+        EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        }
     }
 
     fn load() -> EffectfulOp {
@@ -492,6 +497,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             result: EffOperand::Class(ClassId(1)),
+            line: Line::NONE,
         }
     }
 
@@ -500,6 +506,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             val: EffOperand::Class(ClassId(1)),
+            line: Line::NONE,
         }
     }
 
@@ -511,6 +518,7 @@ mod tests {
             ret_tys: vec![Type::I64; results],
             results: vec![EffOperand::Class(ClassId(2)); results],
             variadic: false,
+            line: Line::NONE,
         }
     }
 
@@ -536,6 +544,7 @@ mod tests {
             dst: VReg(0),
             op: Op::Pseudo(op),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 

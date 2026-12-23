@@ -99,3 +99,10 @@ is on the reader: `Select(cc)`, or the branch. A rule that takes it from an `Icm
 flags class gets whichever comparison was built first. That gave `-(a == b)` the value of
 `-(a < b)`, at both levels, and only the check that all forms of a class are equal
 (`BLITZ_VERIFY=run`) could see it.
+
+## Source lines
+
+A class carries the line that was being built when its first node was made (`EClass::line`), and
+`rebuild_with_rules` gives what the rules add the line of the class they rewrite. Constants and
+parameters have none, since they belong to no use more than to another. Two lines that compute
+the same value share one instruction, which has the line of the first.

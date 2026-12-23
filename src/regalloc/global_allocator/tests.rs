@@ -1,3 +1,4 @@
+use crate::ir::effectful::Line;
 use std::sync::LazyLock;
 
 use super::report::{most_common_definitions, op_kind};
@@ -12,6 +13,7 @@ fn inst(dst: u32, op: Op, operands: &[u32]) -> ScheduledInst {
         op,
         dst: VReg(dst),
         operands: operands.iter().copied().map(VReg).collect(),
+        line: Line::NONE,
     }
 }
 

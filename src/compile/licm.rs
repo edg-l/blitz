@@ -532,6 +532,7 @@ pub(super) fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
 mod tests {
     use super::*;
     use crate::compile::cfg::{collect_loop_body, compute_idom, detect_back_edges};
+    use crate::ir::effectful::Line;
     use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::ClassId;
@@ -557,11 +558,15 @@ mod tests {
             bb_false,
             true_args: TermArgs::default(),
             false_args: TermArgs::default(),
+            line: Line::NONE,
         }
     }
 
     fn ret() -> EffectfulOp {
-        EffectfulOp::Ret { val: None }
+        EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        }
     }
 
     /// Build a simple while loop:

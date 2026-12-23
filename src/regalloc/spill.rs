@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
+use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PseudoOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
@@ -232,6 +233,7 @@ pub fn route_call_args_to_slots(
                     op: store_op,
                     dst: sink,
                     operands: vec![stored],
+                    line: Line::NONE,
                 });
             }
         }
@@ -391,6 +393,7 @@ impl SpillPlacement<'_> {
                             op: def.op.clone(),
                             dst: new_vreg,
                             operands: def.operands.clone(),
+                            line: Line::NONE,
                         };
                         new_insts.push(remat_inst);
                         new_vreg
@@ -414,6 +417,7 @@ impl SpillPlacement<'_> {
                             op: load_op,
                             dst: new_vreg,
                             operands: vec![],
+                            line: Line::NONE,
                         };
                         new_insts.push(load_inst);
                         reload_map.entry(op).or_default().push(new_vreg);
@@ -447,6 +451,7 @@ impl SpillPlacement<'_> {
                     op: store_op,
                     dst: dummy_dst,
                     operands: vec![spilled_vreg],
+                    line: Line::NONE,
                 };
                 stores.push(store_inst);
                 // The slot has a new value and the register holding the old one
@@ -475,6 +480,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(val, Type::I64)),
             dst: VReg(dst),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 
@@ -483,6 +489,7 @@ mod tests {
             op: Op::Pure(PureOp::Proj0),
             dst: VReg(dst),
             operands: vec![VReg(src)],
+            line: Line::NONE,
         }
     }
 
@@ -499,6 +506,7 @@ mod tests {
                         op: Op::Pure(PureOp::Proj0),
                         dst: VReg(0),
                         operands: vec![VReg(0)],
+                        line: Line::NONE,
                     },
                     use_inst(1, 0),
                 ],
@@ -536,6 +544,7 @@ mod tests {
             op: Op::Pseudo(PseudoOp::VoidCallBarrier),
             dst: VReg(2),
             operands: vec![VReg(1)],
+            line: Line::NONE,
         };
         let before = vec![vec![iconst_inst(0, 5), iconst_inst(1, 5), call]];
         let route = |target: u32| {
@@ -562,6 +571,7 @@ mod tests {
             op,
             dst: VReg(dst),
             operands: operands.iter().map(|&v| VReg(v)).collect(),
+            line: Line::NONE,
         };
         let block = vec![
             iconst_inst(0, 5),
@@ -605,6 +615,7 @@ mod tests {
             op,
             dst: VReg(dst),
             operands: operands.iter().map(|&v| VReg(v)).collect(),
+            line: Line::NONE,
         };
         let mut blocks = vec![vec![
             iconst_inst(0, 5),
@@ -638,6 +649,7 @@ mod tests {
                 op: Op::Pure(PureOp::Proj0),
                 dst: VReg(0),
                 operands: vec![VReg(99)], // dummy operand
+                line: Line::NONE,
             },
             use_inst(1, 0),
             use_inst(2, 0),
@@ -699,6 +711,7 @@ mod tests {
                 op: Op::Pure(PureOp::Proj0),
                 dst: VReg(0),
                 operands: vec![VReg(99)],
+                line: Line::NONE,
             },
             use_inst(1, 0),
             // Names something else entirely, so the run ends here.
@@ -789,6 +802,7 @@ mod tests {
                 op: Op::Pure(PureOp::Proj0),
                 dst: VReg(0),
                 operands: vec![VReg(99)],
+                line: Line::NONE,
             },
             use_inst(1, 0),
             use_inst(2, 0),

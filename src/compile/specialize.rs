@@ -281,6 +281,7 @@ fn decided(egraph: &EGraph, term: &EffectfulOp, env: &Env) -> EffectfulOp {
         bb_false,
         true_args,
         false_args,
+        ..
     } = term
     else {
         return term.clone();
@@ -645,7 +646,7 @@ mod tests {
             compute_rpo(func)
                 .into_iter()
                 .filter_map(|b| match func.blocks[b].ops.last() {
-                    Some(EffectfulOp::Ret { val }) => Some(val.is_some()),
+                    Some(EffectfulOp::Ret { val, .. }) => Some(val.is_some()),
                     _ => None,
                 })
                 .count()

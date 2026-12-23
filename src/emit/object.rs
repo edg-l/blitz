@@ -3,10 +3,13 @@ use std::collections::HashMap;
 use crate::x86::encode::{Reloc, RelocKind};
 
 use super::elf::{
-    ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32S,
-    R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC, SHF_EXECINSTR,
-    SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB,
-    StringTable, SymbolTable,
+    ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
+    R_X86_64_32S, R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC,
+    SHF_EXECINSTR, SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NULL, SHT_PROGBITS, SHT_RELA,
+    SHT_STRTAB, SHT_SYMTAB, StringTable, SymbolTable,
+};
+use super::lines::{
+    DebugFields, DebugTarget, LineRow, SourceFile, debug_abbrev, debug_info, debug_line,
 };
 use super::unwind::{UnwindStep, eh_frame};
 
@@ -27,6 +30,8 @@ pub struct FunctionInfo {
     pub size: usize,
     /// How to leave the function from each of its instructions.
     pub unwind: Vec<UnwindStep>,
+    /// Which source line each part of the function is for.
+    pub lines: Vec<LineRow>,
 }
 
 pub struct GlobalInfo {
@@ -49,6 +54,8 @@ pub struct ObjectFile {
     pub globals: Vec<GlobalInfo>,
     /// Read-only data (.rodata) entries (e.g. string literals)
     pub rodata: Vec<GlobalInfo>,
+    /// The file it was compiled from. With one, the object has debug sections.
+    pub source: Option<SourceFile>,
 }
 
 const ELF64_EHDR_SIZE: usize = 64;
@@ -247,6 +254,30 @@ type SymbolIndices<'a> = HashMap<&'a str, u32>;
 /// The symbol of `.text`, the first after the null symbol.
 const TEXT_SYMBOL: u32 = 1;
 
+/// The debug sections by index, and what the linker fills in in two of them.
+struct DebugSections {
+    info: u16,
+    abbrev: u16,
+    line: u16,
+    info_fields: DebugFields,
+    line_fields: DebugFields,
+}
+
+impl DebugSections {
+    fn relocations(&self, fields: &DebugFields) -> RelocationTable {
+        let mut table = RelocationTable::new();
+        for &(at, target, offset) in fields {
+            let (symbol, kind) = match target {
+                DebugTarget::Text => (TEXT_SYMBOL, R_X86_64_64),
+                DebugTarget::Abbrev => (TEXT_SYMBOL + 1, R_X86_64_32),
+                DebugTarget::Line => (TEXT_SYMBOL + 2, R_X86_64_32),
+            };
+            table.add(at as u64, symbol, kind, offset as i64);
+        }
+        table
+    }
+}
+
 impl ObjectFile {
     pub fn finalize(&self) -> Vec<u8> {
         let mut sections = Sections::new();
@@ -268,8 +299,13 @@ impl ObjectFile {
         let unwind = eh_frame(&self.functions);
         let eh_frame = sections.add(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, unwind.bytes);
 
+        let debug = self
+            .source
+            .as_ref()
+            .map(|s| self.add_debug(s, &mut sections));
+
         let mut names = StringTable::new();
-        let (symbols, indices) = self.symbols(text, &placed, &mut names);
+        let (symbols, indices) = self.symbols(text, &placed, debug.as_ref(), &mut names);
         let strtab = sections.add(".strtab", SHT_STRTAB, 0, 1, names.to_bytes().to_vec());
         let symtab = sections.add(".symtab", SHT_SYMTAB, 0, 8, symbols.to_bytes());
         let header = sections.header(symtab);
@@ -285,20 +321,48 @@ impl ObjectFile {
         }
         sections.add_relocations(".rela.eh_frame", eh_frame, symtab, &functions);
 
+        if let Some(debug) = &debug {
+            for (name, section, fields) in [
+                (".rela.debug_info", debug.info, &debug.info_fields),
+                (".rela.debug_line", debug.line, &debug.line_fields),
+            ] {
+                sections.add_relocations(name, section, symtab, &debug.relocations(fields));
+            }
+        }
+
         // Says the code needs no executable stack.
         sections.add(".note.GNU-stack", SHT_PROGBITS, 0, 1, Vec::new());
         sections.into_file()
+    }
+
+    fn add_debug(&self, source: &SourceFile, sections: &mut Sections) -> DebugSections {
+        let mut add = |name, bytes| sections.add(name, SHT_PROGBITS, 0, 1, bytes);
+        let info = debug_info(source, self.code.len());
+        let line = debug_line(source, &self.functions);
+        DebugSections {
+            info: add(".debug_info", info.bytes),
+            abbrev: add(".debug_abbrev", debug_abbrev()),
+            line: add(".debug_line", line.bytes),
+            info_fields: info.fields,
+            line_fields: line.fields,
+        }
     }
 
     fn symbols<'a>(
         &'a self,
         text: u16,
         placed: &[(Option<u16>, Placed<'a>)],
+        debug: Option<&DebugSections>,
         names: &mut StringTable,
     ) -> (SymbolTable, SymbolIndices<'a>) {
         let mut symtab = SymbolTable::new();
         let mut indices = SymbolIndices::new();
         symtab.add_section(text);
+        // Right behind `.text`, where `DebugSections::relocations` expects them.
+        if let Some(debug) = debug {
+            symtab.add_section(debug.abbrev);
+            symtab.add_section(debug.line);
+        }
         for section in placed.iter().filter_map(|&(section, _)| section) {
             symtab.add_section(section);
         }
@@ -370,10 +434,12 @@ mod tests {
                 offset: 0,
                 size,
                 unwind: vec![],
+                lines: vec![],
             }],
             externals: vec![],
             globals: vec![],
             rodata: vec![],
+            source: None,
         }
     }
 
@@ -473,10 +539,12 @@ mod tests {
                 offset: 0,
                 size,
                 unwind: vec![],
+                lines: vec![],
             }],
             externals: vec![],
             globals: vec![],
             rodata: vec![],
+            source: None,
         };
 
         let dir = std::env::temp_dir();
@@ -535,10 +603,12 @@ mod tests {
                 offset: 0,
                 size: 6,
                 unwind: vec![],
+                lines: vec![],
             }],
             externals: vec!["printf".into()],
             globals: vec![],
             rodata: vec![],
+            source: None,
         };
         let bytes = obj.finalize();
         assert_eq!(&bytes[0..4], b"\x7fELF");

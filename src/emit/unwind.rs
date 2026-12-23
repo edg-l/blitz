@@ -290,7 +290,7 @@ fn dwarf_number(reg: Reg) -> u8 {
 }
 
 /// Appends `value` as an unsigned LEB128 (DWARF 5, section 7.6).
-fn uleb(out: &mut Vec<u8>, mut value: u32) {
+pub(super) fn uleb(out: &mut Vec<u8>, mut value: u32) {
     while value >= 0x80 {
         out.push(value as u8 | 0x80);
         value >>= 7;
@@ -299,7 +299,7 @@ fn uleb(out: &mut Vec<u8>, mut value: u32) {
 }
 
 /// Appends `value` as a signed LEB128 (DWARF 5, section 7.6).
-fn sleb(out: &mut Vec<u8>, mut value: i32) {
+pub(super) fn sleb(out: &mut Vec<u8>, mut value: i32) {
     while !(-0x40..0x40).contains(&value) {
         out.push(value as u8 | 0x80);
         value >>= 7;

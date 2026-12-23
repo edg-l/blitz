@@ -19,7 +19,7 @@
 //! would leave the body it belongs to.
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp};
+use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, PureOp};
 use crate::ir::types::Type;
@@ -63,7 +63,7 @@ fn shared_last_store(
     for &block in ways_in {
         let [
             ..,
-            EffectfulOp::Store { addr, val, ty },
+            EffectfulOp::Store { addr, val, ty, .. },
             EffectfulOp::Jump { .. },
         ] = func.blocks[block].ops.as_slice()
         else {
@@ -113,6 +113,8 @@ fn move_to_join(
             addr: EffOperand::Class(addr),
             val: EffOperand::Class(value),
             ty,
+            // The line of either store would claim that its way was taken.
+            line: Line::NONE,
         },
     );
 }

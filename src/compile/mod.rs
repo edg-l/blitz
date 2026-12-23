@@ -11,7 +11,7 @@
 //! 5. `body`: passes over the machine code, and its encoding
 
 use crate::emit::object::ObjectFile;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{EffectfulOp, Line};
 use crate::ir::function::Function;
 use crate::trace;
 use crate::x86::abi::{check_signature, compute_frame_layout};
@@ -83,7 +83,8 @@ use state::{FnState, LowerCtx};
 
 /// One entry of a block's machine code.
 pub(crate) enum BlockItem {
-    Inst(MachInst),
+    /// An instruction and the source line it is for.
+    Inst(MachInst, Line),
     BindLabel(LabelId),
 }
 
@@ -195,7 +196,7 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
                 } => check_signature(arg_tys, ret_tys).map_err(|why| {
                     error(format!("call to '{callee}': {why}")).in_block(block.id)
                 })?,
-                EffectfulOp::Ret { val } if val.is_some() == func.return_types.is_empty() => {
+                EffectfulOp::Ret { val, .. } if val.is_some() == func.return_types.is_empty() => {
                     let (returned, declared) = (val.iter().count(), func.return_types.len());
                     return Err(error(format!(
                         "'{}' returns {returned} value(s) and declares {declared}",

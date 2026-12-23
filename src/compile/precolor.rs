@@ -175,6 +175,7 @@ pub(super) fn add_call_precolors_for_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::effectful::Line;
     use crate::ir::function::BasicBlock;
     use crate::ir::op::ClassId;
     use crate::ir::types::Type;
@@ -195,12 +196,16 @@ mod tests {
             ret_tys: vec![if float_ret { Type::F64 } else { Type::I64 }],
             results: vec![operand(100)],
             variadic: false,
+            line: Line::NONE,
         }
     }
 
     fn block_of(ops: Vec<EffectfulOp>) -> BasicBlock {
         let mut ops = ops;
-        ops.push(EffectfulOp::Ret { val: None });
+        ops.push(EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        });
         BasicBlock {
             id: 0,
             param_types: vec![],

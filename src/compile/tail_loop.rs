@@ -54,7 +54,7 @@ fn is_self_tail_call(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> b
             variadic: false,
             ..
         },
-        EffectfulOp::Ret { val },
+        EffectfulOp::Ret { val, .. },
     ] = ops
     else {
         return false;

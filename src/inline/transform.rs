@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smallvec::smallvec;
 
@@ -37,7 +37,7 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
             EffectfulOp::Jump { args, .. } => {
                 ids.extend(args.expect_classes());
             }
-            EffectfulOp::Ret { val } => {
+            EffectfulOp::Ret { val, .. } => {
                 if let Some(v) = val {
                     ids.insert(v.class());
                 }
@@ -138,7 +138,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     // Create BlockParam e-nodes for external params and build substitution map.
     let caller_egraph = caller.egraph.as_mut().expect("caller must have egraph");
     let ret_param_count = ret_tys.len();
-    let mut subst_map: Vec<(ClassId, ClassId)> = Vec::new();
+    let mut subst_map: BTreeMap<ClassId, ClassId> = BTreeMap::new();
 
     for (i, &ext_id) in external_ids.iter().enumerate() {
         let param_idx = (ret_param_count + i) as u32;
@@ -149,13 +149,17 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
             children: smallvec![],
         };
         let bp_class = caller_egraph.add(bp_enode);
-        subst_map.push((ext_id, bp_class));
+        subst_map.insert(ext_id, bp_class);
     }
 
     // Substitute external ClassIds in ops_after with their BlockParam equivalents.
     let substituted_ops: Vec<EffectfulOp> = ops_after
         .iter()
-        .map(|op| substitute_class_ids(op, &subst_map))
+        .map(|op| {
+            let mut op = op.clone();
+            op.for_each_class_id_mut(|id| *id = subst_map.get(id).copied().unwrap_or(*id));
+            op
+        })
         .collect();
     cont_block.ops = substituted_ops;
 
@@ -172,7 +176,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
         let last_idx = block.ops.len().saturating_sub(1);
         if let Some(op) = block.ops.get_mut(last_idx) {
             match op {
-                EffectfulOp::Ret { val: Some(v) } => {
+                EffectfulOp::Ret { val: Some(v), .. } => {
                     let mut args = vec![v.class()];
                     args.extend(external_ids.iter().copied());
                     *op = EffectfulOp::Jump {
@@ -180,7 +184,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
                         args: TermArgs::Classes(args),
                     };
                 }
-                EffectfulOp::Ret { val: None } => {
+                EffectfulOp::Ret { val: None, .. } => {
                     *op = EffectfulOp::Jump {
                         target: cont_id,
                         args: TermArgs::classes(external_ids.iter().copied()),
@@ -210,83 +214,4 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
 
     // Update next_block_id so fresh_block_id() won't collide with any existing block.
     caller.next_block_id = caller.next_block_id.max(cont_id + 1);
-}
-
-/// Replace ClassIds in an effectful op according to a substitution map.
-fn substitute_class_ids(op: &EffectfulOp, subst: &[(ClassId, ClassId)]) -> EffectfulOp {
-    let sub = |id: ClassId| -> ClassId {
-        for &(from, to) in subst {
-            if id == from {
-                return to;
-            }
-        }
-        id
-    };
-
-    match op {
-        EffectfulOp::Load { addr, ty, result } => EffectfulOp::Load {
-            addr: EffOperand::Class(sub(addr.class())),
-            ty: ty.clone(),
-            result: *result, // Don't substitute result ClassIds
-        },
-        EffectfulOp::Store { addr, val, ty } => EffectfulOp::Store {
-            addr: EffOperand::Class(sub(addr.class())),
-            val: EffOperand::Class(sub(val.class())),
-            ty: ty.clone(),
-        },
-        EffectfulOp::Sync {
-            op,
-            args,
-            ty,
-            result,
-        } => EffectfulOp::Sync {
-            op: *op,
-            args: args
-                .iter()
-                .map(|a| EffOperand::Class(sub(a.class())))
-                .collect(),
-            ty: ty.clone(),
-            result: *result,
-        },
-        EffectfulOp::Call {
-            func,
-            args,
-            arg_tys,
-            ret_tys,
-            results,
-            variadic,
-        } => EffectfulOp::Call {
-            func: func.clone(),
-            variadic: *variadic,
-            args: args
-                .iter()
-                .map(|a| EffOperand::Class(sub(a.class())))
-                .collect(),
-            arg_tys: arg_tys.clone(),
-            ret_tys: ret_tys.clone(),
-            results: results.clone(), // Don't substitute result ClassIds
-        },
-        EffectfulOp::Branch {
-            cond,
-            cc,
-            bb_true,
-            bb_false,
-            true_args,
-            false_args,
-        } => EffectfulOp::Branch {
-            cond: EffOperand::Class(sub(cond.class())),
-            cc: *cc,
-            bb_true: *bb_true,
-            bb_false: *bb_false,
-            true_args: TermArgs::classes(true_args.expect_classes().iter().map(|&a| sub(a))),
-            false_args: TermArgs::classes(false_args.expect_classes().iter().map(|&a| sub(a))),
-        },
-        EffectfulOp::Jump { target, args } => EffectfulOp::Jump {
-            target: *target,
-            args: TermArgs::classes(args.expect_classes().iter().map(|&a| sub(a))),
-        },
-        EffectfulOp::Ret { val } => EffectfulOp::Ret {
-            val: val.map(|v| EffOperand::Class(sub(v.class()))),
-        },
-    }
 }

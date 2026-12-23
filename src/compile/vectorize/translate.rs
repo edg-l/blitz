@@ -88,7 +88,7 @@ impl Translator<'_> {
         }
         let g = &self.groups[group];
         let (count, position, start) = (g.fields, g.position(), g.start);
-        let (gathered, lanes) = (g.gathered, self.lanes);
+        let (gathered, lanes, line) = (g.gathered, self.lanes, g.line());
         let start = self.scalar(egraph, start)?;
         let record = count as i64 * i64::from(lanes.lane_bits() / 8);
         let (loads, apart, ty) = if gathered {
@@ -107,6 +107,7 @@ impl Translator<'_> {
                         addr: EffOperand::Class(addr),
                         ty: ty.clone(),
                         result: EffOperand::Class(result),
+                        line,
                     },
                 ));
                 result

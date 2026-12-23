@@ -5,6 +5,7 @@ use smallvec::SmallVec;
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::cost::CostModel;
 use crate::egraph::egraph::EGraph;
+use crate::ir::effectful::Line;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -417,6 +418,8 @@ pub struct ExtractedNode {
     pub children: Vec<ClassId>,
     /// Total cost: own node cost + sum of children costs.
     pub cost: f64,
+    /// The class's source line.
+    pub line: Line,
 }
 
 /// Maps e-class ID to the chosen extraction for that class.
@@ -547,6 +550,7 @@ pub fn extract_with_policy(
                     op: node.op.clone(),
                     children: children_canonical,
                     cost: total,
+                    line: egraph.class(*class_id).line,
                 };
 
                 if cost_model.is_forced(egraph, *class_id, node) {
@@ -708,6 +712,7 @@ pub fn extract_at_with_memo(
                 op: node.op.clone(),
                 children: vec![],
                 cost: own_cost,
+                line: eclass.line,
             };
             if best
                 .as_ref()
@@ -766,6 +771,7 @@ pub fn extract_at_with_memo(
                 op: node.op.clone(),
                 children: children_canonical,
                 cost: total,
+                line: eclass.line,
             });
         }
     }
@@ -831,6 +837,7 @@ pub struct VRegInst {
     /// VReg operands resolved from child ClassIds.
     /// A `None` entry corresponds to a `ClassId::NONE` sentinel.
     pub operands: Vec<Option<VReg>>,
+    pub line: Line,
 }
 
 /// Convert an `ExtractionResult` to a linear list of `VRegInst`s in
@@ -865,27 +872,7 @@ pub fn extraction_to_vreg_insts_with_map(
         class_to_vreg.insert_full_range(class_id, vreg);
     }
 
-    let mut insts: Vec<VRegInst> = Vec::with_capacity(emit_order.len());
-    for &class_id in &emit_order {
-        let ext = &extraction.choices[&class_id];
-        let dst = class_to_vreg.lookup_any(class_id).unwrap();
-        let operands: Vec<Option<VReg>> = ext
-            .children
-            .iter()
-            .map(|&child| {
-                if child == ClassId::NONE {
-                    None
-                } else {
-                    Some(class_to_vreg.lookup_any(child).unwrap())
-                }
-            })
-            .collect();
-        insts.push(VRegInst {
-            dst,
-            op: ext.op.clone(),
-            operands,
-        });
-    }
+    let insts = emit_in_order(extraction, &emit_order, &class_to_vreg);
 
     (insts, class_to_vreg)
 }
@@ -916,30 +903,27 @@ pub fn extraction_to_vreg_insts(extraction: &ExtractionResult, roots: &[ClassId]
         class_to_vreg.insert_full_range(class_id, vreg);
     }
 
-    // Emit instructions in emission order.
-    let mut insts: Vec<VRegInst> = Vec::with_capacity(emit_order.len());
-    for &class_id in &emit_order {
-        let ext = &extraction.choices[&class_id];
-        let dst = class_to_vreg.lookup_any(class_id).unwrap();
-        let operands: Vec<Option<VReg>> = ext
-            .children
-            .iter()
-            .map(|&child| {
-                if child == ClassId::NONE {
-                    None
-                } else {
-                    Some(class_to_vreg.lookup_any(child).unwrap())
-                }
-            })
-            .collect();
-        insts.push(VRegInst {
-            dst,
-            op: ext.op.clone(),
-            operands,
-        });
-    }
+    emit_in_order(extraction, &emit_order, &class_to_vreg)
+}
 
-    insts
+/// The instruction of each class of `order`, whose VRegs `class_to_vreg` holds.
+fn emit_in_order(
+    extraction: &ExtractionResult,
+    order: &[ClassId],
+    class_to_vreg: &ClassVRegMap,
+) -> Vec<VRegInst> {
+    let vreg = |class: ClassId| class_to_vreg.lookup_any(class).unwrap();
+    let emit = |&class: &ClassId| {
+        let chosen = &extraction.choices[&class];
+        let operand = |&child: &ClassId| (child != ClassId::NONE).then(|| vreg(child));
+        VRegInst {
+            dst: vreg(class),
+            op: chosen.op.clone(),
+            operands: chosen.children.iter().map(operand).collect(),
+            line: chosen.line,
+        }
+    };
+    order.iter().map(emit).collect()
 }
 
 /// Build VRegInsts for a specific set of roots, reusing an existing
@@ -984,28 +968,7 @@ pub fn vreg_insts_for_block(
         }
     }
 
-    // Build VRegInsts.
-    let mut insts = Vec::with_capacity(emit_order.len());
-    for &class_id in &emit_order {
-        let ext = &extraction.choices[&class_id];
-        let dst = class_to_vreg.lookup_any(class_id).unwrap();
-        let operands: Vec<Option<VReg>> = ext
-            .children
-            .iter()
-            .map(|&child| {
-                if child == ClassId::NONE {
-                    None
-                } else {
-                    Some(class_to_vreg.lookup_any(child).unwrap())
-                }
-            })
-            .collect();
-        insts.push(VRegInst {
-            dst,
-            op: ext.op.clone(),
-            operands,
-        });
-    }
+    let insts = emit_in_order(extraction, &emit_order, class_to_vreg);
     (insts, emit_order)
 }
 

@@ -1,6 +1,7 @@
 //! Jumps between laid out blocks: threaded through empty blocks, replaced by the
 //! return they lead to, or removed when they go to the next instruction.
 
+use crate::emit::lines::LinedInst;
 use std::collections::BTreeMap;
 
 use crate::ir::function::Function;
@@ -29,7 +30,7 @@ pub(super) fn thread_branches(
             let real: Vec<&MachInst> = items
                 .iter()
                 .filter_map(|item| {
-                    if let BlockItem::Inst(inst) = item {
+                    if let BlockItem::Inst(inst, _) = item {
                         Some(inst)
                     } else {
                         None
@@ -70,7 +71,7 @@ pub(super) fn thread_branches(
         let mut changed = false;
         for items in block_items.iter_mut() {
             for item in items.iter_mut() {
-                if let BlockItem::Inst(MachInst::Jmp { target } | MachInst::Jcc { target, .. }) =
+                if let BlockItem::Inst(MachInst::Jmp { target } | MachInst::Jcc { target, .. }, _) =
                     item
                     && let Some(&new_target) = redirect.get(target)
                     && new_target != *target
@@ -107,31 +108,35 @@ pub(super) fn duplicate_return_tails(
     layout_order: &[usize],
     epilogue_size: usize,
 ) {
-    let mut tails: BTreeMap<LabelId, Vec<MachInst>> = BTreeMap::new();
+    let mut tails: BTreeMap<LabelId, Vec<LinedInst>> = BTreeMap::new();
     for (items, &block) in block_items.iter().zip(layout_order) {
-        let insts: Option<Vec<MachInst>> = items
+        let insts: Option<Vec<LinedInst>> = items
             .iter()
             .map(|item| match item {
-                BlockItem::Inst(MachInst::Jmp { .. } | MachInst::Jcc { .. }) => None,
-                BlockItem::Inst(inst) => Some(inst.clone()),
+                BlockItem::Inst(MachInst::Jmp { .. } | MachInst::Jcc { .. }, _) => None,
+                BlockItem::Inst(inst, line) => Some((inst.clone(), *line)),
                 BlockItem::BindLabel(_) => None,
             })
             .collect();
         let Some(insts) = insts else { continue };
-        let Some((MachInst::Ret, body)) = insts.split_last() else {
+        let Some(((MachInst::Ret, _), body)) = insts.split_last() else {
             continue;
         };
-        let size = body.iter().map(inst_size).sum::<usize>() + epilogue_size;
+        let size = body.iter().map(|(inst, _)| inst_size(inst)).sum::<usize>() + epilogue_size;
         if size <= MAX_RETURN_TAIL_BYTES {
             tails.insert(func.blocks[block].id as LabelId, insts);
         }
     }
     for items in block_items {
-        if let Some(BlockItem::Inst(MachInst::Jmp { target })) = items.last()
+        if let Some(BlockItem::Inst(MachInst::Jmp { target }, _)) = items.last()
             && let Some(tail) = tails.get(target)
         {
             items.pop();
-            items.extend(tail.iter().cloned().map(BlockItem::Inst));
+            items.extend(
+                tail.iter()
+                    .cloned()
+                    .map(|(inst, line)| BlockItem::Inst(inst, line)),
+            );
             crate::trace::fired("tail-dup");
         }
     }
@@ -158,7 +163,7 @@ pub(super) fn remove_fallthrough_jumps(
     // same pass: what follows a jump can only shrink.
     for layout_pos in (0..block_items.len()).rev() {
         for item_idx in (0..block_items[layout_pos].len()).rev() {
-            let BlockItem::Inst(MachInst::Jmp { target } | MachInst::Jcc { target, .. }) =
+            let BlockItem::Inst(MachInst::Jmp { target } | MachInst::Jcc { target, .. }, _) =
                 block_items[layout_pos][item_idx]
             else {
                 continue;
@@ -192,7 +197,7 @@ fn binds_at_next_instruction(
             match item {
                 BlockItem::BindLabel(label) if *label == target => return Some(true),
                 BlockItem::BindLabel(_) => {}
-                BlockItem::Inst(_) => return Some(false),
+                BlockItem::Inst(..) => return Some(false),
             }
         }
         None
@@ -217,6 +222,7 @@ fn binds_at_next_instruction(
 mod tests {
     use super::*;
     use crate::ir::condcode::CondCode;
+    use crate::ir::effectful::Line;
     use crate::ir::effectful::{BlockId, EffectfulOp};
     use crate::ir::function::BasicBlock;
     use crate::x86::inst::{OpSize, Operand};
@@ -235,26 +241,33 @@ mod tests {
                     id: i as BlockId,
                     param_types: vec![],
                     param_vregs: vec![],
-                    ops: vec![EffectfulOp::Ret { val: None }],
+                    ops: vec![EffectfulOp::Ret {
+                        val: None,
+                        line: Line::NONE,
+                    }],
                 })
                 .collect(),
             param_class_ids: vec![],
             egraph: None,
             stack_slots: vec![],
             noinline: false,
+            line: Line::NONE,
         }
     }
 
     fn jmp(target: LabelId) -> BlockItem {
-        BlockItem::Inst(MachInst::Jmp { target })
+        BlockItem::Inst(MachInst::Jmp { target }, Line::NONE)
     }
 
     fn mov() -> BlockItem {
-        BlockItem::Inst(MachInst::MovRR {
-            size: OpSize::S64,
-            dst: Operand::Reg(Reg::RAX),
-            src: Operand::Reg(Reg::RCX),
-        })
+        BlockItem::Inst(
+            MachInst::MovRR {
+                size: OpSize::S64,
+                dst: Operand::Reg(Reg::RAX),
+                src: Operand::Reg(Reg::RCX),
+            },
+            Line::NONE,
+        )
     }
 
     /// The instruction count of each block after `duplicate_return_tails`.
@@ -266,7 +279,7 @@ mod tests {
     }
 
     fn jump_to_a_return() -> Vec<Vec<BlockItem>> {
-        let ret = BlockItem::Inst(MachInst::Ret);
+        let ret = BlockItem::Inst(MachInst::Ret, Line::NONE);
         vec![vec![mov(), jmp(1)], vec![mov(), ret]]
     }
 
@@ -285,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_jump_to_a_block_that_does_not_return_is_kept() {
-        let ret = BlockItem::Inst(MachInst::Ret);
+        let ret = BlockItem::Inst(MachInst::Ret, Line::NONE);
         let items = vec![
             vec![mov(), jmp(1)],
             vec![mov(), jmp(2)],
@@ -305,7 +318,7 @@ mod tests {
             .iter()
             .map(|block| {
                 block.iter().find_map(|item| match item {
-                    BlockItem::Inst(MachInst::Jmp { target }) => Some(*target),
+                    BlockItem::Inst(MachInst::Jmp { target }, _) => Some(*target),
                     _ => None,
                 })
             })
@@ -331,10 +344,13 @@ mod tests {
     #[test]
     fn a_conditional_target_is_threaded_too() {
         let mut items = vec![
-            vec![BlockItem::Inst(MachInst::Jcc {
-                cc: CondCode::Ne,
-                target: 1,
-            })],
+            vec![BlockItem::Inst(
+                MachInst::Jcc {
+                    cc: CondCode::Ne,
+                    target: 1,
+                },
+                Line::NONE,
+            )],
             vec![jmp(2)],
             vec![mov()],
         ];
@@ -342,7 +358,7 @@ mod tests {
         thread_branches(&mut items, &func, &[0, 1, 2]);
         assert!(matches!(
             items[0][0],
-            BlockItem::Inst(MachInst::Jcc { target: 2, .. }),
+            BlockItem::Inst(MachInst::Jcc { target: 2, .. }, _),
         ));
     }
 
@@ -373,7 +389,7 @@ mod tests {
             .map(|block| {
                 block
                     .iter()
-                    .filter(|item| matches!(item, BlockItem::Inst(_)))
+                    .filter(|item| matches!(item, BlockItem::Inst(..)))
                     .count()
             })
             .collect()
@@ -406,10 +422,13 @@ mod tests {
     #[test]
     fn a_conditional_jump_to_the_next_instruction_is_deleted() {
         let counts = fallthrough(&mut [
-            vec![BlockItem::Inst(MachInst::Jcc {
-                cc: CondCode::Ne,
-                target: 1,
-            })],
+            vec![BlockItem::Inst(
+                MachInst::Jcc {
+                    cc: CondCode::Ne,
+                    target: 1,
+                },
+                Line::NONE,
+            )],
             vec![mov()],
         ]);
         assert_eq!(counts, vec![0, 1]);

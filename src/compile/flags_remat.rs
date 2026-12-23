@@ -219,12 +219,14 @@ pub(super) fn remat_flags(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::effectful::Line;
 
     fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
         ScheduledInst {
             op,
             dst: VReg(dst),
             operands: operands.iter().map(|&v| VReg(v)).collect(),
+            line: Line::NONE,
         }
     }
 

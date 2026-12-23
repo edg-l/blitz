@@ -331,6 +331,8 @@ pub struct FnDef {
     pub body: Vec<Stmt>,
     pub noinline: bool,
     pub span: Span,
+    /// Where the body opens.
+    pub body_span: Span,
 }
 
 pub enum Stmt {
@@ -369,6 +371,23 @@ pub enum Stmt {
     /// A bare compound statement, `{ ... }`. Its own scope, so a declaration
     /// inside it shadows for the block and no longer.
     Block(Vec<Stmt>, Span),
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::If { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::For { span, .. }
+            | Stmt::DoWhile { span, .. }
+            | Stmt::VarDecl { span, .. }
+            | Stmt::Return(_, span)
+            | Stmt::Break(span)
+            | Stmt::Continue(span)
+            | Stmt::ExprStmt(_, span)
+            | Stmt::Block(_, span) => *span,
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -1,5 +1,6 @@
 use crate::egraph::enode::ENode;
 use crate::egraph::known_bits::KnownBits;
+use crate::ir::effectful::Line;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 
@@ -16,4 +17,6 @@ pub struct EClass {
     /// No value of the class exceeds this, read as unsigned; see
     /// `EGraph::add_upper_bound`.
     pub upper_bound: u64,
+    /// The source line that first computed the value.
+    pub line: Line,
 }

@@ -167,6 +167,7 @@ pub fn compile_module_with_globals(
         externals: combined_externals,
         globals,
         rodata,
+        source: None,
     })
 }
 

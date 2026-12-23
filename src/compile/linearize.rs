@@ -19,7 +19,7 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::{
     ClassVRegMap, ExtractionResult, VReg, VRegInst, build_vreg_types, vreg_insts_for_block,
 };
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffectfulOp, Line};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -577,6 +577,7 @@ fn param_vreg(
         dst: fresh,
         op,
         operands: vec![],
+        line: Line::NONE,
     });
     fresh
 }
@@ -764,6 +765,7 @@ mod tests {
                             op: class.nodes[0].op.clone(),
                             children: vec![],
                             cost,
+                            line: Line::NONE,
                         },
                     )
                 })
@@ -793,6 +795,7 @@ mod tests {
             egraph: None,
             stack_slots: vec![],
             noinline: false,
+            line: Line::NONE,
         }
     }
 
@@ -803,6 +806,7 @@ mod tests {
             addr: EffOperand::Class(class),
             ty: Type::I64,
             val: EffOperand::Class(class),
+            line: Line::NONE,
         }
     }
 
@@ -814,6 +818,7 @@ mod tests {
             bb_false,
             true_args: TermArgs::classes([]),
             false_args: TermArgs::classes([]),
+            line: Line::NONE,
         }
     }
 
@@ -825,7 +830,10 @@ mod tests {
     }
 
     fn ret() -> EffectfulOp {
-        EffectfulOp::Ret { val: None }
+        EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        }
     }
 
     fn run(func: &Function, egraph: &EGraph) -> Linearized {

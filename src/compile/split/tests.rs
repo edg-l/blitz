@@ -1,3 +1,4 @@
+use crate::ir::effectful::Line;
 use smallvec::smallvec;
 
 use super::victims::{SplitKind, choose_split_kind, split_across_blocks, split_in_block};
@@ -16,6 +17,7 @@ fn inst(dst: u32, op: Op, operands: &[u32]) -> ScheduledInst {
         op,
         dst: VReg(dst),
         operands: operands.iter().copied().map(VReg).collect(),
+        line: Line::NONE,
     }
 }
 
@@ -98,7 +100,10 @@ impl Fixture {
                         args: TermArgs::classes(args.collect::<Vec<_>>()),
                     }
                 }
-                None => EffectfulOp::Ret { val: None },
+                None => EffectfulOp::Ret {
+                    val: None,
+                    line: Line::NONE,
+                },
             });
             func.blocks.push(block);
         }

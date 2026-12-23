@@ -820,6 +820,7 @@ fn counter_of(
         bb_false,
         true_args,
         false_args,
+        ..
     } = header.ops.last()?
     else {
         return None;

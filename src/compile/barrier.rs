@@ -4,7 +4,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, SyncOp, TermArgs};
 use crate::ir::function::BasicBlock;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::regalloc::interference::VRegSet;
@@ -621,6 +621,7 @@ pub(super) fn populate_effectful_operands(
                             op: Op::Pseudo(PseudoOp::VoidCallBarrier),
                             dst,
                             operands: vregs,
+                            line: Line::NONE,
                         },
                     ));
                 }
@@ -641,6 +642,7 @@ pub(super) fn populate_effectful_operands(
                         op: Op::Pseudo(PseudoOp::SyncBarrier(*op)),
                         dst,
                         operands: vregs,
+                        line: Line::NONE,
                     },
                 ));
             }
@@ -657,6 +659,7 @@ pub(super) fn populate_effectful_operands(
                         op: Op::Pseudo(PseudoOp::StoreBarrier),
                         dst,
                         operands: vregs,
+                        line: Line::NONE,
                     },
                 ));
             }
@@ -806,7 +809,7 @@ pub(super) fn append_terminator_args(
                 operands.extend(committed.iter().map(|a| a.vreg));
             }
         }
-        EffectfulOp::Ret { val: Some(val) } => {
+        EffectfulOp::Ret { val: Some(val), .. } => {
             // A value with no VReg has nothing for the return move to read.
             // Reporting it here names it; skipping it silently leaves the
             // function returning whatever the ABI register happened to hold.
@@ -831,6 +834,7 @@ pub(super) fn append_terminator_args(
         op: Op::Pseudo(PseudoOp::TerminatorArgs(arg_indices)),
         dst,
         operands,
+        line: Line::NONE,
     });
     Ok(())
 }
@@ -942,6 +946,7 @@ mod tests {
             op,
             dst: VReg(dst),
             operands: operands.iter().map(|&v| VReg(v)).collect(),
+            line: Line::NONE,
         }
     }
 
@@ -973,6 +978,7 @@ mod tests {
                 addr: committed(0),
                 ty: Type::I64,
                 result: committed(1),
+                line: Line::NONE
             }),
             1,
         );
@@ -981,6 +987,7 @@ mod tests {
                 addr: committed(0),
                 ty: Type::I64,
                 val: committed(1),
+                line: Line::NONE
             }),
             2,
         );
@@ -992,11 +999,15 @@ mod tests {
                 ret_tys: vec![],
                 results: vec![],
                 variadic: false,
+                line: Line::NONE
             }),
             3,
         );
         assert_eq!(
-            role_operand_count(&EffectfulOp::Ret { val: None }),
+            role_operand_count(&EffectfulOp::Ret {
+                val: None,
+                line: Line::NONE
+            }),
             0,
             "a terminator has no role operands",
         );
@@ -1013,6 +1024,7 @@ mod tests {
                 addr: committed(0),
                 ty: Type::I64,
                 val: committed(0),
+                line: Line::NONE,
             }],
         );
         assert_eq!(
@@ -1035,6 +1047,7 @@ mod tests {
                 addr: committed(1),
                 ty: Type::I64,
                 val: committed(2),
+                line: Line::NONE,
             }],
         );
         assert_eq!(
@@ -1057,6 +1070,7 @@ mod tests {
                 ret_tys: vec![],
                 results: vec![],
                 variadic: false,
+                line: Line::NONE,
             }],
         );
         assert!(operands_of(&schedule, PseudoOp::VoidCallBarrier).is_empty());
@@ -1079,6 +1093,7 @@ mod tests {
                 ret_tys: vec![Type::I64],
                 results: vec![committed(2)],
                 variadic: false,
+                line: Line::NONE,
             }],
         );
         assert_eq!(

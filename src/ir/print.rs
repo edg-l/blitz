@@ -236,12 +236,14 @@ impl ValueNames<'_> {
 /// Formats an effectful op for printing.
 fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
     match op {
-        EffectfulOp::Load { addr, ty, result } => format!(
+        EffectfulOp::Load {
+            addr, ty, result, ..
+        } => format!(
             "load {ty:?} {} -> {}",
             names.name(addr.class()),
             names.name(result.class())
         ),
-        EffectfulOp::Store { addr, val, ty } => format!(
+        EffectfulOp::Store { addr, val, ty, .. } => format!(
             "store {ty:?} {}, {}",
             names.name(addr.class()),
             names.name(val.class())
@@ -251,6 +253,7 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             args,
             ty,
             result,
+            ..
         } => format!(
             "sync {op:?} {ty:?} ({}) -> [{}]",
             names.list(args.iter().map(|a| a.class())),
@@ -273,6 +276,7 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             bb_false,
             true_args,
             false_args,
+            ..
         } => format!(
             "branch {cc:?} {} block{bb_true}({}) block{bb_false}({})",
             names.name(cond.class()),
@@ -282,8 +286,8 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
         EffectfulOp::Jump { target, args } => {
             format!("jump block{target}({})", names.list(args.class_ids()))
         }
-        EffectfulOp::Ret { val: Some(val) } => format!("ret {}", names.name(val.class())),
-        EffectfulOp::Ret { val: None } => "ret".into(),
+        EffectfulOp::Ret { val: Some(val), .. } => format!("ret {}", names.name(val.class())),
+        EffectfulOp::Ret { val: None, .. } => "ret".into(),
     }
 }
 

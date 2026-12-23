@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::emit::const_mul::expand_const_muls;
+use crate::emit::lines::LinedInst;
 use crate::emit::peephole::peephole;
 use crate::emit::phi_elim::copy_step_insts;
-use crate::ir::effectful::BlockId;
+use crate::ir::effectful::{BlockId, Line};
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::build_vreg_classes_from_all_blocks;
 use crate::schedule::scheduler::ScheduledInst;
@@ -51,7 +52,10 @@ pub(super) fn lower_blocks(
             assert_operands_are_assigned(ctx, block_idx, schedule);
         }
 
-        let mut insts = entry_param_moves(ctx, schedule, layout_pos == 0);
+        let mut insts: Vec<LinedInst> = entry_param_moves(ctx, schedule, layout_pos == 0)
+            .into_iter()
+            .map(|inst| (inst, Line::NONE))
+            .collect();
         lower_body(ctx, block_idx, tail_calls[block_idx], &mut insts)?;
 
         // A tail call has already left, so the `Ret` behind it is unreachable.
@@ -84,7 +88,7 @@ pub(super) fn lower_blocks(
             let tail: Vec<MachInst> = term_items
                 .iter()
                 .map_while(|item| match item {
-                    BlockItem::Inst(inst) => Some(inst.clone()),
+                    BlockItem::Inst(inst, _) => Some(inst.clone()),
                     BlockItem::BindLabel(_) => None,
                 })
                 .collect();
@@ -93,7 +97,10 @@ pub(super) fn lower_blocks(
         if ctx.st.opts.enable_const_mul {
             insts = expand_const_muls(insts, ctx.latency_bound.contains(&block_idx));
         }
-        let mut items: Vec<BlockItem> = insts.into_iter().map(BlockItem::Inst).collect();
+        let mut items: Vec<BlockItem> = insts
+            .into_iter()
+            .map(|(inst, line)| BlockItem::Inst(inst, line))
+            .collect();
         items.extend(term_items);
         lowered.items.push(items);
     }
@@ -109,7 +116,7 @@ fn lower_body(
     ctx: &LowerCtx,
     block_idx: usize,
     tail_call: Option<TailCall>,
-    out: &mut Vec<MachInst>,
+    out: &mut Vec<LinedInst>,
 ) -> Result<(), CompileError> {
     let block = &ctx.st.func.blocks[block_idx];
     let schedule = &ctx.regs.per_block_insts[block_idx];
@@ -135,12 +142,8 @@ fn lower_body(
             .in_block(block.id)
         })?;
         let tail_call = tail_call.filter(|_| barriers + 1 == effectful.len());
-        out.extend(lower_effectful_op(
-            ctx,
-            op,
-            SchedulePos { block_idx, pos },
-            tail_call,
-        )?);
+        let lowered = lower_effectful_op(ctx, op, SchedulePos { block_idx, pos }, tail_call)?;
+        out.extend(lowered.into_iter().map(|inst| (inst, op.line())));
         barriers += 1;
     }
     lower_block_pure_ops(ctx, &schedule[run_start..], &facts, out)?;

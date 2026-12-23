@@ -2,7 +2,7 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
 #[cfg(test)]
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffectfulOp, Line};
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 
@@ -74,6 +74,11 @@ impl BasicBlock {
         }
     }
 
+    /// The source line of the block's last operation.
+    pub fn end_line(&self) -> Line {
+        self.ops.last().map_or(Line::NONE, EffectfulOp::line)
+    }
+
     /// Returns `true` if the block's last operation is a terminator.
     pub fn is_well_formed(&self) -> bool {
         if self.ops.is_empty() {
@@ -136,6 +141,8 @@ pub struct Function {
     pub noinline: bool,
     /// Next available BlockId for inserting new blocks (e.g. LICM preheaders).
     pub next_block_id: BlockId,
+    /// The source line the function starts on.
+    pub line: Line,
 }
 
 impl std::fmt::Debug for Function {
@@ -165,6 +172,7 @@ impl Function {
             stack_slots: Vec::new(),
             noinline: false,
             next_block_id: 0,
+            line: Line::NONE,
         }
     }
 
@@ -201,7 +209,10 @@ mod tests {
     use crate::ir::types::Type;
 
     fn ret_none() -> EffectfulOp {
-        EffectfulOp::Ret { val: None }
+        EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        }
     }
 
     fn jump_to(target: BlockId) -> EffectfulOp {
@@ -233,6 +244,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             result: EffOperand::Class(ClassId::NONE),
+            line: Line::NONE,
         });
         bb.ops.push(ret_none());
         assert!(bb.is_well_formed());
@@ -246,6 +258,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             result: EffOperand::Class(ClassId::NONE),
+            line: Line::NONE,
         });
         bb.validate();
     }
@@ -259,6 +272,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             result: EffOperand::Class(ClassId::NONE),
+            line: Line::NONE,
         });
         bb.validate();
     }
@@ -319,6 +333,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(1)),
             val: EffOperand::Class(ClassId(2)),
             ty: Type::I64,
+            line: Line::NONE,
         });
         bb.ops.push(EffectfulOp::Branch {
             cond: EffOperand::Class(ClassId(3)),
@@ -327,6 +342,7 @@ mod tests {
             bb_false: 2,
             true_args: TermArgs::default(),
             false_args: TermArgs::default(),
+            line: Line::NONE,
         });
         assert!(bb.is_well_formed());
     }

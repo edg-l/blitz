@@ -349,6 +349,7 @@ fn replace(
         bb_false,
         true_args,
         false_args,
+        line,
     }) = func.blocks[loop_info.header_idx].ops.last().cloned()
     else {
         return None;
@@ -413,6 +414,7 @@ fn replace(
             bb_false: on_false.0,
             true_args: on_true.1,
             false_args: on_false.1,
+            line,
         });
 
     let (target, args) = if enters_on_true {

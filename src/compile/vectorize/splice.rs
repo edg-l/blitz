@@ -211,6 +211,7 @@ pub(super) fn splice(
         bb_false: exit_target,
         true_args: TermArgs::Classes(vec![]),
         false_args: TermArgs::Classes(exit_args),
+        line: func.blocks[loop_info.header_idx].end_line(),
     });
     let mut vec_body = BasicBlock::new(vec_body_id, vec![]);
     vec_body.ops.extend(placed.into_iter().map(|(_, op)| op));
@@ -243,7 +244,10 @@ pub(super) fn place_uniform_loads<'a>(
 ) -> Result<Vec<Placed>, String> {
     let mut placed = Vec::new();
     for (position, load) in loads {
-        let EffectfulOp::Load { addr, ty, result } = load else {
+        let EffectfulOp::Load {
+            addr, ty, result, ..
+        } = load
+        else {
             unreachable!("a uniform load is a load");
         };
         let addr = tr
@@ -258,6 +262,7 @@ pub(super) fn place_uniform_loads<'a>(
             addr: EffOperand::Class(addr),
             ty: ty.clone(),
             result: EffOperand::Class(new),
+            line: load.line(),
         };
         placed.push(((position, 0), load));
     }

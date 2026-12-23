@@ -200,7 +200,9 @@ impl Memory<'_> {
     ) -> Result<(), String> {
         let always_runs = matches!(control, Control::At(..));
         match op {
-            EffectfulOp::Load { addr, ty, result } => {
+            EffectfulOp::Load {
+                addr, ty, result, ..
+            } => {
                 if let Some(known) = self.at(egraph, addr.class(), ty) {
                     let result = egraph.unionfind.find_immutable(result.class());
                     body.joins.0.insert(result, known.value);
@@ -220,7 +222,7 @@ impl Memory<'_> {
             EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
                 return Err(format!("a {ty:?} store"));
             }
-            EffectfulOp::Store { addr, val, ty } => {
+            EffectfulOp::Store { addr, val, ty, .. } => {
                 let mut value = val.class();
                 if !always_runs {
                     let old = self
@@ -237,6 +239,7 @@ impl Memory<'_> {
                     addr: *addr,
                     val: EffOperand::Class(value),
                     ty: ty.clone(),
+                    line: op.line(),
                 });
             }
             other => return Err(format!("the body has a {other:?}")),
@@ -302,6 +305,7 @@ fn after(egraph: &mut EGraph, terminator: &EffectfulOp) -> Result<Control, Strin
             bb_false,
             true_args,
             false_args,
+            ..
         } => {
             if !is_integer_cc(*cc) {
                 return Err("a floating-point condition".into());

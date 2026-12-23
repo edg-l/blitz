@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::{ClassVRegMap, VReg, VRegInst};
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{EffectfulOp, Line};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::build_vreg_classes_from_all_blocks;
@@ -94,6 +94,7 @@ pub(super) fn order_by_barriers(st: &mut FnState, snapshots: &[ClassVRegMap]) ->
                 op: Op::Pseudo(PseudoOp::BranchCond),
                 dst: st.fresh_vreg(),
                 operands: vec![vreg],
+                line: Line::NONE,
             });
         }
         st.schedules[block_idx] = reordered;

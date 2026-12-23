@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::egraph::EGraph;
 use crate::egraph::enode::ENode;
+use crate::ir::effectful::Line;
 use crate::ir::op::ClassId;
 
 /// The rewritten graph, and where each old class went.
@@ -76,6 +77,8 @@ pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
                 };
                 added[pos][n] = true;
                 progress = true;
+                // What the rules make of a node belongs to its line too.
+                new.line = old.class(class).line;
                 let id = new.add(ENode {
                     op: node.op.clone(),
                     children,
@@ -111,6 +114,7 @@ pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
     }
 
     new.rewrite_on_add = false;
+    new.line = Line::NONE;
     new.rebuild();
     for entry in map.iter_mut().flatten() {
         *entry = new.find(*entry);

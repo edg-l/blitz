@@ -36,7 +36,7 @@ use std::ops::Range;
 
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, PureOp};
 use crate::ir::types::Type;
@@ -267,6 +267,7 @@ pub(super) fn vectorize_outer(
     let outer_id = func.blocks[outer.header_idx].id;
     let shape = Shape {
         outer_id,
+        test_lines: [outer, &nest.inner].map(|l| func.blocks[l.header_idx].end_line()),
         preheader_idx: edges.preheader_idx,
         outer_types: func.blocks[outer.header_idx].param_types.clone(),
         inner_params,
@@ -504,6 +505,8 @@ const MAX_RANGE_CHECKS: usize = 4;
 /// What the analysis of a nest settled, for [`splice_outer`].
 struct Shape {
     outer_id: BlockId,
+    /// The source lines of the outer and the inner header's tests.
+    test_lines: [Line; 2],
     preheader_idx: usize,
     outer_types: Vec<Type>,
     inner_params: Vec<InnerParam>,
@@ -665,18 +668,27 @@ fn splice_outer(
         target,
         args: TermArgs::Classes(args),
     };
-    let branch = |cond, cc, bb_true, bb_false, false_args| EffectfulOp::Branch {
+    let branch = |cond, cc, bb_true, bb_false, false_args, line| EffectfulOp::Branch {
         cond: EffOperand::Class(cond),
         cc,
         bb_true,
         bb_false,
         true_args: TermArgs::Classes(vec![]),
         false_args: TermArgs::Classes(false_args),
+        line,
     };
-    let outer_test = branch(keep_going, order, vec_pre, shape.outer_id, outer_params);
+    let [outer_line, inner_line] = shape.test_lines;
+    let outer_test = branch(
+        keep_going,
+        order,
+        vec_pre,
+        shape.outer_id,
+        outer_params,
+        outer_line,
+    );
     block(vec_outer, outer_types, vec![], outer_test);
     block(vec_pre, vec![], pre_ops, jump(vec_inner, entry_args));
-    let inner_test = branch(cond, shape.cc, vec_body, vec_post, vec![]);
+    let inner_test = branch(cond, shape.cc, vec_body, vec_post, vec![], inner_line);
     block(vec_inner, inner_types, vec![], inner_test);
     block(vec_body, vec![], body_ops, jump(vec_inner, back_args));
     block(vec_post, vec![], post_ops, jump(vec_outer, next));

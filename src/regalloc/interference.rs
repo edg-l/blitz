@@ -510,6 +510,7 @@ pub(crate) fn division_results(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::effectful::Line;
 
     fn set(elems: &[usize]) -> VRegSet {
         elems.iter().copied().collect()
@@ -520,6 +521,7 @@ mod tests {
             op,
             dst: VReg(dst),
             operands: operands.iter().copied().map(VReg).collect(),
+            line: Line::NONE,
         }
     }
 
@@ -586,6 +588,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(dst as i64, Type::I64)),
             dst: VReg(dst),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 
@@ -594,6 +597,7 @@ mod tests {
             op: Op::Mach(MachOp::X86Add),
             dst: VReg(dst),
             operands: vec![VReg(a), VReg(b)],
+            line: Line::NONE,
         }
     }
 
@@ -623,6 +627,7 @@ mod tests {
                 op: Op::Mach(op),
                 dst: VReg(2),
                 operands: vec![VReg(0), VReg(1)],
+                line: Line::NONE,
             },
             add_inst(3, 0, 2),
         ];
@@ -683,12 +688,14 @@ mod tests {
                 op: Op::Pure(PureOp::Proj0),
                 dst: VReg(1),
                 operands: vec![VReg(0)],
+                line: Line::NONE,
             },
             iconst_inst(2),
             ScheduledInst {
                 op: Op::Pure(PureOp::Proj0),
                 dst: VReg(3),
                 operands: vec![VReg(2)],
+                line: Line::NONE,
             },
         ];
         let live_out = VRegSet::new();

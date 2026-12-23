@@ -251,6 +251,7 @@ impl Verifier<'_> {
                 args,
                 ty: _,
                 result,
+                ..
             } => {
                 let address = usize::from(*op != SyncOp::Fence);
                 if args.len() != address + op.value_count() || result.is_some() != op.has_result() {
@@ -269,7 +270,7 @@ impl Verifier<'_> {
                 arg_tys,
                 ret_tys,
                 results,
-                variadic: _,
+                ..
             } => {
                 if args.len() != arg_tys.len() {
                     self.error(format!(
@@ -307,7 +308,7 @@ impl Verifier<'_> {
             EffectfulOp::Jump { target, args } => {
                 self.check_edge(&at, "jump", *target, args);
             }
-            EffectfulOp::Ret { val } => {
+            EffectfulOp::Ret { val, .. } => {
                 let expected = self.func.return_types.len();
                 let actual = usize::from(val.is_some());
                 if actual != expected {
@@ -385,6 +386,7 @@ impl Verifier<'_> {
 mod tests {
 
     use super::*;
+    use crate::ir::effectful::Line;
 
     use crate::ir::builder::FunctionBuilder;
     use crate::ir::effectful::{EffOperand, EffectfulOp};
@@ -437,6 +439,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(0, Type::I32)),
             dst: VReg(dst),
             operands: operands.into_iter().map(VReg).collect(),
+            line: Line::NONE,
         };
         let schedules = vec![
             vec![
@@ -448,6 +451,7 @@ mod tests {
                     )),
                     dst: VReg(9),
                     operands: passed.iter().copied().map(VReg).collect(),
+                    line: Line::NONE,
                 },
             ],
             vec![inst(3, block1_uses.to_vec())],
@@ -533,13 +537,16 @@ mod tests {
     fn detects_block_param_arity_mismatch() {
         let (mut func, egraph) = simple_function();
         let ret_val = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val } => val.expect("has return value"),
+            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
             other => panic!("expected Ret, got {other:?}"),
         };
         // Add a block taking one param, then jump to it passing none.
         let target_id = func.fresh_block_id();
         let mut target = BasicBlock::new(target_id, vec![Type::I64]);
-        target.ops.push(EffectfulOp::Ret { val: Some(ret_val) });
+        target.ops.push(EffectfulOp::Ret {
+            val: Some(ret_val),
+            line: Line::NONE,
+        });
         func.blocks.push(target);
         *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Jump {
             target: target_id,
@@ -560,6 +567,7 @@ mod tests {
         let (mut func, egraph) = simple_function();
         *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
             val: Some(EffOperand::Class(ClassId(9999))),
+            line: Line::NONE,
         };
         let errors = verify_function(&func, &egraph);
         assert!(
@@ -571,7 +579,10 @@ mod tests {
     #[test]
     fn detects_ret_arity_mismatch() {
         let (mut func, egraph) = simple_function();
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret { val: None };
+        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        };
         let errors = verify_function(&func, &egraph);
         assert!(
             errors
@@ -612,7 +623,7 @@ mod tests {
     fn stale_class_id_is_strict_only() {
         let (mut func, mut egraph) = simple_function();
         let returned = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val } => val.expect("has return value"),
+            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
             other => panic!("expected Ret, got {other:?}"),
         };
         // Merge the returned class with a fresh one; whichever of the two loses
@@ -630,7 +641,10 @@ mod tests {
             stale.class(),
             "merge should have left one of the two ids non-canonical"
         );
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret { val: Some(stale) };
+        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
+            val: Some(stale),
+            line: Line::NONE,
+        };
 
         assert_eq!(
             verify_function_at(&func, &egraph, VerifyLevel::Normal),
@@ -655,6 +669,7 @@ mod tests {
             ret_tys: vec![],
             results: vec![],
             variadic: false,
+            line: Line::NONE,
         };
         func.blocks[0].ops.insert(0, call);
         let errors = verify_function(&func, &egraph);

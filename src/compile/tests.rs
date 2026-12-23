@@ -3322,6 +3322,7 @@ fn make_inst(dst: u32, op: Op, operands: &[u32]) -> ScheduledInst {
         dst: VReg(dst),
         op,
         operands: operands.iter().map(|&v| VReg(v)).collect(),
+        line: Line::NONE,
     }
 }
 

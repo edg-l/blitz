@@ -113,6 +113,7 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
             bb_false,
             true_args,
             false_args,
+            ..
         },
     ] = &header.ops[..]
     else {

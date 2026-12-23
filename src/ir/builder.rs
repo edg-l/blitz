@@ -5,7 +5,7 @@ use smallvec::smallvec;
 use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, SyncOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -118,6 +118,7 @@ pub struct FunctionBuilder {
 
     // ── Stack slots ──────────────────────────────────────────────────────────
     stack_slots: Vec<StackSlotData>,
+    line: Line,
 
     // ── Unique ID counter for LoadResult/CallResult e-class disambiguation ──
     next_uid: u32,
@@ -178,6 +179,7 @@ impl FunctionBuilder {
             next_block_id: 1,
             entry_params,
             stack_slots: Vec::new(),
+            line: Line::NONE,
             next_uid: 0,
             next_var: 0,
             var_types: Vec::new(),
@@ -682,6 +684,14 @@ impl FunctionBuilder {
 
     // ── Effectful op builders ─────────────────────────────────────────────────
 
+    /// Says which source line everything built from here on is for, up to the next
+    /// call. The first one also says where the function itself starts. Returns the
+    /// line before, for a caller to go back to.
+    pub fn set_line(&mut self, line: u32) -> u32 {
+        self.line = self.line.or(Line(line));
+        std::mem::replace(&mut self.egraph.line, Line(line)).0
+    }
+
     /// Emit a load from `addr` of type `ty`. Returns the loaded value.
     pub fn load(&mut self, addr: Value, ty: Type) -> Value {
         // Compute a unique ID so that two loads with the same type in the same
@@ -694,8 +704,10 @@ impl FunctionBuilder {
             children: smallvec![],
         };
         let load_result = Value(self.egraph.add(node));
+        let line = self.egraph.line;
         let block = self.current_block_mut();
         block.ops.push(EffectfulOp::Load {
+            line,
             addr: EffOperand::Class(addr.0),
             ty,
             result: EffOperand::Class(load_result.0),
@@ -706,8 +718,10 @@ impl FunctionBuilder {
     /// Emit a store of `val` to `addr`.
     pub fn store(&mut self, addr: Value, val: Value) {
         let ty = self.type_of(val);
+        let line = self.egraph.line;
         let block = self.current_block_mut();
         block.ops.push(EffectfulOp::Store {
+            line,
             addr: EffOperand::Class(addr.0),
             val: EffOperand::Class(val.0),
             ty,
@@ -735,7 +749,9 @@ impl FunctionBuilder {
             self.next_uid += 1;
             self.add_op(PseudoOp::SyncResult(uid, op, ty.clone()), &[])
         });
+        let line = self.egraph.line;
         self.current_block_mut().ops.push(EffectfulOp::Sync {
+            line,
             op,
             args,
             ty,
@@ -788,8 +804,10 @@ impl FunctionBuilder {
         // Derive argument types from the egraph's per-class type info.
         let arg_tys: Vec<Type> = args.iter().map(|v| self.type_of(*v)).collect();
 
+        let line = self.egraph.line;
         let block = self.current_block_mut();
         block.ops.push(EffectfulOp::Call {
+            line,
             func: func.to_string(),
             args: args.iter().map(|v| EffOperand::Class(v.0)).collect(),
             arg_tys,
@@ -832,6 +850,7 @@ impl FunctionBuilder {
                 .unwrap_or(CondCode::Ne)
         };
         let (cond, cc) = self.canonical_flags(cc, cond);
+        let line = self.egraph.line;
         let block = self.current_block_mut();
         assert!(
             !block.terminated,
@@ -839,6 +858,7 @@ impl FunctionBuilder {
             block.id
         );
         block.ops.push(EffectfulOp::Branch {
+            line,
             cond: EffOperand::Class(cond.0),
             cc,
             bb_true,
@@ -888,6 +908,7 @@ impl FunctionBuilder {
     ///
     /// Panics if the block is already terminated.
     pub fn ret(&mut self, val: Option<Value>) {
+        let line = self.egraph.line;
         let block = self.current_block_mut();
         assert!(
             !block.terminated,
@@ -895,6 +916,7 @@ impl FunctionBuilder {
             block.id
         );
         block.ops.push(EffectfulOp::Ret {
+            line,
             val: val.map(|v| EffOperand::Class(v.0)),
         });
         block.terminated = true;
@@ -906,7 +928,9 @@ impl FunctionBuilder {
     ///
     /// The resulting `Function` contains the e-graph in `func.egraph` and is
     /// ready to be passed to `compile()`.
-    pub fn finalize(self) -> Result<Function, BuildError> {
+    pub fn finalize(mut self) -> Result<Function, BuildError> {
+        // What a pass makes is for no line unless the pass says so.
+        self.egraph.line = Line::NONE;
         if self.blocks.is_empty() {
             return Err(BuildError::NoBlocks);
         }
@@ -1003,6 +1027,7 @@ impl FunctionBuilder {
             blocks: basic_blocks,
             param_class_ids,
             egraph: Some(self.egraph),
+            line: self.line,
             stack_slots: self.stack_slots,
             noinline: false,
             next_block_id: self.next_block_id,

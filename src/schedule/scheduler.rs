@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::egraph::extract::{VReg, VRegInst};
+use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PureOp};
 
 // ── DAG representation ──────────────────────────────────────────────────
@@ -16,6 +17,7 @@ pub struct DagNode {
     pub is_effectful: bool,
     /// Position among effectful ops in original order (if effectful).
     pub effectful_order: Option<usize>,
+    pub line: Line,
 }
 
 /// Dependency DAG for a basic block.
@@ -62,6 +64,7 @@ impl ScheduleDag {
                 operands,
                 is_effectful: effectful,
                 effectful_order,
+                line: inst.line,
             });
 
             def_map.insert(inst.dst, idx);
@@ -237,6 +240,8 @@ pub struct ScheduledInst {
     pub op: Op,
     pub dst: VReg,
     pub operands: Vec<VReg>,
+    /// The source line it computes for. What the allocator adds is for none.
+    pub line: Line,
 }
 
 /// A block's instructions in the order linearization emitted them, which
@@ -252,6 +257,7 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
         op: inst.op.clone(),
         dst: inst.dst,
         operands: inst.operands.iter().flatten().copied().collect(),
+        line: inst.line,
     };
     let is_projection = |op: &Op| matches!(op, Op::Pure(PureOp::Proj0 | PureOp::Proj1));
     let divisions: BTreeSet<VReg> = insts
@@ -381,6 +387,7 @@ pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
             op: node.op.clone(),
             dst: node.dst,
             operands: node.operands.clone(),
+            line: node.line,
         });
         emitted[node_idx] = true;
 
@@ -466,6 +473,7 @@ mod tests {
             dst: VReg(dst),
             op: Op::Pure(PureOp::Iconst(dst as i64, Type::I64)),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 
@@ -478,6 +486,7 @@ mod tests {
             dst: VReg(dst),
             op,
             operands: operands.iter().map(|&v| Some(VReg(v))).collect(),
+            line: Line::NONE,
         };
         let insts = vec![
             iconst_inst(0),
@@ -497,6 +506,7 @@ mod tests {
             dst: VReg(dst),
             op: Op::Mach(MachOp::X86Add),
             operands: vec![Some(VReg(a)), Some(VReg(b))],
+            line: Line::NONE,
         }
     }
 
@@ -505,6 +515,7 @@ mod tests {
             dst: VReg(dst),
             op: Op::Pure(PureOp::Proj0),
             operands: vec![Some(VReg(src))],
+            line: Line::NONE,
         }
     }
 
@@ -619,6 +630,7 @@ mod tests {
                 operands: vec![],
                 is_effectful: true,
                 effectful_order: Some(0),
+                line: Line::NONE,
             },
             DagNode {
                 id: 1,
@@ -627,6 +639,7 @@ mod tests {
                 operands: vec![],
                 is_effectful: true,
                 effectful_order: Some(1),
+                line: Line::NONE,
             },
         ];
         // Ordering edge: node 0 -> node 1.
@@ -708,6 +721,7 @@ mod tests {
                 op: i.op.clone(),
                 dst: i.dst,
                 operands: i.operands.iter().flatten().copied().collect(),
+                line: Line::NONE,
             })
             .collect();
         let topo_peak = peak_live(&topo_scheduled);
@@ -773,6 +787,7 @@ mod tests {
                 op: i.op.clone(),
                 dst: i.dst,
                 operands: i.operands.iter().flatten().copied().collect(),
+                line: Line::NONE,
             })
             .collect();
         let topo_peak = peak_live(&topo_scheduled);
@@ -822,6 +837,7 @@ mod tests {
                 op: i.op.clone(),
                 dst: i.dst,
                 operands: i.operands.iter().flatten().copied().collect(),
+                line: Line::NONE,
             })
             .collect();
         let topo_peak = peak_live(&topo_scheduled);

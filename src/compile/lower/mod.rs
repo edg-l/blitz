@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use super::CompileError;
 use super::state::LowerCtx;
 use crate::egraph::extract::VReg;
+use crate::emit::lines::LinedInst;
 use crate::emit::phi_elim::copy_step_insts;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -48,7 +49,7 @@ impl BlockFacts {
     }
 }
 
-/// Lowers a run of pure ops, spill traffic among them, onto the end of `result`.
+/// Lowers a run of pure ops, spill traffic among them, onto the end of `out`.
 ///
 /// The markers whose value something else produces emit nothing: parameters,
 /// barriers and the terminator's operands.
@@ -56,11 +57,12 @@ pub(super) fn lower_block_pure_ops(
     ctx: &LowerCtx,
     insts: &[ScheduledInst],
     facts: &BlockFacts,
-    result: &mut Vec<MachInst>,
+    out: &mut Vec<LinedInst>,
 ) -> Result<(), CompileError> {
     let mut rest = insts;
     while let Some((inst, after)) = rest.split_first() {
         rest = after;
+        let mut result: Vec<MachInst> = Vec::new();
         match &inst.op {
             Op::Pure(PureOp::Param(index, ty)) => {
                 result.extend(stack_param_load(ctx, inst, *index, ty)?);
@@ -91,6 +93,7 @@ pub(super) fn lower_block_pure_ops(
                 }
             }
         }
+        out.extend(result.into_iter().map(|made| (made, inst.line)));
     }
     Ok(())
 }

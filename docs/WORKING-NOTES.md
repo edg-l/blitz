@@ -52,9 +52,19 @@ come first, then speed.
   (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
   `xchg`.
 
-2. **Debug info.** Unwind tables are there (`emit::unwind`). *First*: a DWARF line table, which
-  needs a source position carried from tinyc through the IR to each instruction. Variables come
-  last and at `-O0` only, where every value has a frame slot.
+2. **Debug info: what is left.** Unwind tables (`emit::unwind`) and source lines (`emit::lines`,
+  `tinyc -g`) are there, so `bt`, `break file.c:12` and `step` work and `print x` does not. In order:
+  - **Functions and inlined calls.** *First*: a `DW_TAG_subprogram` per function. Then a
+    `DW_TAG_inlined_subroutine` per inlined call, so that an optimized backtrace shows the real
+    call chain. A `Line` has to say which inlined call it came through, which `inline::remap`
+    knows and drops today.
+  - **Variables and types, at `-O0`**, where every value has a frame slot. The frontend describes
+    its types (base, pointer, array, struct, and variants for tagged enums) and names its
+    variables; blitz writes them out and says where each value is. Done when `print x`,
+    `info locals` and `print *p` of a struct match a gcc build in gdb.
+  - **Variables at `-O1`**, only when someone needs them. A value moves between registers and slots
+    or stops existing, so it takes location lists and every pass keeping track.
+  - Columns in the line table, if stepping within a line is ever wanted.
 
 3. **Bare-metal code**, enough to compile a small kernel. The red zone is already a choice of
   `x86::abi::compute_frame_layout`, so turning it off is an option. *First*: that and a mode

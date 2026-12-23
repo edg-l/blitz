@@ -65,8 +65,9 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
             ret_tys,
             results,
             variadic: false,
+            ..
         },
-        EffectfulOp::Ret { val },
+        EffectfulOp::Ret { val, .. },
     ] = ops
     else {
         return None;

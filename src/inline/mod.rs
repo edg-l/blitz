@@ -102,6 +102,7 @@ fn clone_function(f: &Function) -> Function {
         stack_slots: f.stack_slots.clone(),
         noinline: f.noinline,
         next_block_id: f.next_block_id,
+        line: f.line,
     }
 }
 

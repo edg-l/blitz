@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp};
+use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -83,6 +83,7 @@ struct Access {
     /// The stored value, or the load's result.
     value: ClassId,
     ty: Type,
+    line: Line,
 }
 
 /// Returns the loads and stores of the loop, or why it is not one to look at.
@@ -95,19 +96,23 @@ fn accesses(
     for &block in &loop_info.body {
         for (op, effect) in func.blocks[block].ops.iter().enumerate() {
             match effect {
-                EffectfulOp::Load { addr, result, ty } => loads.push(Access {
+                EffectfulOp::Load {
+                    addr, result, ty, ..
+                } => loads.push(Access {
                     block,
                     op,
                     addr: addr.class(),
                     value: result.class(),
                     ty: ty.clone(),
+                    line: effect.line(),
                 }),
-                EffectfulOp::Store { addr, val, ty } => stores.push(Access {
+                EffectfulOp::Store { addr, val, ty, .. } => stores.push(Access {
                     block,
                     op,
                     addr: addr.class(),
                     value: val.class(),
                     ty: ty.clone(),
+                    line: effect.line(),
                 }),
                 EffectfulOp::Call { .. } => return Err("a call may write any memory"),
                 EffectfulOp::Sync { .. } => {
@@ -253,6 +258,7 @@ fn carry_loop(
                 addr: EffOperand::Class(seed_addr),
                 ty: load.ty.clone(),
                 result: EffOperand::Class(seed),
+                line: load.line,
             },
         );
 

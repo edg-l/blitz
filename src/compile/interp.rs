@@ -605,14 +605,16 @@ impl<'a> Run<'a> {
             self.every_form = visits[self.here] <= 3 || visits[self.here].is_multiple_of(16);
             for op in &block.ops {
                 match op {
-                    EffectfulOp::Load { addr, ty, result } => {
+                    EffectfulOp::Load {
+                        addr, ty, result, ..
+                    } => {
                         let at = self.address(addr.class(), ty)?;
                         let bytes = ty.byte_size().expect("a loaded type has a size") as u64;
                         let raw = (0..bytes)
                             .fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
                         self.define(result.class(), from_bits(raw, ty));
                     }
-                    EffectfulOp::Store { addr, val, ty } => {
+                    EffectfulOp::Store { addr, val, ty, .. } => {
                         let at = self.address(addr.class(), ty)?;
                         let v = self.need(val.class(), "a stored value")?;
                         let bits = to_bits(&v);
@@ -626,6 +628,7 @@ impl<'a> Run<'a> {
                         args,
                         ty,
                         result,
+                        ..
                     } => self.sync(*op, args, ty, result.as_ref())?,
                     EffectfulOp::Call {
                         func: callee,
@@ -652,6 +655,7 @@ impl<'a> Run<'a> {
                         bb_false,
                         true_args,
                         false_args,
+                        ..
                     } => {
                         let flags = self.need(cond.class(), "a branch's condition")?;
                         let taken = match test(&flags, *cc) {
@@ -666,7 +670,7 @@ impl<'a> Run<'a> {
                         }
                     }
                     EffectfulOp::Jump { target, args } => self.enter(*target, args)?,
-                    EffectfulOp::Ret { val } => {
+                    EffectfulOp::Ret { val, .. } => {
                         let ret = match val {
                             Some(v) => Some(self.need(v.class(), "the returned value")?),
                             None => None,
@@ -1706,7 +1710,7 @@ mod tests {
         let pointers = pointer_params(func, &egraph);
         let runs = record(&Shape::new(func, &egraph, &pointers))?;
         assert_eq!(runs.len() as u64, INPUTS);
-        let Some(EffectfulOp::Ret { val: Some(v) }) = func.blocks[0].ops.last() else {
+        let Some(EffectfulOp::Ret { val: Some(v), .. }) = func.blocks[0].ops.last() else {
             panic!("the function returns a value");
         };
         change(&mut egraph, v.class());

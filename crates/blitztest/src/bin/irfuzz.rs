@@ -817,7 +817,9 @@ fn as_built(func: &Function) -> String {
         for op in &block.ops {
             op.for_each_class_id(|c| define(func, c, &mut seen, &mut out));
             let text = match op {
-                EffectfulOp::Load { addr, ty, result } => {
+                EffectfulOp::Load {
+                    addr, ty, result, ..
+                } => {
                     format!("c{} = load {ty:?} c{}", result.class().0, addr.class().0)
                 }
                 EffectfulOp::Store { addr, val, .. } => {

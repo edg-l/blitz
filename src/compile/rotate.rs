@@ -24,6 +24,8 @@
 //! operand naming memory or a symbol is not known to encode the same at a second
 //! address.
 
+use crate::emit::lines::LinedInst;
+use crate::ir::effectful::Line;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::function::Function;
@@ -79,7 +81,9 @@ fn is_duplicable(inst: &MachInst) -> bool {
 
 /// A header whose whole content is a duplicable test ending in one conditional.
 struct Test {
-    insts: Vec<MachInst>,
+    insts: Vec<LinedInst>,
+    /// The source line of the conditional.
+    line: Line,
     cc: crate::ir::condcode::CondCode,
     /// Where the conditional goes when it is taken. Which side of the loop that
     /// is depends on the sense `lower_terminator` chose, so it is not the exit
@@ -98,18 +102,22 @@ fn header_test(items: &[BlockItem]) -> Option<Test> {
     for item in items {
         match item {
             BlockItem::BindLabel(_) => return None,
-            BlockItem::Inst(inst) => insts.push(inst),
+            BlockItem::Inst(inst, line) => insts.push((inst, *line)),
         }
     }
-    let (last, rest) = insts.split_last()?;
-    let &&MachInst::Jcc { cc, target } = last else {
+    let (&(last, line), rest) = insts.split_last()?;
+    let &MachInst::Jcc { cc, target } = last else {
         return None;
     };
-    if rest.len() > MAX_TEST_INSTS || !rest.iter().all(|inst| is_duplicable(inst)) {
+    if rest.len() > MAX_TEST_INSTS || !rest.iter().all(|(inst, _)| is_duplicable(inst)) {
         return None;
     }
     Some(Test {
-        insts: rest.iter().map(|&inst| inst.clone()).collect(),
+        insts: rest
+            .iter()
+            .map(|&(inst, line)| (inst.clone(), line))
+            .collect(),
+        line,
         cc,
         taken: target,
     })
@@ -182,18 +190,22 @@ pub(super) fn rotate_loops(
         for items in block_items[header_pos + 1..].iter_mut() {
             let ends_in_back_edge = matches!(
                 items.last(),
-                Some(BlockItem::Inst(MachInst::Jmp { target })) if *target == header
+                Some(BlockItem::Inst(MachInst::Jmp { target }, _)) if *target == header
             );
             if !ends_in_back_edge {
                 continue;
             }
             items.pop();
-            items.extend(test.insts.iter().cloned().map(BlockItem::Inst));
-            items.push(BlockItem::Inst(MachInst::Jcc { cc, target: body }));
+            let copied = test.insts.iter().cloned();
+            items.extend(copied.map(|(inst, line)| BlockItem::Inst(inst, line)));
+            items.push(BlockItem::Inst(
+                MachInst::Jcc { cc, target: body },
+                test.line,
+            ));
             // Reached when the loop is done. `remove_fallthrough_jumps` deletes
             // it whenever the exit is what follows, which the trace layout makes
             // the common case.
-            items.push(BlockItem::Inst(MachInst::Jmp { target: exit }));
+            items.push(BlockItem::Inst(MachInst::Jmp { target: exit }, test.line));
             any = true;
         }
         if any {

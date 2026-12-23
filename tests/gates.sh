@@ -63,6 +63,7 @@ fi
 gate lit 'tail -1' -- bash tests/lit/run_tests.sh
 gate diff "tail -2" -- bash tests/lit/run_diff.sh
 gate unwind 'tail -1' -- bash tests/run_unwind.sh
+gate lines 'tail -1' -- bash tests/run_lines.sh
 gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
 gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
 gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh

@@ -222,6 +222,7 @@ pub fn collect_block_param_vregs_per_block(
 mod tests {
     use super::*;
     use crate::egraph::extract::VReg;
+    use crate::ir::effectful::Line;
     use crate::ir::op::{MachOp, Op, PureOp};
     use crate::ir::types::Type;
 
@@ -238,6 +239,7 @@ mod tests {
             op: Op::Pure(PureOp::Iconst(val, Type::I64)),
             dst: VReg(dst),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 
@@ -246,6 +248,7 @@ mod tests {
             op: Op::Pure(PureOp::Proj0),
             dst: VReg(dst),
             operands: vec![VReg(src)],
+            line: Line::NONE,
         }
     }
 
@@ -254,6 +257,7 @@ mod tests {
             op: Op::Mach(MachOp::X86Add),
             dst: VReg(dst),
             operands: vec![VReg(a), VReg(b)],
+            line: Line::NONE,
         }
     }
 

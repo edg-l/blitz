@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line};
 use crate::regalloc::Allocation;
 use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
@@ -14,7 +14,7 @@ use super::{BlockItem, CompileError};
 
 /// Emit a conditional jump, expanding OrdEq/UnordNe into multi-instruction sequences.
 /// Returns the items and updates `next_label` if an internal label was needed.
-fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId) -> Vec<BlockItem> {
+fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId, line: Line) -> Vec<BlockItem> {
     match cc {
         CondCode::OrdEq => {
             // Jump to target if ZF=1 AND PF=0:
@@ -22,14 +22,20 @@ fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId) -> Vec<Bloc
             let skip = *next_label;
             *next_label += 1;
             vec![
-                BlockItem::Inst(MachInst::Jcc {
-                    cc: CondCode::Parity,
-                    target: skip,
-                }),
-                BlockItem::Inst(MachInst::Jcc {
-                    cc: CondCode::Eq,
-                    target,
-                }),
+                BlockItem::Inst(
+                    MachInst::Jcc {
+                        cc: CondCode::Parity,
+                        target: skip,
+                    },
+                    line,
+                ),
+                BlockItem::Inst(
+                    MachInst::Jcc {
+                        cc: CondCode::Eq,
+                        target,
+                    },
+                    line,
+                ),
                 BlockItem::BindLabel(skip),
             ]
         }
@@ -37,17 +43,23 @@ fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId) -> Vec<Bloc
             // Jump to target if ZF=0 OR PF=1:
             //   jp target; jne target
             vec![
-                BlockItem::Inst(MachInst::Jcc {
-                    cc: CondCode::Parity,
-                    target,
-                }),
-                BlockItem::Inst(MachInst::Jcc {
-                    cc: CondCode::Ne,
-                    target,
-                }),
+                BlockItem::Inst(
+                    MachInst::Jcc {
+                        cc: CondCode::Parity,
+                        target,
+                    },
+                    line,
+                ),
+                BlockItem::Inst(
+                    MachInst::Jcc {
+                        cc: CondCode::Ne,
+                        target,
+                    },
+                    line,
+                ),
             ]
         }
-        _ => vec![BlockItem::Inst(MachInst::Jcc { cc, target })],
+        _ => vec![BlockItem::Inst(MachInst::Jcc { cc, target }, line)],
     }
 }
 
@@ -131,26 +143,28 @@ pub(super) fn lower_terminator(
     next_label: &mut LabelId,
     out_of_line: &mut Vec<BlockItem>,
 ) -> Result<Vec<BlockItem>, CompileError> {
+    let line = op.line();
+    let item = |inst| BlockItem::Inst(inst, line);
     match op {
-        EffectfulOp::Ret { val } => {
+        EffectfulOp::Ret { val, .. } => {
             let mut items = Vec::new();
             if let Some(value) = val {
-                items.extend(return_value_move(ctx, site, value)?.map(BlockItem::Inst));
+                items.extend(return_value_move(ctx, site, value)?.map(item));
             }
             // Ret marker: `Body::encode` puts the frame teardown in front of it.
-            items.push(BlockItem::Inst(MachInst::Ret));
+            items.push(item(MachInst::Ret));
             Ok(items)
         }
 
         EffectfulOp::Jump { target, args } => {
             let mut items: Vec<BlockItem> = edge_copies(ctx, site, *target, args, 0)?
                 .into_iter()
-                .map(BlockItem::Inst)
+                .map(item)
                 .collect();
             // Fallthrough optimization: omit the jump if the target is the
             // immediately following block in emission (RPO) order.
             if site.next_block != Some(*target) {
-                items.push(BlockItem::Inst(MachInst::Jmp {
+                items.push(item(MachInst::Jmp {
                     target: *target as LabelId,
                 }));
             }
@@ -164,10 +178,12 @@ pub(super) fn lower_terminator(
             bb_false,
             true_args,
             false_args,
+            ..
         } => {
             let side = |target, args, arg_base| -> Result<Side, CompileError> {
                 Ok(Side {
                     target,
+                    line,
                     copies: edge_copies(ctx, site, target, args, arg_base)?,
                     is_next: site.next_block == Some(target),
                     depth: depth_of(ctx, site, target),
@@ -197,6 +213,8 @@ fn depth_of(ctx: &LowerCtx, site: &TerminatorSite, id: BlockId) -> u32 {
 /// One way out of a branch.
 struct Side {
     target: BlockId,
+    /// The source line of the branch.
+    line: Line,
     copies: Vec<MachInst>,
     /// Whether the target is laid out right after the branching block.
     is_next: bool,
@@ -217,7 +235,7 @@ impl Side {
             .iter()
             .cloned()
             .chain([jump])
-            .map(BlockItem::Inst)
+            .map(|inst| BlockItem::Inst(inst, self.line))
     }
 
     /// The copies, and a jump to the target unless it comes next.
@@ -251,6 +269,7 @@ fn lower_branch(
     next_label: &mut LabelId,
     out_of_line: &mut Vec<BlockItem>,
 ) -> Vec<BlockItem> {
+    let line = taken.line;
     let fresh_label = |next_label: &mut LabelId| {
         let label = *next_label;
         *next_label += 1;
@@ -260,7 +279,7 @@ fn lower_branch(
         side.copies.is_empty() && side.is_next && side.depth > away.depth
     };
     if taken.copies.is_empty() && other.copies.is_empty() && taken.is_next {
-        return emit_jcc(cc.negated(), other.label(), next_label);
+        return emit_jcc(cc.negated(), other.label(), next_label, line);
     }
     let out_of_line_side = if falls_into(&taken, &other) {
         Some((cc.negated(), &other))
@@ -273,20 +292,20 @@ fn lower_branch(
         let stub = fresh_label(next_label);
         out_of_line.push(BlockItem::BindLabel(stub));
         out_of_line.extend(side.with_jump());
-        return emit_jcc(cc, stub, next_label);
+        return emit_jcc(cc, stub, next_label, line);
     }
     if taken.copies.is_empty() {
-        let mut items = emit_jcc(cc, taken.label(), next_label);
+        let mut items = emit_jcc(cc, taken.label(), next_label, line);
         items.extend(other.inline());
         return items;
     }
     if other.copies.is_empty() {
-        let mut items = emit_jcc(cc.negated(), other.label(), next_label);
+        let mut items = emit_jcc(cc.negated(), other.label(), next_label, line);
         items.extend(taken.inline());
         return items;
     }
     let l_other = fresh_label(next_label);
-    let mut items = emit_jcc(cc.negated(), l_other, next_label);
+    let mut items = emit_jcc(cc.negated(), l_other, next_label, line);
     items.extend(taken.inline());
     items.push(BlockItem::BindLabel(l_other));
     items.extend(other.inline());

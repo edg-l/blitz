@@ -1,3 +1,5 @@
+use super::lines::LinedInst;
+use crate::ir::effectful::Line;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
@@ -332,7 +334,7 @@ fn reloads_stored_bytes(inst: &MachInst, size: OpSize, addr: &Addr) -> bool {
 /// A narrower move is not a no-op: a 32-bit destination zero-extends into the
 /// full register, and an 8- or 16-bit one leaves the upper bits alone, so both
 /// are observable.
-fn push_inst(out: &mut Vec<MachInst>, inst: MachInst) {
+fn push_inst(out: &mut Vec<LinedInst>, inst: MachInst, line: Line) {
     if let MachInst::MovRR {
         size: OpSize::S64,
         dst,
@@ -342,7 +344,7 @@ fn push_inst(out: &mut Vec<MachInst>, inst: MachInst) {
     {
         return;
     }
-    out.push(inst);
+    out.push((inst, line));
 }
 
 /// Apply peephole optimizations to a sequence of `MachInst`s.
@@ -372,10 +374,11 @@ fn push_inst(out: &mut Vec<MachInst>, inst: MachInst) {
 /// read it, and nothing in it is rewritten. Without it every scan ends at the
 /// last instruction of the body, where a register a phi copy overwrites reads as
 /// live and the flags a `jcc` consumes read as dead.
-pub fn peephole(insts: Vec<MachInst>, tail: &[MachInst]) -> Vec<MachInst> {
-    let body_len = insts.len();
+pub fn peephole(body: Vec<LinedInst>, tail: &[MachInst]) -> Vec<LinedInst> {
+    let body_len = body.len();
     let mut result = Vec::with_capacity(body_len);
-    let insts: Vec<MachInst> = insts.into_iter().chain(tail.iter().cloned()).collect();
+    let (mut insts, lines): (Vec<MachInst>, Vec<Line>) = body.into_iter().unzip();
+    insts.extend(tail.iter().cloned());
     let mut i = 0;
     while i < body_len {
         if def_dead(&insts, i) {
@@ -384,13 +387,15 @@ pub fn peephole(insts: Vec<MachInst>, tail: &[MachInst]) -> Vec<MachInst> {
             .then(|| rewrite_pair(&insts, i))
             .flatten()
         {
+            // The second is the one that finishes what the pair computes.
+            let line = lines[i + 1].or(lines[i]);
             pair.into_iter()
                 .flatten()
-                .for_each(|inst| push_inst(&mut result, inst));
+                .for_each(|inst| push_inst(&mut result, inst, line));
             i += 2;
         } else {
             let inst = rewrite_one(&insts, i).unwrap_or_else(|| insts[i].clone());
-            push_inst(&mut result, inst);
+            push_inst(&mut result, inst, lines[i]);
             i += 1;
         }
     }
@@ -517,6 +522,13 @@ mod tests {
     use crate::ir::condcode::CondCode;
     use crate::x86::inst::{LabelId, Operand};
     use crate::x86::reg::Reg;
+
+    /// The pass on instructions whose lines do not matter.
+    fn peephole(insts: Vec<MachInst>, tail: &[MachInst]) -> Vec<MachInst> {
+        let body = insts.into_iter().map(|inst| (inst, Line::NONE)).collect();
+        let out = super::peephole(body, tail);
+        out.into_iter().map(|(inst, _)| inst).collect()
+    }
 
     fn reg(r: Reg) -> Operand {
         Operand::Reg(r)

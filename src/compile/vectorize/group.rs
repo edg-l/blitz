@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp};
+use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
@@ -39,9 +39,15 @@ pub(super) struct Member {
     pub(super) addr: ClassId,
     /// A load's result, or the value a store writes.
     pub(super) value: ClassId,
+    pub(super) line: Line,
 }
 
 impl Group {
+    /// The line of its first member, which stands for accesses made as one.
+    pub(super) fn line(&self) -> Line {
+        self.members[0].line
+    }
+
     /// Whether every field has exactly one member, so the group's vectors are
     /// read or written whole.
     pub(super) fn is_whole(&self) -> bool {
@@ -130,6 +136,7 @@ pub(super) fn groups_of(
             field: 0,
             addr: access.addr,
             value,
+            line: op.line(),
         };
         if fields == 1 {
             groups.push(Group {
@@ -312,10 +319,11 @@ pub(super) fn store_effects(
                 .ok_or("an address not in the header's terms")?;
             values.push((m, val, addr));
         }
-        let store = |addr, val, ty| EffectfulOp::Store {
+        let store = |addr, val, ty, line| EffectfulOp::Store {
             addr: EffOperand::Class(addr),
             val: EffOperand::Class(val),
             ty,
+            line,
         };
         if g.fields == 1 || g.is_whole() {
             // Whole vectors: the fields interleaved back into memory order.
@@ -328,7 +336,7 @@ pub(super) fn store_effects(
                 .ok_or("an address not in the header's terms")?;
             for (j, v) in interleave(egraph, lanes, fields).into_iter().enumerate() {
                 let addr = offset(egraph, start, 16 * j as i64);
-                out.push(((g.position(), j), store(addr, v, Type::V128)));
+                out.push(((g.position(), j), store(addr, v, Type::V128, g.line())));
             }
         } else {
             // Some fields alone: each lane to its own record, in place.
@@ -337,7 +345,10 @@ pub(super) fn store_effects(
                 for k in 0..lanes.count() as usize {
                     let lane = lane_of(egraph, lanes, val, k);
                     let addr = offset(egraph, addr, record * k as i64);
-                    out.push(((m.position, k), store(addr, lane, lanes.lane_type())));
+                    out.push((
+                        (m.position, k),
+                        store(addr, lane, lanes.lane_type(), m.line),
+                    ));
                 }
             }
         }

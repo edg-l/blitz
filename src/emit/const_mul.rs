@@ -6,6 +6,7 @@
 //! other work between the shift and the subtraction. Choosing them here keeps the multiply
 //! one instruction with one operand until every register is assigned.
 
+use super::lines::LinedInst;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 
@@ -25,15 +26,15 @@ pub fn has_short_form(imm: i32) -> bool {
 /// set by the other two-cycle forms too.
 ///
 /// The flags need no care: `imul` leaves them undefined, so nothing reads them after it.
-pub fn expand_const_muls(insts: Vec<MachInst>, latency_bound: bool) -> Vec<MachInst> {
+pub fn expand_const_muls(insts: Vec<LinedInst>, latency_bound: bool) -> Vec<LinedInst> {
     let mut out = Vec::with_capacity(insts.len());
-    for inst in insts {
+    for (inst, line) in insts {
         match expansion(&inst) {
             Some(form) if latency_bound || form.len() == 1 => {
                 crate::trace::fired("const-mul");
-                out.extend(form);
+                out.extend(form.into_iter().map(|inst| (inst, line)));
             }
-            _ => out.push(inst),
+            _ => out.push((inst, line)),
         }
     }
     out

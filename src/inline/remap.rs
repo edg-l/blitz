@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
@@ -152,91 +152,12 @@ impl RemapContext {
             .unwrap_or_else(|| panic!("remap_block_id: BlockId({}) not in block_map", id))
     }
 
-    /// Remap all ClassId and BlockId references in an EffectfulOp.
+    /// A callee's op in the caller's terms: every class and block it names, remapped.
     pub fn remap_effectful_op(&self, op: &EffectfulOp) -> EffectfulOp {
-        match op {
-            EffectfulOp::Load { addr, ty, result } => EffectfulOp::Load {
-                addr: EffOperand::Class(self.remap_class_id(addr.class())),
-                ty: ty.clone(),
-                result: EffOperand::Class(self.remap_class_id(result.class())),
-            },
-            EffectfulOp::Store { addr, val, ty } => EffectfulOp::Store {
-                addr: EffOperand::Class(self.remap_class_id(addr.class())),
-                val: EffOperand::Class(self.remap_class_id(val.class())),
-                ty: ty.clone(),
-            },
-            EffectfulOp::Sync {
-                op,
-                args,
-                ty,
-                result,
-            } => {
-                let remap = |o: &EffOperand| EffOperand::Class(self.remap_class_id(o.class()));
-                EffectfulOp::Sync {
-                    op: *op,
-                    args: args.iter().map(remap).collect(),
-                    ty: ty.clone(),
-                    result: result.as_ref().map(remap),
-                }
-            }
-            EffectfulOp::Call {
-                func,
-                args,
-                arg_tys,
-                ret_tys,
-                results,
-                variadic,
-            } => EffectfulOp::Call {
-                func: func.clone(),
-                variadic: *variadic,
-                args: args
-                    .iter()
-                    .map(|a| EffOperand::Class(self.remap_class_id(a.class())))
-                    .collect(),
-                arg_tys: arg_tys.clone(),
-                ret_tys: ret_tys.clone(),
-                results: results
-                    .iter()
-                    .map(|r| EffOperand::Class(self.remap_class_id(r.class())))
-                    .collect(),
-            },
-            EffectfulOp::Branch {
-                cond,
-                cc,
-                bb_true,
-                bb_false,
-                true_args,
-                false_args,
-            } => EffectfulOp::Branch {
-                cond: EffOperand::Class(self.remap_class_id(cond.class())),
-                cc: *cc,
-                bb_true: self.remap_block_id(*bb_true),
-                bb_false: self.remap_block_id(*bb_false),
-                true_args: TermArgs::classes(
-                    true_args
-                        .expect_classes()
-                        .iter()
-                        .map(|&a| self.remap_class_id(a)),
-                ),
-                false_args: TermArgs::classes(
-                    false_args
-                        .expect_classes()
-                        .iter()
-                        .map(|&a| self.remap_class_id(a)),
-                ),
-            },
-            EffectfulOp::Jump { target, args } => EffectfulOp::Jump {
-                target: self.remap_block_id(*target),
-                args: TermArgs::classes(
-                    args.expect_classes()
-                        .iter()
-                        .map(|&a| self.remap_class_id(a)),
-                ),
-            },
-            EffectfulOp::Ret { val } => EffectfulOp::Ret {
-                val: val.map(|v| EffOperand::Class(self.remap_class_id(v.class()))),
-            },
-        }
+        let mut op = op.clone();
+        op.for_each_class_id_mut(|id| *id = self.remap_class_id(*id));
+        op.for_each_target_mut(|block| *block = self.remap_block_id(*block));
+        op
     }
 
     /// Remap callee blocks, producing new BasicBlocks with remapped IDs and ops.

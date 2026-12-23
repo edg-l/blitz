@@ -154,6 +154,9 @@ b.ret(Some(r));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+`set_line(line)` says which source line the ops built after it are for, and the first call
+where the function starts. Set `source` on the `ObjectFile` and debuggers can use them.
+
 An access that has to happen exactly as written, for a device register or for another
 thread, is a `sync` with a `SyncOp`. No pass moves, merges or drops one, or carries what it
 knows of memory across it.

@@ -57,6 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
+use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
@@ -112,6 +113,7 @@ impl Frame<'_> {
             op: Op::Pseudo(PseudoOp::spill_store(slot, class)),
             dst: self.fresh_sink(),
             operands: vec![value],
+            line: Line::NONE,
         }
     }
 
@@ -486,6 +488,7 @@ fn pass_through_terminator_args(
             op: Op::Pseudo(PseudoOp::spill_load(slot, class)),
             dst: held,
             operands: vec![],
+            line: Line::NONE,
         });
         let shadow = frame.fresh_like(op);
         let shadow_slot = slots.alloc_bytes(SlotOwner::Allocator, slot_bytes(shadow, frame.types));
@@ -497,6 +500,7 @@ fn pass_through_terminator_args(
             op: Op::Pseudo(PseudoOp::spill_store(shadow_slot, class)),
             dst: sink,
             operands: vec![held],
+            line: Line::NONE,
         });
         args.push(shadow);
     }
@@ -504,6 +508,7 @@ fn pass_through_terminator_args(
         op: inst.op.clone(),
         dst: inst.dst,
         operands: args,
+        line: inst.line,
     });
     Ok(())
 }
@@ -543,6 +548,7 @@ fn expand(
             op: inst.op.clone(),
             dst: inst.dst,
             operands: vec![pair],
+            line: inst.line,
         });
         return Ok(());
     }
@@ -576,6 +582,7 @@ fn expand(
             op: inst.op.clone(),
             dst: inst.dst,
             operands,
+            line: inst.line,
         });
         return Ok(());
     }
@@ -607,6 +614,7 @@ fn define(
         op: inst.op.clone(),
         dst: tmp,
         operands,
+        line: inst.line,
     });
     if let Some(&slot) = frame.slot.get(&inst.dst) {
         out.push(frame.store(tmp, slot, ctx.class_of(inst.dst)));
@@ -707,6 +715,7 @@ fn load_operands(
             op: Op::Pseudo(PseudoOp::spill_load(slot, class)),
             dst: tmp,
             operands: vec![],
+            line: Line::NONE,
         });
         operands.push(tmp);
     }
@@ -741,6 +750,7 @@ fn expand_pair(
         op: inst.op.clone(),
         dst: pair,
         operands,
+        line: inst.line,
     });
     // The projections follow it directly: lowering takes a division's two
     // results out of RAX and RDX as one parallel copy, asserts on anything
@@ -758,6 +768,7 @@ fn expand_pair(
             op: Op::Pure(projected.half.clone()),
             dst: half,
             operands: vec![pair],
+            line: inst.line,
         });
         copied.push((half, projected.slot));
     }

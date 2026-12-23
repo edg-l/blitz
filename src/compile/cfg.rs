@@ -550,7 +550,7 @@ pub(super) fn commit_terminator_arg_vregs(
         // it. The blocks that end in a `Ret` have no successors, so the back-edge
         // half of `overrides` is empty for them and this sees the fresh-parameter
         // half alone.
-        if let EffectfulOp::Ret { val: Some(val) } = term {
+        if let EffectfulOp::Ret { val: Some(val), .. } = term {
             let canon = egraph.unionfind.find_immutable(val.class());
             let vreg = overrides
                 .get(&canon)
@@ -1208,6 +1208,7 @@ pub(super) fn keep_block_params(
 mod tests {
     use super::*;
     use crate::egraph::enode::ENode;
+    use crate::ir::effectful::Line;
     use crate::ir::{CondCode, Type};
 
     /// An e-graph of `n` distinct I64 constants, class `i` holding `iconst(i)`,
@@ -1265,6 +1266,7 @@ mod tests {
             egraph: None,
             stack_slots: vec![],
             noinline: false,
+            line: Line::NONE,
         }
     }
 
@@ -1283,11 +1285,15 @@ mod tests {
             bb_false,
             true_args: TermArgs::classes([]),
             false_args: TermArgs::classes([]),
+            line: Line::NONE,
         }
     }
 
     fn ret() -> EffectfulOp {
-        EffectfulOp::Ret { val: None }
+        EffectfulOp::Ret {
+            val: None,
+            line: Line::NONE,
+        }
     }
 
     /// 0 -> {1, 2} -> 3.
@@ -1529,6 +1535,7 @@ mod tests {
             op: Op::Pure(PureOp::BlockParam(target, pidx, Type::I64)),
             dst: VReg(dst),
             operands: vec![],
+            line: Line::NONE,
         }
     }
 
@@ -1723,6 +1730,7 @@ mod tests {
         let egraph = constants(1);
         let mut func = func_with(vec![EffectfulOp::Ret {
             val: Some(EffOperand::Class(ClassId(0))),
+            line: Line::NONE,
         }]);
         let rpo_pos = rpo_positions(&func);
         commit_terminator_arg_vregs(
@@ -1734,7 +1742,7 @@ mod tests {
             &rpo_pos,
         )
         .unwrap();
-        let EffectfulOp::Ret { val: Some(val) } = func.blocks[0].ops.last().unwrap() else {
+        let EffectfulOp::Ret { val: Some(val), .. } = func.blocks[0].ops.last().unwrap() else {
             unreachable!()
         };
         assert_eq!(

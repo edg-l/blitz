@@ -36,6 +36,8 @@ pub(super) fn compile_fn(
         .unwrap_or_default();
 
     let mut builder = FunctionBuilder::new(&fn_def.name, &param_ir_types, &ret_ir_types);
+    // Debuggers show a function as starting where its body opens.
+    builder.set_line(fn_def.body_span.line);
 
     let addressed_vars = find_addressed_vars(&fn_def.body);
     let param_vals = builder.params().to_vec();
@@ -159,6 +161,13 @@ pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
 }
 
 fn compile_stmt(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
+    let outer = ctx.builder.set_line(stmt.span().line);
+    let done = compile_stmt_on_its_line(ctx, stmt);
+    ctx.builder.set_line(outer);
+    done
+}
+
+fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
     match stmt {
         Stmt::Return(opt_expr, _span) => match opt_expr {
             Some(expr) => {

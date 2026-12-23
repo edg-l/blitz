@@ -598,6 +598,7 @@ impl Parser {
                 }),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let body_span = *self.span();
         let body = self.parse_block()?;
         Ok(FnOrForward::Fn(FnDef {
             name,
@@ -606,6 +607,7 @@ impl Parser {
             body,
             noinline,
             span: fn_span,
+            body_span,
         }))
     }
 

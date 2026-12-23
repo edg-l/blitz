@@ -155,6 +155,7 @@ fn find_conversion(
         bb_false,
         true_args,
         false_args,
+        ..
     }) = terminator
     else {
         return None;
