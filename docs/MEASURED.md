@@ -46,6 +46,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
@@ -518,6 +519,26 @@ function and updates another under an `if`. While any array handed out counted f
 them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
 (`compile::escape`), where clang has 5.7M. No other program changed.
 
+
+## Twelve kernels nobody tuned for: slower than gcc
+
+The first 24 kernels put blitz at `x0.80` of `gcc -O2`. Twelve more were written to cover what those
+lacked (recursion, linked nodes, 64-bit digits, strings, a hash table, floats, a grid, bytes blended,
+a table of minima), all chosen before any was timed and all kept. Cycles on Zen 4, relative:
+
+```
+                 gcc    clang                    gcc    clang
+crc_bits        x1.65   x6.42    heat_grid      x1.26   x1.93
+best_position   x1.48   x2.19    read_numbers   x1.16   x1.10
+blend_pixels    x1.47   x1.96    hash_table     x1.10   x1.12
+big_multiply    x1.37   x1.49    particles      x1.10   x3.71
+tree_walk       x1.29   x0.98    sieve          x1.03   x1.10
+edit_distance   x1.28   x1.30    queens         x0.97   x0.98
+geomean         x1.25   x1.67
+```
+
+So the lead over gcc is on the shapes blitz was tuned on. A new pass that helps only the first 24
+moves the average and not the compiler.
 
 ## The largest and the smallest element: 2.2 times
 

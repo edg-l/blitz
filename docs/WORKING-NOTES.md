@@ -11,13 +11,16 @@ wrong.
 
 ## Where it stands
 
-- **`x0.76` against `gcc -O2` (14.2), `x1.00` against `clang -O2` (23.1)**: cycles, geomean over
-  the 28 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
-  Worst against gcc: `struct_fields` (`x1.28`), `float_reduce` (`x1.14`), `sort_search` (`x1.14`), `matmul_rt` (`x1.11`).
-  Without `matmul_arg`, `global_random`, `clamp` and `min_max`, which were added for shapes the others
-  lack, it is `x0.80` and `x1.00`: compare that with any figure over 24 kernels.
-  Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `min_max` (`x1.54`), `early_exit` (`x1.42` to `x1.50`),
-  `struct_fields` (`x1.33`), `transpose` (`x1.27`).
+- **`x0.88` against `gcc -O2` (14.2), `x1.17` against `clang -O2` (23.1)**: cycles, geomean over
+  the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
+  By when they were added, against gcc and clang: the first 24 `x0.80` and `x1.00`; `matmul_arg`,
+  `global_random`, `clamp` and `min_max` `x0.59` and `x1.03`; the last 12 **`x1.25` and `x1.67`**. Those 12
+  were chosen for what the others lacked, before anything was timed, so they are the fairest guess at
+  code nobody tuned for. Compare a new figure only with one over the same kernels.
+  Worst against gcc: `crc_bits` (`x1.65`), `best_position` (`x1.48`), `blend_pixels` (`x1.47`), `big_multiply` (`x1.37`),
+  `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.28`), `heat_grid` (`x1.26`).
+  Worst against clang: `crc_bits` (`x6.42`), `particles` (`x3.71`), `best_position` (`x2.19`), `blend_pixels` (`x1.96`),
+  `heat_grid` (`x1.93`), `tail_recursion` (`x1.83`), `nested_carried` (`x1.81`).
   gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
   `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
@@ -79,11 +82,24 @@ come first, then speed, then what waits for a use.
 Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-5. **Programs that are not ours.** Every number above is from kernels written for this
+5. **What the last twelve kernels lose to gcc**, scalar code against scalar code. Seen in the hot
+  loops, not yet timed by hand:
+  - `crc_bits`: `if (c & 1) c = (c >> 1) ^ K; else c = c >> 1;` stays a branch that is wrong half the
+    time (0.98 instructions a cycle). gcc masks `K` with `-(c & 1)`. clang is 6.4 times as fast.
+  - `best_position`: one condition picks two values. The first becomes a `cmov` and the second a branch
+    on the same `cmp`, done again. gcc has one `cmp` and two `cmov`.
+  - `big_multiply`: `out[i + j]` and `b[j]` keep a 32-bit index, a pointer and `i + j` alive, with a
+    `mov r32, r32` a round to extend the index. gcc steps two pointers and tests one.
+  - `heat_grid`: a pointer for each row of loads, where gcc has one index over three bases.
+  - `edit_distance`: a compare of two bytes becomes 0 or 1 through a `cmovne`, not `setne`.
+  - `tree_walk` (`x1.29`) has not been looked at.
+  *First*: `crc_bits`. Write the `Select` in the C by hand (`c >> 1 ^ (c & 1 ? K : 0)`) and time it.
+
+6. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-6. **Vectorizer: what is left.** Legality is one rule
+7. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
@@ -108,12 +124,14 @@ where one target and one e-graph can do what gcc and clang do not.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
+  Also refused, each now with a kernel: floating-point stores (`heat_grid`, `particles`), and bytes
+  computed in wider lanes and narrowed again (`blend_pixels`).
   *First*: a second accumulator for a loop of runtime length, which needs a loop for the
   one vector left over.
 
 ### Small, each measured or seen once
 
-- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
+- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` (`crc_bits`) where
   `test c, 1; jne` says it. A bitwise CRC-32 has it eight times per byte once its inner loop
   is unrolled, and clang is `x1.44` ahead there. *First*: find which use of `and` keeps its
   value alive beside the flags, with `BLITZ_DEBUG=waste` on `tests/lit/bench/crc32.c`.

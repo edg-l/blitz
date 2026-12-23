@@ -17,8 +17,9 @@ with blitz's IR and get back an ELF object file that links with `cc` like any ot
 Blitz does the optimizing, the instruction selection and the register allocation. It is
 all Rust, with three direct dependencies and no LLVM to install.
 
-On its own set of 24 small benchmark loops, the code it generates takes **21% fewer cycles
-than `gcc -O2`**. `clang -O2` is still ahead: blitz takes 1% more cycles than it does.
+On its own set of 40 small benchmark programs, the code it generates takes **12% fewer cycles
+than `gcc -O2`** and 17% more than `clang -O2`. The set flatters it: on the 12 programs added
+last, picked for what the others lacked, blitz takes 25% more cycles than gcc.
 
 ## Quick start
 
@@ -136,7 +137,8 @@ one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
 
 ## How fast is the generated code?
 
-CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600. Lower is better.
+CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600, for the first 24 programs of
+the set, which are the ones blitz was tuned on. Lower is better.
 Below 1.00, blitz is faster.
 
 | | vs gcc 14.2 | vs clang 21.1 |
