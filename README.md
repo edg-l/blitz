@@ -18,7 +18,7 @@ Blitz does the optimizing, the instruction selection and the register allocation
 all Rust, with three direct dependencies and no LLVM to install.
 
 On its own set of 40 small benchmark programs, the code it generates takes **27% fewer cycles
-than `gcc -O2`** and 3% fewer than `clang -O2`. The set flatters it: of the 12 programs added
+than `gcc -O2`** and 4% fewer than `clang -O2`. The set flatters it: of the 12 programs added
 last, picked for what the others lacked, three are faster than gcc's because blitz vectorizes
 them, and one because blitz turns a CRC into table lookups. On the other eight blitz takes 5%
 more cycles than gcc and 8% more than clang.

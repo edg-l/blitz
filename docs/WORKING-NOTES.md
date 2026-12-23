@@ -11,9 +11,9 @@ wrong.
 
 ## Where it stands
 
-- **`x0.73` against `gcc -O2` (14.2), `x0.97` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.73` against `gcc -O2` (14.2), `x0.96` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
-  By age: the first 24 are `x0.78` and `x0.97`; `matmul_arg`,
+  By age: the first 24 are `x0.77` and `x0.96`; `matmul_arg`,
   `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.71` and `x0.95`, but
   **`x1.05` and `x1.08` without `blend_pixels`, `heat_grid` and `particles`**, which blitz vectorizes
   and `gcc -O2` does not, **and `crc_bits`**, which it reads from tables. Those 12
