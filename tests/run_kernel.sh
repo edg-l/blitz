@@ -33,7 +33,8 @@ boot() {
     limit=30
     case "$name" in *-*) limit=5 ;; esac
     st=0
-    timeout "$limit" qemu-system-x86_64 -accel "${ACCEL:-tcg}" -display none -serial stdio \
+    # QEMU can hang while it handles the first signal, so a second one kills it.
+    timeout -k 2 "$limit" qemu-system-x86_64 -accel "${ACCEL:-tcg}" -display none -serial stdio \
         -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=4 \
         -kernel "$work/$name.elf" > "$work/$name" 2>&1 < /dev/null || st=$?
     echo "status $st" >> "$work/$name"

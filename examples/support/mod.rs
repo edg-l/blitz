@@ -41,11 +41,19 @@ pub(crate) fn boot(name: &str, obj: &ObjectFile, boot: &str) -> String {
     output(&mut cc);
 
     let mut qemu = Command::new("timeout");
-    qemu.args(["30", "qemu-system-x86_64", "-accel", "tcg", "-no-reboot"])
-        .args(["-display", "none", "-serial", "stdio"])
-        .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
-        .arg("-kernel")
-        .arg(&image);
+    qemu.args([
+        "-k",
+        "2",
+        "30",
+        "qemu-system-x86_64",
+        "-accel",
+        "tcg",
+        "-no-reboot",
+    ])
+    .args(["-display", "none", "-serial", "stdio"])
+    .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
+    .arg("-kernel")
+    .arg(&image);
     let out = qemu.output().expect("start QEMU");
     let printed = String::from_utf8_lossy(&out.stdout).into_owned();
     // The device ends QEMU with twice what was written, plus one.
