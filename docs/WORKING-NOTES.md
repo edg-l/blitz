@@ -95,11 +95,25 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `mixed_width` and `call_in_pressure` each
   have an order worth 16%, not explained yet.
 
-6. **Programs that are not ours.** Every number above is from kernels written for this
+6. **A machine model for the scheduler.** The list scheduler ranks by operands freed and by path
+  length, counts every operation as one step and knows no units, so it cannot see why one order of a
+  loop takes 3.73 cycles and another 2.08. The design, each part of use without the next:
+  - One table in `src/x86/`: for each machine operation its latency, its units and whether it takes a slot.
+    `egraph/cost.rs` and `compile/latency.rs` each hold their own latencies today and read the table instead.
+  - A simulation of a loop body over that table that returns cycles a round, tested against measured
+    loops (`~/.cache/blitz-perf/unit-position/`), so a wrong table fails a test.
+  - A scheduler that sees the whole body of a small innermost loop, blocks and stores included, with what
+    may cross a store decided by `barrier.rs`, and ranks orders by the simulation.
+  *First*: the assignment rule, since the last two parts depend on it. Measure one operation at each
+  slot of a loop with the per-queue counters (`de_dis_dispatch_token_stalls2.int_sch0..3`). The bar: it
+  predicts loops it was not fitted to, and tells the fast orders of `mixed_width` and
+  `call_in_pressure` from the slow ones. Without that, build the table and the wider scheduling region only.
+
+7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-7. **Vectorizer: what is left.** Legality is one rule
+8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.

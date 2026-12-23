@@ -566,6 +566,14 @@ So it is neither alignment nor the number of operations. One unit multiplies, tw
 is that an operation is given its unit by its position in the group it arrives in, not by which
 queue is shortest. AMD does not document the rule.
 
+**Zen 3 does the same.** The same binaries on a Ryzen 5 5600 are within 0.1 cycles of Zen 4 on every
+loop but two: with two adds in the shift's place 2.28 against 2.09, and with three 3.25 against 2.09.
+
+**No simple rule predicts it yet.** A simulation of four queues, each with one arithmetic unit, was run
+under 1248 assignment rules over 22 of the loops. The best is off by more than 0.35 cycles on 8 of
+them. The ten best all go by position alone; every rule that picks the emptiest queue does worse. The
+measured 3.73 is above the 3 that sharing one unit explains, so something is missing from the model.
+
 **What an order is worth over the 40 kernels**: the best of 24 (`BLITZ_ORDER`), timed again after it
 was chosen, is worth **1.2%** in geomean, under the 3% bar. The median order is the default's speed.
 Only `mixed_width` and `call_in_pressure` (16% each) gain more than 3.5%. `blend_pixels` gains nothing, since
