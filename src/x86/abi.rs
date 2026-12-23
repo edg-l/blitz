@@ -4,7 +4,6 @@ use std::cmp::Reverse;
 
 use crate::ir::types::Type;
 use crate::x86::addr::Addr;
-use crate::x86::encode::Encoder;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
@@ -310,98 +309,74 @@ pub fn compute_frame_layout(
     }
 }
 
-// ── 8.4 Prologue emission ─────────────────────────────────────────────────────
+// ── 8.4 Prologue ─────────────────────────────────────────────────────
 
-/// Emit the function prologue.
+/// The function prologue.
 ///
-/// For leaf functions (`is_leaf == true`): emits nothing.
+/// For leaf functions (`is_leaf == true`): nothing.
 ///
 /// Otherwise:
 ///   push rbp; mov rbp, rsp  (only if `uses_frame_pointer`)
 ///   push `<callee-saved>`…    (in declaration order)
 ///   sub rsp, frame_size     (if non-zero and not using red zone)
-pub fn emit_prologue(encoder: &mut Encoder, layout: &FrameLayout) {
+pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
+    let mut insts = Vec::new();
     if layout.is_leaf {
-        return;
+        return insts;
     }
-
+    let push = |r| MachInst::Push {
+        src: Operand::Reg(r),
+    };
     if layout.uses_frame_pointer {
-        encoder.encode_inst(&MachInst::Push {
-            src: Operand::Reg(Reg::RBP),
-        });
-        encoder.encode_inst(&MachInst::MovRR {
+        insts.push(push(Reg::RBP));
+        insts.push(MachInst::MovRR {
             size: OpSize::S64,
             dst: Operand::Reg(Reg::RBP),
             src: Operand::Reg(Reg::RSP),
         });
     }
-
-    // Push callee-saved registers in order.
-    for &r in &layout.callee_saved {
-        encoder.encode_inst(&MachInst::Push {
-            src: Operand::Reg(r),
-        });
-    }
-
+    insts.extend(layout.callee_saved.iter().copied().map(push));
     // Reserve the frame (skipped for red zone functions and when frame_size is 0).
     if layout.frame_size > 0 && !layout.use_red_zone {
-        encoder.encode_inst(&MachInst::SubRI {
+        insts.push(MachInst::SubRI {
             size: OpSize::S64,
             dst: Operand::Reg(Reg::RSP),
             imm: layout.frame_size as i32,
         });
     }
+    insts
 }
 
-// ── 8.5 Epilogue emission ─────────────────────────────────────────────────────
+// ── 8.5 Epilogue ──────────────────────────────────────────────────────────────
 
-/// Emit the function epilogue.
+/// What a function runs before it leaves by a `ret` or a tail call: RSP and the
+/// callee-saved registers back as the caller had them.
 ///
-/// For leaf functions (`is_leaf == true`): emits only `ret`.
-///
-/// Otherwise:
 ///   add rsp, frame_size   (if non-zero and not using red zone)
 ///   pop `<callee-saved>`…   (reverse order)
 ///   pop rbp               (only if `uses_frame_pointer`)
-///   ret
-pub fn emit_epilogue(encoder: &mut Encoder, layout: &FrameLayout) {
-    emit_frame_teardown(encoder, layout);
-    encoder.encode_inst(&MachInst::Ret);
-}
-
-/// The epilogue without the `ret`: restore RSP and the callee-saved registers,
-/// and leave control alone.
 ///
-/// A tail call needs exactly this. It is separate from [`emit_epilogue`] rather
-/// than duplicated because the two must move RSP by the same amount -- a tail call
-/// that tears down a different number of bytes than a return does would leave the
-/// callee reading its return address from the wrong place, and nothing downstream
-/// could see it.
-pub fn emit_frame_teardown(encoder: &mut Encoder, layout: &FrameLayout) {
+/// Both ways out use this one list, since they must move RSP by the same amount. A
+/// tail call that tore down a different number of bytes than a return would leave
+/// the callee reading its return address from the wrong place.
+pub fn frame_teardown(layout: &FrameLayout) -> Vec<MachInst> {
+    let mut insts = Vec::new();
     if layout.is_leaf {
-        return;
+        return insts;
     }
-
     if layout.frame_size > 0 && !layout.use_red_zone {
-        encoder.encode_inst(&MachInst::AddRI {
+        insts.push(MachInst::AddRI {
             size: OpSize::S64,
             dst: Operand::Reg(Reg::RSP),
             imm: layout.frame_size as i32,
         });
     }
-
-    // Pop callee-saved registers in reverse order.
-    for &r in layout.callee_saved.iter().rev() {
-        encoder.encode_inst(&MachInst::Pop {
-            dst: Operand::Reg(r),
-        });
-    }
-
-    if layout.uses_frame_pointer {
-        encoder.encode_inst(&MachInst::Pop {
-            dst: Operand::Reg(Reg::RBP),
-        });
-    }
+    let frame_pointer = layout.uses_frame_pointer.then_some(Reg::RBP);
+    let restored = layout.callee_saved.iter().rev().copied();
+    insts.extend(restored.chain(frame_pointer).map(|r| MachInst::Pop {
+        dst: Operand::Reg(r),
+    }));
+    insts
 }
 
 // ── 8.6 Parallel copy sequentialization ──────────────────────────────────────
@@ -1082,8 +1057,9 @@ mod tests {
         assert_eq!(layout.frame_size, 40);
 
         let mut enc = Encoder::new();
-        emit_prologue(&mut enc, &layout);
-        emit_epilogue(&mut enc, &layout);
+        for inst in prologue(&layout).iter().chain(&frame_teardown(&layout)) {
+            enc.encode_inst(inst);
+        }
 
         let buf = &enc.buf;
 
@@ -1095,7 +1071,7 @@ mod tests {
         //   41 55               push r13
         //   48 83 EC 28         sub rsp, 40
 
-        let prologue: &[u8] = &[
+        let entry: &[u8] = &[
             0x55, // push rbp
             0x48, 0x89, 0xE5, // mov rbp, rsp
             0x53, // push rbx
@@ -1103,7 +1079,7 @@ mod tests {
             0x41, 0x55, // push r13
             0x48, 0x83, 0xEC, 0x28, // sub rsp, 40
         ];
-        assert_eq!(&buf[..prologue.len()], prologue, "prologue mismatch");
+        assert_eq!(&buf[..entry.len()], entry, "prologue mismatch");
 
         // Expected epilogue bytes (immediately following):
         //   48 83 C4 28         add rsp, 40
@@ -1111,7 +1087,6 @@ mod tests {
         //   41 5C               pop r12
         //   5B                  pop rbx
         //   5D                  pop rbp
-        //   C3                  ret
 
         let epilogue: &[u8] = &[
             0x48, 0x83, 0xC4, 0x28, // add rsp, 40
@@ -1119,15 +1094,14 @@ mod tests {
             0x41, 0x5C, // pop r12
             0x5B, // pop rbx
             0x5D, // pop rbp
-            0xC3, // ret
         ];
-        let ep_start = prologue.len();
+        let ep_start = entry.len();
         assert_eq!(
             &buf[ep_start..ep_start + epilogue.len()],
             epilogue,
             "epilogue mismatch"
         );
-        assert_eq!(buf.len(), prologue.len() + epilogue.len());
+        assert_eq!(buf.len(), entry.len() + epilogue.len());
     }
 
     // ── Frame layout properties (exhaustive over the configuration space) ────

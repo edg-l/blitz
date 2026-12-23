@@ -20,6 +20,7 @@ pub const SHT_NOBITS: u32 = 8;
 pub const SHF_WRITE: u64 = 0x1;
 pub const SHF_ALLOC: u64 = 0x2;
 pub const SHF_EXECINSTR: u64 = 0x4;
+pub const SHF_INFO_LINK: u64 = 0x40;
 
 // Symbol binding
 pub const STB_LOCAL: u8 = 0;

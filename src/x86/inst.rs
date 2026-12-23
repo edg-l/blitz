@@ -823,6 +823,28 @@ impl MachInst {
         }
     }
 
+    /// How many bytes this instruction moves RSP down by, or `None` when it writes
+    /// RSP in a way that does not say. A call is none, since RSP is back once it
+    /// returns.
+    pub fn stack_growth(&self) -> Option<i32> {
+        match self {
+            MachInst::Push { .. } => Some(8),
+            MachInst::Pop { .. } => Some(-8),
+            MachInst::SubRI {
+                dst: Operand::Reg(Reg::RSP),
+                imm,
+                ..
+            } => Some(*imm),
+            MachInst::AddRI {
+                dst: Operand::Reg(Reg::RSP),
+                imm,
+                ..
+            } => Some(-*imm),
+            other if other.defs().contains(&Reg::RSP) => None,
+            _ => Some(0),
+        }
+    }
+
     /// Registers this instruction writes.
     pub fn defs(&self) -> Vec<Reg> {
         match self {

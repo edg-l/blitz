@@ -203,6 +203,7 @@ Source (C via tinyc)
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
   - `waste.rs` -- Finds instructions a better choice earlier would have left out; changes nothing. `BLITZ_DEBUG=waste` prints them, `run_codesize.sh` holds their count
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
+  - `unwind.rs` -- Unwind tables: follows RSP through the encoded instructions, and writes `.eh_frame`
   - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
@@ -228,6 +229,7 @@ Source (C via tinyc)
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
+| `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
 | `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops in a function |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |

@@ -14,7 +14,9 @@ use std::process::Command;
 pub fn link(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
     if let Some(crt) = find_crt_paths() {
         let mut cmd = Command::new("ld");
-        cmd.arg("-dynamic-linker")
+        // The index a running program finds its own unwind tables by.
+        cmd.arg("--eh-frame-hdr")
+            .arg("-dynamic-linker")
             .arg(&crt.dynamic_linker)
             .arg(&crt.crt1)
             .arg(&crt.crti);

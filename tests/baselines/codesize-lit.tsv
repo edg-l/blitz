@@ -416,6 +416,8 @@ float/unsigned_conversions.c	O0	863	4997	205	259	169	155
 float/unsigned_conversions.c	O1	270	1119	4	6	52	13
 float/variadic_al_register.c	O0	26	128	7	6	3	2
 float/variadic_al_register.c	O1	9	43	0	0	0	0
+functions/backtrace.c	O0	227	1032	51	66	43	24
+functions/backtrace.c	O1	102	447	6	9	30	6
 functions/call_arg_remat_bug.c	O0	135	663	26	42	24	16
 functions/call_arg_remat_bug.c	O1	84	449	10	9	18	9
 functions/dead_pure_call.c	O0	188	783	46	50	42	34

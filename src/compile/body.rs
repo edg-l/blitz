@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::slice;
 
 use crate::disasm::objdump_disasm;
 use crate::emit::align::LoopSpan;
@@ -12,10 +13,11 @@ use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
 use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
+use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
 use crate::ir::function::Function;
 use crate::regalloc::SlotAllocator;
-use crate::x86::abi::{FrameLayout, emit_epilogue, emit_frame_teardown, emit_prologue};
+use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::{trace, verify};
@@ -83,7 +85,7 @@ impl<'a> Body<'a> {
         }
         if body.opts.enable_tail_dup {
             // After rotation, which reads the jumps the blocks end in.
-            let epilogue_size = encoded_size(|encoder| emit_epilogue(encoder, body.frame));
+            let epilogue_size = body.inst_size(&MachInst::Ret);
             duplicate_return_tails(&mut body.items, func, layout_order, epilogue_size);
         }
         // Behind the last block, which ends in a `ret` or a `jmp`. Last, because
@@ -188,7 +190,7 @@ impl<'a> Body<'a> {
             &flat.insts,
             &flat.labels,
             &self.loop_spans(&flat),
-            encoded_size(|encoder| emit_prologue(encoder, self.frame)),
+            encoded_size(&prologue(self.frame)),
             &|inst| self.inst_size(inst),
         );
         self.insert_pads(&pads);
@@ -261,7 +263,8 @@ impl<'a> Body<'a> {
     /// Measured by the function that encodes it, so no instruction can come out
     /// longer than relaxation was told and leave a short jump out of range.
     fn inst_size(&self, inst: &MachInst) -> usize {
-        encoded_size(|encoder| encode_in_frame(encoder, inst, false, self.frame))
+        let left = teardown_before(inst, self.frame);
+        encoded_size(&left) + encoded_size(slice::from_ref(inst))
     }
 
     /// Encodes the function into an object of its own.
@@ -280,7 +283,11 @@ impl<'a> Body<'a> {
         );
 
         let mut encoder = Encoder::new();
-        emit_prologue(&mut encoder, self.frame);
+        let mut unwind = UnwindRecorder::new();
+        for inst in prologue(self.frame) {
+            encoder.encode_inst(&inst);
+            unwind.prologue(&inst, encoder.buf.len());
+        }
         let mut idx = 0;
         for (layout_pos, items) in self.items.iter().enumerate() {
             encoder.bind_label(self.block_label(layout_pos));
@@ -288,7 +295,12 @@ impl<'a> Body<'a> {
                 match item {
                     BlockItem::Inst(inst) => {
                         debug_assert_eq!(*inst, insts[idx]);
-                        encode_in_frame(&mut encoder, inst, is_short[idx], self.frame);
+                        for torn_down in teardown_before(inst, self.frame) {
+                            encoder.encode_inst(&torn_down);
+                            unwind.body(&torn_down, encoder.buf.len());
+                        }
+                        encoder.encode_inst_with_form(inst, is_short[idx]);
+                        unwind.body(inst, encoder.buf.len());
                         idx += 1;
                     }
                     BlockItem::BindLabel(label) => encoder.bind_label(*label),
@@ -304,6 +316,7 @@ impl<'a> Body<'a> {
                 name: name.clone(),
                 offset: 0,
                 size: encoder.buf.len(),
+                unwind: unwind.finish(encoder.buf.len()),
             }],
             code: encoder.buf,
             externals: collect_externals(self.func),
@@ -378,27 +391,25 @@ impl<'a> Body<'a> {
     }
 }
 
-/// The bytes `emit` writes.
-fn encoded_size(emit: impl FnOnce(&mut Encoder)) -> usize {
+/// The bytes `insts` take, with every jump in its long form.
+fn encoded_size(insts: &[MachInst]) -> usize {
     let mut scratch = Encoder::new();
-    emit(&mut scratch);
+    for inst in insts {
+        scratch.encode_inst(inst);
+    }
     scratch.buf.len()
 }
 
-/// Encodes one instruction of a function's body with whatever its frame adds:
-/// both ways of leaving the function restore RSP and the saved registers first.
+/// What the function's frame needs in front of `inst`: both ways of leaving the
+/// function restore RSP and the saved registers first.
 ///
 /// A tail call to another function does so because the callee's prologue builds
 /// its own frame, and RSP has to be back on the return address the original
 /// `call` pushed for the callee to return past this function.
-fn encode_in_frame(encoder: &mut Encoder, inst: &MachInst, short: bool, layout: &FrameLayout) {
+fn teardown_before(inst: &MachInst, frame: &FrameLayout) -> Vec<MachInst> {
     match inst {
-        MachInst::Ret => emit_epilogue(encoder, layout),
-        MachInst::TailCallDirect { .. } => {
-            emit_frame_teardown(encoder, layout);
-            encoder.encode_inst(inst);
-        }
-        _ => encoder.encode_inst_with_form(inst, short),
+        MachInst::Ret | MachInst::TailCallDirect { .. } => frame_teardown(frame),
+        _ => Vec::new(),
     }
 }
 

@@ -137,7 +137,7 @@ pub(super) fn lower_terminator(
             if let Some(value) = val {
                 items.extend(return_value_move(ctx, site, value)?.map(BlockItem::Inst));
             }
-            // Ret marker: replaced with emit_epilogue() in the encoding loop.
+            // Ret marker: `Body::encode` puts the frame teardown in front of it.
             items.push(BlockItem::Inst(MachInst::Ret));
             Ok(items)
         }

@@ -52,10 +52,9 @@ come first, then speed.
   (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
   `xchg`.
 
-2. **Debug info.** *First*: `.eh_frame`, which gives a backtrace through optimized code and is
-  the prologue and epilogue described, then a DWARF line table, which needs a source position
-  carried from tinyc through the IR to each instruction. Variables come last and at `-O0` only,
-  where every value has a frame slot.
+2. **Debug info.** Unwind tables are there (`emit::unwind`). *First*: a DWARF line table, which
+  needs a source position carried from tinyc through the IR to each instruction. Variables come
+  last and at `-O0` only, where every value has a frame slot.
 
 3. **Bare-metal code**, enough to compile a small kernel. The red zone is already a choice of
   `x86::abi::compute_frame_layout`, so turning it off is an option. *First*: that and a mode

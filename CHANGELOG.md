@@ -18,6 +18,8 @@
 - Volatile and atomic accesses: `FunctionBuilder::sync` loads, stores, exchanges,
   compare-exchanges and adds, and `FunctionBuilder::fence` orders everything around it. Every
   atomic operation is sequentially consistent.
+- Object files carry unwind tables (`.eh_frame`), so debuggers, profilers and `backtrace()`
+  can walk the stack from any instruction. `FunctionInfo` has a new field, `unwind`.
 
 ### Fixed
 

@@ -1012,30 +1012,6 @@ fn verify_spill_slots(
         (disp >= spill_lo && disp < spill_hi).then_some(disp)
     };
 
-    // How much this instruction moves RSP down by. A `push` is eight bytes
-    // whatever it pushes; `sub rsp, n` and `add rsp, n` are the argument area and
-    // its cleanup. Anything else that writes RSP is not something this pass can
-    // follow, and `None` says so: the scan stops trusting its own drift from
-    // there rather than reporting against a number it cannot justify.
-    let rsp_delta = |inst: &MachInst| -> Option<i32> {
-        match inst {
-            MachInst::Push { .. } => Some(8),
-            MachInst::Pop { .. } => Some(-8),
-            MachInst::SubRI {
-                dst: crate::x86::Operand::Reg(Reg::RSP),
-                imm,
-                ..
-            } => Some(*imm),
-            MachInst::AddRI {
-                dst: crate::x86::Operand::Reg(Reg::RSP),
-                imm,
-                ..
-            } => Some(-*imm),
-            other if other.defs().contains(&Reg::RSP) => None,
-            _ => Some(0),
-        }
-    };
-
     // The eight-byte cells an access starting at `slot` covers. A slot is
     // eight bytes, and a `V128` lives in two consecutive ones that `movdqu`
     // reads or writes at once: counting only the first, a copy of the second
@@ -1071,7 +1047,7 @@ fn verify_spill_slots(
                 {
                     out.extend(cells(&insts[i], slot).step_by(8));
                 }
-                match rsp_delta(&insts[i]) {
+                match insts[i].stack_growth() {
                     Some(d) => drift += d,
                     None => tracked = false,
                 }
@@ -1116,7 +1092,7 @@ fn verify_spill_slots(
             {
                 written.extend(cells(&insts[i], slot).step_by(8));
             }
-            match rsp_delta(&insts[i]) {
+            match insts[i].stack_growth() {
                 Some(d) => drift += d,
                 None => tracked = false,
             }
