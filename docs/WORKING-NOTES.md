@@ -16,6 +16,8 @@ wrong.
   Worst against gcc: `struct_fields` (`x1.28`), `float_reduce` (`x1.14`), `sort_search` (`x1.14`), `matmul_rt` (`x1.11`).
   Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `early_exit` (`x1.42` to `x1.50`),
   `struct_fields` (`x1.33`), `transpose` (`x1.27`).
+  gcc 16.2 averages the same `x0.80` (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
+  `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   The README's table and most of `docs/MEASURED.md` are from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
