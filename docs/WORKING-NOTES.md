@@ -126,7 +126,11 @@ where one target and one e-graph can do what gcc and clang do not.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
-  Also refused, each now with a kernel: floating-point stores (`heat_grid`, `particles`).
+  Also refused, each now with a kernel: floating-point stores (`heat_grid`, `particles`). **Next**: clang's
+  vector loop takes `particles` from 10.3M cycles to 3.3M and `heat_grid` from 6.3M to 4.3M; blitz takes 11.1M
+  and 6.5M. It needs float lanes in `ir::vector` (add, sub, mul, compare) and lanes picked by a
+  float comparison in `vectorize/flatten.rs`. Sums stay scalar: adding floats in another order changes the result.
+  *First*: `heat_grid`, which has no branch.
   A narrow store computed from a wider value goes through lanes twice as wide (`vectorize/widen.rs`). Not there yet:
   the loop's counter, a `Select` or a reduction in the wide lanes, and values needing four times the width.
   *First*: a second accumulator for a loop of runtime length, which needs a loop for the
