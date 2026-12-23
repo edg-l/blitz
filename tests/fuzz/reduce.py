@@ -5,8 +5,9 @@ Repeatedly deletes lines, brace blocks and brace pairs, and keeps any deletion
 that leaves the program still failing, until nothing more can go. A candidate counts as still failing when
 
   * the reference compiler accepts it,
-  * `cc -O0` and `cc -O2` agree, which is the cheap check that the reduction has
-    not introduced undefined behaviour and started comparing against noise,
+  * `cc -O0` and `cc -O2` agree, one with every local starting as zeros and the other
+    as a pattern, which is the cheap check that the reduction has not introduced
+    undefined behaviour and started comparing against noise,
   * blitz still compiles it, and
   * blitz still disagrees with the reference.
 
@@ -73,6 +74,11 @@ class Oracle:
         "-Werror=maybe-uninitialized",
     ]
 
+    # What an uninitialised local holds, which makes the two references disagree about a
+    # program that reads one. The warnings miss an array whose filling loop is gone.
+    ZEROED = ["-ftrivial-auto-var-init=zero"]
+    PATTERNED = ["-ftrivial-auto-var-init=pattern"]
+
     def _is_well_defined(self, src):
         # The build commands pass -w, which silences everything, so ask
         # separately and only about the constructs deleting a line introduces.
@@ -118,10 +124,10 @@ class Oracle:
             return False
         ref0 = os.path.join(work, "ref0")
         ref2 = os.path.join(work, "ref2")
-        r0 = self._build_run([self.cc, "-w", "-O0", src, "-o", ref0], ref0)
+        r0 = self._build_run([self.cc, "-w", "-O0", *self.ZEROED, src, "-o", ref0], ref0)
         if r0 is None:
             return False
-        r2 = self._build_run([self.cc, "-w", "-O2", src, "-o", ref2], ref2)
+        r2 = self._build_run([self.cc, "-w", "-O2", *self.PATTERNED, src, "-o", ref2], ref2)
         # Disagreement between the reference's own levels means the reduction
         # has introduced undefined behaviour; the program no longer has one
         # right answer to hold blitz to.

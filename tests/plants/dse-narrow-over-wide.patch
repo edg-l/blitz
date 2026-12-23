@@ -1,0 +1,14 @@
+A store is dropped because a narrower one follows it.
+check: bash tests/fuzz/run_fuzz.sh 300 state
+
+--- a/src/compile/dse.rs
++++ b/src/compile/dse.rs
+@@ -88,7 +88,7 @@
+ /// the earlier width.
+ fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
+     match (earlier.byte_size(), later.byte_size()) {
+-        (Some(e), Some(l)) => l >= e,
++        (Some(_), Some(_)) => true,
+         _ => false,
+     }
+ }

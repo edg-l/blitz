@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Every gate a change has to pass, in order, one line of verdict each.
+# Every gate a change has to pass, one line of verdict each, as they finish.
 #
-#   bash tests/gates.sh           # the fast gates, about a minute
-#   bash tests/gates.sh --full    # also run_fuzz.sh and the verify-mode unit
-#                                 # tests, about a minute more
+#   bash tests/gates.sh           # the fast gates
+#   bash tests/gates.sh --full    # also run_fuzz.sh and the verify-mode unit tests
 #
 #   CARGO="cargo gc"   how to run cargo (default `cargo`)
+#   JOBS=N             processes per lane (default: a third of the cores, and two
+#                      thirds for the fuzz sweep, which takes longest)
 #
-# Gates run one after another, never concurrently: each harness already uses
-# every core. A failing gate does not stop the run, so one pass shows every
-# gate that is red, and the exit status is non-zero if any was. The exception is
+# After the build the gates run in lanes, side by side, each lane one gate after
+# another. They test a copy of the binaries, so a build that starts meanwhile does not
+# change what is being tested. A failing gate does not stop the run, so one pass shows
+# every gate that is red, and the exit status is non-zero if any was. The exception is
 # `build`: everything after it runs the binary it makes. Each gate's full
 # output is kept under $CACHE_DIR/blitz-gates/<time>/<gate>.log (default
 # ~/.cache), whose path is printed first -- read the log rather than re-running
@@ -31,20 +33,24 @@ mkdir -p "$OUT"
 echo "logs: $OUT"
 cd "$ROOT" || exit 2
 
-failed=0
+lane_jobs="${JOBS:-}"
+. "$ROOT/tests/lib.sh"
+third=$(((JOBS + 2) / 3))
+export JOBS="${lane_jobs:-$third}"
 
 # gate NAME SUMMARY-COMMAND -- COMMAND...
 # Runs COMMAND with its output in NAME.log, then prints NAME, PASS or FAIL,
 # and whatever SUMMARY-COMMAND makes of the log (it reads the log on stdin).
 gate() {
-    name="$1"; summary="$2"; shift 3
+    local name="$1" summary="$2" log status
+    verdict=PASS
+    shift 3
     log="$OUT/$name.log"
     "$@" > "$log" 2>&1
     status=$?
-    verdict=PASS
     if [ "$status" -ne 0 ]; then
         verdict=FAIL
-        failed=1
+        echo "$name" >> "$OUT/failed"
     fi
     printf '%-14s %s  %s\n' "$name" "$verdict" "$(bash -c "$summary" < "$log" | tr '\n' ' ')"
 }
@@ -53,28 +59,55 @@ gate() {
 gate fmt 'true' -- $CARGO fmt --check
 gate clippy "grep -cE '^(warning|error)' | sed 's/\$/ diagnostics/'" -- \
     $CARGO clippy --all-targets --workspace -- -D warnings
-gate unit "awk '/^test result/ {p += \$4; f += \$6} END {print p \" passed, \" f \" failed\"}'" -- \
-    $CARGO test --all-targets --workspace
 gate build 'tail -1' -- $CARGO build --profile checked -p tinyc -p blitztest
 if [ "$verdict" = FAIL ]; then
     echo "stopped: the remaining gates would test the previous binary"
     exit 1
 fi
-gate lit 'tail -1' -- bash tests/lit/run_tests.sh
-gate diff "tail -2" -- bash tests/lit/run_diff.sh
-gate unwind 'tail -1' -- bash tests/run_unwind.sh
-gate lines 'tail -1' -- bash tests/run_lines.sh
-gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
-gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
-gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
-gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
-    bash tests/run_codesize.sh --check
-gate scaling 'tail -1' -- bash tests/run_scaling.sh
-if [ "$full" = 1 ]; then
-    gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
-        bash tests/fuzz/run_fuzz.sh
-    gate unit-verify "awk '/^test result/ {f += \$6} END {print f \" failed\"}'" -- \
-        env BLITZ_VERIFY=strict $CARGO test --all-targets --workspace
-fi
+mkdir "$OUT/bin"
+cp "$TINYC" "$BLITZTEST" "$OUT/bin/"
+export TINYC="$OUT/bin/tinyc" BLITZTEST="$OUT/bin/blitztest"
 
-exit "$failed"
+unit_lane() {
+    gate unit "awk '/^test result/ {p += \$4; f += \$6} END {print p \" passed, \" f \" failed\"}'" -- \
+        $CARGO test --all-targets --workspace
+    if [ "$full" = 1 ]; then
+        gate unit-verify "awk '/^test result/ {f += \$6} END {print f \" failed\"}'" -- \
+            env BLITZ_VERIFY=strict $CARGO test --all-targets --workspace
+    fi
+}
+
+lit_lane() {
+    gate lit 'tail -1' -- bash tests/lit/run_tests.sh
+    gate diff "tail -2" -- bash tests/lit/run_diff.sh
+    gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
+    gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
+}
+
+program_lane() {
+    gate unwind 'tail -1' -- bash tests/run_unwind.sh
+    gate lines 'tail -1' -- bash tests/run_lines.sh
+    gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
+    gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
+        bash tests/run_codesize.sh --check
+    gate scaling 'tail -1' -- bash tests/run_scaling.sh
+}
+
+fuzz_lane() {
+    gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
+        env JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh
+}
+
+unit_lane &
+lit_lane &
+program_lane &
+if [ "$full" = 1 ]; then
+    fuzz_lane &
+fi
+wait
+rm -r "$OUT/bin"
+
+if [ -s "$OUT/failed" ]; then
+    echo "failed: $(tr '\n' ' ' < "$OUT/failed")"
+    exit 1
+fi

@@ -107,18 +107,16 @@ answer for something `cc -O0` and `-O2` also hang on. Both are fixed, and
 generalises: run `cc` at two optimization levels on the exact file before
 spending a minute on blitz.
 
+**Start with `python3 tests/fuzz/triage.py <shape> <seed>`** (or a C file). It reduces the
+program, names the passes that make it right when switched, runs `BLITZ_VERIFY=run` on it and
+diffs the two listings. What follows is what it does and how to go on by hand.
+
 **Reduce, then verify the reduction is still valid.** `tests/fuzz/reduce.py`
 deletes lines while the reference still accepts the program, `cc -O0` and `cc -O2`
-still agree, blitz still compiles it, and blitz still disagrees. It cannot see UB
-the reference compilers agree on by luck -- it deleted the array initialisers and
-the result had to be re-initialised by hand before the comparison meant anything.
-Always re-check a reduction for uninitialised reads and missing returns.
-
-*And do not trust its `-Werror=maybe-uninitialized` guard on a program with an
-array.* These generators write `arr[expr & 7]` in a loop, so gcc cannot prove any
-element is unread-before-written and the guard passes a reduction that has lost
-`arr[4] = 5;` while the sum still reads `arr[4]`. Two consecutive reduction passes
-deleted exactly that line. Count the initialisers.
+still agree, blitz still compiles it, and blitz still disagrees. One reference starts its
+locals as zeros and the other as a pattern, so a reduction that lost an array's
+initialisers and reads it makes them disagree. It cannot see other UB the reference
+compilers agree on by luck, such as a missing return whose register happens to match.
 
 *A reduction can also land on a different bug.* Reducing seed 18 produced a
 program that was wrong both before and after the fix that made the original
@@ -287,7 +285,9 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   the oracle's `printed 7, generator predicted 0` *is* the localization. Reach for
   it first on anything that smells like a calling convention -- it is 4.7s, and it
   found three defects on its first run that 1200 random programs had not.
-- `tests/fuzz/reduce.py` -- delta debugger, see above.
+- `tests/fuzz/triage.py`, `tests/fuzz/reduce.py` -- see above.
+- `tests/plant.py [patch...]` -- whether a check catches the bug it is there for. Each new
+  check gets a patch in `tests/plants/`.
 - `tests/fuzz/read_frame.py --sum-chain` -- every term of the final printf's add
   chain, read off the unmodified binary. Pair it with a `cc` build whose printf is
   split into one call per term; that pair is the first tool to reach for.

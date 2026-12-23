@@ -230,6 +230,7 @@ Source (C via tinyc)
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
+| `tests/plant.py` | Puts the bugs of `tests/plants/*.patch` into a copy of the compiler, one at a time, and says whether the check each names catches it |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran are among those the C compiler's build ran, and that `-g` leaves the code alone |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
@@ -247,6 +248,7 @@ Source (C via tinyc)
 | `crates/blitztest/src/bin/irfuzz.rs` | Random IR compiled under `BLITZ_VERIFY=run`, reduced to the steps that fail. `bytes` also runs the machine code on every pair of bytes |
 | `tests/fuzz/run_fuzz.sh`, `run_corpus.sh`, `oracles.sh` | Generated sweep with its transform coverage table, saved corpus, the three-oracle check |
 | `tests/fuzz/corpus/` | Programs blitz once got wrong: `fixed/` must pass, `open/` is expected to fail |
+| `tests/fuzz/triage.py` | From a failing program to a reduced one, the pass behind it and how the code differs |
 | `tests/fuzz/reduce.py`, `perturb.py`, `read_frame.py`, `read_double_sum.py` | Reducing and localizing a wrong answer |
 | `tests/fuzz/compare_ref.sh` | Generated programs before and after, per (program, level) |
 | `tests/fuzz/count_trivial_phis.py` | Counts trivial block parameters in emitted code |

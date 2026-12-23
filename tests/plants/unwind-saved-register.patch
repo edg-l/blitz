@@ -1,0 +1,14 @@
+A saved register is said to be in the slot next to its own.
+check: bash tests/run_unwind.sh
+
+--- a/src/emit/unwind.rs
++++ b/src/emit/unwind.rs
+@@ -85,7 +85,7 @@
+                 at: end,
+                 rule: UnwindRule::Saved {
+                     reg: *reg,
+-                    below: self.now.depth,
++                    below: self.now.depth + 8,
+                 },
+             }),
+             MachInst::MovRR {

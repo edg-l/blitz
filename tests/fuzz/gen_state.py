@@ -5,8 +5,8 @@ The shape `compile::specialize` copies loops for and `gen_c.py` seldom builds: a
 variable that only ever holds a few constants, assigned in the arms of a chain
 that tests it. Around it goes everything a copy of the loop has to carry
 correctly -- loads, stores and calls in the arms, accumulators that cross from
-one state to another, volatile and atomic accesses, a second constant-valued flag, ways out of the middle of
-the loop, and values read after it.
+one state to another, volatile and atomic accesses, stores of a byte inside an int, a
+second constant-valued flag, ways out of the middle of the loop, and values read after it.
 
 Free of undefined behavior by construction: every value is masked to 16 bits
 after each step, so no expression overflows; indices are masked into bounds;
@@ -59,7 +59,7 @@ class Gen:
     def effect(self, depth):
         r = self.r
         x, y = r.choice(ACCS), r.choice(ACCS)
-        kind = r.randrange(8)
+        kind = r.randrange(9)
         if kind == 0:
             self.line(depth, f"{x} = ({x} + c * {r.randrange(1, 9)}) & {MASK};")
         elif kind == 1:
@@ -73,8 +73,10 @@ class Gen:
                       f"{x} = ({x} + out[{at}]) & {MASK}")
         elif kind == 4:
             self.line(depth, f"{x} = step({y}, c);")
-        elif kind >= 6:
+        elif kind in (6, 7):
             self.sync(depth, x, y)
+        elif kind == 8:
+            self.overlap(depth, x, y)
         else:
             self.line(depth, f"{x} = ({x} + 1) & {MASK};")
 
@@ -132,6 +134,32 @@ class Gen:
             self.line(depth, f"{x} = ({x} + {old} * 3) & {MASK};")
         else:
             self.line(depth, f"{x} = ({x} + {old} * 3 + {cell}) & {MASK};")
+
+    def overlap(self, depth, x, y):
+        """A store of an int and one of a byte inside it, then a read of either.
+
+        What the int's other bytes hold afterwards is what a pass that takes the second
+        store for a cover of the first, or the first for the answer to the read, loses.
+        """
+        r = self.r
+        self.names += 1
+        n = self.names
+        byte = r.randrange(2)
+        shift = 8 * byte
+        self.line(depth, f"int at{n} = {y} & 7;", f"at{n} = {y} & 7")
+        cell = f"cell[at{n}]"
+        self.line(depth, f"unsigned char* p{n} = (unsigned char*)&{cell};", "pass")
+        self.line(depth, f"{cell} = {x};")
+        # `*p`, since the passes that look for one address see `p[0]` as another.
+        first, second = f"*p{n}", f"p{n}[1]"
+        self.line(depth, f"{second if byte else first} = (unsigned char)({y} & 127);",
+                  f"{cell} = ({cell} & {MASK ^ (255 << shift)}) | (({y} & 127) << {shift})")
+        if r.random() < 0.7:
+            self.line(depth, f"{x} = ({x} + {cell}) & {MASK};")
+        else:
+            other = r.randrange(2)
+            self.line(depth, f"{x} = ({x} + (int){second if other else first}) & {MASK};",
+                      f"{x} = ({x} + (({cell} >> {8 * other}) & 255)) & {MASK}")
 
     def go(self, depth, states, codes, flag):
         """Assign the next state: outright, by a choice, or not at all."""
