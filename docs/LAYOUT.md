@@ -233,6 +233,7 @@ Source (C via tinyc)
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/plant.py` | Puts the bugs of `tests/plants/*.patch` into a copy of the compiler, one at a time, and says whether the check each names catches it |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the `-O1` code alone |
+| `tests/run_kernel.sh` | Boots `tests/kernel/kernel.c` in QEMU, where timer interrupts land in functions with small frames, and checks that it breaks when `-mno-red-zone` or `-mno-sse` is left out |
 | `tests/run_variables.sh` | Runs programs in gdb (`variables_seen.py`) and checks that the variables gdb shows for the `-O0 -g` build have the names, types and values that the C compiler's build gives them at the same line |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |

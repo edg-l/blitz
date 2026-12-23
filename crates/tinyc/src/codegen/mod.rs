@@ -7,7 +7,7 @@ use blitzgen::ir::function::{Function, StackSlot};
 use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
-use crate::ast::{CType, Program};
+use crate::ast::{CType, NakedFn, Program};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
@@ -34,6 +34,7 @@ pub struct Codegen {
     pub globals: Vec<blitzgen::emit::object::GlobalInfo>,
     pub rodata: Vec<blitzgen::emit::object::GlobalInfo>,
     pub extern_globals: Vec<String>,
+    pub naked_functions: Vec<NakedFn>,
     /// What debuggers are told of the variables, when [`Variables::Described`].
     pub source_types: Vec<SourceType>,
     pub source_globals: Vec<GlobalVariable>,
@@ -72,7 +73,7 @@ pub(super) struct FnSig {
 }
 
 impl Codegen {
-    pub fn generate(program: &Program, variables: Variables) -> Result<Codegen, TinyErr> {
+    pub fn generate(program: Program, variables: Variables) -> Result<Codegen, TinyErr> {
         let struct_registry = build_struct_registry(&program.struct_defs)?;
         let mut source_types = (variables == Variables::Described).then(SourceTypes::default);
         let mut source_globals = Vec::new();
@@ -203,6 +204,7 @@ impl Codegen {
             globals,
             rodata: strings.rodata,
             extern_globals: extern_global_names,
+            naked_functions: program.naked_functions,
             source_types: source_types.map(|types| types.types).unwrap_or_default(),
             source_globals,
         })

@@ -11,7 +11,8 @@ use super::elf::{
 };
 use super::lines::{SourceMap, debug_line};
 use super::unwind::{UnwindStep, eh_frame};
-use crate::ir::source::ModuleSource;
+use crate::emit::align::FETCH_LINE;
+use crate::ir::source::{Line, ModuleSource};
 
 fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
     match kind {
@@ -19,6 +20,7 @@ fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
         RelocKind::PC32 => R_X86_64_PC32,
         RelocKind::Abs64 => R_X86_64_64,
         RelocKind::Abs32S => R_X86_64_32S,
+        RelocKind::Abs32 => R_X86_64_32,
     }
 }
 
@@ -28,8 +30,9 @@ pub struct FunctionInfo {
     pub name: String,
     pub offset: usize,
     pub size: usize,
-    /// How to leave the function from each of its instructions.
-    pub unwind: Vec<UnwindStep>,
+    /// How to leave the function from each of its instructions. None when nobody knows, and
+    /// a debugger then finds no caller.
+    pub unwind: Option<Vec<UnwindStep>>,
     /// Which source line each part of the function is for.
     pub source: SourceMap,
 }
@@ -42,13 +45,14 @@ pub struct GlobalInfo {
     pub init: Option<Vec<u8>>,
 }
 
+#[derive(Default)]
 pub struct ObjectFile {
     /// .text section content
     pub code: Vec<u8>,
     /// Relocations from the encoder
     pub relocations: Vec<Reloc>,
     pub functions: Vec<FunctionInfo>,
-    /// Names of external (undefined) symbols referenced
+    /// Names the code refers to. Those that nothing here defines are for the linker.
     pub externals: Vec<String>,
     /// Global variable definitions
     pub globals: Vec<GlobalInfo>,
@@ -282,6 +286,67 @@ impl DebugSections {
 }
 
 impl ObjectFile {
+    /// Puts what `other` defines behind what is here. A constant both have
+    /// is kept once.
+    pub fn append(&mut self, other: ObjectFile) {
+        // Every function starts on a `FETCH_LINE` boundary, which loop placement counts
+        // from (`emit::align`). How far a loop is from one is then up to its function, and
+        // not to the length of everything in front of it. `docs/MEASURED.md` has what
+        // that is worth.
+        const FUNC_ALIGN: usize = FETCH_LINE;
+        self.code
+            .resize(self.code.len().next_multiple_of(FUNC_ALIGN), 0x90);
+        let base = self.code.len();
+        self.code.extend(other.code);
+        self.relocations
+            .extend(other.relocations.into_iter().map(|reloc| Reloc {
+                offset: reloc.offset + base,
+                ..reloc
+            }));
+        self.functions
+            .extend(other.functions.into_iter().map(|func| FunctionInfo {
+                offset: func.offset + base,
+                ..func
+            }));
+        self.globals.extend(other.globals);
+        for constant in other.rodata {
+            if !self.rodata.iter().any(|known| known.name == constant.name) {
+                self.rodata.push(constant);
+            }
+        }
+        for name in other.externals {
+            if !self.externals.contains(&name) {
+                self.externals.push(name);
+            }
+        }
+    }
+
+    /// Adds a function that is machine code already, such as one written in assembly. It
+    /// has no frame, no unwind table and nothing around it, not even a return.
+    pub fn append_code(&mut self, name: &str, code: Vec<u8>, relocations: Vec<Reloc>, line: Line) {
+        let mut externals: Vec<String> = Vec::new();
+        for reloc in &relocations {
+            if !externals.contains(&reloc.symbol) {
+                externals.push(reloc.symbol.clone());
+            }
+        }
+        let mut source = SourceMap::default();
+        source.source.header.line = line;
+        self.append(ObjectFile {
+            functions: vec![FunctionInfo {
+                name: name.to_string(),
+                offset: 0,
+                size: code.len(),
+                unwind: None,
+                source,
+            }],
+            code,
+            relocations,
+            externals,
+            ..Default::default()
+        });
+    }
+
     pub fn finalize(&self) -> Vec<u8> {
         let mut sections = Sections::new();
         let text = sections.add(
@@ -391,6 +456,7 @@ impl ObjectFile {
         }
         for func in &self.functions {
             let (offset, size) = (func.offset as u64, func.size as u64);
+            indices.insert(&func.name, symtab.len() as u32);
             symtab.add_function(names.add(&func.name), text, offset, size);
         }
         for (section, placed) in writable {
@@ -402,8 +468,10 @@ impl ObjectFile {
             }
         }
         for name in &self.externals {
-            indices.insert(name, symtab.len() as u32);
-            symtab.add_external(names.add(name));
+            if !indices.contains_key(name.as_str()) {
+                indices.insert(name, symtab.len() as u32);
+                symtab.add_external(names.add(name));
+            }
         }
         (symtab, indices)
     }
@@ -447,7 +515,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
-                unwind: vec![],
+                unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],
             externals: vec![],
@@ -552,7 +620,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
-                unwind: vec![],
+                unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],
             externals: vec![],
@@ -616,7 +684,7 @@ mod tests {
                 name: "call_printf".into(),
                 offset: 0,
                 size: 6,
-                unwind: vec![],
+                unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],
             externals: vec!["printf".into()],

@@ -63,10 +63,14 @@ come first, then speed.
   - Types tinyc has no use for: variants for tagged enums, unions, typedefs.
   - Columns in the line table, for stepping within a line.
 
-3. **Bare-metal code**, enough to compile a small kernel. `CompileOptions::red_zone` and `sse`
-  are there. *First*: naked functions, which need inline asm to have a body. Then a section and
-  alignment per symbol, and the kernel code model. Done when a kernel boots under QEMU and
-  prints to the serial port (`qemu-system-x86_64 -accel tcg -display none -serial stdio`).
+3. **Bare-metal code: what is left.** `tests/kernel/kernel.c` boots under QEMU, takes interrupts
+  and prints, with `red_zone` and `sse` off and naked functions. *First*: inline asm in an
+  ordinary function, for a kernel that reads a port or a control register without a call.
+  `EffectfulOp` takes machine code, the values it reads and the results it writes in fixed
+  registers, and what it clobbers (`instruction_clobbers` and `fixed_operand` are how the
+  allocators hear of that); tinyc turns the text into bytes with `assembler::assemble`. Then a
+  section and an alignment per symbol, which the kernel's linker script stands in for, and the
+  kernel code model (addresses in the top 2 GiB, `Abs32S`).
 
 4. **The Windows calling convention.** *First*: per function, as `ms_abi`, which gcc has on
   Linux too, so `gen_abi.py` can check it here against gcc. It differs in the argument registers

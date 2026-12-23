@@ -1,4 +1,4 @@
-use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
+use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
@@ -86,89 +86,19 @@ pub fn compile_module_with_globals(
 ) -> Result<ObjectFile, CompileError> {
     run_module_passes(&mut functions, opts);
 
-    // Collect global and rodata names so we can filter them from externals.
-    let global_names: std::collections::HashSet<String> = globals
-        .iter()
-        .chain(rodata.iter())
-        .map(|g| g.name.clone())
-        .collect();
-
-    let mut combined_code: Vec<u8> = Vec::new();
-    let mut combined_relocs = Vec::new();
-    let mut combined_funcs: Vec<FunctionInfo> = Vec::new();
-    let mut combined_externals: Vec<String> = Vec::new();
-    let mut rodata = rodata;
-
-    for func in functions {
-        let obj = compile(func, opts, None)?;
-
-        // Every function starts on a `FETCH_LINE` boundary, the 64-byte line
-        // loop placement reasons in (`emit::align`).
-        //
-        // Not a micro-optimization of the entry itself: it is what makes any
-        // statement about where code *inside* a function sits mean anything.
-        // Without it a function begins wherever the previous one ended -- measured
-        // before this, the four functions of `live/tail_recursion.c` started at
-        // offsets 0, 13, 14 and 14 mod 16 -- so a loop's distance from a fetch
-        // boundary is decided by the length of everything emitted before it.
-        //
-        // That is not a theoretical concern here. Deleting 4 dead instructions
-        // from `live/matmul_rt.c` cost `+20.7%` cycles, and three instructions of
-        // unrelated padding took the same comparison to `-1.0%`; see the loop
-        // alignment entry in `docs/MEASURED.md`. Padding *between* functions cannot
-        // affect any distance within one, so it carries none of the ordering
-        // hazard that aligning a loop header does.
-        const FUNC_ALIGN: usize = crate::emit::align::FETCH_LINE;
-        let pad = (FUNC_ALIGN - combined_code.len() % FUNC_ALIGN) % FUNC_ALIGN;
-        combined_code.resize(combined_code.len() + pad, 0x90);
-
-        // Adjust relocation offsets by the current combined code offset.
-        let base_offset = combined_code.len();
-        for mut reloc in obj.relocations {
-            reloc.offset += base_offset;
-            combined_relocs.push(reloc);
-        }
-
-        // Adjust function offsets.
-        for mut fi in obj.functions {
-            fi.offset += base_offset;
-            combined_funcs.push(fi);
-        }
-
-        combined_code.extend_from_slice(&obj.code);
-
-        // A function's vector constants, named by value: one entry however many
-        // functions load it.
-        for constant in obj.rodata {
-            if !rodata.iter().any(|r| r.name == constant.name) {
-                rodata.push(constant);
-            }
-        }
-
-        // Collect unique externals, excluding global variable names.
-        for ext in obj.externals {
-            if !combined_externals.contains(&ext) && !global_names.contains(&ext) {
-                combined_externals.push(ext);
-            }
-        }
-    }
-
-    // Add extern globals as undefined symbols.
-    for name in extern_globals {
-        if !combined_externals.contains(&name) && !global_names.contains(&name) {
-            combined_externals.push(name);
-        }
-    }
-
-    Ok(ObjectFile {
-        code: combined_code,
-        relocations: combined_relocs,
-        functions: combined_funcs,
-        externals: combined_externals,
+    let mut module = ObjectFile {
         globals,
         rodata,
-        module_source: None,
-    })
+        ..Default::default()
+    };
+    for func in functions {
+        module.append(compile(func, opts, None)?);
+    }
+    module.append(ObjectFile {
+        externals: extern_globals,
+        ..Default::default()
+    });
+    Ok(module)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

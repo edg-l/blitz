@@ -7,7 +7,8 @@ every instruction until that call returns, the frame gdb unwinds to has to have 
 same values, which gdb can only know from `.eh_frame`. Code outside the program itself
 (libc) is stepped over.
 
-STEPS limits the instructions run in one program (default 4000).
+STEPS limits the instructions run in one program (default 4000). NAKED names the functions
+written in assembly, which have no unwind table and are not checked.
 """
 
 import os
@@ -16,6 +17,7 @@ import gdb
 
 SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
 LIMIT = int(os.environ.get("STEPS", "4000"))
+NAKED = os.environ.get("NAKED", "").split()
 
 
 def register(frame, name):
@@ -45,7 +47,7 @@ def main():
         frame = gdb.newest_frame()
         pc = frame.pc()
         inst = arch.disassemble(pc)[0]
-        if calls:
+        if calls and frame.name() not in NAKED:
             looked_at += 1
             caller = frame.older()
             want = calls[-1]

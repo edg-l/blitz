@@ -1,12 +1,21 @@
 use crate::ast::{
-    BinOp, CType, Expr, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, IntConst, Program,
+    BinOp, CType, Expr, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, IntConst, NakedFn, Program,
     SpannedExpr, Stmt, StructDef, UnaryOp,
 };
 use crate::error::TinyErr;
 use crate::lexer::{Span, SpannedToken, Token};
 
+/// What `__attribute__((...))` in front of a definition can say.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attribute {
+    Noinline,
+    Naked,
+}
+
 enum FnOrForward {
     Fn(FnDef),
+    /// The declaration is what its callers need.
+    Naked(NakedFn, ExternDecl),
     Forward(ExternDecl),
 }
 
@@ -45,6 +54,7 @@ impl Parser {
     pub fn parse(tokens: Vec<SpannedToken>) -> Result<Program, TinyErr> {
         let mut p = Parser { tokens, pos: 0 };
         let mut functions = Vec::new();
+        let mut naked_functions = Vec::new();
         let mut extern_decls = Vec::new();
         let mut extern_globals = Vec::new();
         let mut struct_defs = Vec::new();
@@ -61,7 +71,7 @@ impl Parser {
             {
                 struct_defs.push(p.parse_struct_def()?);
             } else {
-                let noinline = p.try_parse_attribute_noinline()?;
+                let attribute = p.try_parse_attribute()?;
 
                 // Save position to disambiguate function vs global variable.
                 let save_pos = p.pos;
@@ -73,18 +83,21 @@ impl Parser {
                 if p.at(Token::LParen) {
                     // Function definition or forward declaration: restore and re-parse.
                     p.pos = save_pos;
-                    match p.parse_function_or_forward_decl(noinline)? {
+                    match p.parse_function_or_forward_decl(attribute)? {
                         FnOrForward::Fn(f) => functions.push(f),
+                        FnOrForward::Naked(f, declared) => {
+                            naked_functions.push(f);
+                            extern_decls.push(declared);
+                        }
                         FnOrForward::Forward(d) => extern_decls.push(d),
                     }
                 } else {
                     // Global variable declaration.
-                    if noinline {
+                    if attribute.is_some() {
                         return Err(TinyErr {
                             line: name_span.line,
                             col: name_span.col,
-                            msg: "__attribute__((noinline)) cannot be applied to a global variable"
-                                .into(),
+                            msg: "this attribute cannot be applied to a global variable".into(),
                         });
                     }
                     // Parse optional array dimensions.
@@ -122,6 +135,7 @@ impl Parser {
         }
         Ok(Program {
             functions,
+            naked_functions,
             extern_decls,
             extern_globals,
             struct_defs,
@@ -534,17 +548,18 @@ impl Parser {
         Ok((params, variadic))
     }
 
-    /// Try to parse `__attribute__((noinline))`. Returns true if found.
-    fn try_parse_attribute_noinline(&mut self) -> Result<bool, TinyErr> {
+    /// Try to parse `__attribute__((noinline))` or `__attribute__((naked))`.
+    fn try_parse_attribute(&mut self) -> Result<Option<Attribute>, TinyErr> {
         if !matches!(self.peek(), Token::Ident(s) if s == "__attribute__") {
-            return Ok(false);
+            return Ok(None);
         }
         self.advance(); // __attribute__
         self.expect(Token::LParen)?;
         self.expect(Token::LParen)?;
         let attr_tok = self.advance().clone();
-        match &attr_tok.token {
-            Token::Ident(s) if s == "noinline" => {}
+        let attribute = match &attr_tok.token {
+            Token::Ident(s) if s == "noinline" => Attribute::Noinline,
+            Token::Ident(s) if s == "naked" => Attribute::Naked,
             other => {
                 return Err(TinyErr {
                     line: attr_tok.span.line,
@@ -552,13 +567,43 @@ impl Parser {
                     msg: format!("unsupported attribute: {other:?}"),
                 });
             }
-        }
+        };
         self.expect(Token::RParen)?;
         self.expect(Token::RParen)?;
-        Ok(true)
+        Ok(Some(attribute))
     }
 
-    fn parse_function_or_forward_decl(&mut self, noinline: bool) -> Result<FnOrForward, TinyErr> {
+    /// The body of a naked function: `asm` statements of string literals, and nothing
+    /// that would need a frame.
+    fn parse_asm_block(&mut self) -> Result<String, TinyErr> {
+        self.expect(Token::LBrace)?;
+        let mut text = Vec::new();
+        while !self.at(Token::RBrace) {
+            let span = *self.span();
+            if self.expect_ident("asm")? != "asm" {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: "a naked function holds only asm statements".into(),
+                });
+            }
+            self.expect(Token::LParen)?;
+            while let Token::StringLit(bytes) = self.peek().clone() {
+                self.advance();
+                text.extend(bytes);
+            }
+            text.push(b'\n');
+            self.expect(Token::RParen)?;
+            self.expect(Token::Semi)?;
+        }
+        self.advance();
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    fn parse_function_or_forward_decl(
+        &mut self,
+        attribute: Option<Attribute>,
+    ) -> Result<FnOrForward, TinyErr> {
         // <type> name(<params>) { body }   -- function definition
         // <type> name(<params>) ;          -- forward declaration
         let fn_span = *self.span();
@@ -590,6 +635,22 @@ impl Parser {
                 msg: "variadic function definitions are not supported".into(),
             });
         }
+        if attribute == Some(Attribute::Naked) {
+            let declared = ExternDecl {
+                name: name.clone(),
+                return_type,
+                params: params.into_iter().map(|p| p.ty).collect(),
+                variadic,
+                span: fn_span,
+            };
+            let text = self.parse_asm_block()?;
+            let naked = NakedFn {
+                name,
+                text,
+                span: fn_span,
+            };
+            return Ok(FnOrForward::Naked(naked, declared));
+        }
         let params = params
             .into_iter()
             .map(|p| match p.name {
@@ -608,7 +669,7 @@ impl Parser {
             return_type,
             params,
             body,
-            noinline,
+            noinline: attribute == Some(Attribute::Noinline),
             span: fn_span,
             body_span,
         }))

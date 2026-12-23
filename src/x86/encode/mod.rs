@@ -25,6 +25,8 @@ pub enum RelocKind {
     Abs64,
     /// 32-bit absolute (signed)
     Abs32S,
+    /// 32-bit absolute, zero-extended
+    Abs32,
 }
 
 #[derive(Debug, Clone)]

@@ -390,6 +390,11 @@ Two options are for kernels. `red_zone: false` keeps every frame above RSP, wher
 on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a floating-point
 value is then an error.
 
+What cannot be written as IR, such as where an interrupt enters, goes in as machine code:
+`ObjectFile::append_code(name, code, relocations, line)` adds it as a function of the module.
+blitz has no assembler, so the code comes from one (`crates/tinyc/src/assembler.rs` runs `as`).
+With such a function, leave `whole_program` off: blitz does not see what it calls.
+
 
 ## When something is wrong
 

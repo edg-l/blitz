@@ -17,6 +17,8 @@
 - `CompileOptions` has a new field, `enable_store_join`.
 - Code for a kernel can leave the red zone and the SSE registers alone:
   `CompileOptions::red_zone` and `CompileOptions::sse`, or `tinyc -mno-red-zone -mno-sse`.
+- `ObjectFile::append_code` adds a function that is machine code already. tinyc has
+  `__attribute__((naked))` functions with it, whose body is `asm` statements.
 - Volatile and atomic accesses: `FunctionBuilder::sync` loads, stores, exchanges,
   compare-exchanges and adds, and `FunctionBuilder::fence` orders everything around it. Every
   atomic operation is sequentially consistent.
@@ -37,6 +39,7 @@
   for something else.
 - tinyc read the dimensions of an array of arrays backwards, so elements of `int m[2][3]`
   overlapped.
+- An object file listed the functions it defines as undefined symbols too.
 
 ## 0.3.0 (2026-12-23)
 

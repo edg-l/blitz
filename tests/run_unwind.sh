@@ -16,6 +16,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$1" = "--one" ]; then
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
+    NAKED="$(sed -n 's/^__attribute__((naked)).*[ *]\([a-z_0-9]*\)(.*) *{.*/\1/p' "$2")"
+    export NAKED
     for level in -O0 -O1; do
         name="${2#"$ROOT"/} $level"
         if ! "$TINYC" "$2" "$level" -o "$dir/prog" 2> /dev/null; then

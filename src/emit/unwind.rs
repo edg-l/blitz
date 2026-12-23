@@ -201,6 +201,9 @@ pub fn eh_frame(functions: &[FunctionInfo]) -> EhFrame {
         write_saved(out, RETURN_ADDRESS, depth);
     });
     for func in functions {
+        let Some(steps) = &func.unwind else {
+            continue;
+        };
         write_entry(&mut bytes, |out| {
             // The distance back to the first entry, which starts the section.
             out.extend((out.len() as u32).to_le_bytes());
@@ -208,7 +211,7 @@ pub fn eh_frame(functions: &[FunctionInfo]) -> EhFrame {
             out.extend([0; 4]);
             out.extend((func.size as u32).to_le_bytes());
             uleb(out, 0); // Bytes of augmentation data.
-            write_steps(out, &func.unwind);
+            write_steps(out, steps);
         });
     }
     EhFrame { bytes, addresses }

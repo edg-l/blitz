@@ -342,7 +342,7 @@ impl<'a> Body<'a> {
                 name: name.clone(),
                 offset: 0,
                 size: encoder.buf.len(),
-                unwind: unwind.finish(encoder.buf.len()),
+                unwind: Some(unwind.finish(encoder.buf.len())),
                 source: SourceMap {
                     source: self.func.source.clone(),
                     rows,

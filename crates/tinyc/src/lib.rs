@@ -1,4 +1,5 @@
 mod addr_analysis;
+mod assembler;
 pub mod ast;
 pub mod codegen;
 pub mod error;
@@ -9,7 +10,7 @@ pub mod parser;
 pub use error::TinyErr;
 
 use blitzgen::compile::OptLevel;
-use blitzgen::ir::source::ModuleSource;
+use blitzgen::ir::source::{Line, ModuleSource};
 use codegen::{Codegen, Variables};
 
 fn default_opts() -> blitzgen::compile::CompileOptions {
@@ -20,7 +21,7 @@ fn default_opts() -> blitzgen::compile::CompileOptions {
 fn frontend(src: &str, variables: Variables) -> Result<Codegen, TinyErr> {
     let tokens = lexer::tokenize(src)?;
     let program = parser::Parser::parse(tokens)?;
-    Codegen::generate(&program, variables)
+    Codegen::generate(program, variables)
 }
 
 /// Compile a TinyC source string to object file bytes.
@@ -80,13 +81,28 @@ fn backend(
     cg: Codegen,
     opts: &blitzgen::compile::CompileOptions,
 ) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
-    Ok(blitzgen::compile::compile_module_with_globals(
+    // Assembly can call a function that nothing else here does.
+    let opts = blitzgen::compile::CompileOptions {
+        whole_program: opts.whole_program && cg.naked_functions.is_empty(),
+        ..opts.clone()
+    };
+    let mut object = blitzgen::compile::compile_module_with_globals(
         cg.functions,
-        opts,
+        &opts,
         cg.globals,
         cg.rodata,
         cg.extern_globals,
-    )?)
+    )?;
+    for naked in cg.naked_functions {
+        let assembled = assembler::assemble(&naked.name, &naked.text).map_err(|msg| TinyErr {
+            line: naked.span.line,
+            col: naked.span.col,
+            msg,
+        })?;
+        let line = Line::new(naked.span.line);
+        object.append_code(&naked.name, assembled.code, assembled.relocations, line);
+    }
+    Ok(object)
 }
 
 /// Compile a TinyC source string to IR text.

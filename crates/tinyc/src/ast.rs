@@ -318,10 +318,19 @@ pub type StructDef = (String, Vec<(String, CType)>, Span);
 
 pub struct Program {
     pub functions: Vec<FnDef>,
+    pub naked_functions: Vec<NakedFn>,
     pub extern_decls: Vec<ExternDecl>,
     pub extern_globals: Vec<ExternGlobalVar>,
     pub struct_defs: Vec<StructDef>,
     pub global_vars: Vec<GlobalVar>,
+}
+
+/// A function whose body is only assembly: `__attribute__((naked))`.
+pub struct NakedFn {
+    pub name: String,
+    /// The text of its `asm` statements, a line each.
+    pub text: String,
+    pub span: Span,
 }
 
 pub struct FnDef {
