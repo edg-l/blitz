@@ -569,10 +569,20 @@ queue is shortest. AMD does not document the rule.
 **Zen 3 does the same.** The same binaries on a Ryzen 5 5600 are within 0.1 cycles of Zen 4 on every
 loop but two: with two adds in the shift's place 2.28 against 2.09, and with three 3.25 against 2.09.
 
-**No simple rule predicts it yet.** A simulation of four queues, each with one arithmetic unit, was run
-under 1248 assignment rules over 22 of the loops. The best is off by more than 0.35 cycles on 8 of
-them. The ten best all go by position alone; every rule that picks the emptiest queue does worse. The
-measured 3.73 is above the 3 that sharing one unit explains, so something is missing from the model.
+**What AMD says.** Up to Zen 4 each unit has its own queue and an operation's queue is picked at
+dispatch, which "created a false latency". Zen 5 picks later, to avoid the hazard when "we haven't picked
+the right queue statically at dispatch time"
+([Mike Clark](https://chipsandcheese.com/2024/07/15/a-video-interview-with-mike-clark-chief-architect-of-zen-at-amd/)).
+The [Zen 3 optimization guide](https://kib.kiev.ua/x86docs/AMD/Optimization/) (56665) limits any six operations
+in a row to 4 for the ALUs, 2 multiplies and 3 loads and stores (2.9.6), and a cycle to 2 per queue
+(2.10.1). How a queue is picked is not published.
+
+**Simulated, close and not exact.** Four queues with one arithmetic unit each, over 22 of the loops. Of 1248
+rules without the documented limits, the best is off by 0.54 cycles (root mean square). With them, of
+16128, the best is off by 0.37: scarce operations placed first, then units taken in order by
+position, and a taken branch ending the group. Rules that pick the emptiest queue do worse. It
+gives the slow `sar` loop 3.28 cycles where 3.73 is measured, and takes `sar` twice for a fast loop (2.52
+against 3.73). It was chosen from many rules on few loops, so it proves nothing until it predicts others.
 
 **What an order is worth over the 40 kernels**: the best of 24 (`BLITZ_ORDER`), timed again after it
 was chosen, is worth **1.2%** in geomean, under the 3% bar. The median order is the default's speed.

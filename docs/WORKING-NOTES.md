@@ -98,16 +98,23 @@ where one target and one e-graph can do what gcc and clang do not.
 6. **A machine model for the scheduler.** The list scheduler ranks by operands freed and by path
   length, counts every operation as one step and knows no units, so it cannot see why one order of a
   loop takes 3.73 cycles and another 2.08. The design, each part of use without the next:
-  - One table in `src/x86/`: for each machine operation its latency, its units and whether it takes a slot.
-    `egraph/cost.rs` and `compile/latency.rs` each hold their own latencies today and read the table instead.
-  - A simulation of a loop body over that table that returns cycles a round, tested against measured
-    loops (`~/.cache/blitz-perf/unit-position/`), so a wrong table fails a test.
-  - A scheduler that sees the whole body of a small innermost loop, blocks and stores included, with what
-    may cross a store decided by `barrier.rs`, and ranks orders by the simulation.
-  *First*: the assignment rule, since the last two parts depend on it. Measure one operation at each
-  slot of a loop with the per-queue counters (`de_dis_dispatch_token_stalls2.int_sch0..3`). The bar: it
-  predicts loops it was not fitted to, and tells the fast orders of `mixed_width` and
-  `call_in_pressure` from the slow ones. Without that, build the table and the wider scheduling region only.
+  - **One table** in `src/x86/`: for each machine operation its latency, its units and the slots it takes,
+    from the Zen 3 guide's appendix A. A processor is one value of that type: the table, the queues and the
+    dispatch limits. `egraph/cost.rs` and `compile/latency.rs` hold latencies of their own today
+    and read the table instead.
+  - **One simulation** of a loop body over that table, which returns cycles a round. Nothing about a
+    processor is written in it. Its tests are measured loops, so a wrong table fails a test.
+  - **A wider region.** The scheduler sees the whole body of a small innermost loop, blocks and stores
+    included, and `barrier.rs` says what may cross a store. Today the counter's step cannot pass
+    the store before it, which is what `blend_pixels` needs (3.73 to 2.08 cycles a round).
+  - **The scheduler ranks by the simulation** in those loops, and by its present rules elsewhere.
+  Known: AMD's dispatch limits and that the queue is picked at dispatch. Unknown: how it is picked. The
+  best simulated rule is off by 0.37 cycles (`docs/MEASURED.md`, "The same instructions in another order").
+  *First*: the table and the wider region, which are right whatever the rule is. Then the rule:
+  measure one operation at each slot of a loop with the per-queue counters
+  (`de_dis_dispatch_token_stalls2.int_sch0..3`), fit on half the loops and test on the rest. The last part is
+  built only if it then tells the fast orders of `mixed_width` and `call_in_pressure` from the slow ones.
+  Programs: `~/.cache/blitz-perf/unit-position/`. Documents: `~/dev/cpu-refs/README.md`.
 
 7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
