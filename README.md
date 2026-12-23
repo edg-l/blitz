@@ -129,6 +129,7 @@ one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
 | [`branches`](examples/branches.rs) | An `if` / `else if` inside a loop, done four elements at a time with masks |
 | [`closed_form`](examples/closed_form.rs) | A recursive sum that becomes a formula: a billion steps for the price of one |
 | [`checksum`](examples/checksum.rs) | The loop above, timed against your C compiler |
+| [`kernel`](examples/kernel.rs) | A kernel that boots in QEMU and prints to the serial port |
 | [`errors`](examples/errors.rs) | What you get back when the IR is malformed |
 
 [`docs/ir.md`](docs/ir.md) is the guide to the IR behind them.

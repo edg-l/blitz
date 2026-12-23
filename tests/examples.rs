@@ -15,6 +15,8 @@ mod closed_form;
 mod errors;
 #[path = "../examples/hello.rs"]
 mod hello;
+#[path = "../examples/kernel.rs"]
+mod kernel;
 #[path = "../examples/language.rs"]
 mod language;
 #[path = "../examples/mandelbrot.rs"]
@@ -52,6 +54,7 @@ run!(
     closed_form,
     errors,
     hello,
+    kernel,
     language,
     mandelbrot,
     recursion,
