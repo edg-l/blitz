@@ -1,0 +1,14 @@
+A partial result of another operation is taken for part of the sum.
+check: bash tests/fuzz/run_fuzz.sh 200 chain
+
+--- a/src/compile/reassociate.rs
++++ b/src/compile/reassociate.rs
+@@ -249,7 +249,7 @@
+ 
+     /// Whether `c` is a partial `sum` that only the rest of the sum reads.
+     fn is_part(&self, egraph: &EGraph, c: ClassId, sum: &Sum) -> bool {
+-        self.count.get(&c) == Some(&1) && sum_of(egraph, c).is_some_and(|(s, _)| s == *sum)
++        self.count.get(&c) == Some(&1) && sum_of(egraph, c).is_some_and(|(s, _)| s.sub.is_some() || s == *sum)
+     }
+ 
+     /// Adds what `c`, a `sum` found at `(depth, minus)` in a larger one, is the sum of

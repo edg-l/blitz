@@ -9,7 +9,7 @@ best_position.c	O1	58	259	0	0	13	2
 big_multiply.c	O0	507	2818	126	169	102	107
 big_multiply.c	O1	224	1105	2	2	39	2
 bitscan.c	O0	583	3621	179	213	91	95
-bitscan.c	O1	522	2067	0	0	119	0
+bitscan.c	O1	521	2064	0	0	118	0
 blend_pixels.c	O0	405	2167	100	125	83	86
 blend_pixels.c	O1	193	954	2	2	31	5
 branchy_filter.c	O0	473	2932	147	173	72	73
@@ -57,7 +57,7 @@ min_max.c	O1	182	788	0	0	42	4
 mixed_width.c	O0	510	3102	153	178	83	85
 mixed_width.c	O1	177	820	1	2	22	2
 nested_carried.c	O0	417	2394	110	139	81	84
-nested_carried.c	O1	139	567	0	0	17	0
+nested_carried.c	O1	138	631	0	0	16	0
 particles.c	O0	529	3026	140	169	92	95
 particles.c	O1	177	737	2	2	37	2
 pointer_chase.c	O0	287	1603	75	90	57	58

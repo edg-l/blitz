@@ -19,8 +19,8 @@ use super::cfg::{
 use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, carry, closed_form, dce,
-    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, store_join,
-    unroll, vectorize, xor_tables,
+    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, reassociate, sccp, specialize,
+    store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -354,6 +354,15 @@ pub(super) fn run_ir_passes(
         crate::trace::fired("carry");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("carry", func, egraph);
+    }
+
+    // A loop's sums, with what the previous round left added last. After carrying, which
+    // is what puts a stored value on such a chain, and before LSR for the same reason the
+    // passes above are: a total is never an address.
+    if opts.enable_reassociate && reassociate::run_reassociate(func, egraph, &mut extra_roots) {
+        crate::trace::fired("reassociate");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("reassociate", func, egraph);
     }
 
     // Loop strength reduction: an address recomputed from the induction

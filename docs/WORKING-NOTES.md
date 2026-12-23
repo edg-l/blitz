@@ -141,6 +141,10 @@ where one target and one e-graph can do what gcc and clang do not.
 
 ### Small, each measured or seen once
 
+- A sum nested to the right, `t15 + (t14 + (... + t0))`, computes all its terms before the first addition: 76
+  instructions with 10 on the stack for fifteen bit tests, where the same sum nested to the left takes 61 and none.
+  *First*: order an operation's operands by how many registers each needs, the larger first, when the block is
+  linearized, and see whether `compile::list_schedule` keeps it.
 - `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
   `test c, 1; jne` says it. Worth under 1% by hand on a CRC's bit loop, eight per byte
   (`docs/MEASURED.md`). *First*: find which use of `and` keeps its value alive beside the flags.

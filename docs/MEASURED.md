@@ -50,6 +50,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **Loops**
 
+- [The previous round's value added last: 31% on `nested_carried`, 35% on a vector sum](#the-previous-rounds-value-added-last-31-on-nested_carried-35-on-a-vector-sum)
 - [A step added in four parts hid the counter: 10.2% on `struct_fields`](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - [A multiple of the counter as a running sum](#a-multiple-of-the-counter-as-a-running-sum)
 - [A preheader with one entry passes its values through](#a-preheader-with-one-entry-passes-its-values-through)
@@ -3246,6 +3247,36 @@ Pricing that zero extension as free, latency 0 and size 1, regressed 234 rows
 across all four corpora and improved none. **A node priced near zero is an
 attractor**: every class holding one looks cheap, and extraction routes subtrees
 through it. It is priced at its honest two bytes.
+
+
+## The previous round's value added last: 31% on `nested_carried`, 35% on a vector sum
+
+`p' = ((p + a) + b) & m` makes the next round wait for two additions and a mask. `p' = ((a + b) + p) & m` has the same
+operations and one addition less on the chain. `clang` orders its sums this way and `gcc` does not.
+Patched into `nested_carried`'s binary first, then done by `compile::reassociate`:
+
+```
+nested_carried, whole program                    cycles
+  as it was                                      26.7M
+  the two additions swapped                      18.5M   -31%
+  the carried value left unmasked instead        19.8M
+  both                                           18.1M
+  clang, which also does three rounds at a time  15.0M
+
+compare_perf        nested_carried -31.4%  array_stride -5.3%, the other 5 changed kernels within 1%
+1024 ints summed, four vectors a round           21.9M to 14.1M
+```
+
+The rules for this failed in the e-graph (next entry), because no cost of a node says what a loop waits for. The pass
+simulates the loop's rounds instead, and reorders only a sum on the slowest chain, and only where the units leave room.
+For a vector body copied four times this does what a second accumulator would, with no extra register across the loop.
+
+Three traps on the way. The copies of an unrolled counter are `((i + 4) + 4) + 4` until the rules run, which counts as a
+chain of four unless constants on one base are taken as one step. And the sum's last `paddd` has to name the total
+first: it writes over its first operand, and the other way round leaves a copy in the loop. Naming every new term first, and
+not only the total, computed sixteen terms before adding any: 14 spills, and 9% slower where the right order is 8% faster.
+
+Not done: unrolling a scalar loop, which is what is left between 18.5M and 15.0M (see the notes' decisions).
 
 
 ## Distribution and reassociation rules

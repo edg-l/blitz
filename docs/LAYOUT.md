@@ -167,6 +167,7 @@ Source (C via tinyc)
   - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
   - `unroll.rs` -- A short loop with constant ends becomes one copy of its body per iteration: an innermost one where that leaves the loop around it flat, and one around a loop that steps by its counter or multiplies by it, so that each copy has a constant stride; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-unroll`)
   - `copy_loop.rs` -- What `specialize` and `unroll` share: a new name for everything a copied block defines, and operations rebuilt to read them
+  - `reassociate.rs` -- A loop's integer sum, or product or bitwise chain, scalar or in lanes, takes the term that the previous round left last. Simulates the loop's rounds on the IR (`Timing`) to find the terms on its slowest chain, and keeps the new order where a round gets shorter. After `carry`, before LSR. On at -O1 (`BLITZ_PASSES=-reassociate`)
   - `xor_tables.rs` -- A chain of shifts, masks and xors over one value, such as a CRC's bit loop once unrolled, is read from one or two tables of 16 entries: the proof that every result bit is an xor of source bits (`Linear`), which chains are worth it, and the lookup that joins the value's class. On at -O1 (`BLITZ_PASSES=-xor-tables`)
   - `closed_form.rs` -- A loop with no effects whose every parameter steps by something linear in its counters is replaced by a formula in the trip count; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-closed-form`)
   - `cfg.rs` -- CFG helpers (block-id map, successors/predecessors, RPO, dominators, natural loops (`natural_loops`, the one definition LICM, loop depths and loop placement share), loop depths, loop headers, `block_layout_order`), and `commit_terminator_arg_vregs`. Every derivation of the CFG's edges lives here. **RPO is the dominance order and is what everything before phase 7 reads; `block_layout_order` is emission order and is what phase 7 onward reads**. Two loop depths live here and they answer different questions: `block_loop_depths` is the dominator-tree count of loops containing a block, which the layout needs exact, and `spill_weight_depths` is the `func.blocks`-order estimate the spill costs are priced against
@@ -226,7 +227,7 @@ Source (C via tinyc)
   calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
   linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
-  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `oracles.sh` (the
+  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_chain.py` (totals that are sums of several terms), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -254,7 +255,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py`, `gen_chain.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

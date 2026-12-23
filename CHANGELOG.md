@@ -15,6 +15,8 @@
 
 ### Changed
 
+- A loop's integer sum adds what the previous round left last, scalar or in vectors: 31% fewer cycles where a
+  stored element is read back by the next round, 35% on a plain sum over an array of constant length.
 - A vector loop that does several vectors a round steps a pointer where the addressing mode does not hold the
   address, and stores single lanes straight from the vector register.
 - Division and remainder by a constant are multiplies and shifts, for every integer type: 36% to 51% fewer

@@ -99,7 +99,7 @@ optimistic coalescing, which then removed 28.5% of copies.
 | decision | number | reopen when |
 | --- | --- | --- |
 | Rewrite each node once, no saturation loop | fixpoint worth 0.39% | the rule set grows a lot |
-| No distribution or reassociation rules | `+1.45%` cycles, two kernels 17% and 19% slower | extraction can price register pressure |
+| No distribution or reassociation rules | `+1.45%` cycles, two kernels 17% and 19% slower | extraction can price register pressure. A loop's own chain is reassociated by a CFG pass, `compile::reassociate` |
 | No pressure check in the inliner | four models, none separates the cases | never by pressure alone: refusing loses folding, which pressure cannot see |
 | No iterated coalescing | 0 more copies accepted | |
 | No joint choice of form and order | ceiling 2.0% to 2.2%, cutoff 3% | the cause of the order effect is found |
