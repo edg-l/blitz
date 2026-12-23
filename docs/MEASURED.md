@@ -7,6 +7,20 @@ Reopen one only with a new measurement that beats it, and check first that the c
 measured still exists: names in older entries may be gone. Open work is in
 `docs/WORKING-NOTES.md`.
 
+**What the processor does that no manual says**
+
+The details that decide a loop once its instructions are right. All seen on Zen 4 or Zen 3; look here first
+when a loop is slower than its instructions explain, and add to it.
+
+- The unit an operation runs on seems to follow from its position in the group it arrives in, so moving one
+  independent instruction took a loop from 3.73 cycles a round to 2.08: [The same instructions in another order: 3.73 or 2.08 cycles a round](#the-same-instructions-in-another-order-373-or-208-cycles-a-round)
+- A value just stored reaches a plain `mov` in about a cycle, and an `add` that reads memory in about 8: [A global's address inside its access, and what folding a load costs](#a-globals-address-inside-its-access-and-what-folding-a-load-costs)
+- Vector registers have no such shortcut, so a float operation loses nothing by reading memory: [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
+- Dropping one instruction can make a loop slower, through how the rest fall into groups: [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
+- A 21-byte loop that straddles two 64-byte lines runs 13% slower than in one, and more than 8 branches in a
+  line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
+- A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
+
 **Finding bugs**
 
 - [Stressing the compiler finds old bugs that ordinary programs miss](#stressing-the-compiler-finds-old-bugs-that-ordinary-programs-miss)
@@ -46,11 +60,6 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
-- [`imul` was missing from the operand tables](#imul-was-missing-from-the-operand-tables)
-- [The same instructions in another order: 3.73 or 2.08 cycles a round](#the-same-instructions-in-another-order-373-or-208-cycles-a-round)
-- [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
-- [Two flaws the new kernels showed](#two-flaws-the-new-kernels-showed)
-- [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
@@ -65,6 +74,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **Branches and if-conversion**
 
+- [Two flaws the new kernels showed](#two-flaws-the-new-kernels-showed)
 - [If-conversion's speculation budget](#if-conversions-speculation-budget)
 - [If-conversion of value-only branches](#if-conversion-of-value-only-branches)
 - [A branch on a materialized condition](#a-branch-on-a-materialized-condition)
@@ -84,6 +94,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **Registers, spills and copies**
 
+- [`imul` was missing from the operand tables](#imul-was-missing-from-the-operand-tables)
 - [A loop's next index, computed after the last read of the old one](#a-loops-next-index-computed-after-the-last-read-of-the-old-one)
 - [Early-barrier spills deleted](#early-barrier-spills-deleted)
 - [Two-address results coalesced with their operand](#two-address-results-coalesced-with-their-operand)
@@ -121,6 +132,7 @@ measured still exists: names in older entries may be gone. Open work is in
 
 **`-O0`, tests and tools**
 
+- [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [Finish the `-O0` allocator](#finish-the--o0-allocator)
 - [Array loops hid four defects that every other gate passed](#array-loops-hid-four-defects-that-every-other-gate-passed)
 - [Whole-function tables rebuilt per loop](#whole-function-tables-rebuilt-per-loop)

@@ -92,7 +92,7 @@ where one target and one e-graph can do what gcc and clang do not.
   *First*: `edit_distance`: read `BLITZ_DEBUG=split` for `distance` and find what chose the limit over the
   constants to spill.
   Where a hot loop is slower than its instructions explain, try another order before anything else
-  (`docs/MEASURED.md`, "The same instructions in another order"). `mixed_width` and `call_in_pressure` each
+  (`docs/MEASURED.md`, "What the processor does that no manual says"). `mixed_width` and `call_in_pressure` each
   have an order worth 16%, not explained yet.
 
 6. **Programs that are not ours.** Every number above is from kernels written for this
