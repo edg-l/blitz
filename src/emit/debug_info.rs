@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use super::lines::SourceMap;
 use super::object::FunctionInfo;
+use super::placement::{Layout, Placed};
 use super::unwind::{sleb, uleb};
 use crate::ir::source::{
     Encoding, Header, ModuleSource, Scope, ScopeId, ScopeKind, SourceType, SourceTypeId,
@@ -14,7 +15,8 @@ use crate::ir::source::{
 /// What a field of a debug section is an address or an offset into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugTarget {
-    Text,
+    /// The section of that index in the [`Layout`].
+    Section(usize),
     Abbrev,
     Line,
     Ranges,
@@ -126,8 +128,8 @@ enum Value<'a> {
     Number(u32),
     /// That the attribute is there says it all.
     Flag,
-    /// An address in the module's code.
-    Code(usize),
+    /// An address in a section of code.
+    Code(usize, usize),
     SectionOffset(DebugTarget, usize),
     /// Another entry, by where it is.
     Entry(u32),
@@ -143,7 +145,7 @@ impl Value<'_> {
             Value::Text(_) => DW_FORM_STRING,
             Value::Number(_) => DW_FORM_UDATA,
             Value::Flag => DW_FORM_FLAG_PRESENT,
-            Value::Code(_) => DW_FORM_ADDR,
+            Value::Code(..) => DW_FORM_ADDR,
             Value::SectionOffset(..) => DW_FORM_SEC_OFFSET,
             Value::Entry(_) | Value::Type(_) => DW_FORM_REF4,
             Value::Expression(_) | Value::GlobalAddress(_) => DW_FORM_EXPRLOC,
@@ -208,7 +210,7 @@ impl Entries {
             Value::Text(text) => info.string(text),
             Value::Number(number) => uleb(&mut info.bytes, number),
             Value::Flag => {}
-            Value::Code(offset) => info.address(DebugTarget::Text, offset),
+            Value::Code(section, offset) => info.address(DebugTarget::Section(section), offset),
             Value::SectionOffset(target, offset) => info.section_offset(target, offset),
             Value::Entry(at) => info.bytes.extend(at.to_le_bytes()),
             Value::Type(ty) => {
@@ -245,17 +247,18 @@ impl Entries {
     }
 }
 
-/// A stretch of the module's code: its first byte and the one behind its last.
+/// A stretch of a section: its first byte and the one behind its last.
 type Range = (usize, usize);
 
 /// The code that is in each scope of `func`, by the scope's number. A scope within one is
 /// part of it.
-fn scope_ranges(func: &FunctionInfo) -> Vec<Vec<Range>> {
+fn scope_ranges(placed: &Placed<FunctionInfo>) -> Vec<Vec<Range>> {
+    let func = placed.item;
     let SourceMap { source, rows, .. } = &func.source;
     let mut ranges = vec![Vec::<Range>::new(); source.scopes.len()];
     let ends = rows.iter().skip(1).map(|row| row.at);
     for (row, end) in rows.iter().zip(ends.chain([func.size])) {
-        let (start, end) = (func.offset + row.at, func.offset + end);
+        let (start, end) = (placed.offset + row.at, placed.offset + end);
         let mut scope = row.place.line.scope;
         while let Some(ScopeId(id)) = scope {
             match ranges[id as usize].last_mut() {
@@ -271,19 +274,20 @@ fn scope_ranges(func: &FunctionInfo) -> Vec<Vec<Range>> {
 /// The debug sections that describe the module.
 pub struct DebugInfo {
     pub info: DebugSection,
-    pub ranges: Vec<u8>,
+    pub ranges: DebugSection,
     pub abbrev: Vec<u8>,
 }
 
-/// Describes a module with `code_size` bytes of code.
-pub fn debug_info(
-    source: &ModuleSource,
-    functions: &[FunctionInfo],
-    code_size: usize,
-) -> DebugInfo {
+/// Describes a module.
+pub(super) fn debug_info(source: &ModuleSource, layout: &Layout) -> DebugInfo {
     const DW_UT_COMPILE: u8 = 0x01;
     let mut entries = Entries::default();
     let mut lists = RangeLists::default();
+    let code = layout
+        .code_sections()
+        .map(|(index, section)| (index, vec![(0, section.size)]))
+        .collect::<Vec<_>>();
+    let unit = lists.add(&code);
     let mut info = DebugSection::default();
     info.counted(|info| {
         info.bytes.extend(DWARF_VERSION);
@@ -298,13 +302,15 @@ pub fn debug_info(
                 (DW_AT_NAME, Value::Text(&source.name)),
                 (DW_AT_COMP_DIR, Value::Text(&source.directory)),
                 (DW_AT_STMT_LIST, Value::SectionOffset(DebugTarget::Line, 0)),
-                (DW_AT_LOW_PC, Value::Code(0)),
-                (DW_AT_HIGH_PC, Value::Number(code_size as u32)),
+                (
+                    DW_AT_RANGES,
+                    Value::SectionOffset(DebugTarget::Ranges, unit),
+                ),
             ],
         );
         write_types(&mut entries, &source.types);
         write_globals(&mut entries, source);
-        write_functions(&mut entries, &mut lists, functions);
+        write_functions(&mut entries, &mut lists, &layout.functions);
         entries.close();
         entries.fill_in_types();
         *info = std::mem::take(&mut entries.info);
@@ -404,11 +410,15 @@ fn write_globals(entries: &mut Entries, source: &ModuleSource) {
 /// code to refer to.
 type Origins<'a> = BTreeMap<&'a str, u32>;
 
-fn write_functions(entries: &mut Entries, lists: &mut RangeLists, functions: &[FunctionInfo]) {
+fn write_functions(
+    entries: &mut Entries,
+    lists: &mut RangeLists,
+    functions: &[Placed<FunctionInfo>],
+) {
     let ranges: Vec<_> = functions.iter().map(scope_ranges).collect();
     let mut origins = Origins::new();
     for (func, ranges) in functions.iter().zip(&ranges) {
-        for (scope, ranges) in func.source.source.scopes.iter().zip(ranges) {
+        for (scope, ranges) in func.item.source.source.scopes.iter().zip(ranges) {
             let ScopeKind::InlinedCall { callee, header } = &scope.kind else {
                 continue;
             };
@@ -421,13 +431,14 @@ fn write_functions(entries: &mut Entries, lists: &mut RangeLists, functions: &[F
             origins.insert(callee, entries.leaf(DW_TAG_SUBPROGRAM, attributes));
         }
     }
-    for (func, ranges) in functions.iter().zip(&ranges) {
+    for (placed, ranges) in functions.iter().zip(&ranges) {
+        let func = placed.item;
         let mut attributes = match origins.get(func.name.as_str()) {
             Some(&origin) => vec![(DW_AT_ABSTRACT_ORIGIN, Value::Entry(origin))],
             None => declaration(&func.name, &func.source.source.header),
         };
         attributes.extend([
-            (DW_AT_LOW_PC, Value::Code(func.offset)),
+            (DW_AT_LOW_PC, Value::Code(placed.section, placed.offset)),
             (DW_AT_HIGH_PC, Value::Number(func.size as u32)),
             (
                 DW_AT_FRAME_BASE,
@@ -439,6 +450,7 @@ fn write_functions(entries: &mut Entries, lists: &mut RangeLists, functions: &[F
             entries: &mut *entries,
             lists: &mut *lists,
             source: &func.source,
+            section: placed.section,
             ranges,
             origins: &origins,
         };
@@ -463,6 +475,8 @@ struct ScopeWriter<'a> {
     entries: &'a mut Entries,
     lists: &'a mut RangeLists,
     source: &'a SourceMap,
+    /// The section the function is in.
+    section: usize,
     /// The code of each scope.
     ranges: &'a [Vec<Range>],
     origins: &'a Origins<'a>,
@@ -504,7 +518,9 @@ impl ScopeWriter<'_> {
     }
 
     fn scope(&mut self, id: ScopeId, scope: &Scope) {
-        let list = self.lists.add(&self.ranges[id.0 as usize]);
+        let list = self
+            .lists
+            .add(&[(self.section, self.ranges[id.0 as usize].clone())]);
         let ranges = (
             DW_AT_RANGES,
             Value::SectionOffset(DebugTarget::Ranges, list),
@@ -527,37 +543,44 @@ impl ScopeWriter<'_> {
     }
 }
 
-/// The lists of `.debug_rnglists` (DWARF 5, section 7.28), whose addresses count from
-/// the unit's own.
+/// The lists of `.debug_rnglists` (DWARF 5, section 7.28).
 #[derive(Default)]
-struct RangeLists(Vec<u8>);
+struct RangeLists(DebugSection);
 
 impl RangeLists {
     /// The length, the version, the sizes of an address and a segment selector, and the
     /// number of offsets that follow.
     const HEADER_SIZE: usize = 4 + 2 + 1 + 1 + 4;
 
-    /// Adds a list and returns where in the section it is.
-    fn add(&mut self, ranges: &[Range]) -> usize {
+    /// Adds a list of the ranges in each of some sections, and returns where it is.
+    fn add(&mut self, sections: &[(usize, Vec<Range>)]) -> usize {
         const DW_RLE_END_OF_LIST: u8 = 0x00;
         const DW_RLE_OFFSET_PAIR: u8 = 0x04;
-        let at = Self::HEADER_SIZE + self.0.len();
-        for &(start, end) in ranges {
-            self.0.push(DW_RLE_OFFSET_PAIR);
-            uleb(&mut self.0, start as u32);
-            uleb(&mut self.0, end as u32);
+        const DW_RLE_BASE_ADDRESS: u8 = 0x05;
+        let lists = &mut self.0;
+        let at = Self::HEADER_SIZE + lists.bytes.len();
+        for (section, ranges) in sections {
+            lists.bytes.push(DW_RLE_BASE_ADDRESS);
+            lists.address(DebugTarget::Section(*section), 0);
+            for &(start, end) in ranges {
+                lists.bytes.push(DW_RLE_OFFSET_PAIR);
+                uleb(&mut lists.bytes, start as u32);
+                uleb(&mut lists.bytes, end as u32);
+            }
         }
-        self.0.push(DW_RLE_END_OF_LIST);
+        lists.bytes.push(DW_RLE_END_OF_LIST);
         at
     }
 
-    fn into_section(self) -> Vec<u8> {
+    fn into_section(self) -> DebugSection {
         let mut section = DebugSection::default();
         section.counted(|section| {
             section.bytes.extend(DWARF_VERSION);
             section.bytes.extend([ADDRESS_SIZE, 0, 0, 0, 0, 0]);
-            section.bytes.extend(self.0);
+            section.bytes.extend(self.0.bytes);
         });
-        section.bytes
+        let moved = |(at, target, offset)| (at + Self::HEADER_SIZE, target, offset);
+        section.fields = self.0.fields.into_iter().map(moved).collect();
+        section
     }
 }

@@ -21,6 +21,26 @@ pub struct StackSlotData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StackSlot(pub u32);
 
+/// Where a function or a global goes in the object file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// The section. None for the usual one: `.text`, `.rodata`, `.data` or `.bss`.
+    pub section: Option<String>,
+    /// Its address is a multiple of this power of two. A function's is always one of 64
+    /// too, and 0 asks for nothing.
+    pub align: usize,
+}
+
+impl Placement {
+    /// The usual section, at a multiple of `align`.
+    pub fn aligned(align: usize) -> Self {
+        Placement {
+            section: None,
+            align,
+        }
+    }
+}
+
 /// A basic block in the CFG skeleton.
 ///
 /// The block must end with exactly one terminator (`Branch`, `Jump`, or `Ret`).
@@ -143,6 +163,8 @@ pub struct Function {
     pub machine_code: Vec<Arc<MachineCode>>,
     /// If true, the inliner should never inline this function.
     pub noinline: bool,
+    /// Where it goes in the object file.
+    pub placement: Placement,
     /// Next available BlockId for inserting new blocks (e.g. LICM preheaders).
     pub next_block_id: BlockId,
     pub source: FunctionSource,
@@ -181,6 +203,7 @@ impl Function {
             stack_slots: Vec::new(),
             machine_code: Vec::new(),
             noinline: false,
+            placement: Placement::default(),
             next_block_id: 0,
             source: FunctionSource::default(),
         }

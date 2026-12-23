@@ -409,10 +409,15 @@ on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a 
 value is then an error.
 
 What cannot be written as IR, such as where an interrupt enters, goes in as machine code:
-`ObjectFile::append_code(name, code, relocations, line)` adds it as a function of the module.
+`ObjectFile::append_code(name, placement, code, relocations, line)` adds it as a function of
+the module.
 blitz has no assembler, so the code comes from one (`crates/tinyc/src/assembler.rs` runs `as`).
 With such a function, leave `whole_program` off: blitz does not see what it calls.
 
+A `Placement` says where a function or a global goes: `Function::placement` and
+`GlobalInfo::placement` have the section, if not the usual one, and the least alignment. A
+linker script can then put the section where it has to be. `whole_program` keeps a function
+that has a section of its own.
 
 ## When something is wrong
 

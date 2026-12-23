@@ -7,6 +7,7 @@
 //! loads with the program.
 
 use super::object::FunctionInfo;
+use super::placement::Placed;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
@@ -179,12 +180,13 @@ const DATA_ALIGN: i32 = 8;
 pub struct EhFrame {
     pub bytes: Vec<u8>,
     /// Where a function's address goes, as a 32-bit distance from the field itself,
-    /// and that function's offset in `.text`.
-    pub addresses: Vec<(usize, usize)>,
+    /// the function's section in the [`Layout`](super::placement::Layout) and where in it
+    /// the function is.
+    pub(super) addresses: Vec<(usize, usize, usize)>,
 }
 
 /// The unwind table of `functions`.
-pub fn eh_frame(functions: &[FunctionInfo]) -> EhFrame {
+pub(super) fn eh_frame(functions: &[Placed<FunctionInfo>]) -> EhFrame {
     let mut bytes = Vec::new();
     let mut addresses = Vec::new();
     write_entry(&mut bytes, |out| {
@@ -200,14 +202,15 @@ pub fn eh_frame(functions: &[FunctionInfo]) -> EhFrame {
         write_cfa(out, cfa, None);
         write_saved(out, RETURN_ADDRESS, depth);
     });
-    for func in functions {
+    for placed in functions {
+        let func = placed.item;
         let Some(steps) = &func.unwind else {
             continue;
         };
         write_entry(&mut bytes, |out| {
             // The distance back to the first entry, which starts the section.
             out.extend((out.len() as u32).to_le_bytes());
-            addresses.push((out.len(), func.offset));
+            addresses.push((out.len(), placed.section, placed.offset));
             out.extend([0; 4]);
             out.extend((func.size as u32).to_le_bytes());
             uleb(out, 0); // Bytes of augmentation data.

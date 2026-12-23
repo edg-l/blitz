@@ -7,7 +7,7 @@ use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
-use crate::ir::function::{BasicBlock, Function, StackSlot, StackSlotData};
+use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -1099,6 +1099,7 @@ impl FunctionBuilder {
             stack_slots: self.stack_slots,
             machine_code: self.machine_code,
             noinline: false,
+            placement: Placement::default(),
             next_block_id: self.next_block_id,
         };
 

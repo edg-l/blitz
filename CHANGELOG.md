@@ -17,6 +17,9 @@
 - `CompileOptions` has a new field, `enable_store_join`.
 - Code for a kernel can leave the red zone and the SSE registers alone:
   `CompileOptions::red_zone` and `CompileOptions::sse`, or `tinyc -mno-red-zone -mno-sse`.
+- A function or a global can go to a section of its own and have a larger alignment:
+  `Function::placement` and `GlobalInfo::placement`, which replaces `GlobalInfo::align`.
+  tinyc has `__attribute__((section("name"), aligned(4096)))`.
 - `ObjectFile::append_code` adds a function that is machine code already. tinyc has
   `__attribute__((naked))` functions with it, whose body is `asm` statements.
 - Assembly inside a function. `FunctionBuilder::machine_code` runs a `MachineCode`: bytes, the

@@ -2,16 +2,17 @@ use std::collections::HashMap;
 
 use crate::x86::encode::{Reloc, RelocKind};
 
-use super::debug_info::{DebugFields, DebugInfo, DebugTarget, debug_info};
+use super::debug_info::{DebugFields, DebugInfo, DebugSection, DebugTarget, debug_info};
 use super::elf::{
     ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
     R_X86_64_32S, R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC,
-    SHF_EXECINSTR, SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NULL, SHT_PROGBITS, SHT_RELA,
-    SHT_STRTAB, SHT_SYMTAB, StringTable, SymbolTable,
+    SHF_EXECINSTR, SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, StringTable, SymbolTable,
 };
 use super::lines::{SourceMap, debug_line};
+use super::placement::{Contents, Layout, PlacedSection};
 use super::unwind::{UnwindStep, eh_frame};
-use crate::emit::align::FETCH_LINE;
+use crate::ir::function::Placement;
 use crate::ir::source::{Line, ModuleSource};
 
 fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
@@ -28,8 +29,10 @@ fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
 
 pub struct FunctionInfo {
     pub name: String,
+    /// Where it is in [`ObjectFile::code`].
     pub offset: usize,
     pub size: usize,
+    pub placement: Placement,
     /// How to leave the function from each of its instructions. None when nobody knows, and
     /// a debugger then finds no caller.
     pub unwind: Option<Vec<UnwindStep>>,
@@ -40,14 +43,14 @@ pub struct FunctionInfo {
 pub struct GlobalInfo {
     pub name: String,
     pub size: usize,
-    pub align: usize,
-    /// `None` -> .bss (zero-initialized), `Some(bytes)` -> .data (initialized)
+    pub placement: Placement,
+    /// Its initial bytes. None when they are all zero.
     pub init: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
 pub struct ObjectFile {
-    /// .text section content
+    /// The machine code of the functions, one after another.
     pub code: Vec<u8>,
     /// Relocations from the encoder
     pub relocations: Vec<Reloc>,
@@ -56,7 +59,7 @@ pub struct ObjectFile {
     pub externals: Vec<String>,
     /// Global variable definitions
     pub globals: Vec<GlobalInfo>,
-    /// Read-only data (.rodata) entries (e.g. string literals)
+    /// Read-only data, such as string literals.
     pub rodata: Vec<GlobalInfo>,
     /// What it was compiled from. With it, the object has debug sections.
     pub module_source: Option<ModuleSource>,
@@ -79,7 +82,7 @@ fn pad_to(buf: &mut Vec<u8>, align: usize) {
 // ── Sections ─────────────────────────────────────────────────────────────────
 
 struct Section {
-    name: &'static str,
+    name: String,
     header: Elf64Shdr,
     /// Empty for `.bss`, whose header alone gives its size.
     content: Vec<u8>,
@@ -98,7 +101,7 @@ impl Sections {
 
     fn add(
         &mut self,
-        name: &'static str,
+        name: &str,
         sh_type: u32,
         sh_flags: u64,
         align: usize,
@@ -117,11 +120,30 @@ impl Sections {
             sh_entsize: 0,
         };
         self.0.push(Section {
-            name,
+            name: name.to_string(),
             header,
             content,
         });
         (self.0.len() - 1) as u16
+    }
+
+    /// Adds a section of code or data.
+    fn add_placed(&mut self, placed: PlacedSection) -> u16 {
+        let flags = match placed.contents {
+            Contents::Code => SHF_EXECINSTR,
+            Contents::ReadOnly => 0,
+            Contents::Writable => SHF_WRITE,
+        };
+        let kind = match &placed.bytes {
+            None if placed.contents != Contents::Code => SHT_NOBITS,
+            // Which a linker gathers by their type (gABI, "Special Sections").
+            _ if placed.name.starts_with(".note") => SHT_NOTE,
+            _ => SHT_PROGBITS,
+        };
+        let content = placed.bytes.unwrap_or_default();
+        let section = self.add(placed.name, kind, SHF_ALLOC | flags, placed.align, content);
+        self.header(section).sh_size = placed.size as u64;
+        section
     }
 
     fn header(&mut self, section: u16) -> &mut Elf64Shdr {
@@ -129,17 +151,12 @@ impl Sections {
     }
 
     /// Adds the relocations of section `of`, unless there are none.
-    fn add_relocations(
-        &mut self,
-        name: &'static str,
-        of: u16,
-        symtab: u16,
-        table: &RelocationTable,
-    ) {
+    fn add_relocations(&mut self, of: u16, symtab: u16, table: &RelocationTable) {
         if table.is_empty() {
             return;
         }
-        let section = self.add(name, SHT_RELA, SHF_INFO_LINK, 8, table.to_bytes());
+        let name = format!(".rela{}", self.0[of as usize].name);
+        let section = self.add(&name, SHT_RELA, SHF_INFO_LINK, 8, table.to_bytes());
         let header = self.header(section);
         header.sh_link = symtab.into();
         header.sh_info = of.into();
@@ -151,7 +168,7 @@ impl Sections {
         let shstrndx = self.add(".shstrtab", SHT_STRTAB, 0, 1, Vec::new());
         let mut names = StringTable::new();
         for section in &mut self.0[1..] {
-            section.header.sh_name = names.add(section.name);
+            section.header.sh_name = names.add(&section.name);
         }
         self.header(shstrndx).sh_size = names.to_bytes().len() as u64;
         self.0[shstrndx as usize].content = names.to_bytes().to_vec();
@@ -199,73 +216,24 @@ fn elf_header(e_shoff: u64, e_shnum: u16, e_shstrndx: u16) -> Elf64Ehdr {
     }
 }
 
-// ── Data ─────────────────────────────────────────────────────────────────────
-
-/// Globals placed one after another in a section of their own.
-struct Placed<'a> {
-    globals: Vec<(&'a GlobalInfo, usize)>,
-    size: usize,
-    align: usize,
-}
-
-impl<'a> Placed<'a> {
-    fn new(globals: impl Iterator<Item = &'a GlobalInfo>) -> Self {
-        let mut placed = Placed {
-            globals: Vec::new(),
-            size: 0,
-            align: 1,
-        };
-        for global in globals {
-            let offset = align_up(placed.size, global.align.max(1));
-            placed.globals.push((global, offset));
-            placed.size = offset + global.size;
-            placed.align = placed.align.max(global.align);
-        }
-        placed
-    }
-
-    /// The initial bytes of every global, with zeros where one gives fewer than its
-    /// size.
-    fn content(&self) -> Vec<u8> {
-        let mut content = vec![0; self.size];
-        for &(global, offset) in &self.globals {
-            let init = global.init.as_ref().expect("a global with initial bytes");
-            content[offset..offset + init.len()].copy_from_slice(init);
-        }
-        content
-    }
-
-    /// Adds the section, unless nothing is in it. `.bss` has a size and no bytes.
-    fn add_to(&self, sections: &mut Sections, name: &'static str, flags: u64) -> Option<u16> {
-        if self.globals.is_empty() {
-            return None;
-        }
-        let flags = SHF_ALLOC | flags;
-        if self.globals[0].0.init.is_some() {
-            return Some(sections.add(name, SHT_PROGBITS, flags, self.align, self.content()));
-        }
-        let section = sections.add(name, SHT_NOBITS, flags, self.align, Vec::new());
-        sections.header(section).sh_size = self.size as u64;
-        Some(section)
-    }
-}
-
 // ── ObjectFile impl ───────────────────────────────────────────────────────────
 
 /// The symbol table's index of each name a relocation can refer to.
 type SymbolIndices<'a> = HashMap<&'a str, u32>;
 
-/// The symbol of `.text`, the first after the null symbol.
-const TEXT_SYMBOL: u32 = 1;
+/// The symbol of section `index` of a [`Layout`]. Those come first, behind the null symbol.
+fn section_symbol(index: usize) -> u32 {
+    index as u32 + 1
+}
 
-/// The debug sections by index, and what the linker fills in in two of them.
+/// The debug sections by index, and what the linker fills in in them.
 struct DebugSections {
-    info: u16,
     abbrev: u16,
     line: u16,
     ranges: u16,
-    info_fields: DebugFields,
-    line_fields: DebugFields,
+    fields: Vec<(u16, DebugFields)>,
+    /// The symbol of `.debug_abbrev`. Those of the line table and the ranges follow.
+    first_symbol: u32,
 }
 
 impl DebugSections {
@@ -273,10 +241,10 @@ impl DebugSections {
         let mut table = RelocationTable::new();
         for (at, target, offset) in fields {
             let (symbol, kind) = match target {
-                DebugTarget::Text => (TEXT_SYMBOL, R_X86_64_64),
-                DebugTarget::Abbrev => (TEXT_SYMBOL + 1, R_X86_64_32),
-                DebugTarget::Line => (TEXT_SYMBOL + 2, R_X86_64_32),
-                DebugTarget::Ranges => (TEXT_SYMBOL + 3, R_X86_64_32),
+                DebugTarget::Section(index) => (section_symbol(*index), R_X86_64_64),
+                DebugTarget::Abbrev => (self.first_symbol, R_X86_64_32),
+                DebugTarget::Line => (self.first_symbol + 1, R_X86_64_32),
+                DebugTarget::Ranges => (self.first_symbol + 2, R_X86_64_32),
                 DebugTarget::Global(name) => (indices[name.as_str()], R_X86_64_64),
             };
             table.add(*at as u64, symbol, kind, *offset as i64);
@@ -289,13 +257,6 @@ impl ObjectFile {
     /// Puts what `other` defines behind what is here. A constant both have
     /// is kept once.
     pub fn append(&mut self, other: ObjectFile) {
-        // Every function starts on a `FETCH_LINE` boundary, which loop placement counts
-        // from (`emit::align`). How far a loop is from one is then up to its function, and
-        // not to the length of everything in front of it. `docs/MEASURED.md` has what
-        // that is worth.
-        const FUNC_ALIGN: usize = FETCH_LINE;
-        self.code
-            .resize(self.code.len().next_multiple_of(FUNC_ALIGN), 0x90);
         let base = self.code.len();
         self.code.extend(other.code);
         self.relocations
@@ -323,7 +284,14 @@ impl ObjectFile {
 
     /// Adds a function that is machine code already, such as one written in assembly. It
     /// has no frame, no unwind table and nothing around it, not even a return.
-    pub fn append_code(&mut self, name: &str, code: Vec<u8>, relocations: Vec<Reloc>, line: Line) {
+    pub fn append_code(
+        &mut self,
+        name: &str,
+        placement: Placement,
+        code: Vec<u8>,
+        relocations: Vec<Reloc>,
+        line: Line,
+    ) {
         let mut externals: Vec<String> = Vec::new();
         for reloc in &relocations {
             if !externals.contains(&reloc.symbol) {
@@ -337,6 +305,7 @@ impl ObjectFile {
                 name: name.to_string(),
                 offset: 0,
                 size: code.len(),
+                placement,
                 unwind: None,
                 source,
             }],
@@ -347,33 +316,32 @@ impl ObjectFile {
         });
     }
 
+    /// The bytes of the object file.
+    ///
+    /// # Panics
+    ///
+    /// When a placement's alignment is not a power of two.
     pub fn finalize(&self) -> Vec<u8> {
+        let mut layout = Layout::new(&self.code, &self.functions, &self.rodata, &self.globals);
         let mut sections = Sections::new();
-        let text = sections.add(
-            ".text",
-            SHT_PROGBITS,
-            SHF_ALLOC | SHF_EXECINSTR,
-            super::align::FETCH_LINE,
-            self.code.clone(),
-        );
-        let rodata = Placed::new(self.rodata.iter());
-        let data = Placed::new(self.globals.iter().filter(|g| g.init.is_some()));
-        let bss = Placed::new(self.globals.iter().filter(|g| g.init.is_none()));
-        let placed = [
-            (rodata.add_to(&mut sections, ".rodata", 0), rodata),
-            (data.add_to(&mut sections, ".data", SHF_WRITE), data),
-            (bss.add_to(&mut sections, ".bss", SHF_WRITE), bss),
-        ];
-        let unwind = eh_frame(&self.functions);
-        let eh_frame = sections.add(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, unwind.bytes);
-
-        let debug = self
+        let unwind = eh_frame(&layout.functions);
+        let debug = self.module_source.as_ref().map(|s| debug_info(s, &layout));
+        let lines = self
             .module_source
             .as_ref()
-            .map(|s| self.add_debug(s, &mut sections));
+            .map(|s| debug_line(s, &layout.functions));
+        // The section of each of the layout's, which has the same order.
+        let placed: Vec<u16> = std::mem::take(&mut layout.sections)
+            .into_iter()
+            .map(|section| sections.add_placed(section))
+            .collect();
+        let eh_frame = sections.add(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, unwind.bytes);
+        let debug = debug
+            .zip(lines)
+            .map(|(info, lines)| add_debug(info, lines, placed.len(), &mut sections));
 
         let mut names = StringTable::new();
-        let (symbols, indices) = self.symbols(text, &placed, debug.as_ref(), &mut names);
+        let (symbols, indices) = self.symbols(&placed, &layout, debug.as_ref(), &mut names);
         let strtab = sections.add(".strtab", SHT_STRTAB, 0, 1, names.to_bytes().to_vec());
         let symtab = sections.add(".symtab", SHT_SYMTAB, 0, 8, symbols.to_bytes());
         let header = sections.header(symtab);
@@ -381,25 +349,18 @@ impl ObjectFile {
         header.sh_info = symbols.sh_info();
         header.sh_entsize = 24;
 
-        let code = self.code_relocations(&indices);
-        sections.add_relocations(".rela.text", text, symtab, &code);
-        let mut functions = RelocationTable::new();
-        for (field, function) in unwind.addresses {
-            functions.add(field as u64, TEXT_SYMBOL, R_X86_64_PC32, function as i64);
+        for (&section, table) in placed.iter().zip(self.code_relocations(&layout, &indices)) {
+            sections.add_relocations(section, symtab, &table);
         }
-        sections.add_relocations(".rela.eh_frame", eh_frame, symtab, &functions);
-
+        let mut functions = RelocationTable::new();
+        for (field, section, offset) in unwind.addresses {
+            let symbol = section_symbol(section);
+            functions.add(field as u64, symbol, R_X86_64_PC32, offset as i64);
+        }
+        sections.add_relocations(eh_frame, symtab, &functions);
         if let Some(debug) = &debug {
-            for (name, section, fields) in [
-                (".rela.debug_info", debug.info, &debug.info_fields),
-                (".rela.debug_line", debug.line, &debug.line_fields),
-            ] {
-                sections.add_relocations(
-                    name,
-                    section,
-                    symtab,
-                    &debug.relocations(fields, &indices),
-                );
+            for (section, fields) in &debug.fields {
+                sections.add_relocations(*section, symtab, &debug.relocations(fields, &indices));
             }
         }
 
@@ -408,64 +369,41 @@ impl ObjectFile {
         sections.into_file()
     }
 
-    fn add_debug(&self, source: &ModuleSource, sections: &mut Sections) -> DebugSections {
-        let mut add = |name, bytes| sections.add(name, SHT_PROGBITS, 0, 1, bytes);
-        let DebugInfo {
-            info,
-            ranges,
-            abbrev,
-        } = debug_info(source, &self.functions, self.code.len());
-        let line = debug_line(source, &self.functions);
-        DebugSections {
-            info: add(".debug_info", info.bytes),
-            abbrev: add(".debug_abbrev", abbrev),
-            line: add(".debug_line", line.bytes),
-            ranges: add(".debug_rnglists", ranges),
-            info_fields: info.fields,
-            line_fields: line.fields,
-        }
-    }
-
+    /// The symbol table, for a layout whose sections are `placed` in the file.
     fn symbols<'a>(
         &'a self,
-        text: u16,
-        placed: &[(Option<u16>, Placed<'a>)],
+        placed: &[u16],
+        layout: &Layout<'a>,
         debug: Option<&DebugSections>,
         names: &mut StringTable,
     ) -> (SymbolTable, SymbolIndices<'a>) {
         let mut symtab = SymbolTable::new();
         let mut indices = SymbolIndices::new();
-        symtab.add_section(text);
-        // Right behind `.text`, where `DebugSections::relocations` expects them.
+        for &section in placed {
+            symtab.add_section(section);
+        }
         if let Some(debug) = debug {
             symtab.add_section(debug.abbrev);
             symtab.add_section(debug.line);
             symtab.add_section(debug.ranges);
         }
-        for section in placed.iter().filter_map(|&(section, _)| section) {
-            symtab.add_section(section);
+        for global in &layout.rodata {
+            let (section, offset) = (placed[global.section], global.offset as u64);
+            let GlobalInfo { name, size, .. } = global.item;
+            let index = symtab.add_local_object(names.add(name), section, offset, *size as u64);
+            indices.insert(name, index);
         }
-        let [(rodata_section, rodata), writable @ ..] = placed else {
-            unreachable!("the read-only data comes first");
-        };
-        for &(global, offset) in &rodata.globals {
-            let section = rodata_section.expect("a section that holds something exists");
-            let (offset, size) = (offset as u64, global.size as u64);
-            let index = symtab.add_local_object(names.add(&global.name), section, offset, size);
-            indices.insert(&global.name, index);
+        for func in &layout.functions {
+            let (section, offset) = (placed[func.section], func.offset as u64);
+            let FunctionInfo { name, size, .. } = func.item;
+            indices.insert(name, symtab.len() as u32);
+            symtab.add_function(names.add(name), section, offset, *size as u64);
         }
-        for func in &self.functions {
-            let (offset, size) = (func.offset as u64, func.size as u64);
-            indices.insert(&func.name, symtab.len() as u32);
-            symtab.add_function(names.add(&func.name), text, offset, size);
-        }
-        for (section, placed) in writable {
-            for &(global, offset) in &placed.globals {
-                let section = section.expect("a section that holds something exists");
-                let (offset, size) = (offset as u64, global.size as u64);
-                indices.insert(&global.name, symtab.len() as u32);
-                symtab.add_object(names.add(&global.name), section, offset, size);
-            }
+        for global in &layout.globals {
+            let (section, offset) = (placed[global.section], global.offset as u64);
+            let GlobalInfo { name, size, .. } = global.item;
+            indices.insert(name, symtab.len() as u32);
+            symtab.add_object(names.add(name), section, offset, *size as u64);
         }
         for name in &self.externals {
             if !indices.contains_key(name.as_str()) {
@@ -476,20 +414,57 @@ impl ObjectFile {
         (symtab, indices)
     }
 
-    fn code_relocations(&self, indices: &SymbolIndices<'_>) -> RelocationTable {
-        let mut table = RelocationTable::new();
+    /// The relocations of each of the layout's sections.
+    fn code_relocations(
+        &self,
+        layout: &Layout<'_>,
+        indices: &SymbolIndices<'_>,
+    ) -> Vec<RelocationTable> {
+        let sections = layout.functions.iter().map(|func| func.section + 1).max();
+        let mut tables = Vec::new();
+        tables.resize_with(sections.unwrap_or(0), RelocationTable::new);
         for reloc in &self.relocations {
+            let behind = layout
+                .functions
+                .partition_point(|func| func.item.offset <= reloc.offset);
+            let func = &layout.functions[behind - 1];
+            let at = func.offset + reloc.offset - func.item.offset;
             let symbol = *indices
                 .get(reloc.symbol.as_str())
                 .unwrap_or_else(|| panic!("a relocation names `{}`, no symbol", reloc.symbol));
             let kind = reloc_kind_to_elf(&reloc.kind);
-            table.add(reloc.offset as u64, symbol, kind, reloc.addend);
+            tables[func.section].add(at as u64, symbol, kind, reloc.addend);
         }
-        table
+        tables
     }
 
     pub fn write_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         std::fs::write(path, self.finalize())
+    }
+}
+
+/// Adds the debug sections. `placed` sections have their symbols in front of theirs.
+fn add_debug(
+    debug: DebugInfo,
+    lines: DebugSection,
+    placed: usize,
+    sections: &mut Sections,
+) -> DebugSections {
+    let mut add = |name, bytes| sections.add(name, SHT_PROGBITS, 0, 1, bytes);
+    let info = add(".debug_info", debug.info.bytes);
+    let abbrev = add(".debug_abbrev", debug.abbrev);
+    let line = add(".debug_line", lines.bytes);
+    let ranges = add(".debug_rnglists", debug.ranges.bytes);
+    DebugSections {
+        abbrev,
+        line,
+        ranges,
+        fields: vec![
+            (info, debug.info.fields),
+            (line, lines.fields),
+            (ranges, debug.ranges.fields),
+        ],
+        first_symbol: section_symbol(placed),
     }
 }
 
@@ -515,6 +490,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
+                placement: Placement::default(),
                 unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],
@@ -620,6 +596,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
+                placement: Placement::default(),
                 unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],
@@ -684,6 +661,7 @@ mod tests {
                 name: "call_printf".into(),
                 offset: 0,
                 size: 6,
+                placement: Placement::default(),
                 unwind: Some(vec![]),
                 source: SourceMap::default(),
             }],

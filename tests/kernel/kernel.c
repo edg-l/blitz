@@ -7,8 +7,10 @@
 // an interrupt handler runs on the stack of what it interrupts, so anything below RSP is
 // overwritten.
 
-extern long page_tables[1536];
-extern long idt[512];
+// Three levels of a table each, which the CPU wants at the start of a page.
+long page_tables[1536] __attribute__((aligned(4096)));
+long idt[512] __attribute__((aligned(16)));
+long stack[2048] __attribute__((aligned(16)));
 
 volatile int ticks;
 volatile int faults;
@@ -16,11 +18,11 @@ volatile int faults;
 short idt_pointer[8];
 
 // 32-bit code, without paging: maps the first GiB onto itself in 2 MiB pages, turns on
-// 64-bit mode and goes on in `enter`.
-__attribute__((naked)) void start(void) {
+// 64-bit mode and goes on in `enter`. The linker script puts it in front.
+__attribute__((naked, section(".boot"))) void start(void) {
     asm(".code32\n"
         "cli\n"
-        "movl $stack_top, %esp\n"
+        "movl $stack + 16384, %esp\n"
         "movl $page_tables + 0x1003, page_tables\n"
         "movl $page_tables + 0x2003, page_tables + 0x1000\n"
         "movl $page_tables + 0x2000, %edi\n"

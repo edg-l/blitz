@@ -103,9 +103,12 @@ fn eliminate_dead_functions(functions: &mut Vec<Function>) {
         return;
     }
 
-    // BFS from "main".
+    // BFS from "main", and from what has a section of its own, which a linker script or
+    // the ends of that section can lead to.
     let mut reachable = BTreeSet::new();
-    let mut worklist = vec!["main".to_string()];
+    let placed = functions.iter().filter(|f| f.placement.section.is_some());
+    let mut worklist: Vec<_> = placed.map(|f| f.name.clone()).collect();
+    worklist.push("main".to_string());
 
     while let Some(name) = worklist.pop() {
         if !reachable.insert(name.clone()) {

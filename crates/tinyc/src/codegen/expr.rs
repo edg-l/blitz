@@ -1,6 +1,7 @@
 use blitzgen::ir::builder::Value;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
+use blitzgen::ir::function::Placement;
 use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
@@ -276,7 +277,7 @@ impl<'b> FnCtx<'b> {
                         .push(blitzgen::emit::object::GlobalInfo {
                             name: label.clone(),
                             size: data.len(),
-                            align: 1,
+                            placement: Placement::default(),
                             init: Some(data.clone()),
                         });
 

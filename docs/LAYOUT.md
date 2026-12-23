@@ -206,6 +206,7 @@ Source (C via tinyc)
   - `lines.rs` -- Source lines: the DWARF line table
   - `debug_info.rs` -- The DWARF entries for the file, its types, global variables and functions, with their scopes, inlined calls and variables
   - `unwind.rs` -- Unwind tables: follows RSP through the encoded instructions, and writes `.eh_frame`
+  - `placement.rs` -- Which section each function and global goes to and where in it, for the object, unwind and debug writers
   - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`

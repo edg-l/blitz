@@ -24,12 +24,15 @@ def register(frame, name):
     return int(frame.read_register(name)) & (2**64 - 1)
 
 
-def text_range():
+def own_sections():
+    """The address ranges of the program's sections, except for the linker's own code. A
+    line of a library's section ends in the library's name."""
+    ranges = []
     for line in gdb.execute("info files", to_string=True).splitlines():
-        if line.endswith(" is .text"):
-            low, _, high = line.split()[:3]
-            return int(low, 16), int(high, 16)
-    raise gdb.GdbError("no .text section")
+        words = line.split()
+        if len(words) == 5 and words[3] == "is" and not words[4].startswith((".plt", ".init", ".fini")):
+            ranges.append(range(int(words[0], 16), int(words[2], 16)))
+    return ranges
 
 
 def main():
@@ -37,7 +40,11 @@ def main():
         gdb.execute(f"set {setting}")
     gdb.execute("tbreak main")
     gdb.execute("run > /dev/null", to_string=True)
-    low, high = text_range()
+    sections = own_sections()
+
+    def is_own(address):
+        return any(address in section for section in sections)
+
     arch = gdb.selected_frame().architecture()
     calls = []
     looked_at = 0
@@ -64,14 +71,14 @@ def main():
                 break  # Out of main.
             calls.pop()
         elif words[0] == "call":
-            if not low <= int(words[1], 16) < high:
+            if not is_own(int(words[1], 16)):
                 gdb.execute("nexti", to_string=True)
                 continue
             after = {"pc": pc + inst["length"], "rsp": register(frame, "rsp")}
             calls.append({**after, **{r: register(frame, r) for r in SAVED}})
         gdb.execute("stepi", to_string=True)
         # A tail call into libc comes back to the caller by itself.
-        if calls and not low <= gdb.newest_frame().pc() < high:
+        if calls and not is_own(gdb.newest_frame().pc()):
             gdb.execute("finish", to_string=True)
             calls.pop()
     print(f"unwind ok, {looked_at} instructions")

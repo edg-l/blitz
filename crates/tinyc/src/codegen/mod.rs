@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
-use blitzgen::ir::function::{Function, StackSlot};
+use blitzgen::ir::function::{Function, Placement, StackSlot};
 use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
@@ -162,7 +162,10 @@ impl Codegen {
             globals.push(blitzgen::emit::object::GlobalInfo {
                 name: gvar.name.clone(),
                 size,
-                align,
+                placement: Placement {
+                    align: align.max(gvar.placement.align),
+                    ..gvar.placement.clone()
+                },
                 init,
             });
             global_types.insert(gvar.name.clone(), gvar.ty.clone());

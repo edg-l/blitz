@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blitzgen::emit::object::{GlobalInfo, ObjectFile};
+use blitzgen::ir::function::Placement;
 
 /// Link `obj`, with `c_source` if there is any, run the program and return its output.
 ///
@@ -86,7 +87,7 @@ pub(crate) fn c_string(name: &str, text: &str) -> GlobalInfo {
     GlobalInfo {
         name: name.into(),
         size: bytes.len(),
-        align: 1,
+        placement: Placement::default(),
         init: Some(bytes),
     }
 }

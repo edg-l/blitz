@@ -1,5 +1,5 @@
 /* The kernel at 1 MiB, with the note that has QEMU enter it at `start` in 32-bit mode
-   (the PVH boot protocol), and the zeroed memory it needs aligned. */
+   (the PVH boot protocol). */
 ENTRY(start)
 PHDRS
 {
@@ -14,18 +14,9 @@ SECTIONS
         LONG(0x006e6558)               /* "Xen" */
         LONG(start)
     } :image :note
-    .text : { *(.text) } :image
+    .text : { *(.boot) *(.text) } :image
     .rodata : { *(.rodata) } :image
     .data : { *(.data) } :image
-    .bss : {
-        *(.bss)
-        . = ALIGN(4096);
-        page_tables = .;
-        . += 3 * 4096;
-        idt = .;
-        . += 256 * 16;
-        . += 16384;
-        stack_top = .;
-    } :image
+    .bss : { *(.bss) } :image
     /DISCARD/ : { *(.eh_frame) *(.note.*) }
 }

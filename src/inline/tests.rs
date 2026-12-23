@@ -318,6 +318,21 @@ fn test_inline_module_eliminates_dead() {
     assert!(!names.contains(&"leaf"), "leaf should be eliminated");
 }
 
+/// A linker script can lead to a function that nothing here calls.
+#[test]
+fn test_inline_module_keeps_what_has_a_section() {
+    let mut leaf = build_leaf();
+    leaf.placement.section = Some(".boot".into());
+    let mut functions = vec![build_caller_of_leaf(), leaf];
+    let opts = CompileOptions {
+        whole_program: true,
+        ..inline_opts()
+    };
+    inline_module(&mut functions, &opts);
+    let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["main", "leaf"]);
+}
+
 #[test]
 fn test_inline_module_keeps_called() {
     // Build a scenario where a function is called but not inlinable (too large).

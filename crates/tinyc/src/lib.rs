@@ -102,7 +102,13 @@ fn backend(
                 msg,
             })?;
         let line = Line::new(naked.span.line);
-        object.append_code(&naked.name, assembled.code, assembled.relocations, line);
+        object.append_code(
+            &naked.name,
+            naked.placement,
+            assembled.code,
+            assembled.relocations,
+            line,
+        );
     }
     Ok(object)
 }

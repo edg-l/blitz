@@ -1,5 +1,6 @@
 use crate::asm::AsmStmt;
 use crate::lexer::Span;
+use blitzgen::ir::function::Placement;
 use blitzgen::ir::types::Type;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -304,6 +305,7 @@ pub struct GlobalVar {
     pub name: String,
     pub ty: CType,
     pub init: Option<i64>,
+    pub placement: Placement,
     pub span: Span,
 }
 
@@ -331,6 +333,7 @@ pub struct NakedFn {
     pub name: String,
     /// The text of its `asm` statements, a line each.
     pub text: String,
+    pub placement: Placement,
     pub span: Span,
 }
 
@@ -340,6 +343,7 @@ pub struct FnDef {
     pub params: Vec<(CType, String)>,
     pub body: Vec<Stmt>,
     pub noinline: bool,
+    pub placement: Placement,
     pub span: Span,
     /// Where the body opens.
     pub body_span: Span,

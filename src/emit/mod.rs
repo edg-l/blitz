@@ -8,6 +8,7 @@ pub mod mem_fold;
 pub mod object;
 pub mod peephole;
 pub mod phi_elim;
+pub mod placement;
 pub mod relax;
 pub mod unwind;
 pub mod waste;

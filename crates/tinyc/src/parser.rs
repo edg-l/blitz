@@ -5,12 +5,14 @@ use crate::ast::{
 };
 use crate::error::TinyErr;
 use crate::lexer::{Span, SpannedToken, Token};
+use blitzgen::ir::function::Placement;
 
-/// What `__attribute__((...))` in front of a definition can say.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Attribute {
-    Noinline,
-    Naked,
+/// What the `__attribute__((...))` of a definition say.
+#[derive(Default)]
+struct Attributes {
+    noinline: bool,
+    naked: bool,
+    placement: Placement,
 }
 
 enum FnOrForward {
@@ -72,7 +74,8 @@ impl Parser {
             {
                 struct_defs.push(p.parse_struct_def()?);
             } else {
-                let attribute = p.try_parse_attribute()?;
+                let mut attributes = Attributes::default();
+                p.parse_attributes(&mut attributes)?;
 
                 // Save position to disambiguate function vs global variable.
                 let save_pos = p.pos;
@@ -84,7 +87,7 @@ impl Parser {
                 if p.at(Token::LParen) {
                     // Function definition or forward declaration: restore and re-parse.
                     p.pos = save_pos;
-                    match p.parse_function_or_forward_decl(attribute)? {
+                    match p.parse_function_or_forward_decl(attributes)? {
                         FnOrForward::Fn(f) => functions.push(f),
                         FnOrForward::Naked(f, declared) => {
                             naked_functions.push(f);
@@ -94,7 +97,7 @@ impl Parser {
                     }
                 } else {
                     // Global variable declaration.
-                    if attribute.is_some() {
+                    if attributes.noinline || attributes.naked {
                         return Err(TinyErr {
                             line: name_span.line,
                             col: name_span.col,
@@ -103,6 +106,7 @@ impl Parser {
                     }
                     // Parse optional array dimensions.
                     let ty = p.parse_array_dims(ty)?;
+                    p.parse_attributes(&mut attributes)?;
 
                     // Parse optional initializer.
                     let init = if p.at(Token::Assign) {
@@ -129,6 +133,7 @@ impl Parser {
                         name,
                         ty,
                         init,
+                        placement: attributes.placement,
                         span: name_span,
                     });
                 }
@@ -549,29 +554,54 @@ impl Parser {
         Ok((params, variadic))
     }
 
-    /// Try to parse `__attribute__((noinline))` or `__attribute__((naked))`.
-    fn try_parse_attribute(&mut self) -> Result<Option<Attribute>, TinyErr> {
-        if !matches!(self.peek(), Token::Ident(s) if s == "__attribute__") {
-            return Ok(None);
-        }
-        self.advance(); // __attribute__
-        self.expect(Token::LParen)?;
-        self.expect(Token::LParen)?;
-        let attr_tok = self.advance().clone();
-        let attribute = match &attr_tok.token {
-            Token::Ident(s) if s == "noinline" => Attribute::Noinline,
-            Token::Ident(s) if s == "naked" => Attribute::Naked,
-            other => {
-                return Err(TinyErr {
-                    line: attr_tok.span.line,
-                    col: attr_tok.span.col,
-                    msg: format!("unsupported attribute: {other:?}"),
-                });
+    /// Reads any number of `__attribute__((...))` into `attributes`.
+    fn parse_attributes(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
+        while matches!(self.peek(), Token::Ident(s) if s == "__attribute__") {
+            self.advance();
+            self.expect(Token::LParen)?;
+            self.expect(Token::LParen)?;
+            self.parse_attribute(attributes)?;
+            while self.at(Token::Comma) {
+                self.advance();
+                self.parse_attribute(attributes)?;
             }
+            self.expect(Token::RParen)?;
+            self.expect(Token::RParen)?;
+        }
+        Ok(())
+    }
+
+    fn parse_attribute(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
+        let span = *self.span();
+        let error = |msg| TinyErr {
+            line: span.line,
+            col: span.col,
+            msg,
         };
-        self.expect(Token::RParen)?;
-        self.expect(Token::RParen)?;
-        Ok(Some(attribute))
+        let name = self.expect_ident("attribute")?;
+        match name.as_str() {
+            "noinline" => attributes.noinline = true,
+            "naked" => attributes.naked = true,
+            "section" => {
+                self.expect(Token::LParen)?;
+                attributes.placement.section = Some(self.parse_strings()?);
+                self.expect(Token::RParen)?;
+            }
+            "aligned" => {
+                self.expect(Token::LParen)?;
+                let align = match self.advance().token {
+                    Token::IntLit(ref c) => usize::try_from(c.bits).unwrap_or(0),
+                    _ => 0,
+                };
+                if !align.is_power_of_two() {
+                    return Err(error("an alignment has to be a power of two".into()));
+                }
+                attributes.placement.align = attributes.placement.align.max(align);
+                self.expect(Token::RParen)?;
+            }
+            other => return Err(error(format!("unsupported attribute: {other}"))),
+        }
+        Ok(())
     }
 
     fn at_asm(&self) -> bool {
@@ -703,7 +733,7 @@ impl Parser {
 
     fn parse_function_or_forward_decl(
         &mut self,
-        attribute: Option<Attribute>,
+        attributes: Attributes,
     ) -> Result<FnOrForward, TinyErr> {
         // <type> name(<params>) { body }   -- function definition
         // <type> name(<params>) ;          -- forward declaration
@@ -716,6 +746,13 @@ impl Parser {
 
         // Forward declaration: semicolon instead of body
         if self.at(Token::Semi) {
+            if attributes.placement != Placement::default() {
+                return Err(TinyErr {
+                    line: fn_span.line,
+                    col: fn_span.col,
+                    msg: "a section or an alignment goes on the function's definition".into(),
+                });
+            }
             self.advance();
             let param_types = params.into_iter().map(|p| p.ty).collect();
             return Ok(FnOrForward::Forward(ExternDecl {
@@ -736,7 +773,7 @@ impl Parser {
                 msg: "variadic function definitions are not supported".into(),
             });
         }
-        if attribute == Some(Attribute::Naked) {
+        if attributes.naked {
             let declared = ExternDecl {
                 name: name.clone(),
                 return_type,
@@ -748,6 +785,7 @@ impl Parser {
             let naked = NakedFn {
                 name,
                 text,
+                placement: attributes.placement,
                 span: fn_span,
             };
             return Ok(FnOrForward::Naked(naked, declared));
@@ -770,7 +808,8 @@ impl Parser {
             return_type,
             params,
             body,
-            noinline: attribute == Some(Attribute::Noinline),
+            noinline: attributes.noinline,
+            placement: attributes.placement,
             span: fn_span,
             body_span,
         }))

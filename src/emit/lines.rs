@@ -7,6 +7,7 @@ use super::debug_info::{
 };
 use super::mem_fold::writes_memory;
 use super::object::FunctionInfo;
+use super::placement::Placed;
 use super::unwind::{sleb, uleb};
 use crate::ir::source::{FunctionSource, Line, ModuleSource};
 use crate::x86::inst::MachInst;
@@ -124,13 +125,17 @@ const DW_LNE_SET_ADDRESS: u8 = 0x02;
 const STANDARD_OPERANDS: [u8; 12] = [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
 
 /// The `.debug_line` section: each function's rows as a sequence of its own.
-pub fn debug_line(source: &ModuleSource, functions: &[FunctionInfo]) -> DebugSection {
+pub(super) fn debug_line(
+    source: &ModuleSource,
+    functions: &[Placed<FunctionInfo>],
+) -> DebugSection {
     let mut out = DebugSection::default();
     out.counted(|out| {
         out.bytes.extend(DWARF_VERSION);
         out.bytes.extend([ADDRESS_SIZE, 0]); // No segment selector.
         out.counted(|out| line_header(out, source));
-        for func in functions.iter().filter(|func| !func.source.rows.is_empty()) {
+        let has_rows = |func: &&Placed<FunctionInfo>| !func.item.source.rows.is_empty();
+        for func in functions.iter().filter(has_rows) {
             line_sequence(out, func);
         }
     });
@@ -158,9 +163,10 @@ fn line_header(out: &mut DebugSection, source: &ModuleSource) {
     }
 }
 
-fn line_sequence(out: &mut DebugSection, func: &FunctionInfo) {
+fn line_sequence(out: &mut DebugSection, placed: &Placed<FunctionInfo>) {
+    let func = placed.item;
     out.bytes.extend([0, 1 + ADDRESS_SIZE, DW_LNE_SET_ADDRESS]);
-    out.address(DebugTarget::Text, func.offset);
+    out.address(DebugTarget::Section(placed.section), placed.offset);
     let (mut at, mut line, mut is_statement) = (0, 1, true);
     for row in &func.source.rows {
         out.bytes.push(DW_LNS_ADVANCE_PC);

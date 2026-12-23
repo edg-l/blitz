@@ -16,7 +16,7 @@ use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
-use crate::ir::function::Function;
+use crate::ir::function::{Function, Placement};
 use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
@@ -342,6 +342,7 @@ impl<'a> Body<'a> {
                 name: name.clone(),
                 offset: 0,
                 size: encoder.buf.len(),
+                placement: self.func.placement.clone(),
                 unwind: Some(unwind.finish(encoder.buf.len())),
                 source: SourceMap {
                     source: self.func.source.clone(),
@@ -483,7 +484,7 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
         .map(|bits| GlobalInfo {
             name: vconst_symbol(bits),
             size: 16,
-            align: 16,
+            placement: Placement::aligned(16),
             init: Some(bits.to_le_bytes().to_vec()),
         })
         .collect()

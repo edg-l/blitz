@@ -1,0 +1,14 @@
+The line table gives code in another section an address in .text.
+check: bash tests/run_lines.sh tests/lit/functions/sections.c
+
+--- a/src/emit/lines.rs
++++ b/src/emit/lines.rs
+@@ -166,7 +166,7 @@ fn line_header(out: &mut DebugSection, source: &ModuleSource) {
+ fn line_sequence(out: &mut DebugSection, placed: &Placed<FunctionInfo>) {
+     let func = placed.item;
+     out.bytes.extend([0, 1 + ADDRESS_SIZE, DW_LNE_SET_ADDRESS]);
+-    out.address(DebugTarget::Section(placed.section), placed.offset);
++    out.address(DebugTarget::Section(0), placed.offset);
+     let (mut at, mut line, mut is_statement) = (0, 1, true);
+     for row in &func.source.rows {
+         out.bytes.push(DW_LNS_ADVANCE_PC);

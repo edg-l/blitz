@@ -13,7 +13,7 @@ use std::process::Command;
 use blitzgen::compile::{CompileOptions, compile_module_with_globals};
 use blitzgen::ir::builder::FunctionBuilder;
 use blitzgen::ir::condcode::CondCode;
-use blitzgen::ir::function::Function;
+use blitzgen::ir::function::{Function, Placement};
 use blitzgen::ir::source::Line;
 use blitzgen::ir::types::Type;
 
@@ -174,7 +174,13 @@ pub(crate) fn main() {
     let functions = vec![kernel(), print()];
     let mut obj =
         compile_module_with_globals(functions, &options, vec![], rodata, vec![]).expect("compiles");
-    obj.append_code("outb", OUTB.to_vec(), vec![], Line::NONE);
+    obj.append_code(
+        "outb",
+        Placement::default(),
+        OUTB.to_vec(),
+        vec![],
+        Line::NONE,
+    );
 
     if Command::new("qemu-system-x86_64")
         .arg("--version")
