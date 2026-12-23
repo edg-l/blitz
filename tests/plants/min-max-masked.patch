@@ -1,0 +1,14 @@
+A largest masked every round is masked once at the end.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/compile/vectorize/reduce.rs
++++ b/src/compile/vectorize/reduce.rs
+@@ -364,7 +364,7 @@
+     let commutes = match combine {
+         Combine::Add => low_bits,
+         Combine::And | Combine::Or | Combine::Xor => true,
+-        Combine::Pick(_) => false,
++        Combine::Pick(_) => true,
+     };
+     commutes.then_some((combine, terms, mask))
+ }

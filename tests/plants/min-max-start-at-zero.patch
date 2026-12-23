@@ -1,0 +1,14 @@
+Lanes looking for the largest start at zero, which beats every negative element.
+check: bash tests/fuzz/run_fuzz.sh 600 cond
+
+--- a/src/compile/vectorize/reduce.rs
++++ b/src/compile/vectorize/reduce.rs
+@@ -75,7 +75,7 @@
+         match self {
+             Combine::Add | Combine::Or | Combine::Xor => 0,
+             Combine::And => -1,
+-            Combine::Pick(CondCode::Sgt) => lowest,
++            Combine::Pick(CondCode::Sgt) => 0,
+             Combine::Pick(CondCode::Slt) => !lowest,
+             Combine::Pick(CondCode::Ugt) => 0,
+             Combine::Pick(CondCode::Ult) => -1,

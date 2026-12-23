@@ -784,6 +784,8 @@ optimization/vectorize_gather.c	O0	1066	5593	265	326	210	208
 optimization/vectorize_gather.c	O1	482	2086	5	20	71	11
 optimization/vectorize_lanes.c	O0	533	3050	131	167	106	110
 optimization/vectorize_lanes.c	O1	266	1190	0	0	54	4
+optimization/vectorize_min_max.c	O0	1063	5605	309	365	161	153
+optimization/vectorize_min_max.c	O1	560	2349	3	7	142	15
 optimization/vectorize_mul32.c	O0	348	1746	87	106	68	70
 optimization/vectorize_mul32.c	O1	199	890	0	0	42	5
 optimization/vectorize_outer.c	O0	850	4681	213	271	169	178

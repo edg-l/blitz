@@ -46,6 +46,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
@@ -517,6 +518,24 @@ function and updates another under an `if`. While any array handed out counted f
 them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
 (`compile::escape`), where clang has 5.7M. No other program changed.
 
+
+## The largest and the smallest element: 2.2 times
+
+A `Select` between the two values its own comparison orders is a reduction
+(`Combine::Pick`): a compare makes the mask and a blend takes the winners. SSE2 has no
+`pmaxsd`, so it is `pcmpgtd` and three bitwise operations, signed or, with the top bit flipped,
+unsigned. `min_max` on Zen 4, millions of cycles at 100 arguments:
+
+```
+scalar, before               25.5
+blitz                        11.4
+one accumulator, by hand     11.3   either blend, xor-and-xor or and-andnot-or
+two accumulators, by hand     7.8
+clang -O2                     7.5   (two)
+gcc -O2                      25.2   (scalar)
+```
+
+A largest that is masked each round stays scalar, since a mask changes which value is larger.
 
 ## Unsigned counters and `!=` tests
 

@@ -171,7 +171,11 @@ pub(super) fn splice(
     // Every accumulator starts at its operation's identity.
     let mut preheader_extra: Vec<ClassId> = reductions
         .iter()
-        .map(|r| Translator::vec(egraph, VecOp::Const(r.combine.identity()), &[]))
+        .map(|r| {
+            let lanes = r.acc_lanes();
+            let identity = r.combine.identity(&lanes.lane_type());
+            Translator::vec(egraph, VecOp::Const(lanes.splat_bits(identity)), &[])
+        })
         .collect();
     if let Some(induction) = induction {
         param_types.push(Type::V128);
@@ -289,7 +293,7 @@ fn next_accumulator(
                 let zero = Translator::vec(egraph, VecOp::Const(0), &[]);
                 Translator::vec(egraph, VecOp::Sub(acc_lanes), &[zero, v])
             }
-            (Some(a), false) => Translator::vec(egraph, r.combine.lanes(acc_lanes), &[a, v]),
+            (Some(a), false) => r.combine.in_lanes(egraph, acc_lanes, a, v),
             (Some(a), true) => Translator::vec(egraph, VecOp::Sub(acc_lanes), &[a, v]),
         });
     }
@@ -299,11 +303,7 @@ fn next_accumulator(
         ReductionKind::Bytes => Translator::vec(egraph, VecOp::SumBytes, &[addend]),
         ReductionKind::Words => Translator::vec(egraph, VecOp::SumWordPairs, &[addend]),
     };
-    Ok(Translator::vec(
-        egraph,
-        r.combine.lanes(acc_lanes),
-        &[acc, addend],
-    ))
+    Ok(r.combine.in_lanes(egraph, acc_lanes, acc, addend))
 }
 
 /// Where a loop is entered, and what its values are there.
@@ -446,7 +446,7 @@ fn fold_on_exit(
         } else {
             egraph.add_op(PureOp::Trunc(r.ty.clone()), &[total])
         };
-        let combined = egraph.add_op(r.combine.scalar(), &[scalars[r.param_idx], total]);
+        let combined = r.combine.in_scalars(egraph, scalars[r.param_idx], total);
         let Some(mask) = r.mask else {
             to_scalar[r.param_idx] = combined;
             continue;

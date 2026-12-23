@@ -11,12 +11,12 @@ wrong.
 
 ## Where it stands
 
-- **`x0.78` against `gcc -O2` (14.2), `x1.03` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.76` against `gcc -O2` (14.2), `x1.00` against `clang -O2` (23.1)**: cycles, geomean over
   the 28 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
   Worst against gcc: `struct_fields` (`x1.28`), `float_reduce` (`x1.14`), `sort_search` (`x1.14`), `matmul_rt` (`x1.11`).
   Without `matmul_arg`, `global_random`, `clamp` and `min_max`, which were added for shapes the others
   lack, it is `x0.80` and `x1.00`: compare that with any figure over 24 kernels.
-  Worst against clang: `min_max` (`x3.38`), `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `early_exit` (`x1.42` to `x1.50`),
+  Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `min_max` (`x1.54`), `early_exit` (`x1.42` to `x1.50`),
   `struct_fields` (`x1.33`), `transpose` (`x1.27`).
   gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
   `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
@@ -96,18 +96,20 @@ where one target and one e-graph can do what gcc and clang do not.
   needs its lanes reversed with `pshufd`), a value that is not
   lane-wise (division, a load through an index array), recurrences that are not reductions,
   and two pointers that may overlap and move at different strides.
-  A second accumulator is worth 6% to 11% on a plain sum in clang's code. Bodies are copied
+  A second accumulator is worth 6% to 11% on a plain sum in clang's code and 32% on `min_max`
+  (11.4M to 7.8M cycles by hand), whose step waits three operations on the last one. Bodies are copied
   for loops of constant length only: one with a length known at run time needs a loop for
   the vectors left over.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load apart from every store, proved or
-  compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: min/max reductions: a max loop is `p = Select(v > p, v, p)`, whose condition reads the total,
-  and `reduce::step_of` takes only a step that adds to it. An outer loop's chains still have
+  compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: the position of the largest, whose choice reads another total, and a largest of 64-bit
+  or floating-point values. An outer loop's chains still have
   to be free of branches.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
-  *First*: min/max reductions. Time a max loop by hand before building it.
+  *First*: a second accumulator for a loop of runtime length, which needs a loop for the
+  one vector left over.
 
 ### Small, each measured or seen once
 

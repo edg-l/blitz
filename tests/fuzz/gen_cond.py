@@ -7,7 +7,8 @@ wrong first where a comparison's order, sign or width is, or where an arm that
 leaves the total alone is forgotten. So these vary: the element type; every
 comparison, against constants at, around and past the type's ends, another array and the
 counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `?:`;
-one to three totals under add, subtract, and, or, xor; right
+one to three totals under add, subtract, and, or, xor, or keeping the largest or the
+smallest, spelled with the comparison either way round; right
 shifts, and short loops over an element's bits inside the loop; a condition or an arm that
 reads a value an earlier `if` chose; elements stored from a choice; lengths around a
 vector's; elements read once into a variable or again at each use, in the arms too; a
@@ -32,7 +33,7 @@ BITS = {"char": 8, "unsigned char": 8, "short": 16, "unsigned short": 16,
 COMPARE = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
            ">=": lambda a, b: a >= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
 COMBINE = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "&": lambda a, b: a & b,
-           "|": lambda a, b: a | b, "^": lambda a, b: a ^ b}
+           "|": lambda a, b: a | b, "^": lambda a, b: a ^ b, "max": max, "min": min}
 
 
 def signed(ty):
@@ -126,18 +127,42 @@ class Gen:
         if BITS[self.ty] < 32:
             options += [(f"(v >> {by})", lambda e: e["v"] >> by)] * 2
         options.append((f"((w >> {by}) & 1023)", lambda e: (e["w"] >> by) & 1023))
+        if self.sum == "int":
+            # Never positive, so a largest that starts too high shows.
+            options += [("0 - (w & 4095) - 1", lambda e: -(e["w"] & 4095) - 1)] * 2
         text, f = r.choice(options)
         return f"({self.sum})({text})", f
 
+    def operation(self, t):
+        return self.r.choice("+-") if self.kind[t] == "+" else self.kind[t]
+
+    def combined(self, op, total, value):
+        """What `step` leaves in the total: the value is converted before it is compared."""
+        return fit(self.sum, COMBINE[op](total, fit(self.sum, value)))
+
+    def step(self, t, op, value):
+        """The statement that combines `value` into the total `t`."""
+        name = f"t{t}"
+        if op not in ("max", "min"):
+            return f"{name} = {name} {op} {value};"
+        r = self.r
+        order = r.choice([">", ">="] if op == "max" else ["<", "<="])
+        turned = {">": "<", ">=": "<=", "<": ">", "<=": ">="}[order]
+        return r.choice([
+            f"{name} = {value} {order} {name} ? {value} : {name};",
+            f"{name} = {name} {turned} {value} ? {value} : {name};",
+            f"{name} = {name} {order} {value} ? {name} : {value};",
+            f"if ({value} {order} {name}) {{ {name} = {value}; }}",
+        ])
+
     def update(self, t):
-        ops = "+-" if self.kind[t] == "+" else self.kind[t]
-        op = self.r.choice(ops)
+        op = self.operation(t)
         value = self.value()
         name = f"t{t}"
 
         def run(e):
-            e[name] = fit(self.sum, COMBINE[op](e[name], value[1](e)))
-        return [f"{name} = {name} {op} {value[0]};"], run
+            e[name] = self.combined(op, e[name], value[1](e))
+        return [self.step(t, op, value[0])], run
 
     def arm(self, targets, depth):
         """A sequence of statements for one side."""
@@ -182,7 +207,7 @@ class Gen:
         step = r.choice([1, 1, 1, 2])
         values = [first + k * step for k in range(rounds) if first + k * step < 32]
         mask, name = r.choice([1, 1, 3, 255]), f"t{t}"
-        op = r.choice("+-") if self.kind[t] == "+" else self.kind[t]
+        op = self.operation(t)
         text, f = r.choice([
             (f"((v >> k) & {mask})", lambda e, k: (e["v"] >> k) & mask),
             (f"((w >> k) & {mask}) * k", lambda e, k: ((e["w"] >> k) & mask) * k),
@@ -194,8 +219,8 @@ class Gen:
         def run(e):
             for k in values:
                 if not guard or e["v"] > k:
-                    e[name] = fit(self.sum, COMBINE[op](e[name], f(e, k)))
-        body = [f"{name} = {name} {op} ({self.sum})({text});"]
+                    e[name] = self.combined(op, e[name], f(e, k))
+        body = [self.step(t, op, f"({self.sum})({text})")]
         if guard:
             body = [f"if (v > ({self.ty})k) {{", f"    {body[0]}", "}"]
         lines = [f"for (int k = {first}; k < {values[-1] + 1}; k = k + {step}) {{"]
@@ -209,13 +234,13 @@ class Gen:
         cell, name = f"b[{'i' if at is None else at}]", f"t{t}"
         to = r.choice([None, r.randrange(0, 70)])
         target = f"b[{'i' if to is None else to}]"
-        read = f"{name} = {name} {self.kind[t]} ({self.sum})({cell} & 1023);"
+        read = self.step(t, self.kind[t], f"({self.sum})({cell} & 1023)")
         k, cond, shape = r.randrange(0, 100), self.comparison(), r.choice(["arm", "arms", "loop", "none"])
         rounds = r.choice([1, 2, 5])
 
         def load(e):
             v = e["b"][e["i"] if at is None else at] & 1023
-            e[name] = fit(self.sum, COMBINE[self.kind[t]](e[name], v))
+            e[name] = self.combined(self.kind[t], e[name], v)
 
         def put(e, v):
             e["b"][e["i"] if to is None else to] = v
@@ -279,8 +304,8 @@ class Gen:
         after = self.kind and r.random() < 0.6
 
         def total(e):
-            e["t0"] = fit(self.sum, COMBINE[self.kind[0]](e["t0"], e["b"][e["i"]] & 1023))
-        read = f"t0 = t0 {self.kind[0]} ({self.sum})(b[i] & 1023);" if self.kind else ""
+            e["t0"] = self.combined(self.kind[0], e["t0"], e["b"][e["i"]] & 1023)
+        read = self.step(0, self.kind[0], f"({self.sum})(b[i] & 1023)") if self.kind else ""
 
         def run(e):
             if early:
@@ -346,7 +371,7 @@ class Gen:
         self.chosen = False
         n = r.choice([0, 1, 3, 4, 5, 8, 15, 16, 17, 33, 64, 67])
         totals = r.randrange(1, 4) if BITS[self.ty] == 32 or r.random() < 0.3 else 0
-        self.kind = [r.choice("++++&|^") for _ in range(totals)]
+        self.kind = [r.choice([*"++++&|^", "max", "min", "max"]) for _ in range(totals)]
         s = r.randrange(0, 100)
         parts = []
         stores = totals == 0 or r.random() < 0.3
@@ -402,6 +427,9 @@ class Gen:
                     f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }"]
         a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], list(range(70))
         starts = [r.choice([0, 1, 1000, -1 if self.sum == "int" else 77]) for _ in range(totals)]
+        # Mostly one the first elements beat.
+        far = {"max": -9000 if self.sum == "int" else 0, "min": 9000}
+        starts = [far[k] if k in far and r.random() < 0.7 else v for k, v in zip(self.kind, starts)]
         e = {"s": s, "b": b, **{f"t{t}": v for t, v in enumerate(starts)}}
         try:
             for i in range(n):

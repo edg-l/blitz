@@ -39,7 +39,7 @@ matmul_arg.c	O1	283	1257	9	31	32	14
 matmul_rt.c	O0	502	2967	137	171	90	96
 matmul_rt.c	O1	220	1049	2	3	23	10
 min_max.c	O0	424	2208	117	140	71	73
-min_max.c	O1	90	378	1	1	22	4
+min_max.c	O1	181	778	1	1	39	4
 mixed_width.c	O0	510	3104	153	178	83	85
 mixed_width.c	O1	180	870	1	2	23	4
 nested_carried.c	O0	417	2402	110	139	81	84

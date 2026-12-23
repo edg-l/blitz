@@ -234,11 +234,7 @@ impl Translator<'_> {
                 let (mask, picks_first) = self.mask(egraph, cc, child(0))?;
                 let (a, b) = (self.of(egraph, child(1))?, self.of(egraph, child(2))?);
                 let (yes, no) = if picks_first { (a, b) } else { (b, a) };
-                // `no ^ ((yes ^ no) & mask)`, which the rules shorten where
-                // one side is zero.
-                let differ = Self::vec(egraph, VecOp::Xor, &[yes, no]);
-                let flip = Self::vec(egraph, VecOp::And, &[differ, mask]);
-                Some(Self::vec(egraph, VecOp::Xor, &[no, flip]))
+                Some(blend(egraph, mask, yes, no))
             }
             _ => None,
         }
@@ -339,30 +335,51 @@ impl Translator<'_> {
             return None;
         }
         let (a, b, cc) = self.at_lane_width(egraph, node.children[0], node.children[1], cc)?;
-        let (mut a, mut b) = (self.of(egraph, a)?, self.of(egraph, b)?);
-        if matches!(
-            cc,
-            CondCode::Ult | CondCode::Ule | CondCode::Ugt | CondCode::Uge
-        ) {
-            // Flipping the top bit turns the unsigned order into the signed one.
-            let top = lanes.splat_bits(1 << (lanes.lane_bits() - 1));
-            let top = Self::vec(egraph, VecOp::Const(top), &[]);
-            a = Self::vec(egraph, VecOp::Xor, &[a, top]);
-            b = Self::vec(egraph, VecOp::Xor, &[b, top]);
-        }
-        let (op, args, holds) = match cc {
-            CondCode::Eq => (VecOp::Eq(lanes), [a, b], true),
-            CondCode::Ne => (VecOp::Eq(lanes), [a, b], false),
-            CondCode::Sgt | CondCode::Ugt => (VecOp::Gt(lanes), [a, b], true),
-            CondCode::Sle | CondCode::Ule => (VecOp::Gt(lanes), [a, b], false),
-            CondCode::Slt | CondCode::Ult => (VecOp::Gt(lanes), [b, a], true),
-            CondCode::Sge | CondCode::Uge => (VecOp::Gt(lanes), [b, a], false),
-            CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => {
-                return None;
-            }
-        };
-        Some((Self::vec(egraph, op, &args), holds))
+        let (a, b) = (self.of(egraph, a)?, self.of(egraph, b)?);
+        compare_lanes(egraph, lanes, cc, a, b)
     }
+}
+
+/// Lanes of all ones where `a cc b` comes out one way and of zeros where it comes out
+/// the other, and whether the ones are where it holds. Lanes of up to 32 bits.
+pub(super) fn compare_lanes(
+    egraph: &mut EGraph,
+    lanes: Lanes,
+    cc: CondCode,
+    mut a: ClassId,
+    mut b: ClassId,
+) -> Option<(ClassId, bool)> {
+    if matches!(
+        cc,
+        CondCode::Ult | CondCode::Ule | CondCode::Ugt | CondCode::Uge
+    ) {
+        // Flipping the top bit turns the unsigned order into the signed one.
+        let top = lanes.splat_bits(1 << (lanes.lane_bits() - 1));
+        let top = Translator::vec(egraph, VecOp::Const(top), &[]);
+        a = Translator::vec(egraph, VecOp::Xor, &[a, top]);
+        b = Translator::vec(egraph, VecOp::Xor, &[b, top]);
+    }
+    let (op, args, holds) = match cc {
+        CondCode::Eq => (VecOp::Eq(lanes), [a, b], true),
+        CondCode::Ne => (VecOp::Eq(lanes), [a, b], false),
+        CondCode::Sgt | CondCode::Ugt => (VecOp::Gt(lanes), [a, b], true),
+        CondCode::Sle | CondCode::Ule => (VecOp::Gt(lanes), [a, b], false),
+        CondCode::Slt | CondCode::Ult => (VecOp::Gt(lanes), [b, a], true),
+        CondCode::Sge | CondCode::Uge => (VecOp::Gt(lanes), [b, a], false),
+        CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => {
+            return None;
+        }
+    };
+    Some((Translator::vec(egraph, op, &args), holds))
+}
+
+/// `yes` in the lanes `mask` is ones in and `no` in the others.
+///
+/// Built as `no ^ ((yes ^ no) & mask)`, which the rules shorten where one side is zero.
+pub(super) fn blend(egraph: &mut EGraph, mask: ClassId, yes: ClassId, no: ClassId) -> ClassId {
+    let differ = Translator::vec(egraph, VecOp::Xor, &[yes, no]);
+    let flip = Translator::vec(egraph, VecOp::And, &[differ, mask]);
+    Translator::vec(egraph, VecOp::Xor, &[no, flip])
 }
 
 /// Lane `k` of `v` as a scalar of the lane type: shuffled down to lane 0 by

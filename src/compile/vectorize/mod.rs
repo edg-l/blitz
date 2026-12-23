@@ -754,6 +754,7 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
     };
     let reduces = |f: &dyn Fn(&Reduction) -> bool| plan.reductions.iter().any(f);
     let adds = |r: &Reduction| r.combine == reduce::Combine::Add;
+    let picks = |r: &Reduction| matches!(r.combine, reduce::Combine::Pick(_));
     let cases = [
         ("vec-constant-length", counter.range().is_some()),
         ("vec-overlap-check", !plan.checks.is_empty()),
@@ -779,7 +780,8 @@ fn count_shape(plan: &Plan, counter_in_lanes: bool) {
             "vec-sum-words",
             reduces(&|r| matches!(r.kind, ReductionKind::Words)),
         ),
-        ("vec-bitwise", reduces(&|r| !adds(r))),
+        ("vec-bitwise", reduces(&|r| !adds(r) && !picks(r))),
+        ("vec-min-max", reduces(&picks)),
         ("vec-masked", reduces(&|r| r.mask.is_some())),
         ("vec-branches", !plan.joins.is_empty()),
         ("vec-uniform-load", !plan.uniform_loads.is_empty()),

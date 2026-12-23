@@ -4,7 +4,8 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use crate::egraph::EGraph;
+use crate::egraph::{EGraph, ENode};
+use crate::ir::condcode::CondCode;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
@@ -14,7 +15,7 @@ use crate::compile::indvar::{header_arg, induction_vars, single_node};
 use crate::compile::licm::LoopInfo;
 
 use super::flatten::Joins;
-use super::translate::Translator;
+use super::translate::{Translator, blend, compare_lanes};
 
 /// A header parameter the loop only combines into: `p = p op g` on the back
 /// edge, with `op` associative and commutative and `g` not reading `p`. Lanes
@@ -48,45 +49,109 @@ pub(super) enum Combine {
     And,
     Or,
     Xor,
+    /// `a cc b ? a : b`, with `cc` one of the four strict orders: the largest or the
+    /// smallest, signed or not.
+    Pick(CondCode),
 }
 
 impl Combine {
-    pub(super) fn of(op: &Op) -> Option<Self> {
-        match op {
-            Op::Pure(PureOp::Add) => Some(Combine::Add),
-            Op::Pure(PureOp::And) => Some(Combine::And),
-            Op::Pure(PureOp::Or) => Some(Combine::Or),
-            Op::Pure(PureOp::Xor) => Some(Combine::Xor),
-            _ => None,
-        }
+    /// The operation of `node` and the two values it combines.
+    fn of(egraph: &EGraph, joins: &Joins, node: &ENode) -> Option<(Self, [ClassId; 2])> {
+        let combine = match node.op {
+            Op::Pure(PureOp::Add) => Combine::Add,
+            Op::Pure(PureOp::And) => Combine::And,
+            Op::Pure(PureOp::Or) => Combine::Or,
+            Op::Pure(PureOp::Xor) => Combine::Xor,
+            Op::Pure(PureOp::Select(cc)) => return pick_of(egraph, joins, cc, &node.children),
+            _ => return None,
+        };
+        Some((combine, [node.children[0], node.children[1]]))
     }
 
-    /// The lane value combining leaves the other operand alone with, which
-    /// every accumulator lane starts at.
-    pub(super) fn identity(self) -> u128 {
+    /// The value of type `ty` that combining leaves the other operand alone with, which
+    /// every accumulator lane starts at. Sign-extended, as an `Iconst` holds it.
+    pub(super) fn identity(self, ty: &Type) -> i64 {
+        let lowest = -1i64 << (ty.bit_width() - 1);
         match self {
-            Combine::And => u128::MAX,
             Combine::Add | Combine::Or | Combine::Xor => 0,
+            Combine::And => -1,
+            Combine::Pick(CondCode::Sgt) => lowest,
+            Combine::Pick(CondCode::Slt) => !lowest,
+            Combine::Pick(CondCode::Ugt) => 0,
+            Combine::Pick(CondCode::Ult) => -1,
+            Combine::Pick(cc) => unreachable!("{cc:?} is no strict order"),
         }
     }
 
-    pub(super) fn lanes(self, lanes: Lanes) -> VecOp {
-        match self {
+    /// `a` and `b` combined lane by lane.
+    pub(super) fn in_lanes(
+        self,
+        egraph: &mut EGraph,
+        lanes: Lanes,
+        a: ClassId,
+        b: ClassId,
+    ) -> ClassId {
+        let op = match self {
             Combine::Add => VecOp::Add(lanes),
             Combine::And => VecOp::And,
             Combine::Or => VecOp::Or,
             Combine::Xor => VecOp::Xor,
-        }
+            Combine::Pick(cc) => {
+                let (mask, holds) = compare_lanes(egraph, lanes, cc, a, b)
+                    .expect("reductions_of admits only orders lanes have");
+                let (yes, no) = if holds { (a, b) } else { (b, a) };
+                return blend(egraph, mask, yes, no);
+            }
+        };
+        Translator::vec(egraph, op, &[a, b])
     }
 
-    pub(super) fn scalar(self) -> PureOp {
-        match self {
+    /// `a` and `b` combined as scalars.
+    pub(super) fn in_scalars(self, egraph: &mut EGraph, a: ClassId, b: ClassId) -> ClassId {
+        let op = match self {
             Combine::Add => PureOp::Add,
             Combine::And => PureOp::And,
             Combine::Or => PureOp::Or,
             Combine::Xor => PureOp::Xor,
-        }
+            Combine::Pick(cc) => {
+                let flags = egraph.add_op(PureOp::Icmp(cc), &[a, b]);
+                return egraph.add_op(PureOp::Select(cc), &[flags, a, b]);
+            }
+        };
+        egraph.add_op(op, &[a, b])
     }
+}
+
+/// A `Select` between the two values its own comparison orders, as the larger or the
+/// smaller of them.
+fn pick_of(
+    egraph: &EGraph,
+    joins: &Joins,
+    cc: CondCode,
+    children: &[ClassId],
+) -> Option<(Combine, [ClassId; 2])> {
+    let &[flags, yes, no] = children else {
+        return None;
+    };
+    let test = single_node(egraph, flags)?;
+    let (Op::Pure(PureOp::Icmp(_)), &[a, b]) = (&test.op, &test.children[..]) else {
+        return None;
+    };
+    // Which of two equal values is picked makes no difference.
+    let (strict, reversed) = match cc {
+        CondCode::Sgt | CondCode::Sge => (CondCode::Sgt, CondCode::Slt),
+        CondCode::Slt | CondCode::Sle => (CondCode::Slt, CondCode::Sgt),
+        CondCode::Ugt | CondCode::Uge => (CondCode::Ugt, CondCode::Ult),
+        CondCode::Ult | CondCode::Ule => (CondCode::Ult, CondCode::Ugt),
+        _ => return None,
+    };
+    let [a, b, yes, no] = [a, b, yes, no].map(|c| joins.resolve(egraph, c));
+    let cc = match (yes, no) {
+        arms if arms == (a, b) => strict,
+        arms if arms == (b, a) => reversed,
+        _ => return None,
+    };
+    Some((Combine::Pick(cc), [yes, no]))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,12 +229,15 @@ fn combine_in(
         return None;
     }
     let node = single_node(egraph, c)?;
+    if let Some((combine, _)) = Combine::of(egraph, joins, node) {
+        return Some(combine);
+    }
     match node.op {
         Op::Pure(PureOp::Select(_)) => [node.children[1], node.children[2]]
             .into_iter()
             .find_map(|arm| combine_in(egraph, joins, p, arm, depth + 1)),
         Op::Pure(PureOp::Sub) => Some(Combine::Add),
-        ref op => Combine::of(op),
+        _ => None,
     }
 }
 
@@ -215,13 +283,14 @@ impl Chain<'_> {
             .filter(|_| self.visits.get() < MAX_VISITS)
             .cloned()
         {
-            let subtracts = match node.op {
-                ref op if Combine::of(op) == Some(self.combine) => Some(false),
-                Op::Pure(PureOp::Sub) if self.combine == Combine::Add => Some(true),
+            let combined = match Combine::of(egraph, self.joins, &node) {
+                Some((combine, sides)) if combine == self.combine => Some((false, sides)),
+                _ if node.op == Op::Pure(PureOp::Sub) && self.combine == Combine::Add => {
+                    Some((true, [node.children[0], node.children[1]]))
+                }
                 _ => None,
             };
-            if let Some(subtracts) = subtracts {
-                let [a, b] = [node.children[0], node.children[1]];
+            if let Some((subtracts, [a, b])) = combined {
                 let left = self.collect(egraph, a, negated, terms)?;
                 let right = self.collect(egraph, b, negated ^ subtracts, terms)?;
                 return Some(left + right);
@@ -254,14 +323,14 @@ impl Chain<'_> {
 
     /// `terms` combined into one scalar value.
     fn total(&self, egraph: &mut EGraph, terms: &[Term]) -> ClassId {
-        let identity = self.combine.identity() as i64;
+        let identity = self.combine.identity(&self.ty);
         let identity = egraph.add_op(PureOp::Iconst(identity, self.ty.clone()), &[]);
         let mut total = None;
         for t in terms {
             total = Some(match (total, t.negated) {
                 (None, false) => t.class,
                 (acc, true) => egraph.add_op(PureOp::Sub, &[acc.unwrap_or(identity), t.class]),
-                (Some(acc), false) => egraph.add_op(self.combine.scalar(), &[acc, t.class]),
+                (Some(acc), false) => self.combine.in_scalars(egraph, acc, t.class),
             });
         }
         total.unwrap_or(identity)
@@ -271,7 +340,8 @@ impl Chain<'_> {
 /// `c` as `(p op g) & mask` with `mask` a constant that commutes with
 /// combining by `op`: any constant for a bitwise op, which works bit by bit, and
 /// for a sum the low `k` bits, since the sum's low bits depend only on the
-/// operands' low bits.
+/// operands' low bits. A mask changes which of two values is larger, so none commutes
+/// with [`Combine::Pick`].
 pub(super) fn masked_step_of(
     egraph: &mut EGraph,
     joins: &Joins,
@@ -291,7 +361,12 @@ pub(super) fn masked_step_of(
     };
     let (combine, terms) = step_of(egraph, joins, p, inner)?;
     let low_bits = value == -1 || (value > 0 && (value as u64 + 1).is_power_of_two());
-    (combine != Combine::Add || low_bits).then_some((combine, terms, mask))
+    let commutes = match combine {
+        Combine::Add => low_bits,
+        Combine::And | Combine::Or | Combine::Xor => true,
+        Combine::Pick(_) => false,
+    };
+    commutes.then_some((combine, terms, mask))
 }
 
 /// Every header parameter that is neither the counter nor carried unchanged,
@@ -335,6 +410,9 @@ pub(super) fn reductions_of(
         let lanes = Lanes::of(ty).ok_or("a reduction of a non-integer")?;
         if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
             return Err("a reduction narrower than 32 bits".into());
+        }
+        if matches!(combine, Combine::Pick(_)) && lanes != Lanes::I32x4 {
+            return Err("a largest or smallest of 64-bit values, which SSE2 cannot compare".into());
         }
         // A sum of one narrower element is summed into wider lanes by the
         // instruction made for it, whatever the accumulator's width.
@@ -405,7 +483,7 @@ pub(super) fn horizontal(
     let mut acc = v;
     for &imm in shuffles {
         let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);
-        acc = Translator::vec(egraph, combine.lanes(lanes), &[acc, swapped]);
+        acc = combine.in_lanes(egraph, lanes, acc, swapped);
     }
     Translator::vec(egraph, VecOp::Extract0(lanes), &[acc])
 }
