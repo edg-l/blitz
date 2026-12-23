@@ -11,20 +11,13 @@ wrong.
 
 ## Where it stands
 
-- **`x0.85` against `gcc -O2` (14.2), `x1.12` against `clang -O2` (23.1)**: cycles, geomean over
-  the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
-  By when they were added, against gcc and clang: the first 24 `x0.80` and `x1.00`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.59` and `x1.03`; the last 12 **`x1.11` and `x1.48`**. Those 12
+- **`x0.83` against `gcc -O2` (14.2), `x1.10` against `clang -O2` (23.1)**: cycles, geomean over
+  the 40 `live` kernels. By age: the first 24 are `x0.79` and `x0.99`; `matmul_arg`,
+  `global_random`, `clamp` and `min_max` `x0.56` and `x1.04`; the last 12 **`x1.04` and `x1.39`**. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
-  fairest guess at code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `blend_pixels` (`x1.80`), `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.27`),
-  `read_numbers` (`x1.17`). Worst against clang: `particles` (`x3.67`), `crc_bits` (`x2.99`), `blend_pixels` (`x2.40`),
-  `nested_carried` (`x1.81`), `tail_recursion` (`x1.78`), `heat_grid` (`x1.61`).
-  gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
-  `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
-  `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
-  The README's table and most of `docs/MEASURED.md` are from a Zen 3 Ryzen 5 5600 and clang 21: compare
-  a new timing only with one from the same machine.
+  closest there is to code nobody tuned for. Worst against gcc: `read_numbers` (`x1.31`, disturbed),
+  `struct_fields` and `tree_walk` (`x1.28`), `edit_distance` (`x1.27`). Worst against clang: `particles` (`x3.34`),
+  `crc_bits` (`x2.99`), `tail_recursion` (`x1.82`), `nested_carried` (`x1.80`).
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
