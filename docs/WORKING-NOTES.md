@@ -95,14 +95,15 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
   has an order worth 10%, and lost it when blocks were joined.
 
-6. **One ordering step.** The order is decided twice today. `schedule` orders the pure instructions by data
-  dependence and knows no loads, stores or calls (`is_effectful` always answers `false`). `order_by_barriers` then
-  sorts them into the groups between effectful ops. Loads, stores, calls and the branch would be nodes of the
-  one `ScheduleDag` instead, with edges for what must stay in order, and the groups go. This is for the structure:
-  the speed it was wanted for came from `block_join`, which makes the region a whole loop body. A perfect order
-  is worth 1.2% outside `blend_pixels`, so expect no cycles from it, and check that none are lost.
-  *First*: write down what the groups decide that a list scheduler would not (values late, results of calls first,
-  the branch's compare last), since each has to become a priority or an edge.
+6. **One ordering step, from the end of the block.** The order is decided twice today: `schedule` by data dependence,
+  then `order_by_barriers` by groups between effectful ops. A prototype replaces both group rules with one list
+  scheduler that works backwards with the loads, stores and calls as nodes. It passes every lit test, and most of
+  what the groups decide by hand follows from one rule: place an instruction late when that frees at least as many
+  registers as the expression it heads holds. Numbers and the failed variants: `docs/MEASURED.md`, "Ordering a
+  block from its end". It waits for `blend_pixels`, which loses the lucky position of its counter's step (+79%).
+  *First*: remove what makes that loop depend on position: vectorize bytes computed at a wider size (item 8), or store
+  the second byte without the shift. Then apply `~/.cache/blitz-perf/backward/prototype.patch`, without `BLITZ_STEP`,
+  delete the groups and `sort_by_group`, and run the fuzz sweep, which the prototype has not seen.
 
 7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

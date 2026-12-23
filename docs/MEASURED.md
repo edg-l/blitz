@@ -38,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [A loop index proved non-negative, and a price near zero](#a-loop-index-proved-non-negative-and-a-price-near-zero)
 - [A multiply on the slow chain, shortened after allocation](#a-multiply-on-the-slow-chain-shortened-after-allocation)
 - [Joining a block with the only one it leads to: x0.977 over the 40 kernels](#joining-a-block-with-the-only-one-it-leads-to-x0977-over-the-40-kernels)
+- [Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck](#ordering-a-block-from-its-end-29-fewer-spills-and-blend_pixels-loses-its-luck)
 - [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
 - [Distribution and reassociation rules](#distribution-and-reassociation-rules)
 - [Saturating the e-graph](#saturating-the-e-graph)
@@ -2899,6 +2900,29 @@ mistakes in the ordering, each now a rule:
 **Critical paths in real latencies: nothing.** With 3 for a multiply or `shld`, 4 for a load or a float operation,
 and 1 for the rest, in place of 1 for all, the geomean is +0.02% and `early_exit` loses 3.5%. A table of latencies
 would not make this scheduler better.
+
+## Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck
+
+A prototype list scheduler that places a block's last instruction first, with loads, stores and calls as nodes, in
+place of the barrier groups. Against the groups, over the 40 kernels and the programs whose size changed:
+
+```text
+spills -29%   reloads -18%   bytes -2.5%   instructions -1.2%   copies +1.3%
+cycles +0.31% geomean; -1.2% without blend_pixels (+79%)
+matmul_rt -15%   matmul_arg -12%   funnel_mix -10%   branchy_filter -3%   pointer_chase -3%
+```
+
+**A register's cost has to be counted for a whole expression.** Counted per instruction, a mask made of two halves of
+one loaded value seems to hold two registers, so it is computed early and waits: `branchy_filter` and `transpose`
+lost 11% to 12%. A constant holds nothing, since it is made where it is read.
+
+**Where a loop's step goes is worth 80% to one kernel and has no rule.** The code is the same instructions each time:
+
+| the step runs | `blend_pixels` | `matmul_rt` | `pointer_chase` | geomean |
+|---|---|---|---|---|
+| last | +79% | -15% | -3% | +0.31% |
+| as early as its readers allow | 0% | +1% | +5% | -0.15% |
+| after the loads | +80% | -15% | -6% | +0.54% |
 
 ## Better forms and better orders, searched: 2% together
 
