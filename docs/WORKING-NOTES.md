@@ -11,12 +11,14 @@ wrong.
 
 ## Where it stands
 
-- **`x0.790` against `gcc -O2`, `x1.008` against `clang -O2`**: cycles, geomean over
-  the 24 `live` kernels (`bash tests/run_perf.sh`, Zen 3 Ryzen 5 5600).
-  Worst against gcc: `struct_fields` (`x1.15`), `float_reduce` (`x1.14`), `hash_mix` (`x1.08`).
-  Worst against clang: `tail_recursion` (`x1.80`), `nested_carried` (`x1.67`), `call_in_pressure` (`x1.35`),
-  `early_exit` (`x1.32`), `array_stride` (`x1.29`).
-  `byte_copy`'s `x0.68` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+- **`x0.80` against `gcc -O2` (14.2), `x1.00` against `clang -O2` (23.1)**: cycles, geomean over
+  the 24 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
+  Worst against gcc: `struct_fields` (`x1.28`), `float_reduce` (`x1.14`), `sort_search` (`x1.14`), `matmul_rt` (`x1.11`).
+  Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `early_exit` (`x1.42` to `x1.50`),
+  `struct_fields` (`x1.33`), `transpose` (`x1.27`).
+  `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+  The README's table and most of `docs/MEASURED.md` are from a Zen 3 Ryzen 5 5600 and clang 21: compare
+  a new timing only with one from the same machine.
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
