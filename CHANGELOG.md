@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-23)
+
+Blitz can now build code it had no way to express: atomics, thread-local variables, inline assembly,
+kernels, and functions with the Windows calling convention. Debuggers get backtraces, source lines
+and variables. Over the 40 benchmark programs the code takes 21% fewer cycles than `gcc -O2` and 4%
+more than `clang -O2`.
+
+### Breaking
+
+- `GlobalInfo::align` is now `GlobalInfo::placement`, and `GlobalInfo` has a new field,
+  `thread_local`.
+- `Function` has new fields: `conv`, `machine_code`, `placement` and `source`. `FunctionInfo` has
+  `placement`, `unwind` and `source`, and `ObjectFile` has `module_source`.
+- `EffectfulOp` has a new variant, `Sync`, and its variants other than `Jump` carry a source line.
+  `Op::CallResult` carries the call's convention.
+- `CompileOptions` has new fields: `red_zone`, `sse`, `enable_store_join` and `enable_block_join`.
+- `schedule::ScheduleDag` and `schedule::schedule` are gone. The order of a block is decided in
+  `compile`.
+- The register lists in `x86::abi` (`GPR_ARG_REGS`, `CALLEE_SAVED` and the others) are now methods
+  of `CallConv`.
 
 ### Changed
 
@@ -32,7 +51,6 @@
 
 ### Added
 
-- `CompileOptions` has a new field, `enable_store_join`.
 - Code for a kernel can leave the red zone and the SSE registers alone:
   `CompileOptions::red_zone` and `CompileOptions::sse`, or `tinyc -mno-red-zone -mno-sse`.
 - A function or a global can go to a section of its own and have a larger alignment:

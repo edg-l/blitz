@@ -20,7 +20,7 @@ all Rust, with three direct dependencies and no LLVM to install.
 On its own set of 40 small benchmark programs, the code it generates takes **21% fewer cycles
 than `gcc -O2`** and 4% more than `clang -O2`. The set flatters it: of the 12 programs added
 last, picked for what the others lacked, one is 7 times faster than gcc's because blitz vectorizes
-it, and on the other 11 blitz takes 6% more cycles than gcc.
+it, and on the other 11 blitz takes 5% more cycles than gcc.
 
 ## Quick start
 
@@ -138,49 +138,67 @@ one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
 
 ## How fast is the generated code?
 
-CPU cycles relative to each compiler at `-O2`, on a Ryzen 5 5600, for the first 24 programs of
-the set, which are the ones blitz was tuned on. Lower is better.
-Below 1.00, blitz is faster.
+CPU cycles relative to each compiler at `-O2`, on a Ryzen 9 7940HS (Zen 4). Lower is better.
+Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned on.
 
-| | vs gcc 14.2 | vs clang 21.1 |
+| | vs gcc 14.2 | vs clang 23.1 |
 |---|:---:|:---:|
-| **Geometric mean, 24 loops** | **0.79** | **1.01** |
-| Best | 0.36 | 0.36 |
-| Worst | 1.15 | 1.80 |
+| **Geometric mean, all 40** | **0.79** | **1.04** |
+| The first 24 | 0.78 | 0.98 |
+| The last 12 | 0.89 | 1.19 |
+| The last 12 without `blend_pixels` | 1.05 | 1.40 |
+| Best | 0.15 | 0.19 |
+| Worst | 1.28 | 3.70 |
 
 <details>
-<summary>All 24 loops</summary>
+<summary>All 40 programs</summary>
 
-| Loop | vs gcc | vs clang |
+| Program | vs gcc | vs clang |
 |---|:---:|:---:|
-| `call_inlinable` | 0.36 | 0.36 |
-| `branchy_filter` | 0.38 | 0.99 |
-| `array_stride` | 0.41 | 1.29 |
-| `bitscan` | 0.44 | 0.96 |
-| `early_exit` | 0.57 | 1.32 |
-| `tail_recursion` | 0.57 | 1.80 |
-| `accum_pair` | 0.60 | 0.94 |
-| `byte_copy` | 0.68 | 0.45 |
-| `mixed_width` | 0.86 | 1.01 |
-| `state_machine` | 0.86 | 0.70 |
-| `call_in_pressure` | 0.93 | 1.35 |
-| `nested_carried` | 0.97 | 1.67 |
-| `pointer_chase` | 1.00 | 1.06 |
-| `histogram` | 1.00 | 1.21 |
+| `blend_pixels` | 0.15 | 0.19 |
+| `call_inlinable` | 0.30 | 0.34 |
+| `array_stride` | 0.38 | 0.92 |
+| `bitscan` | 0.43 | 0.95 |
+| `branchy_filter` | 0.44 | 0.94 |
+| `min_max` | 0.45 | 1.53 |
+| `clamp` | 0.52 | 1.18 |
+| `matmul_arg` | 0.54 | 0.74 |
+| `tail_recursion` | 0.57 | 1.83 |
+| `accum_pair` | 0.60 | 0.86 |
+| `byte_copy` | 0.63 | 0.42 |
+| `early_exit` | 0.63 | 1.52 |
+| `global_random` | 0.72 | 0.81 |
+| `crc_bits` | 0.76 | 2.97 |
+| `call_in_pressure` | 0.85 | 1.08 |
+| `mixed_width` | 0.87 | 0.89 |
+| `matmul_rt` | 0.91 | 0.71 |
+| `histogram` | 0.91 | 1.15 |
+| `state_machine` | 0.94 | 0.70 |
+| `queens` | 0.96 | 0.98 |
+| `transpose` | 0.96 | 1.17 |
+| `nested_carried` | 0.97 | 1.81 |
+| `pointer_chase` | 0.99 | 0.98 |
 | `call_hot` | 1.00 | 1.00 |
-| `funnel_mix` | 1.00 | 1.00 |
 | `int_divide` | 1.00 | 1.00 |
-| `float_convert` | 1.02 | 1.03 |
-| `transpose` | 1.04 | 1.22 |
-| `sort_search` | 1.04 | 1.07 |
-| `matmul_rt` | 1.07 | 0.73 |
-| `hash_mix` | 1.08 | 1.01 |
+| `float_convert` | 1.00 | 1.01 |
+| `best_position` | 1.00 | 1.48 |
+| `hash_mix` | 1.01 | 1.09 |
+| `sieve` | 1.03 | 1.09 |
+| `big_multiply` | 1.04 | 1.12 |
+| `heat_grid` | 1.04 | 1.63 |
+| `funnel_mix` | 1.08 | 1.09 |
+| `hash_table` | 1.09 | 1.11 |
+| `edit_distance` | 1.11 | 1.12 |
+| `particles` | 1.11 | 3.70 |
+| `sort_search` | 1.14 | 1.05 |
 | `float_reduce` | 1.14 | 1.09 |
-| `struct_fields` | 1.15 | 1.23 |
+| `read_numbers` | 1.17 | 1.10 |
+| `struct_fields` | 1.27 | 1.33 |
+| `tree_walk` | 1.28 | 0.97 |
 
 </details>
 
-These loops are small and were written for this project. Expect different results on
+These programs are small and were written for this project. Expect different results on
 your code. Most of them also mask their running totals, a pattern blitz optimizes and
 gcc does not, which accounts for about 6% of the average. Part of `byte_copy`'s lead is
 where its loop happens to land in memory. `bash tests/run_perf.sh`

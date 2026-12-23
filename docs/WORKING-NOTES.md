@@ -14,11 +14,11 @@ wrong.
 - **`x0.79` against `gcc -O2` (14.2), `x1.04` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
   By age: the first 24 are `x0.78` and `x0.97`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.90` and `x1.20`, but
-  **`x1.06` and `x1.42` without `blend_pixels`**, which alone is `x0.15`. Those 12
+  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.89` and `x1.19`, but
+  **`x1.05` and `x1.40` without `blend_pixels`**, which alone is `x0.15`. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `tree_walk` and `edit_distance` (`x1.28`), `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
+  Worst against gcc: `tree_walk` (`x1.28`), `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
   Worst against clang: `particles` (`x3.71`), `crc_bits` (`x2.93`), `nested_carried` (`x1.81`),
   `tail_recursion` (`x1.80`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
