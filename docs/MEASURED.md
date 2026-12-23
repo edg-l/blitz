@@ -584,6 +584,15 @@ position, and a taken branch ending the group. Rules that pick the emptiest queu
 gives the slow `sar` loop 3.28 cycles where 3.73 is measured, and takes `sar` twice for a fast loop (2.52
 against 3.73). It was chosen from many rules on few loops, so it proves nothing until it predicts others.
 
+**With stores crossed as well, 2.5%.** The loops of the 40 compiled kernels were reordered in the binary, 40
+orders each (24 for `global_random`, which has no more), keeping every register, flag and memory dependence and
+every length, so nothing else moved. The best was timed again on fresh runs. The geomean is x0.975, and x0.989
+without `blend_pixels` (x0.557). Next are `mixed_width` x0.922, `call_in_pressure` x0.946 and `hash_mix` x0.956;
+27 of the 40 are within 1.5%. A bad order costs more than a good one gains: `sort_search` x1.143, `hash_mix`
+x1.133, `pointer_chase` x1.104. This is what a perfect choice would give after allocation, so ranking orders by a
+simulated processor is not worth building. Letting the counter's step pass a store is. Program:
+`~/.cache/blitz-perf/loop-orders/permute.py`.
+
 **What an order is worth over the 40 kernels**: the best of 24 (`BLITZ_ORDER`), timed again after it
 was chosen, is worth **1.2%** in geomean, under the 3% bar. The median order is the default's speed.
 Only `mixed_width` and `call_in_pressure` (16% each) gain more than 3.5%. `blend_pixels` gains nothing, since
