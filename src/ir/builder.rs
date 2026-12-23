@@ -688,8 +688,9 @@ impl FunctionBuilder {
     /// call. The first one also says where the function itself starts. Returns the
     /// line before, for a caller to go back to.
     pub fn set_line(&mut self, line: u32) -> u32 {
-        self.line = self.line.or(Line(line));
-        std::mem::replace(&mut self.egraph.line, Line(line)).0
+        let line = Line::new(line);
+        self.line = self.line.or(line);
+        std::mem::replace(&mut self.egraph.line, line).number
     }
 
     /// Emit a load from `addr` of type `ty`. Returns the loaded value.
@@ -1028,6 +1029,7 @@ impl FunctionBuilder {
             param_class_ids,
             egraph: Some(self.egraph),
             line: self.line,
+            inlined: Vec::new(),
             stack_slots: self.stack_slots,
             noinline: false,
             next_block_id: self.next_block_id,

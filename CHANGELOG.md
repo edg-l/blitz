@@ -21,7 +21,8 @@
 - Object files carry unwind tables (`.eh_frame`), so debuggers, profilers and `backtrace()`
   can walk the stack from any instruction. `FunctionInfo` has a new field, `unwind`.
 - Source lines for debuggers. A frontend calls `FunctionBuilder::set_line` as it builds and
-  names the file in `ObjectFile::source`, and the object gets DWARF 5 debug sections. The code
+  names the file in `ObjectFile::source`, and the object gets DWARF 5 debug sections, which
+  also describe each function and the calls inlined into it. The code
   is the same with and without. `EffectfulOp`s other than `Jump`, `Function` and
   `FunctionInfo` have new fields for it.
 

@@ -1,0 +1,14 @@
+Code inlined through two calls is said to come through the outer one alone.
+check: bash tests/run_lines.sh
+
+--- a/src/inline/remap.rs
++++ b/src/inline/remap.rs
+@@ -174,7 +174,7 @@
+             return line;
+         }
+         let through = match line.through {
+-            Some(InlinedCallId(earlier)) => Some(InlinedCallId(earlier + self.inlined_offset)),
++            Some(InlinedCallId(_)) => self.call,
+             None => self.call,
+         };
+         Line { through, ..line }

@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffectfulOp, InlinedCallId, Line};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
@@ -15,11 +15,21 @@ pub struct RemapContext {
     pub block_map: BTreeMap<BlockId, BlockId>,
     pub slot_offset: u32,
     pub uid_offset: u32,
+    /// The call that the copy stands in place of, or none when it is no call's callee.
+    pub call: Option<InlinedCallId>,
+    /// Where the calls inlined into the callee go in the caller's list: at its end.
+    pub inlined_offset: u32,
 }
 
 impl RemapContext {
     /// Create a new remap context. Seeds `class_map` with callee param -> call arg mappings.
-    pub fn new(caller: &Function, callee: &Function, call_args: &[ClassId]) -> Self {
+    /// `call` is in the caller's list already.
+    pub fn new(
+        caller: &Function,
+        callee: &Function,
+        call_args: &[ClassId],
+        call: Option<InlinedCallId>,
+    ) -> Self {
         let slot_offset = caller.stack_slots.len() as u32;
         let uid_offset = max_uid_in_function(caller) + 1;
 
@@ -44,6 +54,8 @@ impl RemapContext {
             block_map,
             slot_offset,
             uid_offset,
+            call,
+            inlined_offset: caller.inlined.len() as u32,
         }
     }
 
@@ -116,9 +128,12 @@ impl RemapContext {
                 op: new_op,
                 children: new_children,
             };
+            caller_egraph.line = self.remap_line(eclass.line);
             let new_class_id = caller_egraph.add(new_enode);
             self.class_map.insert(callee_class_id, new_class_id);
         }
+
+        caller_egraph.line = Line::NONE;
 
         // Second pass: map empty (merged-away) classes to their canonical representative's mapping.
         for class_idx in 0..callee_egraph.classes.len() {
@@ -152,11 +167,28 @@ impl RemapContext {
             .unwrap_or_else(|| panic!("remap_block_id: BlockId({}) not in block_map", id))
     }
 
-    /// A callee's op in the caller's terms: every class and block it names, remapped.
+    /// A callee's line in the caller's terms: what came through no call there came
+    /// through [`Self::call`].
+    pub fn remap_line(&self, line: Line) -> Line {
+        if line == Line::NONE {
+            return line;
+        }
+        let through = match line.through {
+            Some(InlinedCallId(earlier)) => Some(InlinedCallId(earlier + self.inlined_offset)),
+            None => self.call,
+        };
+        Line { through, ..line }
+    }
+
+    /// A callee's op in the caller's terms: every class, block and line it names,
+    /// remapped.
     pub fn remap_effectful_op(&self, op: &EffectfulOp) -> EffectfulOp {
         let mut op = op.clone();
         op.for_each_class_id_mut(|id| *id = self.remap_class_id(*id));
         op.for_each_target_mut(|block| *block = self.remap_block_id(*block));
+        if let Some(line) = op.line_mut() {
+            *line = self.remap_line(*line);
+        }
         op
     }
 

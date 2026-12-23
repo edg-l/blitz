@@ -203,7 +203,8 @@ Source (C via tinyc)
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)
   - `waste.rs` -- Finds instructions a better choice earlier would have left out; changes nothing. `BLITZ_DEBUG=waste` prints them, `run_codesize.sh` holds their count
   - `phi_elim.rs` -- One step of a sequentialized parallel copy
-  - `lines.rs` -- Source lines: the DWARF line table and compilation unit
+  - `lines.rs` -- Source lines: the DWARF line table
+  - `debug_info.rs` -- The DWARF entries for the file, its functions and inlined calls
   - `unwind.rs` -- Unwind tables: follows RSP through the encoded instructions, and writes `.eh_frame`
   - `object.rs`, `elf.rs` -- Object building and ELF writing
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
@@ -231,7 +232,7 @@ Source (C via tinyc)
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/plant.py` | Puts the bugs of `tests/plants/*.patch` into a copy of the compiler, one at a time, and says whether the check each names catches it |
-| `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran are among those the C compiler's build ran, and that `-g` leaves the code alone |
+| `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the code alone |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
 | `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops in a function |

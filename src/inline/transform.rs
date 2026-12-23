@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use smallvec::smallvec;
 
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{EffOperand, EffectfulOp, InlinedCall, InlinedCallId, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PureOp};
 
@@ -63,6 +63,7 @@ fn collect_produced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
 pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, callee: &Function) {
     // Extract the Call op details.
     let call_op = &caller.blocks[block_idx].ops[op_idx];
+    let call_line = call_op.line();
     let (call_args, ret_tys, call_results) = match call_op {
         EffectfulOp::Call {
             args,
@@ -76,7 +77,19 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     // Build remap context BEFORE appending callee stack slots, so that
     // slot_offset = caller's original slot count (where callee slots will start).
     let call_arg_classes: Vec<ClassId> = call_args.iter().map(EffOperand::class).collect();
-    let mut remap = RemapContext::new(caller, callee, &call_arg_classes);
+    let call = InlinedCallId(caller.inlined.len() as u32);
+    caller.inlined.push(InlinedCall {
+        callee: callee.name.clone(),
+        callee_line: callee.line,
+        call: call_line,
+    });
+    let mut remap = RemapContext::new(caller, callee, &call_arg_classes, Some(call));
+
+    let earlier = callee.inlined.iter().map(|inlined| InlinedCall {
+        call: remap.remap_line(inlined.call),
+        ..inlined.clone()
+    });
+    caller.inlined.extend(earlier);
 
     // Append callee stack slots to caller.
     caller.stack_slots.extend_from_slice(&callee.stack_slots);

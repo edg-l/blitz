@@ -52,13 +52,11 @@ come first, then speed.
   (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
   `xchg`.
 
-2. **Debug info: what is left.** Unwind tables (`emit::unwind`) and source lines (`emit::lines`,
-  `tinyc -g`) are there, so `bt`, `break file.c:12` and `step` work and `print x` does not. In order:
-  - **Functions and inlined calls.** *First*: a `DW_TAG_subprogram` per function. Then a
-    `DW_TAG_inlined_subroutine` per inlined call, so that an optimized backtrace shows the real
-    call chain. A `Line` has to say which inlined call it came through, which `inline::remap`
-    knows and drops today.
-  - **Variables and types, at `-O0`**, where every value has a frame slot. The frontend describes
+2. **Debug info: what is left.** Unwind tables (`emit::unwind`), source lines (`emit::lines`),
+  functions and inlined calls (`emit::debug_info`) are there with `tinyc -g`, so `bt`,
+  `break file.c:12` and `step` work and `print x` does not. In order:
+  - **Variables and types, at `-O0`**, where every value has a frame slot. *First*: base types and
+    `int` locals, with `DW_AT_frame_base` as the canonical frame address. The frontend describes
     its types (base, pointer, array, struct, and variants for tagged enums) and names its
     variables; blitz writes them out and says where each value is. Done when `print x`,
     `info locals` and `print *p` of a struct match a gcc build in gdb.

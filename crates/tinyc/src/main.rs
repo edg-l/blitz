@@ -7,7 +7,7 @@
 // `BLITZ_PASSES=+inlining` -- beside BLITZ_DEBUG and BLITZ_VERIFY.
 
 use blitzgen::compile::CompileOptions;
-use blitzgen::emit::lines::SourceFile;
+use blitzgen::emit::debug_info::SourceFile;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;

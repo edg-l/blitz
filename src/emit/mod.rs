@@ -1,6 +1,7 @@
 pub mod align;
 pub mod const_mul;
 pub mod dead_inst;
+pub mod debug_info;
 pub mod elf;
 pub mod lines;
 pub mod mem_fold;

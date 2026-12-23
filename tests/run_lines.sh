@@ -2,13 +2,19 @@
 # Are the source lines in the debug info true?
 #
 # Runs each program under gdb with tests/lines_hit.py, built by blitz and by the C
-# compiler with -g -O0. A line blitz says ran and the other does not is a failure at
-# -O0. At -O1 it is only counted: a branch turned into a conditional move runs both of
-# its sides. Lines missing from blitz are counted too, since one that computes what
-# another already did, or a constant, has no code of its own. Also fails when -g
-# changes the code.
+# compiler with -g -O0, and compares the lines each says ran and the calls gdb shows
+# there. The calls that blitz inlined are real ones in the other build. Fails when
 #
-#   bash tests/run_lines.sh [file...]     (default: tests/lit/functions and tests/lit/edge)
+#   * a line of the -O0 build did not run in the other,
+#   * a chain of calls gdb shows, at either level, was never on the other's stack, or
+#   * -g changes the code, or stops it from compiling.
+#
+# At -O1 an extra line is only counted: a branch turned into a conditional move runs both
+# of its sides. Lines missing from blitz are counted too, since one that computes what
+# another already did, or a constant, has no code of its own.
+#
+#   bash tests/run_lines.sh [file...]     (default: the lit tests in functions, edge
+#                                          and inline)
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,7 +22,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 lines_of() {
     timeout 60 gdb -batch -nx -x "$ROOT/tests/lines_hit.py" "$1" 2>&1 \
-        | grep -aE '^(LINES|NO LINES)' | tail -1
+        | grep -aE '^(LINES|CALLS|NO LINES)' | tail -2
 }
 
 if [ "$1" = "--one" ]; then
@@ -28,13 +34,16 @@ if [ "$1" = "--one" ]; then
         echo "skip $name: $CC does not compile it"
         exit 0
     fi
-    want="$(lines_of "$dir/cc")"
+    want="$(ALL=1 lines_of "$dir/cc")"
     for level in -O0 -O1; do
-        if ! "$TINYC" "$2" "$level" -g -o "$dir/prog" 2> /dev/null; then
+        if ! "$TINYC" "$2" "$level" -o "$dir/plain" 2> /dev/null; then
             echo "skip $name $level: does not compile"
             continue
         fi
-        "$TINYC" "$2" "$level" -o "$dir/plain"
+        if ! "$TINYC" "$2" "$level" -g -o "$dir/prog" 2> /dev/null; then
+            echo "FAIL $name $level: does not compile with -g"
+            continue
+        fi
         for prog in prog plain; do
             objcopy -O binary -j .text "$dir/$prog" "$dir/$prog.text"
         done
@@ -46,15 +55,28 @@ if [ "$1" = "--one" ]; then
 import os
 
 level, name, want, got = (os.environ[k] for k in ("LEVEL", "NAME", "WANT", "GOT"))
-if not want.startswith("LINES"):
+def parse(printed):
+    """The lines and the call chains, or None when gdb did not get to print them."""
+    if not printed.startswith("LINES"):
+        return None
+    lines, calls = printed.splitlines()
+    return set(map(int, lines.split()[1:])), set(calls.split()[1:])
+
+
+if parse(want) is None:
     print(f"skip {name} {level}: gdb gives no lines for the C compiler's program")
-elif not got.startswith("LINES"):
+elif parse(got) is None:
     print(f"FAIL {name} {level}: {got or 'gdb gave no answer'}")
 else:
-    want, got = (set(map(int, s.split()[1:])) for s in (want, got))
-    extra = sorted(got - want)
-    verdict = "FAIL" if extra and level == "-O0" else "ok"
-    print(f"{verdict} {name} {level}: ran {len(want)} found {len(want & got)} extra {extra}")
+    (want, real), (got, shown) = parse(want), parse(got)
+    extra, unreal = sorted(got - want), sorted(shown - real)
+    inlined = sum("<" in chain for chain in shown)
+    counts = f"ran {len(want)} found {len(want & got)} inlined {inlined}"
+    # What runs on a line that did not run is no chain the other build could have had.
+    if level == "-O1":
+        unreal = [c for c in unreal if int(c.split("<")[0].split(":")[1]) not in extra]
+    failed = unreal or (extra and level == "-O0")
+    print(f"{'FAIL' if failed else 'ok'} {name} {level}: {counts} extra {extra} unreal {unreal}")
 PY
     done
     exit 0
@@ -70,13 +92,14 @@ trap 'rm -rf "$work"' EXIT
 if [ $# -gt 0 ]; then
     realpath "$@" > "$work/files"
 else
-    ls "$ROOT"/tests/lit/functions/*.c "$ROOT"/tests/lit/edge/*.c > "$work/files"
+    ls "$ROOT"/tests/lit/functions/*.c "$ROOT"/tests/lit/edge/*.c \
+        "$ROOT"/tests/lit/inline/*.c > "$work/files"
 fi
 run_per_file "$ROOT/tests/run_lines.sh" "$work"
 cat "$work"/*.out > "$work/all"
 grep '^FAIL' "$work/all" || true
-awk '/^ok/ { level = $3; sub(":", "", level); n[level]++; ran[level] += $5; found[level] += $7; if ($9 != "[]") extra[level]++ }
+awk '/^ok/ { level = $3; sub(":", "", level); n[level]++; ran[level] += $5; found[level] += $7; inlined[level] += $9; if ($11 != "[]") extra[level]++ }
      /^FAIL/ { bad++ } /^skip/ { skip++ }
-     END { for (level in n) printf "%s: %d programs, %d of %d lines found, %d with a line that did not run\n", level, n[level], found[level], ran[level], extra[level]
+     END { for (level in n) printf "%s: %d programs, %d of %d lines found, %d inlined call chains, %d programs with a line that did not run\n", level, n[level], found[level], ran[level], inlined[level], extra[level]
            printf "%d wrong, %d skipped\n", bad, skip
            exit bad > 0 || n["-O0"] == 0 }' "$work/all"

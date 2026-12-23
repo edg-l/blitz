@@ -2,15 +2,14 @@ use std::collections::HashMap;
 
 use crate::x86::encode::{Reloc, RelocKind};
 
+use super::debug_info::{DebugFields, DebugInfo, DebugTarget, SourceFile, debug_info};
 use super::elf::{
     ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
     R_X86_64_32S, R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC,
     SHF_EXECINSTR, SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NULL, SHT_PROGBITS, SHT_RELA,
     SHT_STRTAB, SHT_SYMTAB, StringTable, SymbolTable,
 };
-use super::lines::{
-    DebugFields, DebugTarget, LineRow, SourceFile, debug_abbrev, debug_info, debug_line,
-};
+use super::lines::{SourceMap, debug_line};
 use super::unwind::{UnwindStep, eh_frame};
 
 fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
@@ -31,7 +30,7 @@ pub struct FunctionInfo {
     /// How to leave the function from each of its instructions.
     pub unwind: Vec<UnwindStep>,
     /// Which source line each part of the function is for.
-    pub lines: Vec<LineRow>,
+    pub source: SourceMap,
 }
 
 pub struct GlobalInfo {
@@ -259,6 +258,7 @@ struct DebugSections {
     info: u16,
     abbrev: u16,
     line: u16,
+    ranges: u16,
     info_fields: DebugFields,
     line_fields: DebugFields,
 }
@@ -271,6 +271,7 @@ impl DebugSections {
                 DebugTarget::Text => (TEXT_SYMBOL, R_X86_64_64),
                 DebugTarget::Abbrev => (TEXT_SYMBOL + 1, R_X86_64_32),
                 DebugTarget::Line => (TEXT_SYMBOL + 2, R_X86_64_32),
+                DebugTarget::Ranges => (TEXT_SYMBOL + 3, R_X86_64_32),
             };
             table.add(at as u64, symbol, kind, offset as i64);
         }
@@ -337,12 +338,17 @@ impl ObjectFile {
 
     fn add_debug(&self, source: &SourceFile, sections: &mut Sections) -> DebugSections {
         let mut add = |name, bytes| sections.add(name, SHT_PROGBITS, 0, 1, bytes);
-        let info = debug_info(source, self.code.len());
+        let DebugInfo {
+            info,
+            ranges,
+            abbrev,
+        } = debug_info(source, &self.functions, self.code.len());
         let line = debug_line(source, &self.functions);
         DebugSections {
             info: add(".debug_info", info.bytes),
-            abbrev: add(".debug_abbrev", debug_abbrev()),
+            abbrev: add(".debug_abbrev", abbrev),
             line: add(".debug_line", line.bytes),
+            ranges: add(".debug_rnglists", ranges),
             info_fields: info.fields,
             line_fields: line.fields,
         }
@@ -362,6 +368,7 @@ impl ObjectFile {
         if let Some(debug) = debug {
             symtab.add_section(debug.abbrev);
             symtab.add_section(debug.line);
+            symtab.add_section(debug.ranges);
         }
         for section in placed.iter().filter_map(|&(section, _)| section) {
             symtab.add_section(section);
@@ -434,7 +441,7 @@ mod tests {
                 offset: 0,
                 size,
                 unwind: vec![],
-                lines: vec![],
+                source: SourceMap::default(),
             }],
             externals: vec![],
             globals: vec![],
@@ -539,7 +546,7 @@ mod tests {
                 offset: 0,
                 size,
                 unwind: vec![],
-                lines: vec![],
+                source: SourceMap::default(),
             }],
             externals: vec![],
             globals: vec![],
@@ -603,7 +610,7 @@ mod tests {
                 offset: 0,
                 size: 6,
                 unwind: vec![],
-                lines: vec![],
+                source: SourceMap::default(),
             }],
             externals: vec!["printf".into()],
             globals: vec![],

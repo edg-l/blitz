@@ -1,6 +1,6 @@
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::{BlockId, EffectfulOp, Line};
+use crate::ir::effectful::{BlockId, EffectfulOp, InlinedCall, Line};
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 
@@ -141,6 +141,8 @@ pub struct Function {
     pub next_block_id: BlockId,
     /// The source line the function starts on.
     pub line: Line,
+    /// The calls inlined into it, which a [`Line`] of its code can name.
+    pub inlined: Vec<InlinedCall>,
 }
 
 impl std::fmt::Debug for Function {
@@ -171,6 +173,7 @@ impl Function {
             noinline: false,
             next_block_id: 0,
             line: Line::NONE,
+            inlined: Vec::new(),
         }
     }
 

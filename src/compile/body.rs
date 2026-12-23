@@ -9,7 +9,7 @@ use std::slice;
 use crate::disasm::objdump_disasm;
 use crate::emit::align::LoopSpan;
 use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
-use crate::emit::lines::push_row;
+use crate::emit::lines::{SourceMap, push_row, start_row};
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
 use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
@@ -294,15 +294,20 @@ impl<'a> Body<'a> {
             unwind.prologue(&inst, encoder.buf.len());
         }
         // The prologue is for the line the function starts on.
-        let mut lines = Vec::new();
-        push_row(&mut lines, 0, self.func.line);
+        let mut rows = Vec::new();
+        push_row(&mut rows, 0, self.func.line);
+        let targets = jump_targets(&insts);
         let mut idx = 0;
         for (layout_pos, items) in self.items.iter().enumerate() {
             encoder.bind_label(self.block_label(layout_pos));
-            for item in items {
+            if targets.contains(&self.block_label(layout_pos)) {
+                let from_here = self.items[layout_pos..].iter().flatten();
+                start_row(&mut rows, encoder.buf.len(), first_line(from_here));
+            }
+            for (pos, item) in items.iter().enumerate() {
                 match item {
                     BlockItem::Inst(inst, line) => {
-                        push_row(&mut lines, encoder.buf.len(), *line);
+                        push_row(&mut rows, encoder.buf.len(), *line);
                         debug_assert_eq!(*inst, insts[idx]);
                         for torn_down in teardown_before(inst, self.frame) {
                             encoder.encode_inst(&torn_down);
@@ -312,7 +317,14 @@ impl<'a> Body<'a> {
                         unwind.body(inst, encoder.buf.len());
                         idx += 1;
                     }
-                    BlockItem::BindLabel(label) => encoder.bind_label(*label),
+                    BlockItem::BindLabel(label) => {
+                        encoder.bind_label(*label);
+                        if targets.contains(label) {
+                            let from_here = self.items[layout_pos..].iter().flatten();
+                            let line = first_line(from_here.skip(pos + 1));
+                            start_row(&mut rows, encoder.buf.len(), line);
+                        }
+                    }
                 }
             }
         }
@@ -326,7 +338,11 @@ impl<'a> Body<'a> {
                 offset: 0,
                 size: encoder.buf.len(),
                 unwind: unwind.finish(encoder.buf.len()),
-                lines,
+                source: SourceMap {
+                    line: self.func.line,
+                    rows,
+                    inlined: self.func.inlined.clone(),
+                },
             }],
             code: encoder.buf,
             externals: collect_externals(self.func),
@@ -442,4 +458,26 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
             init: Some(bits.to_le_bytes().to_vec()),
         })
         .collect()
+}
+
+/// The line of the first instruction that has one, of those that run from here on until
+/// control goes elsewhere for certain.
+fn first_line<'a>(items: impl Iterator<Item = &'a BlockItem>) -> Line {
+    for item in items {
+        match item {
+            BlockItem::Inst(_, line) if *line != Line::NONE => return *line,
+            BlockItem::Inst(MachInst::Jmp { .. } | MachInst::Ret, _) => break,
+            _ => {}
+        }
+    }
+    Line::NONE
+}
+
+/// The labels that some instruction jumps to.
+fn jump_targets(insts: &[MachInst]) -> BTreeSet<LabelId> {
+    let target = |inst: &MachInst| match inst {
+        MachInst::Jmp { target } | MachInst::Jcc { target, .. } => Some(*target),
+        _ => None,
+    };
+    insts.iter().filter_map(target).collect()
 }

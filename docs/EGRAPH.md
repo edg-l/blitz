@@ -106,3 +106,6 @@ A class carries the line that was being built when its first node was made (`ECl
 `rebuild_with_rules` gives what the rules add the line of the class they rewrite. Constants and
 parameters have none, since they belong to no use more than to another. Two lines that compute
 the same value share one instruction, which has the line of the first.
+
+A `Line` also names the inlined call it came through (`Function::inlined`), and those calls
+chain. `inline::remap` renames both when a callee is copied in.

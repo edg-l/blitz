@@ -79,7 +79,7 @@ pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
                 break; // no more inlining opportunities
             };
 
-            let callee_clone = clone_function(&functions[callee_idx]);
+            let callee_clone = functions[callee_idx].clone();
             inline_call_site(&mut functions[caller_idx], block_idx, op_idx, &callee_clone);
             crate::trace::fired("inline");
         }
@@ -87,22 +87,6 @@ pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
 
     if opts.whole_program {
         eliminate_dead_functions(functions);
-    }
-}
-
-/// Clone a Function (egraph and all).
-fn clone_function(f: &Function) -> Function {
-    Function {
-        name: f.name.clone(),
-        param_types: f.param_types.clone(),
-        return_types: f.return_types.clone(),
-        blocks: f.blocks.clone(),
-        param_class_ids: f.param_class_ids.clone(),
-        egraph: f.egraph.clone(),
-        stack_slots: f.stack_slots.clone(),
-        noinline: f.noinline,
-        next_block_id: f.next_block_id,
-        line: f.line,
     }
 }
 
