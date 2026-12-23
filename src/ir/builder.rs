@@ -5,10 +5,13 @@ use smallvec::smallvec;
 use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::source::{
+    FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
+};
 use crate::ir::types::Type;
 
 // ── Value handle ──────────────────────────────────────────────────────────────
@@ -118,7 +121,7 @@ pub struct FunctionBuilder {
 
     // ── Stack slots ──────────────────────────────────────────────────────────
     stack_slots: Vec<StackSlotData>,
-    line: Line,
+    source: FunctionSource,
 
     // ── Unique ID counter for LoadResult/CallResult e-class disambiguation ──
     next_uid: u32,
@@ -179,7 +182,7 @@ impl FunctionBuilder {
             next_block_id: 1,
             entry_params,
             stack_slots: Vec::new(),
-            line: Line::NONE,
+            source: FunctionSource::default(),
             next_uid: 0,
             next_var: 0,
             var_types: Vec::new(),
@@ -688,9 +691,49 @@ impl FunctionBuilder {
     /// call. The first one also says where the function itself starts. Returns the
     /// line before, for a caller to go back to.
     pub fn set_line(&mut self, line: u32) -> u32 {
-        let line = Line::new(line);
-        self.line = self.line.or(line);
-        std::mem::replace(&mut self.egraph.line, line).number
+        let header = &mut self.source.header;
+        header.line = header.line.or(Line::new(line));
+        std::mem::replace(&mut self.egraph.line.number, line)
+    }
+
+    /// Opens a scope on the current line, which the code built from here on is in until
+    /// [`Self::close_scope`]. Each scope is one stretch of building.
+    pub fn open_scope(&mut self) {
+        let scope = ScopeId(self.source.scopes.len() as u32);
+        self.source.scopes.push(Scope {
+            kind: ScopeKind::Block,
+            at: self.egraph.line,
+        });
+        self.egraph.line.scope = Some(scope);
+    }
+
+    pub fn close_scope(&mut self) {
+        let scope = self.egraph.line.scope.expect("a scope is open");
+        self.egraph.line.scope = self.source.scopes[scope.0 as usize].at.scope;
+    }
+
+    /// Tells debuggers what the function returns.
+    pub fn describe_return(&mut self, ty: SourceTypeId) {
+        self.source.header.return_type = Some(ty);
+    }
+
+    /// Tells debuggers that `slot` is a variable of the current scope, declared on the
+    /// current line. It has to hold the variable's value at every statement, which the
+    /// passes above `-O0` do not see to.
+    pub fn describe_variable(
+        &mut self,
+        name: &str,
+        ty: SourceTypeId,
+        slot: StackSlot,
+        is_parameter: bool,
+    ) {
+        self.source.variables.push(LocalVariable {
+            name: name.to_string(),
+            ty,
+            slot,
+            declared: self.egraph.line,
+            is_parameter,
+        });
     }
 
     /// Emit a load from `addr` of type `ty`. Returns the loaded value.
@@ -1028,8 +1071,7 @@ impl FunctionBuilder {
             blocks: basic_blocks,
             param_class_ids,
             egraph: Some(self.egraph),
-            line: self.line,
-            inlined: Vec::new(),
+            source: self.source,
             stack_slots: self.stack_slots,
             noinline: false,
             next_block_id: self.next_block_id,

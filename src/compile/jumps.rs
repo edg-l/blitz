@@ -223,8 +223,8 @@ mod tests {
     use super::*;
     use crate::ir::condcode::CondCode;
     use crate::ir::effectful::BlockId;
-    use crate::ir::effectful::Line;
     use crate::ir::function::BasicBlock;
+    use crate::ir::source::Line;
     use crate::test_utils::{function, ret};
     use crate::x86::inst::{OpSize, Operand};
     use crate::x86::reg::Reg;

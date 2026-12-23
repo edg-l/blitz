@@ -19,7 +19,9 @@ use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
-pub(super) use memory::{load, slot_load, slot_store, spill_addr, store, user_slot_addr};
+pub(super) use memory::{
+    load, slot_addr_in, slot_load, slot_store, spill_addr, store, user_slot_addr,
+};
 use op::PlacedOp;
 
 /// What lowering a run of pure ops has to know about the rest of its block.

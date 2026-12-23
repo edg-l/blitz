@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::egraph::extract::{VReg, VRegInst};
-use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PureOp};
+use crate::ir::source::Line;
 
 // ── DAG representation ──────────────────────────────────────────────────
 

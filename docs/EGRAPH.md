@@ -104,8 +104,16 @@ flags class gets whichever comparison was built first. That gave `-(a == b)` the
 
 A class carries the line that was being built when its first node was made (`EClass::line`), and
 `rebuild_with_rules` gives what the rules add the line of the class they rewrite. Constants and
-parameters have none, since they belong to no use more than to another. Two lines that compute
-the same value share one instruction, which has the line of the first.
+parameters have none, since they belong to no use more than to another, and neither has a
+computation that turns out equal to one: a debugger would stop at its line wherever the constant
+is used. Two lines that compute the same value share one instruction, which has the line of the
+first.
 
-A `Line` also names the inlined call it came through (`Function::inlined`), and those calls
-chain. `inline::remap` renames both when a callee is copied in.
+The schedule computes values ahead of earlier statements' stores, and a debugger that stopped
+there would show variables that are not set yet. `emit::lines::places` finds that code, and its
+rows are not statements (`is_stmt`, DWARF 5, section 6.2.2): it has its line and is no place to
+stop at.
+
+A `Line` also names the scope it is in, a block with variables or an inlined call
+(`FunctionSource::scopes`), and each scope names the one around it. `inline::remap` renames them
+when a callee is copied in.

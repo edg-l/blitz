@@ -43,7 +43,7 @@ pub(super) fn canonicalize_class_refs(func: &mut Function, egraph: &EGraph) -> u
 mod tests {
 
     use super::*;
-    use crate::ir::effectful::Line;
+    use crate::ir::source::Line;
 
     use crate::ir::builder::FunctionBuilder;
     use crate::ir::effectful::{EffOperand, EffectfulOp};

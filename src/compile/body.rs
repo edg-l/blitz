@@ -9,15 +9,15 @@ use std::slice;
 use crate::disasm::objdump_disasm;
 use crate::emit::align::LoopSpan;
 use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
-use crate::emit::lines::{SourceMap, push_row, start_row};
+use crate::emit::lines::{Place, SourceMap, places, push_row, start_row};
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
 use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
-use crate::ir::effectful::Line;
 use crate::ir::function::Function;
+use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
 use crate::x86::encode::Encoder;
@@ -27,6 +27,7 @@ use crate::{trace, verify};
 use super::blocks::LoweredBlocks;
 use super::cfg::{collect_externals, natural_loops};
 use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
+use super::lower::slot_addr_in;
 use super::rotate::rotate_loops;
 use super::state::LowerCtx;
 use super::{BlockItem, CompileOptions};
@@ -295,19 +296,24 @@ impl<'a> Body<'a> {
         }
         // The prologue is for the line the function starts on.
         let mut rows = Vec::new();
-        push_row(&mut rows, 0, self.func.line);
+        let opening = Place {
+            line: self.func.source.header.line,
+            is_statement: true,
+        };
+        push_row(&mut rows, 0, opening);
+        let places = self.places();
         let targets = jump_targets(&insts);
         let mut idx = 0;
         for (layout_pos, items) in self.items.iter().enumerate() {
             encoder.bind_label(self.block_label(layout_pos));
             if targets.contains(&self.block_label(layout_pos)) {
-                let from_here = self.items[layout_pos..].iter().flatten();
-                start_row(&mut rows, encoder.buf.len(), first_line(from_here));
+                let place = first_place(&insts[idx..], &places[idx..]);
+                start_row(&mut rows, encoder.buf.len(), place);
             }
-            for (pos, item) in items.iter().enumerate() {
+            for item in items {
                 match item {
-                    BlockItem::Inst(inst, line) => {
-                        push_row(&mut rows, encoder.buf.len(), *line);
+                    BlockItem::Inst(inst, _) => {
+                        push_row(&mut rows, encoder.buf.len(), places[idx]);
                         debug_assert_eq!(*inst, insts[idx]);
                         for torn_down in teardown_before(inst, self.frame) {
                             encoder.encode_inst(&torn_down);
@@ -320,9 +326,8 @@ impl<'a> Body<'a> {
                     BlockItem::BindLabel(label) => {
                         encoder.bind_label(*label);
                         if targets.contains(label) {
-                            let from_here = self.items[layout_pos..].iter().flatten();
-                            let line = first_line(from_here.skip(pos + 1));
-                            start_row(&mut rows, encoder.buf.len(), line);
+                            let place = first_place(&insts[idx..], &places[idx..]);
+                            start_row(&mut rows, encoder.buf.len(), place);
                         }
                     }
                 }
@@ -339,17 +344,41 @@ impl<'a> Body<'a> {
                 size: encoder.buf.len(),
                 unwind: unwind.finish(encoder.buf.len()),
                 source: SourceMap {
-                    line: self.func.line,
+                    source: self.func.source.clone(),
                     rows,
-                    inlined: self.func.inlined.clone(),
+                    variable_offsets: self.variable_offsets(),
                 },
             }],
             code: encoder.buf,
             externals: collect_externals(self.func),
             globals: vec![],
             rodata: vector_constants(&insts),
-            source: None,
+            module_source: None,
         }
+    }
+
+    /// What debuggers make of each instruction of the body.
+    fn places(&self) -> Vec<Place> {
+        let lined = |item| match item {
+            &BlockItem::Inst(ref inst, line) => Some((inst, line)),
+            BlockItem::BindLabel(_) => None,
+        };
+        let blocks = self.items.iter();
+        places(
+            &blocks
+                .map(|items| items.iter().filter_map(lined).collect())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// How far each variable the source names is from the canonical frame address.
+    fn variable_offsets(&self) -> Vec<i32> {
+        let offset = |variable: &LocalVariable| {
+            let slot = variable.slot.0;
+            let addr = slot_addr_in(self.func, self.frame, self.slots.count(), slot);
+            addr.disp - self.frame.cfa_offset()
+        };
+        self.func.source.variables.iter().map(offset).collect()
     }
 
     /// Prints what `BLITZ_DEBUG` asks for about the finished function.
@@ -460,17 +489,21 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
         .collect()
 }
 
-/// The line of the first instruction that has one, of those that run from here on until
-/// control goes elsewhere for certain.
-fn first_line<'a>(items: impl Iterator<Item = &'a BlockItem>) -> Line {
-    for item in items {
-        match item {
-            BlockItem::Inst(_, line) if *line != Line::NONE => return *line,
-            BlockItem::Inst(MachInst::Jmp { .. } | MachInst::Ret, _) => break,
-            _ => {}
+/// The place of the first instruction that has a line, of those that run from here on
+/// until control goes elsewhere for certain.
+fn first_place(insts: &[MachInst], places: &[Place]) -> Place {
+    for (inst, &place) in insts.iter().zip(places) {
+        if place.line != Line::NONE {
+            return place;
+        }
+        if matches!(inst, MachInst::Jmp { .. } | MachInst::Ret) {
+            break;
         }
     }
-    Line::NONE
+    Place {
+        line: Line::NONE,
+        is_statement: true,
+    }
 }
 
 /// The labels that some instruction jumps to.

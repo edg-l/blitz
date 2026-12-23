@@ -4,9 +4,10 @@ use smallvec::SmallVec;
 
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::{BlockId, EffectfulOp, InlinedCallId, Line};
-use crate::ir::function::{BasicBlock, Function};
+use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::function::{BasicBlock, Function, StackSlot};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::{Line, LocalVariable, Scope, ScopeId};
 
 /// Context for remapping ClassIds, BlockIds, stack slots, and UIDs
 /// when importing a callee's e-graph and blocks into a caller.
@@ -16,9 +17,9 @@ pub struct RemapContext {
     pub slot_offset: u32,
     pub uid_offset: u32,
     /// The call that the copy stands in place of, or none when it is no call's callee.
-    pub call: Option<InlinedCallId>,
-    /// Where the calls inlined into the callee go in the caller's list: at its end.
-    pub inlined_offset: u32,
+    pub call: Option<ScopeId>,
+    /// Where the callee's scopes go in the caller's list: at its end.
+    pub scope_offset: u32,
 }
 
 impl RemapContext {
@@ -28,7 +29,7 @@ impl RemapContext {
         caller: &Function,
         callee: &Function,
         call_args: &[ClassId],
-        call: Option<InlinedCallId>,
+        call: Option<ScopeId>,
     ) -> Self {
         let slot_offset = caller.stack_slots.len() as u32;
         let uid_offset = max_uid_in_function(caller) + 1;
@@ -55,7 +56,7 @@ impl RemapContext {
             slot_offset,
             uid_offset,
             call,
-            inlined_offset: caller.inlined.len() as u32,
+            scope_offset: caller.source.scopes.len() as u32,
         }
     }
 
@@ -167,17 +168,36 @@ impl RemapContext {
             .unwrap_or_else(|| panic!("remap_block_id: BlockId({}) not in block_map", id))
     }
 
-    /// A callee's line in the caller's terms: what came through no call there came
-    /// through [`Self::call`].
+    /// A callee's line in the caller's terms: the callee's own scope is that of
+    /// [`Self::call`].
     pub fn remap_line(&self, line: Line) -> Line {
         if line == Line::NONE {
             return line;
         }
-        let through = match line.through {
-            Some(InlinedCallId(earlier)) => Some(InlinedCallId(earlier + self.inlined_offset)),
+        let scope = match line.scope {
+            Some(ScopeId(inner)) => Some(ScopeId(inner + self.scope_offset)),
             None => self.call,
         };
-        Line { through, ..line }
+        Line { scope, ..line }
+    }
+
+    /// A callee's scopes in the caller's terms, to go at the end of its list.
+    pub fn remap_scopes(&self, callee: &Function) -> Vec<Scope> {
+        let remapped = |scope: &Scope| Scope {
+            at: self.remap_line(scope.at),
+            kind: scope.kind.clone(),
+        };
+        callee.source.scopes.iter().map(remapped).collect()
+    }
+
+    /// A callee's variables in the caller's terms.
+    pub fn remap_variables(&self, callee: &Function) -> Vec<LocalVariable> {
+        let remapped = |variable: &LocalVariable| LocalVariable {
+            slot: StackSlot(variable.slot.0 + self.slot_offset),
+            declared: self.remap_line(variable.declared),
+            ..variable.clone()
+        };
+        callee.source.variables.iter().map(remapped).collect()
     }
 
     /// A callee's op in the caller's terms: every class, block and line it names,

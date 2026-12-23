@@ -5,6 +5,7 @@ pub mod function;
 pub mod layout;
 pub mod op;
 pub mod print;
+pub mod source;
 pub mod types;
 pub mod variable;
 pub mod vector;

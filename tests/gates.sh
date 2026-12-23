@@ -87,6 +87,7 @@ lit_lane() {
 program_lane() {
     gate unwind 'tail -1' -- bash tests/run_unwind.sh
     gate lines 'tail -1' -- bash tests/run_lines.sh
+    gate variables 'tail -1' -- bash tests/run_variables.sh
     gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
     gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
         bash tests/run_codesize.sh --check

@@ -1208,7 +1208,7 @@ pub(super) fn keep_block_params(
 mod tests {
     use super::*;
     use crate::egraph::enode::ENode;
-    use crate::ir::effectful::Line;
+    use crate::ir::source::Line;
     use crate::ir::{CondCode, Type};
     use crate::test_utils::{function, inst, jump, ret, ret_value};
 

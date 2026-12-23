@@ -1,0 +1,14 @@
+A debugger stops at code that runs before the statement in front of it is done.
+check: bash tests/run_variables.sh
+
+--- a/src/emit/lines.rs
++++ b/src/emit/lines.rs
+@@ -88,7 +88,7 @@
+             }
+             places.push(Place {
+                 line,
+-                is_statement: line == next || !done.contains(&line),
++                is_statement: true,
+             });
+         }
+         places[start..].reverse();

@@ -19,9 +19,10 @@ use crate::egraph::EGraph;
 use crate::egraph::extract::{
     ClassVRegMap, ExtractionResult, VReg, VRegInst, build_vreg_types, vreg_insts_for_block,
 };
-use crate::ir::effectful::{BlockId, EffectfulOp, Line};
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};

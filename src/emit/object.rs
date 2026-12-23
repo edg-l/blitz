@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::x86::encode::{Reloc, RelocKind};
 
-use super::debug_info::{DebugFields, DebugInfo, DebugTarget, SourceFile, debug_info};
+use super::debug_info::{DebugFields, DebugInfo, DebugTarget, debug_info};
 use super::elf::{
     ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
     R_X86_64_32S, R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC,
@@ -11,6 +11,7 @@ use super::elf::{
 };
 use super::lines::{SourceMap, debug_line};
 use super::unwind::{UnwindStep, eh_frame};
+use crate::ir::source::ModuleSource;
 
 fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
     match kind {
@@ -53,8 +54,8 @@ pub struct ObjectFile {
     pub globals: Vec<GlobalInfo>,
     /// Read-only data (.rodata) entries (e.g. string literals)
     pub rodata: Vec<GlobalInfo>,
-    /// The file it was compiled from. With one, the object has debug sections.
-    pub source: Option<SourceFile>,
+    /// What it was compiled from. With it, the object has debug sections.
+    pub module_source: Option<ModuleSource>,
 }
 
 const ELF64_EHDR_SIZE: usize = 64;
@@ -264,16 +265,17 @@ struct DebugSections {
 }
 
 impl DebugSections {
-    fn relocations(&self, fields: &DebugFields) -> RelocationTable {
+    fn relocations(&self, fields: &DebugFields, indices: &SymbolIndices<'_>) -> RelocationTable {
         let mut table = RelocationTable::new();
-        for &(at, target, offset) in fields {
+        for (at, target, offset) in fields {
             let (symbol, kind) = match target {
                 DebugTarget::Text => (TEXT_SYMBOL, R_X86_64_64),
                 DebugTarget::Abbrev => (TEXT_SYMBOL + 1, R_X86_64_32),
                 DebugTarget::Line => (TEXT_SYMBOL + 2, R_X86_64_32),
                 DebugTarget::Ranges => (TEXT_SYMBOL + 3, R_X86_64_32),
+                DebugTarget::Global(name) => (indices[name.as_str()], R_X86_64_64),
             };
-            table.add(at as u64, symbol, kind, offset as i64);
+            table.add(*at as u64, symbol, kind, *offset as i64);
         }
         table
     }
@@ -301,7 +303,7 @@ impl ObjectFile {
         let eh_frame = sections.add(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, unwind.bytes);
 
         let debug = self
-            .source
+            .module_source
             .as_ref()
             .map(|s| self.add_debug(s, &mut sections));
 
@@ -327,7 +329,12 @@ impl ObjectFile {
                 (".rela.debug_info", debug.info, &debug.info_fields),
                 (".rela.debug_line", debug.line, &debug.line_fields),
             ] {
-                sections.add_relocations(name, section, symtab, &debug.relocations(fields));
+                sections.add_relocations(
+                    name,
+                    section,
+                    symtab,
+                    &debug.relocations(fields, &indices),
+                );
             }
         }
 
@@ -336,7 +343,7 @@ impl ObjectFile {
         sections.into_file()
     }
 
-    fn add_debug(&self, source: &SourceFile, sections: &mut Sections) -> DebugSections {
+    fn add_debug(&self, source: &ModuleSource, sections: &mut Sections) -> DebugSections {
         let mut add = |name, bytes| sections.add(name, SHT_PROGBITS, 0, 1, bytes);
         let DebugInfo {
             info,
@@ -446,7 +453,7 @@ mod tests {
             externals: vec![],
             globals: vec![],
             rodata: vec![],
-            source: None,
+            module_source: None,
         }
     }
 
@@ -551,7 +558,7 @@ mod tests {
             externals: vec![],
             globals: vec![],
             rodata: vec![],
-            source: None,
+            module_source: None,
         };
 
         let dir = std::env::temp_dir();
@@ -615,7 +622,7 @@ mod tests {
             externals: vec!["printf".into()],
             globals: vec![],
             rodata: vec![],
-            source: None,
+            module_source: None,
         };
         let bytes = obj.finalize();
         assert_eq!(&bytes[0..4], b"\x7fELF");

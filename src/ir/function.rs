@@ -1,7 +1,8 @@
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::{BlockId, EffectfulOp, InlinedCall, Line};
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::ClassId;
+use crate::ir::source::{FunctionSource, Line};
 use crate::ir::types::Type;
 
 // ── Stack slots ──────────────────────────────────────────────────────────────
@@ -139,10 +140,7 @@ pub struct Function {
     pub noinline: bool,
     /// Next available BlockId for inserting new blocks (e.g. LICM preheaders).
     pub next_block_id: BlockId,
-    /// The source line the function starts on.
-    pub line: Line,
-    /// The calls inlined into it, which a [`Line`] of its code can name.
-    pub inlined: Vec<InlinedCall>,
+    pub source: FunctionSource,
 }
 
 impl std::fmt::Debug for Function {
@@ -172,8 +170,7 @@ impl Function {
             stack_slots: Vec::new(),
             noinline: false,
             next_block_id: 0,
-            line: Line::NONE,
-            inlined: Vec::new(),
+            source: FunctionSource::default(),
         }
     }
 

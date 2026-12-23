@@ -21,15 +21,20 @@
 - Object files carry unwind tables (`.eh_frame`), so debuggers, profilers and `backtrace()`
   can walk the stack from any instruction. `FunctionInfo` has a new field, `unwind`.
 - Source lines for debuggers. A frontend calls `FunctionBuilder::set_line` as it builds and
-  names the file in `ObjectFile::source`, and the object gets DWARF 5 debug sections, which
-  also describe each function and the calls inlined into it. The code
+  names the file in `ObjectFile::module_source`, and the object gets DWARF 5 debug sections,
+  which also describe each function and the calls inlined into it. The code
   is the same with and without. `EffectfulOp`s other than `Jump`, `Function` and
   `FunctionInfo` have new fields for it.
+- Variables for debuggers. `FunctionBuilder::describe_variable` names a stack slot and its type
+  (`ir::source`). `tinyc -g -O0` keeps every variable in memory and describes it, so `print x`,
+  `info locals` and `print *p` of a struct work.
 
 ### Fixed
 
 - A store could go to a wrong address when registers were scarce and its address was also used
   for something else.
+- tinyc read the dimensions of an array of arrays backwards, so elements of `int m[2][3]`
+  overlapped.
 
 ## 0.3.0 (2026-12-23)
 

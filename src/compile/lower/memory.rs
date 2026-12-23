@@ -1,6 +1,7 @@
 //! Moves between registers and memory, and where each frame slot is.
 
 use crate::compile::state::LowerCtx;
+use crate::ir::function::Function;
 use crate::ir::types::Type;
 use crate::regalloc::slots::{CELL_BYTES, SlotAllocator};
 use crate::x86::abi::FrameLayout;
@@ -43,22 +44,22 @@ pub(in crate::compile) fn store(ty: &Type, addr: Addr, src: Reg) -> MachInst {
     }
 }
 
-/// The frame address of user stack slot `slot_idx`, what `PseudoOp::StackAddr`
-/// names: user slots sit after the allocator's spill slots, each rounded up to
-/// 8-byte units.
+/// The frame address of user stack slot `slot_idx`, what `PseudoOp::StackAddr` names.
 pub(in crate::compile) fn user_slot_addr(ctx: &LowerCtx, slot_idx: u32) -> Addr {
-    let slot_unit_offset: u32 = ctx
-        .st
-        .func
-        .stack_slots
-        .iter()
-        .take(slot_idx as usize)
-        .map(|s| s.size.div_ceil(8))
-        .sum();
-    spill_addr(
-        ctx.frame,
-        ctx.st.slots.count() as i32 + slot_unit_offset as i32,
-    )
+    slot_addr_in(ctx.st.func, ctx.frame, ctx.st.slots.count(), slot_idx)
+}
+
+/// The address of user stack slot `slot_idx` of `func`: those sit after the allocator's
+/// `spill_slots`, each rounded up to 8-byte units.
+pub(in crate::compile) fn slot_addr_in(
+    func: &Function,
+    frame: &FrameLayout,
+    spill_slots: u32,
+    slot_idx: u32,
+) -> Addr {
+    let before = func.stack_slots.iter().take(slot_idx as usize);
+    let units: u32 = before.map(|slot| slot.size.div_ceil(8)).sum();
+    spill_addr(frame, (spill_slots + units) as i32)
 }
 
 /// The address of spill slot `slot`, counted from 0.

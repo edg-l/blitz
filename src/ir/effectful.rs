@@ -1,3 +1,4 @@
+use super::source::Line;
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
 use crate::ir::op::ClassId;
@@ -292,49 +293,6 @@ impl SyncOp {
             SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange | SyncOp::FetchAdd => 1,
             SyncOp::CompareExchange => 2,
         }
-    }
-}
-
-/// One of the calls inlined into a function: an index into `Function::inlined`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InlinedCallId(pub u32);
-
-/// A call whose callee's code stands in its place.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InlinedCall {
-    pub callee: String,
-    /// Where the callee starts.
-    pub callee_line: Line,
-    /// Where the call was written. It came through an inlined call itself when the
-    /// caller did.
-    pub call: Line,
-}
-
-/// A line of the source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Line {
-    /// Counted from 1. 0 is for code no line accounts for, as in the DWARF line table
-    /// (DWARF 5, section 6.2.2).
-    pub number: u32,
-    /// The inlined call that brought the code here, when it was written in another
-    /// function.
-    pub through: Option<InlinedCallId>,
-}
-
-impl Line {
-    pub const NONE: Line = Line::new(0);
-
-    /// A line of the function the code is in.
-    pub const fn new(number: u32) -> Line {
-        Line {
-            number,
-            through: None,
-        }
-    }
-
-    /// This line, or `other` when there is none here.
-    pub fn or(self, other: Line) -> Line {
-        if self == Line::NONE { other } else { self }
     }
 }
 

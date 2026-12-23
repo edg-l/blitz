@@ -4,9 +4,10 @@ use std::process::Command;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 

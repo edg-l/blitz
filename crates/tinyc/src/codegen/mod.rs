@@ -4,6 +4,7 @@ use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::function::{Function, StackSlot};
+use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
 use crate::ast::{CType, Program};
@@ -19,6 +20,8 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
 }
 
 mod atomics;
+mod describe;
+use describe::SourceTypes;
 mod structs;
 use structs::{StructRegistry, build_struct_registry, compute_global_size_align};
 mod stmts;
@@ -31,6 +34,18 @@ pub struct Codegen {
     pub globals: Vec<blitzgen::emit::object::GlobalInfo>,
     pub rodata: Vec<blitzgen::emit::object::GlobalInfo>,
     pub extern_globals: Vec<String>,
+    /// What debuggers are told of the variables, when [`Variables::Described`].
+    pub source_types: Vec<SourceType>,
+    pub source_globals: Vec<GlobalVariable>,
+}
+
+/// Where a function's variables live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Variables {
+    /// In registers when nothing takes their address, which no debugger can follow.
+    Undescribed,
+    /// Each in a stack slot of its own, which debuggers are told of.
+    Described,
 }
 
 /// The string literals emitted so far, and the numbering that names the next.
@@ -57,8 +72,10 @@ pub(super) struct FnSig {
 }
 
 impl Codegen {
-    pub fn generate(program: &Program) -> Result<Codegen, TinyErr> {
+    pub fn generate(program: &Program, variables: Variables) -> Result<Codegen, TinyErr> {
         let struct_registry = build_struct_registry(&program.struct_defs)?;
+        let mut source_types = (variables == Variables::Described).then(SourceTypes::default);
+        let mut source_globals = Vec::new();
 
         // Pre-scan all function signatures before codegen.
         let mut fn_signatures: HashMap<String, FnSig> = HashMap::new();
@@ -147,6 +164,13 @@ impl Codegen {
                 init,
             });
             global_types.insert(gvar.name.clone(), gvar.ty.clone());
+            if let Some(types) = &mut source_types {
+                source_globals.push(GlobalVariable {
+                    name: gvar.name.clone(),
+                    ty: types.id(&gvar.ty, &struct_registry),
+                    line: gvar.span.line,
+                });
+            }
         }
 
         // Process extern global variable declarations.
@@ -171,6 +195,7 @@ impl Codegen {
                 &struct_registry,
                 &global_types,
                 &mut strings,
+                source_types.as_mut(),
             )?);
         }
         Ok(Codegen {
@@ -178,6 +203,8 @@ impl Codegen {
             globals,
             rodata: strings.rodata,
             extern_globals: extern_global_names,
+            source_types: source_types.map(|types| types.types).unwrap_or_default(),
+            source_globals,
         })
     }
 }
@@ -199,10 +226,12 @@ pub(super) struct FnCtx<'b> {
     pub(super) global_types: &'b HashMap<String, CType>,
     pub(super) loop_stack: Vec<LoopContext>,
     pub(super) strings: &'b mut StringPool,
+    /// The types described to debuggers, when variables are.
+    source_types: Option<&'b mut SourceTypes>,
 }
 
 impl<'b> FnCtx<'b> {
-    pub(super) fn new(
+    fn new(
         builder: &'b mut FunctionBuilder,
         fn_return_type: CType,
         fn_signatures: &'b HashMap<String, FnSig>,
@@ -223,6 +252,22 @@ impl<'b> FnCtx<'b> {
             global_types,
             loop_stack: Vec::new(),
             strings,
+            source_types: None,
+        }
+    }
+
+    /// Whether the variable `name` has to be in a stack slot.
+    pub(super) fn lives_in_memory(&self, name: &str) -> bool {
+        self.source_types.is_some() || self.addressed_vars.contains(name)
+    }
+
+    /// Makes `name` the object of type `ty` in `slot`.
+    pub(super) fn bind_slot(&mut self, name: &str, ty: &CType, slot: StackSlot, param: bool) {
+        self.stack_slots
+            .insert(name.to_string(), (slot, ty.clone()));
+        if let Some(types) = &mut self.source_types {
+            let ty = types.id(ty, self.struct_registry);
+            self.builder.describe_variable(name, ty, slot, param);
         }
     }
 

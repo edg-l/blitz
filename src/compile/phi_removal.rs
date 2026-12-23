@@ -454,9 +454,9 @@ mod tests {
     use super::*;
     use crate::egraph::extract::{ClassVRegMap, VRegInst};
     use crate::ir::Type;
-    use crate::ir::effectful::Line;
     use crate::ir::effectful::Symbol;
     use crate::ir::function::BasicBlock;
+    use crate::ir::source::Line;
     use crate::test_utils::{function, ret};
 
     /// Blocks 0..n, block `i` carrying `params[i]` parameters and the ops given.

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PseudoOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 

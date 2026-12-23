@@ -73,7 +73,6 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
         func.return_types.clone(),
     );
     looped.noinline = func.noinline;
-    looped.line = func.line;
     let entry = looped.fresh_block_id();
     looped.blocks.push(BasicBlock::new(entry, Vec::new()));
 
@@ -97,7 +96,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
         args: TermArgs::classes(looped.param_class_ids.iter().copied()),
     });
     looped.stack_slots = func.stack_slots.clone();
-    looped.inlined = func.inlined.clone();
+    looped.source = func.source.clone();
     looped.next_block_id = header + func.blocks.len() as BlockId;
     looped.egraph = Some(graph);
     (looped, header)

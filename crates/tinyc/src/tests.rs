@@ -664,7 +664,7 @@ fn test_pointer_param_deref_read() {
     // Instead use a test that verifies the codegen compiles correctly:
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
-    crate::codegen::Codegen::generate(&program).unwrap();
+    crate::codegen::Codegen::generate(&program, crate::codegen::Variables::Undescribed).unwrap();
 }
 
 #[test]
@@ -676,7 +676,8 @@ fn test_pointer_return_type() {
         ";
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
-    let cg = crate::codegen::Codegen::generate(&program).unwrap();
+    let cg = crate::codegen::Codegen::generate(&program, crate::codegen::Variables::Undescribed)
+        .unwrap();
     // Verify identity function was compiled (has 2 functions)
     assert_eq!(cg.functions.len(), 2);
 }
@@ -731,7 +732,8 @@ fn test_pointer_param_write_through() {
         ";
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
-    let cg = crate::codegen::Codegen::generate(&program).unwrap();
+    let cg = crate::codegen::Codegen::generate(&program, crate::codegen::Variables::Undescribed)
+        .unwrap();
     assert_eq!(cg.functions.len(), 2);
 }
 

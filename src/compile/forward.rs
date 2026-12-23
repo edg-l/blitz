@@ -218,11 +218,11 @@ mod tests {
     use crate::egraph::egraph::EGraph;
     use crate::egraph::enode::ENode;
     use crate::ir::condcode::CondCode;
-    use crate::ir::effectful::Line;
     use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::Op;
     use crate::ir::op::PureOp;
+    use crate::ir::source::Line;
     use crate::ir::types::Type;
     use crate::test_utils::{jump, load, ret, store};
 

@@ -11,8 +11,9 @@
 //! 5. `body`: passes over the machine code, and its encoding
 
 use crate::emit::object::ObjectFile;
-use crate::ir::effectful::{EffectfulOp, Line};
+use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
+use crate::ir::source::Line;
 use crate::trace;
 use crate::x86::abi::{check_signature, compute_frame_layout};
 use crate::x86::inst::{LabelId, MachInst};

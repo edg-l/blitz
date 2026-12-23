@@ -52,17 +52,12 @@ come first, then speed.
   (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
   `xchg`.
 
-2. **Debug info: what is left.** Unwind tables (`emit::unwind`), source lines (`emit::lines`),
-  functions and inlined calls (`emit::debug_info`) are there with `tinyc -g`, so `bt`,
-  `break file.c:12` and `step` work and `print x` does not. In order:
-  - **Variables and types, at `-O0`**, where every value has a frame slot. *First*: base types and
-    `int` locals, with `DW_AT_frame_base` as the canonical frame address. The frontend describes
-    its types (base, pointer, array, struct, and variants for tagged enums) and names its
-    variables; blitz writes them out and says where each value is. Done when `print x`,
-    `info locals` and `print *p` of a struct match a gcc build in gdb.
-  - **Variables at `-O1`**, only when someone needs them. A value moves between registers and slots
-    or stops existing, so it takes location lists and every pass keeping track.
-  - Columns in the line table, if stepping within a line is ever wanted.
+2. **Debug info: what is left**, each only when someone needs it. `tinyc -g` has backtraces, lines
+  and inlined calls at both levels, and variables with their types at `-O0`.
+  - **Variables at `-O1`.** A value moves between registers and slots or stops existing, so it
+    takes location lists and every pass keeping track.
+  - Types tinyc has no use for: variants for tagged enums, unions, typedefs.
+  - Columns in the line table, for stepping within a line.
 
 3. **Bare-metal code**, enough to compile a small kernel. The red zone is already a choice of
   `x86::abi::compute_frame_layout`, so turning it off is an option. *First*: that and a mode

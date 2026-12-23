@@ -197,8 +197,10 @@ impl Parser {
         Self::starts_type(self.peek())
     }
 
-    /// Parse zero or more `[N]` array dimension suffixes, wrapping `ty` in CType::Array.
-    fn parse_array_dims(&mut self, mut ty: CType) -> Result<CType, TinyErr> {
+    /// Parse zero or more `[N]` array dimension suffixes behind an element type. The first
+    /// is the outermost: `int m[2][3]` is 2 arrays of 3 (C11, section 6.5.2.1p3).
+    fn parse_array_dims(&mut self, element: CType) -> Result<CType, TinyErr> {
+        let mut dims = Vec::new();
         while self.at(Token::LBracket) {
             self.advance();
             let dim_tok = self.advance().clone();
@@ -221,9 +223,10 @@ impl Parser {
                 }
             };
             self.expect(Token::RBracket)?;
-            ty = CType::Array(Box::new(ty), dim);
+            dims.push(dim);
         }
-        Ok(ty)
+        let array_of = |ty, dim| CType::Array(Box::new(ty), dim);
+        Ok(dims.into_iter().rev().fold(element, array_of))
     }
 
     /// Parse a type specifier, advancing past all consumed tokens.

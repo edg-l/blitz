@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::op::ClassId;
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 

@@ -1,7 +1,7 @@
 use crate::egraph::enode::ENode;
 use crate::egraph::known_bits::KnownBits;
-use crate::ir::effectful::Line;
 use crate::ir::op::ClassId;
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 /// An equivalence class of e-nodes.

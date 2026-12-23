@@ -1,0 +1,77 @@
+//! The program's types as debuggers are told of them.
+
+use std::collections::HashMap;
+
+use blitzgen::ir::source::{Encoding, Member, SourceType, SourceTypeId};
+
+use crate::ast::CType;
+
+use super::structs::StructRegistry;
+
+/// The types described so far.
+#[derive(Default)]
+pub(super) struct SourceTypes {
+    ids: HashMap<CType, SourceTypeId>,
+    pub(super) types: Vec<SourceType>,
+}
+
+impl SourceTypes {
+    /// The id of an object type, which is described with all it is made of.
+    pub(super) fn id(&mut self, ty: &CType, structs: &StructRegistry) -> SourceTypeId {
+        if let Some(&id) = self.ids.get(ty) {
+            return id;
+        }
+        // A struct can point to itself, so it has its id before its members are looked
+        // at.
+        let id = SourceTypeId(self.types.len() as u32);
+        self.ids.insert(ty.clone(), id);
+        self.types.push(SourceType::Pointer(None));
+        self.types[id.0 as usize] = self.describe(ty, structs);
+        id
+    }
+
+    fn describe(&mut self, ty: &CType, structs: &StructRegistry) -> SourceType {
+        let (name, encoding) = match ty {
+            CType::Char => ("char", Encoding::SignedChar),
+            CType::Short => ("short", Encoding::Signed),
+            CType::Int => ("int", Encoding::Signed),
+            CType::Long => ("long", Encoding::Signed),
+            CType::UChar => ("unsigned char", Encoding::UnsignedChar),
+            CType::UShort => ("unsigned short", Encoding::Unsigned),
+            CType::UInt => ("unsigned int", Encoding::Unsigned),
+            CType::ULong => ("unsigned long", Encoding::Unsigned),
+            CType::Float => ("float", Encoding::Float),
+            CType::Double => ("double", Encoding::Float),
+            CType::Ptr(target) => {
+                let is_void = **target == CType::Void;
+                return SourceType::Pointer((!is_void).then(|| self.id(target, structs)));
+            }
+            CType::Array(element, count) => {
+                return SourceType::Array {
+                    element: self.id(element, structs),
+                    count: *count as u32,
+                };
+            }
+            CType::Volatile(ty) => return SourceType::Volatile(self.id(ty, structs)),
+            CType::Struct(name) => {
+                let layout = &structs[name];
+                let mut member = |(name, ty, offset): &(String, CType, u32)| Member {
+                    name: name.clone(),
+                    ty: self.id(ty, structs),
+                    offset: *offset,
+                };
+                return SourceType::Struct {
+                    name: name.clone(),
+                    size: layout.byte_size,
+                    members: layout.fields.iter().map(&mut member).collect(),
+                };
+            }
+            CType::Void => unreachable!("no object has type void"),
+        };
+        SourceType::Base {
+            name: name.to_string(),
+            size: ty.bit_width() / 8,
+            encoding,
+        }
+    }
+}

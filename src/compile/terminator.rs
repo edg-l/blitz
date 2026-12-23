@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
+use crate::ir::source::Line;
 use crate::regalloc::Allocation;
 use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};

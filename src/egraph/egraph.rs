@@ -8,8 +8,8 @@ use crate::egraph::enode::ENode;
 use crate::egraph::known_bits::{KnownBits, type_mask};
 use crate::egraph::unionfind::UnionFind;
 use crate::ir::effectful::BlockId;
-use crate::ir::effectful::Line;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 /// Whether `v` is how an `Iconst` of type `ty` holds its value: sign-extended to
@@ -327,8 +327,14 @@ impl EGraph {
         let bound = self.classes[a.0 as usize]
             .upper_bound
             .min(self.classes[b.0 as usize].upper_bound);
-        let line_b = self.classes[b.0 as usize].line;
-        let line = self.classes[a.0 as usize].line.or(line_b);
+        // The line that built the value first computes it, and what one side has for free,
+        // such as a constant, no line does.
+        let lines = [a.min(b), a.max(b)].map(|id| self.classes[id.0 as usize].line);
+        let line = if lines.contains(&Line::NONE) {
+            Line::NONE
+        } else {
+            lines[0]
+        };
         let kb_a = self.classes[a.0 as usize].known_bits;
         let kb_b = self.classes[b.0 as usize].known_bits;
         let joined_kb = KnownBits::merge(&kb_a, &kb_b);
@@ -830,6 +836,23 @@ mod tests {
         // a and b are already the same class via hash-consing
         assert_eq!(g.find(a), g.find(b));
         assert_eq!(g.get_constant(a), Some((42, Type::I64)));
+    }
+
+    /// The line of a value that is computed on two, and of one that folds to a constant.
+    #[test]
+    fn merged_classes_have_the_first_line_or_none() {
+        let mut g = EGraph::new();
+        let leaves = [1, 2, 3, 4].map(|n| make_iconst(&mut g, n, Type::I64));
+        g.line = Line::new(3);
+        let first = make_add(&mut g, leaves[0], leaves[1]);
+        g.line = Line::new(4);
+        let second = make_add(&mut g, leaves[1], leaves[2]);
+        g.merge(second, first);
+        let merged = g.find(second);
+        assert_eq!(g.class(merged).line, Line::new(3));
+        g.merge(first, leaves[3]);
+        let merged = g.find(first);
+        assert_eq!(g.class(merged).line, Line::NONE);
     }
 
     #[test]

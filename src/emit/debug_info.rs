@@ -1,28 +1,25 @@
-//! What the code is, for debuggers: `.debug_info` with the file, its functions and the
-//! calls inlined into them (DWARF 5, sections 3.1 and 3.3), and the sections it needs.
+//! What the code is, for debuggers: `.debug_info` with the file, its types, its global
+//! variables and its functions with their scopes and variables (DWARF 5, chapters 3 to
+//! 5), and the sections it needs.
 
 use std::collections::BTreeMap;
 
+use super::lines::SourceMap;
 use super::object::FunctionInfo;
-use super::unwind::uleb;
-use crate::ir::effectful::{InlinedCallId, Line};
-
-/// The file a module was compiled from, as debuggers are to find it.
-#[derive(Debug, Clone)]
-pub struct SourceFile {
-    pub directory: String,
-    pub name: String,
-    /// One of the `DW_LANG` codes (DWARF 5, table 7.17).
-    pub language: u16,
-}
+use super::unwind::{sleb, uleb};
+use crate::ir::source::{
+    Encoding, Header, ModuleSource, Scope, ScopeId, ScopeKind, SourceType, SourceTypeId,
+};
 
 /// What a field of a debug section is an address or an offset into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugTarget {
     Text,
     Abbrev,
     Line,
     Ranges,
+    /// The global variable of that name.
+    Global(String),
 }
 
 /// The fields the linker fills in: where each is, what it points into and how far.
@@ -36,12 +33,13 @@ pub struct DebugSection {
 }
 
 impl DebugSection {
-    pub(super) fn address(&mut self, offset: usize) {
-        self.fields
-            .push((self.bytes.len(), DebugTarget::Text, offset));
+    /// Appends the address `offset` bytes into `target`.
+    pub(super) fn address(&mut self, target: DebugTarget, offset: usize) {
+        self.fields.push((self.bytes.len(), target, offset));
         self.bytes.extend([0; 8]);
     }
 
+    /// Appends where in the linked section `target` the byte `offset` of this one is.
     pub(super) fn section_offset(&mut self, target: DebugTarget, offset: usize) {
         self.fields.push((self.bytes.len(), target, offset));
         self.bytes.extend([0; 4]);
@@ -67,16 +65,17 @@ pub(super) const ADDRESS_SIZE: u8 = 8;
 
 // Attribute forms (DWARF 5, table 7.6).
 const DW_FORM_ADDR: u8 = 0x01;
-const DW_FORM_DATA2: u8 = 0x05;
 pub(super) const DW_FORM_STRING: u8 = 0x08;
-const DW_FORM_DATA1: u8 = 0x0b;
 pub(super) const DW_FORM_UDATA: u8 = 0x0f;
 const DW_FORM_REF4: u8 = 0x13;
 const DW_FORM_SEC_OFFSET: u8 = 0x17;
+const DW_FORM_EXPRLOC: u8 = 0x18;
 const DW_FORM_FLAG_PRESENT: u8 = 0x19;
 
 // Attributes (DWARF 5, table 7.5).
+const DW_AT_LOCATION: u8 = 0x02;
 const DW_AT_NAME: u8 = 0x03;
+const DW_AT_BYTE_SIZE: u8 = 0x0b;
 const DW_AT_STMT_LIST: u8 = 0x10;
 const DW_AT_LOW_PC: u8 = 0x11;
 const DW_AT_HIGH_PC: u8 = 0x12;
@@ -85,133 +84,191 @@ const DW_AT_COMP_DIR: u8 = 0x1b;
 const DW_AT_INLINE: u8 = 0x20;
 const DW_AT_PRODUCER: u8 = 0x25;
 const DW_AT_ABSTRACT_ORIGIN: u8 = 0x31;
+const DW_AT_COUNT: u8 = 0x37;
+const DW_AT_DATA_MEMBER_LOCATION: u8 = 0x38;
 const DW_AT_DECL_FILE: u8 = 0x3a;
 const DW_AT_DECL_LINE: u8 = 0x3b;
+const DW_AT_ENCODING: u8 = 0x3e;
 const DW_AT_EXTERNAL: u8 = 0x3f;
+const DW_AT_FRAME_BASE: u8 = 0x40;
+const DW_AT_TYPE: u8 = 0x49;
 const DW_AT_RANGES: u8 = 0x55;
 const DW_AT_CALL_FILE: u8 = 0x58;
 const DW_AT_CALL_LINE: u8 = 0x59;
 
 // Tags (DWARF 5, table 7.3).
+const DW_TAG_ARRAY_TYPE: u8 = 0x01;
+const DW_TAG_FORMAL_PARAMETER: u8 = 0x05;
+const DW_TAG_LEXICAL_BLOCK: u8 = 0x0b;
+const DW_TAG_MEMBER: u8 = 0x0d;
+const DW_TAG_POINTER_TYPE: u8 = 0x0f;
 const DW_TAG_COMPILE_UNIT: u8 = 0x11;
+const DW_TAG_STRUCTURE_TYPE: u8 = 0x13;
 const DW_TAG_INLINED_SUBROUTINE: u8 = 0x1d;
+const DW_TAG_SUBRANGE_TYPE: u8 = 0x21;
+const DW_TAG_BASE_TYPE: u8 = 0x24;
 const DW_TAG_SUBPROGRAM: u8 = 0x2e;
+const DW_TAG_VARIABLE: u8 = 0x34;
+const DW_TAG_VOLATILE_TYPE: u8 = 0x35;
 
-/// The kinds of entry in `.debug_info`. Each has the abbreviation of its number.
-#[derive(Clone, Copy)]
-enum Entry {
-    Unit = 1,
-    /// A function in general, which the copies of its code refer to.
-    Inlinable,
-    /// A function that was inlined nowhere.
-    Function,
-    /// The code of an [`Entry::Inlinable`] as a function of its own.
-    OutOfLine,
-    InlinedCall,
-}
-
-/// A kind of entry, its tag, and its attributes with their forms in the order they are
-/// written.
-type Abbreviation = (Entry, u8, &'static [(u8, u8)]);
-
-const ENTRIES: [Abbreviation; 5] = [
-    (
-        Entry::Unit,
-        DW_TAG_COMPILE_UNIT,
-        &[
-            (DW_AT_PRODUCER, DW_FORM_STRING),
-            (DW_AT_LANGUAGE, DW_FORM_DATA2),
-            (DW_AT_NAME, DW_FORM_STRING),
-            (DW_AT_COMP_DIR, DW_FORM_STRING),
-            (DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_UDATA),
-        ],
-    ),
-    (
-        Entry::Inlinable,
-        DW_TAG_SUBPROGRAM,
-        &[
-            (DW_AT_NAME, DW_FORM_STRING),
-            (DW_AT_DECL_FILE, DW_FORM_DATA1),
-            (DW_AT_DECL_LINE, DW_FORM_UDATA),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_INLINE, DW_FORM_DATA1),
-        ],
-    ),
-    (
-        Entry::Function,
-        DW_TAG_SUBPROGRAM,
-        &[
-            (DW_AT_NAME, DW_FORM_STRING),
-            (DW_AT_DECL_FILE, DW_FORM_DATA1),
-            (DW_AT_DECL_LINE, DW_FORM_UDATA),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_UDATA),
-        ],
-    ),
-    (
-        Entry::OutOfLine,
-        DW_TAG_SUBPROGRAM,
-        &[
-            (DW_AT_ABSTRACT_ORIGIN, DW_FORM_REF4),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_UDATA),
-        ],
-    ),
-    (
-        Entry::InlinedCall,
-        DW_TAG_INLINED_SUBROUTINE,
-        &[
-            (DW_AT_ABSTRACT_ORIGIN, DW_FORM_REF4),
-            (DW_AT_RANGES, DW_FORM_SEC_OFFSET),
-            (DW_AT_CALL_FILE, DW_FORM_DATA1),
-            (DW_AT_CALL_LINE, DW_FORM_UDATA),
-        ],
-    ),
-];
+// Operations of a location (DWARF 5, table 7.9).
+const DW_OP_ADDR: u8 = 0x03;
+const DW_OP_FBREG: u8 = 0x91;
+const DW_OP_CALL_FRAME_CFA: u8 = 0x9c;
 
 /// The module's only file, in the numbering of the line table.
-const FILE: u8 = 1;
+const FILE: u32 = 1;
+const POINTER_SIZE: u32 = 8;
 
-/// The `.debug_abbrev` section.
-fn debug_abbrev() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for (entry, tag, attributes) in ENTRIES {
-        // Every kind says it has children, whose list may be empty.
-        bytes.extend([entry as u8, tag, 1]);
-        bytes.extend(attributes.iter().flat_map(|&(name, form)| [name, form]));
-        bytes.extend([0, 0]);
+/// The value of an attribute, which decides its form.
+enum Value<'a> {
+    Text(&'a str),
+    Number(u32),
+    /// That the attribute is there says it all.
+    Flag,
+    /// An address in the module's code.
+    Code(usize),
+    SectionOffset(DebugTarget, usize),
+    /// Another entry, by where it is.
+    Entry(u32),
+    Type(SourceTypeId),
+    Expression(Vec<u8>),
+    /// A location that is a global variable's address.
+    GlobalAddress(&'a str),
+}
+
+impl Value<'_> {
+    fn form(&self) -> u8 {
+        match self {
+            Value::Text(_) => DW_FORM_STRING,
+            Value::Number(_) => DW_FORM_UDATA,
+            Value::Flag => DW_FORM_FLAG_PRESENT,
+            Value::Code(_) => DW_FORM_ADDR,
+            Value::SectionOffset(..) => DW_FORM_SEC_OFFSET,
+            Value::Entry(_) | Value::Type(_) => DW_FORM_REF4,
+            Value::Expression(_) | Value::GlobalAddress(_) => DW_FORM_EXPRLOC,
+        }
     }
-    bytes.push(0);
-    bytes
+}
+
+type Attributes<'a> = Vec<(u8, Value<'a>)>;
+
+/// Writes a tree of entries, and the abbreviation of each shape among them.
+#[derive(Default)]
+struct Entries {
+    info: DebugSection,
+    /// The bytes of each abbreviation behind its number, which is its index and one.
+    shapes: Vec<Vec<u8>>,
+    /// Where a type is referred to. Types refer to one another in both directions, so
+    /// these are filled in at the end.
+    type_fields: Vec<(usize, SourceTypeId)>,
+    /// Where each type is.
+    types: Vec<u32>,
+}
+
+impl Entries {
+    /// Writes an entry without children and returns where it is.
+    fn leaf(&mut self, tag: u8, attributes: Attributes) -> u32 {
+        self.entry(tag, false, attributes)
+    }
+
+    /// Writes an entry whose children come next, until [`Self::close`].
+    fn open(&mut self, tag: u8, attributes: Attributes) -> u32 {
+        self.entry(tag, true, attributes)
+    }
+
+    fn close(&mut self) {
+        self.info.bytes.push(0);
+    }
+
+    fn entry(&mut self, tag: u8, has_children: bool, attributes: Attributes) -> u32 {
+        let at = self.info.bytes.len() as u32;
+        let mut shape = vec![tag, has_children.into()];
+        shape.extend(
+            attributes
+                .iter()
+                .flat_map(|(name, value)| [*name, value.form()]),
+        );
+        shape.extend([0, 0]);
+        let known = self.shapes.iter().position(|other| *other == shape);
+        let index = known.unwrap_or_else(|| {
+            self.shapes.push(shape);
+            self.shapes.len() - 1
+        });
+        uleb(&mut self.info.bytes, index as u32 + 1);
+        for (_, value) in attributes {
+            self.value(value);
+        }
+        at
+    }
+
+    fn value(&mut self, value: Value) {
+        let info = &mut self.info;
+        match value {
+            Value::Text(text) => info.string(text),
+            Value::Number(number) => uleb(&mut info.bytes, number),
+            Value::Flag => {}
+            Value::Code(offset) => info.address(DebugTarget::Text, offset),
+            Value::SectionOffset(target, offset) => info.section_offset(target, offset),
+            Value::Entry(at) => info.bytes.extend(at.to_le_bytes()),
+            Value::Type(ty) => {
+                self.type_fields.push((info.bytes.len(), ty));
+                info.bytes.extend([0; 4]);
+            }
+            Value::Expression(operations) => {
+                uleb(&mut info.bytes, operations.len() as u32);
+                info.bytes.extend(operations);
+            }
+            Value::GlobalAddress(name) => {
+                info.bytes.extend([1 + ADDRESS_SIZE, DW_OP_ADDR]);
+                info.address(DebugTarget::Global(name.to_string()), 0);
+            }
+        }
+    }
+
+    fn fill_in_types(&mut self) {
+        for (field, SourceTypeId(ty)) in std::mem::take(&mut self.type_fields) {
+            let at = self.types[ty as usize].to_le_bytes();
+            self.info.bytes[field..field + 4].copy_from_slice(&at);
+        }
+    }
+
+    /// The `.debug_abbrev` section.
+    fn abbreviations(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (index, shape) in self.shapes.iter().enumerate() {
+            uleb(&mut bytes, index as u32 + 1);
+            bytes.extend(shape);
+        }
+        bytes.push(0);
+        bytes
+    }
 }
 
 /// A stretch of the module's code: its first byte and the one behind its last.
 type Range = (usize, usize);
 
-/// The code each inlined call of `func` brought, by the call's number. A call within
-/// one is part of it.
-fn inlined_ranges(func: &FunctionInfo) -> Vec<Vec<Range>> {
-    let source = &func.source;
-    let mut ranges = vec![Vec::<Range>::new(); source.inlined.len()];
-    let ends = source.rows.iter().skip(1).map(|row| row.at);
-    for (row, end) in source.rows.iter().zip(ends.chain([func.size])) {
+/// The code that is in each scope of `func`, by the scope's number. A scope within one is
+/// part of it.
+fn scope_ranges(func: &FunctionInfo) -> Vec<Vec<Range>> {
+    let SourceMap { source, rows, .. } = &func.source;
+    let mut ranges = vec![Vec::<Range>::new(); source.scopes.len()];
+    let ends = rows.iter().skip(1).map(|row| row.at);
+    for (row, end) in rows.iter().zip(ends.chain([func.size])) {
         let (start, end) = (func.offset + row.at, func.offset + end);
-        let mut through = row.line.through;
-        while let Some(InlinedCallId(call)) = through {
-            match ranges[call as usize].last_mut() {
+        let mut scope = row.place.line.scope;
+        while let Some(ScopeId(id)) = scope {
+            match ranges[id as usize].last_mut() {
                 Some(last) if last.1 == start => last.1 = end,
-                _ => ranges[call as usize].push((start, end)),
+                _ => ranges[id as usize].push((start, end)),
             }
-            through = source.inlined[call as usize].call.through;
+            scope = source.scopes[id as usize].at.scope;
         }
     }
     ranges
 }
 
-/// The debug sections that describe the functions.
+/// The debug sections that describe the module.
 pub struct DebugInfo {
     pub info: DebugSection,
     pub ranges: Vec<u8>,
@@ -219,33 +276,256 @@ pub struct DebugInfo {
 }
 
 /// Describes a module with `code_size` bytes of code.
-pub fn debug_info(source: &SourceFile, functions: &[FunctionInfo], code_size: usize) -> DebugInfo {
+pub fn debug_info(
+    source: &ModuleSource,
+    functions: &[FunctionInfo],
+    code_size: usize,
+) -> DebugInfo {
     const DW_UT_COMPILE: u8 = 0x01;
-    let mut info = DebugSection::default();
+    let mut entries = Entries::default();
     let mut lists = RangeLists::default();
+    let mut info = DebugSection::default();
     info.counted(|info| {
         info.bytes.extend(DWARF_VERSION);
         info.bytes.extend([DW_UT_COMPILE, ADDRESS_SIZE]);
         info.section_offset(DebugTarget::Abbrev, 0);
-        info.bytes.push(Entry::Unit as u8);
-        info.string(concat!("blitzgen ", env!("CARGO_PKG_VERSION")));
-        info.bytes.extend(source.language.to_le_bytes());
-        info.string(&source.name);
-        info.string(&source.directory);
-        info.section_offset(DebugTarget::Line, 0);
-        info.address(0);
-        uleb(&mut info.bytes, code_size as u32);
-        write_functions(info, &mut lists, functions);
-        info.bytes.push(END_OF_CHILDREN);
+        entries.info = std::mem::take(info);
+        entries.open(
+            DW_TAG_COMPILE_UNIT,
+            vec![
+                (DW_AT_PRODUCER, Value::Text(PRODUCER)),
+                (DW_AT_LANGUAGE, Value::Number(source.language.into())),
+                (DW_AT_NAME, Value::Text(&source.name)),
+                (DW_AT_COMP_DIR, Value::Text(&source.directory)),
+                (DW_AT_STMT_LIST, Value::SectionOffset(DebugTarget::Line, 0)),
+                (DW_AT_LOW_PC, Value::Code(0)),
+                (DW_AT_HIGH_PC, Value::Number(code_size as u32)),
+            ],
+        );
+        write_types(&mut entries, &source.types);
+        write_globals(&mut entries, source);
+        write_functions(&mut entries, &mut lists, functions);
+        entries.close();
+        entries.fill_in_types();
+        *info = std::mem::take(&mut entries.info);
     });
     DebugInfo {
         info,
         ranges: lists.into_section(),
-        abbrev: debug_abbrev(),
+        abbrev: entries.abbreviations(),
     }
 }
 
-const END_OF_CHILDREN: u8 = 0;
+const PRODUCER: &str = concat!("blitzgen ", env!("CARGO_PKG_VERSION"));
+
+fn write_types(entries: &mut Entries, types: &[SourceType]) {
+    for ty in types {
+        let at = match ty {
+            SourceType::Base {
+                name,
+                size,
+                encoding,
+            } => entries.leaf(
+                DW_TAG_BASE_TYPE,
+                vec![
+                    (DW_AT_NAME, Value::Text(name)),
+                    (DW_AT_BYTE_SIZE, Value::Number(*size)),
+                    (DW_AT_ENCODING, Value::Number(encoding_code(*encoding))),
+                ],
+            ),
+            SourceType::Pointer(target) => {
+                let mut attributes = vec![(DW_AT_BYTE_SIZE, Value::Number(POINTER_SIZE))];
+                attributes.extend(target.map(|ty| (DW_AT_TYPE, Value::Type(ty))));
+                entries.leaf(DW_TAG_POINTER_TYPE, attributes)
+            }
+            SourceType::Volatile(ty) => {
+                entries.leaf(DW_TAG_VOLATILE_TYPE, vec![(DW_AT_TYPE, Value::Type(*ty))])
+            }
+            SourceType::Array { element, count } => {
+                let element = vec![(DW_AT_TYPE, Value::Type(*element))];
+                let at = entries.open(DW_TAG_ARRAY_TYPE, element);
+                let count = vec![(DW_AT_COUNT, Value::Number(*count))];
+                entries.leaf(DW_TAG_SUBRANGE_TYPE, count);
+                entries.close();
+                at
+            }
+            SourceType::Struct {
+                name,
+                size,
+                members,
+            } => {
+                let attributes = vec![
+                    (DW_AT_NAME, Value::Text(name)),
+                    (DW_AT_BYTE_SIZE, Value::Number(*size)),
+                ];
+                let at = entries.open(DW_TAG_STRUCTURE_TYPE, attributes);
+                for member in members {
+                    let attributes = vec![
+                        (DW_AT_NAME, Value::Text(&member.name)),
+                        (DW_AT_TYPE, Value::Type(member.ty)),
+                        (DW_AT_DATA_MEMBER_LOCATION, Value::Number(member.offset)),
+                    ];
+                    entries.leaf(DW_TAG_MEMBER, attributes);
+                }
+                entries.close();
+                at
+            }
+        };
+        entries.types.push(at);
+    }
+}
+
+/// The `DW_ATE` code of a base type (DWARF 5, table 7.11).
+fn encoding_code(encoding: Encoding) -> u32 {
+    match encoding {
+        Encoding::Float => 0x04,
+        Encoding::Signed => 0x05,
+        Encoding::SignedChar => 0x06,
+        Encoding::Unsigned => 0x07,
+        Encoding::UnsignedChar => 0x08,
+    }
+}
+
+fn write_globals(entries: &mut Entries, source: &ModuleSource) {
+    for global in &source.globals {
+        let attributes = vec![
+            (DW_AT_NAME, Value::Text(&global.name)),
+            (DW_AT_DECL_FILE, Value::Number(FILE)),
+            (DW_AT_DECL_LINE, Value::Number(global.line)),
+            (DW_AT_TYPE, Value::Type(global.ty)),
+            (DW_AT_EXTERNAL, Value::Flag),
+            (DW_AT_LOCATION, Value::GlobalAddress(&global.name)),
+        ];
+        entries.leaf(DW_TAG_VARIABLE, attributes);
+    }
+}
+
+/// Where each function that was inlined is described in general, for the copies of its
+/// code to refer to.
+type Origins<'a> = BTreeMap<&'a str, u32>;
+
+fn write_functions(entries: &mut Entries, lists: &mut RangeLists, functions: &[FunctionInfo]) {
+    let ranges: Vec<_> = functions.iter().map(scope_ranges).collect();
+    let mut origins = Origins::new();
+    for (func, ranges) in functions.iter().zip(&ranges) {
+        for (scope, ranges) in func.source.source.scopes.iter().zip(ranges) {
+            let ScopeKind::InlinedCall { callee, header } = &scope.kind else {
+                continue;
+            };
+            if ranges.is_empty() || origins.contains_key(callee.as_str()) {
+                continue;
+            }
+            const DW_INL_INLINED: u32 = 1;
+            let mut attributes = declaration(callee, header);
+            attributes.push((DW_AT_INLINE, Value::Number(DW_INL_INLINED)));
+            origins.insert(callee, entries.leaf(DW_TAG_SUBPROGRAM, attributes));
+        }
+    }
+    for (func, ranges) in functions.iter().zip(&ranges) {
+        let mut attributes = match origins.get(func.name.as_str()) {
+            Some(&origin) => vec![(DW_AT_ABSTRACT_ORIGIN, Value::Entry(origin))],
+            None => declaration(&func.name, &func.source.source.header),
+        };
+        attributes.extend([
+            (DW_AT_LOW_PC, Value::Code(func.offset)),
+            (DW_AT_HIGH_PC, Value::Number(func.size as u32)),
+            (
+                DW_AT_FRAME_BASE,
+                Value::Expression(vec![DW_OP_CALL_FRAME_CFA]),
+            ),
+        ]);
+        entries.open(DW_TAG_SUBPROGRAM, attributes);
+        let mut writer = ScopeWriter {
+            entries: &mut *entries,
+            lists: &mut *lists,
+            source: &func.source,
+            ranges,
+            origins: &origins,
+        };
+        writer.contents(None);
+        entries.close();
+    }
+}
+
+fn declaration<'a>(name: &'a str, header: &Header) -> Attributes<'a> {
+    let mut attributes = vec![
+        (DW_AT_NAME, Value::Text(name)),
+        (DW_AT_DECL_FILE, Value::Number(FILE)),
+        (DW_AT_DECL_LINE, Value::Number(header.line.number)),
+        (DW_AT_EXTERNAL, Value::Flag),
+    ];
+    attributes.extend(header.return_type.map(|ty| (DW_AT_TYPE, Value::Type(ty))));
+    attributes
+}
+
+/// Writes what is in the scopes of one function.
+struct ScopeWriter<'a> {
+    entries: &'a mut Entries,
+    lists: &'a mut RangeLists,
+    source: &'a SourceMap,
+    /// The code of each scope.
+    ranges: &'a [Vec<Range>],
+    origins: &'a Origins<'a>,
+}
+
+impl ScopeWriter<'_> {
+    /// Writes the variables of `scope`, or of the function itself, and the scopes in it.
+    fn contents(&mut self, scope: Option<ScopeId>) {
+        let SourceMap {
+            source,
+            variable_offsets,
+            ..
+        } = self.source;
+        for (variable, &offset) in source.variables.iter().zip(variable_offsets) {
+            if variable.declared.scope != scope {
+                continue;
+            }
+            let mut location = vec![DW_OP_FBREG];
+            sleb(&mut location, offset);
+            let attributes = vec![
+                (DW_AT_NAME, Value::Text(&variable.name)),
+                (DW_AT_DECL_FILE, Value::Number(FILE)),
+                (DW_AT_DECL_LINE, Value::Number(variable.declared.number)),
+                (DW_AT_TYPE, Value::Type(variable.ty)),
+                (DW_AT_LOCATION, Value::Expression(location)),
+            ];
+            let tag = if variable.is_parameter {
+                DW_TAG_FORMAL_PARAMETER
+            } else {
+                DW_TAG_VARIABLE
+            };
+            self.entries.leaf(tag, attributes);
+        }
+        for (id, inner) in source.scopes.iter().enumerate() {
+            if inner.at.scope == scope && !self.ranges[id].is_empty() {
+                self.scope(ScopeId(id as u32), inner);
+            }
+        }
+    }
+
+    fn scope(&mut self, id: ScopeId, scope: &Scope) {
+        let list = self.lists.add(&self.ranges[id.0 as usize]);
+        let ranges = (
+            DW_AT_RANGES,
+            Value::SectionOffset(DebugTarget::Ranges, list),
+        );
+        match &scope.kind {
+            ScopeKind::Block => self.entries.open(DW_TAG_LEXICAL_BLOCK, vec![ranges]),
+            ScopeKind::InlinedCall { callee, .. } => {
+                let origin = self.origins[callee.as_str()];
+                let attributes = vec![
+                    (DW_AT_ABSTRACT_ORIGIN, Value::Entry(origin)),
+                    ranges,
+                    (DW_AT_CALL_FILE, Value::Number(FILE)),
+                    (DW_AT_CALL_LINE, Value::Number(scope.at.number)),
+                ];
+                self.entries.open(DW_TAG_INLINED_SUBROUTINE, attributes)
+            }
+        };
+        self.contents(Some(id));
+        self.entries.close();
+    }
+}
 
 /// The lists of `.debug_rnglists` (DWARF 5, section 7.28), whose addresses count from
 /// the unit's own.
@@ -279,71 +559,5 @@ impl RangeLists {
             section.bytes.extend(self.0);
         });
         section.bytes
-    }
-}
-
-/// Where in `.debug_info` each function that was inlined is described.
-type Origins<'a> = BTreeMap<&'a str, u32>;
-
-fn write_functions(info: &mut DebugSection, lists: &mut RangeLists, functions: &[FunctionInfo]) {
-    let ranges: Vec<_> = functions.iter().map(inlined_ranges).collect();
-    let mut origins = Origins::new();
-    for (func, ranges) in functions.iter().zip(&ranges) {
-        for (call, ranges) in func.source.inlined.iter().zip(ranges) {
-            if !ranges.is_empty() && !origins.contains_key(call.callee.as_str()) {
-                const DW_INL_INLINED: u8 = 1;
-                origins.insert(&call.callee, info.bytes.len() as u32);
-                info.bytes.push(Entry::Inlinable as u8);
-                write_declaration(info, &call.callee, call.callee_line);
-                info.bytes.push(DW_INL_INLINED);
-                info.bytes.push(END_OF_CHILDREN);
-            }
-        }
-    }
-    for (func, ranges) in functions.iter().zip(&ranges) {
-        if let Some(origin) = origins.get(func.name.as_str()) {
-            info.bytes.push(Entry::OutOfLine as u8);
-            info.bytes.extend(origin.to_le_bytes());
-        } else {
-            info.bytes.push(Entry::Function as u8);
-            write_declaration(info, &func.name, func.source.line);
-        }
-        info.address(func.offset);
-        uleb(&mut info.bytes, func.size as u32);
-        write_inlined_calls(info, lists, func, ranges, &origins, None);
-        info.bytes.push(END_OF_CHILDREN);
-    }
-}
-
-/// Writes a function's name, file and line. That it is external takes no bytes.
-fn write_declaration(info: &mut DebugSection, name: &str, line: Line) {
-    info.string(name);
-    info.bytes.push(FILE);
-    uleb(&mut info.bytes, line.number);
-}
-
-/// Writes the inlined calls of `func` that were written in the code `caller` brought,
-/// each with those in its own code inside it.
-fn write_inlined_calls(
-    info: &mut DebugSection,
-    lists: &mut RangeLists,
-    func: &FunctionInfo,
-    ranges: &[Vec<Range>],
-    origins: &Origins,
-    caller: Option<InlinedCallId>,
-) {
-    for (id, call) in func.source.inlined.iter().enumerate() {
-        if call.call.through != caller || ranges[id].is_empty() {
-            continue;
-        }
-        info.bytes.push(Entry::InlinedCall as u8);
-        info.bytes
-            .extend(origins[call.callee.as_str()].to_le_bytes());
-        info.section_offset(DebugTarget::Ranges, lists.add(&ranges[id]));
-        info.bytes.push(FILE);
-        uleb(&mut info.bytes, call.call.number);
-        let here = Some(InlinedCallId(id as u32));
-        write_inlined_calls(info, lists, func, ranges, origins, here);
-        info.bytes.push(END_OF_CHILDREN);
     }
 }

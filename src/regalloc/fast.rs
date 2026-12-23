@@ -57,8 +57,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
-use crate::ir::effectful::Line;
 use crate::ir::op::{Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
 use crate::x86::reg::{Reg, RegClass};

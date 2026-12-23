@@ -7,7 +7,8 @@
 #
 #   * a line of the -O0 build did not run in the other,
 #   * a chain of calls gdb shows, at either level, was never on the other's stack, or
-#   * -g changes the code, or stops it from compiling.
+#   * -g changes the -O1 code, or stops either from compiling. At -O0 it keeps variables
+#     in memory, and tests/run_variables.sh looks at what the program does.
 #
 # At -O1 an extra line is only counted: a branch turned into a conditional move runs both
 # of its sides. Lines missing from blitz are counted too, since one that computes what
@@ -47,7 +48,7 @@ if [ "$1" = "--one" ]; then
         for prog in prog plain; do
             objcopy -O binary -j .text "$dir/$prog" "$dir/$prog.text"
         done
-        if ! cmp -s "$dir/prog.text" "$dir/plain.text"; then
+        if [ "$level" = -O1 ] && ! cmp -s "$dir/prog.text" "$dir/plain.text"; then
             echo "FAIL $name $level: -g changes the code"
             continue
         fi

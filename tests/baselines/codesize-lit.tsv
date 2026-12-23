@@ -64,7 +64,7 @@ arrays/extra_array_store_seed58.c	O0	1553	10109	534	618	138	146
 arrays/extra_array_store_seed58.c	O1	53	235	0	0	3	0
 arrays/large_array.c	O0	108	547	28	34	18	20
 arrays/large_array.c	O1	64	302	0	0	8	0
-arrays/multidim.c	O0	130	656	31	40	26	28
+arrays/multidim.c	O0	134	674	31	42	28	30
 arrays/multidim.c	O1	18	49	0	0	1	0
 arrays/param_decay_bracket.c	O0	108	476	28	35	15	16
 arrays/param_decay_bracket.c	O1	39	148	0	0	5	0
@@ -274,8 +274,10 @@ control/while_countdown.c	O0	26	105	7	8	3	4
 control/while_countdown.c	O1	2	3	0	0	0	0
 control/while_logical_and.c	O0	71	289	18	23	8	9
 control/while_logical_and.c	O1	22	57	0	0	1	1
-csurface/arrays_2d.c	O0	443	2425	107	133	88	88
+csurface/arrays_2d.c	O0	427	2338	105	127	82	82
 csurface/arrays_2d.c	O1	83	348	0	0	17	5
+csurface/arrays_2d_elements.c	O0	649	3679	151	203	136	125
+csurface/arrays_2d_elements.c	O1	150	566	0	0	43	10
 csurface/bitwise.c	O0	193	903	45	44	48	33
 csurface/bitwise.c	O1	80	324	0	0	25	11
 csurface/block_scope.c	O0	155	726	33	49	26	25
@@ -520,6 +522,8 @@ inline/dead_func_eliminated.c	O0	10	48	3	3	0	0
 inline/dead_func_eliminated.c	O1	2	6	0	0	0	0
 inline/inline_branch_in_callee.c	O0	42	167	9	12	9	7
 inline/inline_branch_in_callee.c	O1	2	6	0	0	0	0
+inline/inline_call_chain.c	O0	166	713	40	50	34	33
+inline/inline_call_chain.c	O1	34	155	0	0	7	3
 inline/inline_callee_with_stack.c	O0	22	96	6	6	2	2
 inline/inline_callee_with_stack.c	O1	4	15	0	0	0	0
 inline/inline_chain.c	O0	32	142	9	9	4	4
@@ -664,7 +668,7 @@ operators/comma_side_effects.c	O0	29	124	8	6	6	4
 operators/comma_side_effects.c	O1	2	3	0	0	0	0
 operators/comma_ternary.c	O0	42	168	10	14	3	3
 operators/comma_ternary.c	O1	2	3	0	0	0	0
-operators/lvalues.c	O0	629	3505	135	190	127	102
+operators/lvalues.c	O0	631	3520	136	190	127	102
 operators/lvalues.c	O1	189	762	1	2	54	15
 operators/ternary_result_type.c	O0	260	1525	70	78	27	27
 operators/ternary_result_type.c	O1	88	392	0	0	17	7
@@ -798,8 +802,8 @@ pointers/pass_by_ptr.c	O0	23	104	6	8	0	0
 pointers/pass_by_ptr.c	O1	5	16	0	0	0	0
 pointers/ptr_arithmetic.c	O0	12	53	3	3	0	0
 pointers/ptr_arithmetic.c	O1	3	13	0	0	0	0
-pointers/ptr_subtract.c	O0	41	180	10	11	5	5
-pointers/ptr_subtract.c	O1	13	48	0	0	0	0
+pointers/ptr_subtract.c	O0	66	311	15	19	12	12
+pointers/ptr_subtract.c	O1	17	53	0	0	1	0
 pointers/swap.c	O0	64	258	14	23	8	8
 pointers/swap.c	O1	8	32	0	0	0	0
 regalloc/array_spill_frame_corruption.c	O0	173	910	41	53	28	28

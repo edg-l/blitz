@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::{ClassVRegMap, VReg, VRegInst};
-use crate::ir::effectful::{EffectfulOp, Line};
+use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::regalloc::build_vreg_classes_from_all_blocks;
 use crate::schedule::scheduler::{ScheduleDag, ScheduledInst, schedule, schedule_in_order};
 use crate::trace;

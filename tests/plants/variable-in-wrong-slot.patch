@@ -1,0 +1,14 @@
+A variable is said to be in the slot of the one before it.
+check: bash tests/run_variables.sh
+
+--- a/src/compile/body.rs
++++ b/src/compile/body.rs
+@@ -356,7 +356,7 @@
+     /// How far each variable the source names is from the canonical frame address.
+     fn variable_offsets(&self) -> Vec<i32> {
+         let offset = |variable: &LocalVariable| {
+-            let slot = variable.slot.0;
++            let slot = variable.slot.0.saturating_sub(1);
+             let addr = slot_addr_in(self.func, self.frame, self.slots.count(), slot);
+             addr.disp - self.frame.cfa_offset()
+         };

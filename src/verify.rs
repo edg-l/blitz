@@ -386,7 +386,7 @@ impl Verifier<'_> {
 mod tests {
 
     use super::*;
-    use crate::ir::effectful::Line;
+    use crate::ir::source::Line;
     use crate::test_utils::{jump, ret, ret_value};
 
     use crate::ir::builder::FunctionBuilder;

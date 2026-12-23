@@ -28,9 +28,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::alias::AliasInfo;

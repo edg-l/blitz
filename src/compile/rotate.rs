@@ -25,7 +25,7 @@
 //! address.
 
 use crate::emit::lines::LinedInst;
-use crate::ir::effectful::Line;
+use crate::ir::source::Line;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::function::Function;

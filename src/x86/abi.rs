@@ -219,6 +219,21 @@ pub struct FrameLayout {
     pub spill_base: Reg,
 }
 
+impl FrameLayout {
+    /// How far above `spill_base` the canonical frame address is in the function's
+    /// body: where RSP was before the call pushed the return address (System V ABI,
+    /// section 3.7).
+    pub fn cfa_offset(&self) -> i32 {
+        const WORD: i32 = 8;
+        let pushed = if self.uses_frame_pointer {
+            WORD // The caller's RBP, which RBP points at.
+        } else {
+            self.callee_saved.len() as i32 * WORD + self.frame_size as i32
+        };
+        pushed + WORD
+    }
+}
+
 /// Compute the stack frame layout.
 ///
 /// Stack state on entry to the prologue (after the caller's CALL):

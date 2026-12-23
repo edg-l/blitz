@@ -99,7 +99,7 @@ fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
 mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
-    use crate::ir::effectful::Line;
+    use crate::ir::source::Line;
     use crate::test_utils::{load, ret, store};
 
     use crate::ir::effectful::EffectfulOp;

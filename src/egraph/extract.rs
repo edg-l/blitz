@@ -5,8 +5,8 @@ use smallvec::SmallVec;
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::cost::CostModel;
 use crate::egraph::egraph::EGraph;
-use crate::ir::effectful::Line;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 // ── ClassVRegMap ──────────────────────────────────────────────────────────────

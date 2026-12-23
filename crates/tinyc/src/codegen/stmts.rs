@@ -8,6 +8,7 @@ use crate::addr_analysis::find_addressed_vars;
 use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
 use crate::error::TinyErr;
 
+use super::describe::SourceTypes;
 use super::structs::{StructRegistry, emit_struct_copy, type_alignment, type_byte_size};
 use super::{FnCtx, LoopContext, err};
 
@@ -17,6 +18,7 @@ pub(super) fn compile_fn(
     struct_registry: &StructRegistry,
     global_types: &HashMap<String, CType>,
     strings: &mut super::StringPool,
+    source_types: Option<&mut SourceTypes>,
 ) -> Result<Function, TinyErr> {
     let param_ir_types: Vec<Type> = fn_def
         .params
@@ -50,6 +52,13 @@ pub(super) fn compile_fn(
         global_types,
         strings,
     );
+    ctx.source_types = source_types;
+    if let Some(types) = &mut ctx.source_types
+        && fn_def.return_type != CType::Void
+    {
+        let ty = types.id(&fn_def.return_type, struct_registry);
+        ctx.builder.describe_return(ty);
+    }
 
     for ((ty, name), val) in fn_def.params.iter().zip(param_vals.iter()) {
         if let Some(sn) = ty.struct_name() {
@@ -63,13 +72,13 @@ pub(super) fn compile_fn(
             let dst_addr = ctx.builder.stack_addr(slot);
             let src_addr = *val;
             emit_struct_copy(&mut ctx, dst_addr, src_addr, &struct_name, fn_def.span)?;
-            ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
-        } else if ctx.addressed_vars.contains(name) {
+            ctx.bind_slot(name, ty, slot, true);
+        } else if ctx.lives_in_memory(name) {
             let size = ty.bit_width() / 8;
             let slot = ctx.builder.create_stack_slot(size, 8);
             let addr = ctx.builder.stack_addr(slot);
             ctx.builder.store(addr, *val);
-            ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
+            ctx.bind_slot(name, ty, slot, true);
         } else {
             let var = ctx.builder.declare_var(ty.to_ir_type().unwrap());
             ctx.builder.def_var(var, *val);
@@ -139,7 +148,14 @@ pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
         }
     }
 
+    let is_described = ctx.source_types.is_some() && !shadowed.is_empty();
+    if is_described {
+        ctx.builder.open_scope();
+    }
     let result = compile_stmts(ctx, stmts);
+    if is_described {
+        ctx.builder.close_scope();
+    }
 
     // Restored even when the body failed, so an error leaves the maps as it
     // found them rather than as the failing statement left them.
@@ -197,7 +213,7 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
                 let size = type_byte_size(ty, ctx.struct_registry);
                 let alignment = type_alignment(ty, ctx.struct_registry);
                 let slot = ctx.builder.create_stack_slot(size, alignment);
-                ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
+                ctx.bind_slot(name, ty, slot, false);
             } else if let Some(sn) = ty.struct_name() {
                 let struct_name = sn.to_owned();
                 let layout = ctx
@@ -207,7 +223,7 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
                 let byte_size = layout.byte_size;
                 let alignment = layout.alignment;
                 let slot = ctx.builder.create_stack_slot(byte_size, alignment);
-                ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
+                ctx.bind_slot(name, ty, slot, false);
                 if let Some(init) = init {
                     let (src_addr, _) = ctx.compile_expr(init)?;
                     let dst_addr = ctx.builder.stack_addr(slot);
@@ -216,12 +232,12 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
             } else if let Some(init) = init {
                 let (val, init_ty) = ctx.compile_expr(init)?;
                 let converted = ctx.emit_convert(val, &init_ty, ty.unqualified());
-                if ctx.addressed_vars.contains(name) {
+                if ctx.lives_in_memory(name) {
                     let size = ty.bit_width() / 8;
                     let slot = ctx.builder.create_stack_slot(size, 8);
                     let addr = ctx.builder.stack_addr(slot);
                     ctx.store_object(addr, ty, converted);
-                    ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
+                    ctx.bind_slot(name, ty, slot, false);
                 } else {
                     let ir_ty = ty.to_ir_type().unwrap();
                     let var = ctx.builder.declare_var(ir_ty);
@@ -230,10 +246,10 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
                     ctx.local_types.insert(name.clone(), ty.clone());
                 }
             } else {
-                if ctx.addressed_vars.contains(name) {
+                if ctx.lives_in_memory(name) {
                     let size = ty.bit_width() / 8;
                     let slot = ctx.builder.create_stack_slot(size, 8);
-                    ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
+                    ctx.bind_slot(name, ty, slot, false);
                 } else {
                     let ir_ty = ty.to_ir_type().unwrap();
                     let var = ctx.builder.declare_var(ir_ty.clone());

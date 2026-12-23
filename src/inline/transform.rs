@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use smallvec::smallvec;
 
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::{EffOperand, EffectfulOp, InlinedCall, InlinedCallId, TermArgs};
+use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PureOp};
+
+use crate::ir::source::{Scope, ScopeId, ScopeKind};
 
 use super::remap::RemapContext;
 
@@ -77,19 +79,18 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     // Build remap context BEFORE appending callee stack slots, so that
     // slot_offset = caller's original slot count (where callee slots will start).
     let call_arg_classes: Vec<ClassId> = call_args.iter().map(EffOperand::class).collect();
-    let call = InlinedCallId(caller.inlined.len() as u32);
-    caller.inlined.push(InlinedCall {
-        callee: callee.name.clone(),
-        callee_line: callee.line,
-        call: call_line,
+    let call = ScopeId(caller.source.scopes.len() as u32);
+    caller.source.scopes.push(Scope {
+        kind: ScopeKind::InlinedCall {
+            callee: callee.name.clone(),
+            header: callee.source.header,
+        },
+        at: call_line,
     });
     let mut remap = RemapContext::new(caller, callee, &call_arg_classes, Some(call));
-
-    let earlier = callee.inlined.iter().map(|inlined| InlinedCall {
-        call: remap.remap_line(inlined.call),
-        ..inlined.clone()
-    });
-    caller.inlined.extend(earlier);
+    caller.source.scopes.extend(remap.remap_scopes(callee));
+    let variables = remap.remap_variables(callee);
+    caller.source.variables.extend(variables);
 
     // Append callee stack slots to caller.
     caller.stack_slots.extend_from_slice(&callee.stack_slots);

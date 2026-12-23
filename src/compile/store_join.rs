@@ -19,9 +19,10 @@
 //! would leave the body it belongs to.
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp, Line};
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::cfg::{compute_rpo, predecessor_indices};

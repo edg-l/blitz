@@ -4,9 +4,10 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, Line, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::BasicBlock;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::regalloc::interference::VRegSet;
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;

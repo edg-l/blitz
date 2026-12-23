@@ -175,9 +175,9 @@ pub(super) fn add_call_precolors_for_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::effectful::Line;
     use crate::ir::function::BasicBlock;
     use crate::ir::op::ClassId;
+    use crate::ir::source::Line;
     use crate::ir::types::Type;
     use crate::test_utils::ret;
 

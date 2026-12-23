@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, Line};
+use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, first_unused_vreg, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;

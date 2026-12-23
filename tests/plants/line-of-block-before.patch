@@ -3,12 +3,12 @@ check: bash tests/run_lines.sh
 
 --- a/src/compile/body.rs
 +++ b/src/compile/body.rs
-@@ -300,7 +300,7 @@
+@@ -306,7 +306,7 @@
          let mut idx = 0;
          for (layout_pos, items) in self.items.iter().enumerate() {
              encoder.bind_label(self.block_label(layout_pos));
 -            if targets.contains(&self.block_label(layout_pos)) {
 +            if false && targets.contains(&self.block_label(layout_pos)) {
-                 let from_here = self.items[layout_pos..].iter().flatten();
-                 start_row(&mut rows, encoder.buf.len(), first_line(from_here));
+                 let place = first_place(&insts[idx..], &places[idx..]);
+                 start_row(&mut rows, encoder.buf.len(), place);
              }

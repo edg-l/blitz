@@ -3,12 +3,12 @@ check: bash tests/run_lines.sh
 
 --- a/src/emit/lines.rs
 +++ b/src/emit/lines.rs
-@@ -109,7 +109,7 @@
-         out.bytes.push(DW_LNS_ADVANCE_LINE);
-         sleb(&mut out.bytes, row.line.number as i32 - line);
+@@ -172,7 +172,7 @@
+             out.bytes.push(DW_LNS_NEGATE_STMT);
+         }
          out.bytes.push(DW_LNS_COPY);
--        (at, line) = (row.at, row.line.number as i32);
-+        (at, line) = (row.at.saturating_sub(4), row.line.number as i32);
+-        (at, line, is_statement) = (row.at, number, row.place.is_statement);
++        (at, line, is_statement) = (row.at.saturating_sub(4), number, row.place.is_statement);
      }
      out.bytes.push(DW_LNS_ADVANCE_PC);
      uleb(&mut out.bytes, (func.size - at) as u32);

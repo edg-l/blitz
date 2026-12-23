@@ -7,7 +7,6 @@
 // `BLITZ_PASSES=+inlining` -- beside BLITZ_DEBUG and BLITZ_VERIFY.
 
 use blitzgen::compile::CompileOptions;
-use blitzgen::emit::debug_info::SourceFile;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -211,17 +210,12 @@ fn compile_file(
     opts: &CompileOptions,
     debug: bool,
 ) -> Result<Vec<u8>, TinyErr> {
-    /// The code for C11 (DWARF 5, table 7.17).
-    const DW_LANG_C11: u16 = 0x1d;
-    let mut object = tinyc::compile_to_object_with_opts(src, opts)?;
-    if debug {
+    let object = if debug {
         let directory = std::env::current_dir().unwrap_or_default();
-        object.source = Some(SourceFile {
-            directory: directory.to_string_lossy().into_owned(),
-            name: input.to_string(),
-            language: DW_LANG_C11,
-        });
-    }
+        tinyc::compile_for_debugger(src, &directory.to_string_lossy(), input, opts)?
+    } else {
+        tinyc::compile_to_object_with_opts(src, opts)?
+    };
     Ok(object.finalize())
 }
 

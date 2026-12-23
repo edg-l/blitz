@@ -1,5 +1,5 @@
 use super::lines::LinedInst;
-use crate::ir::effectful::Line;
+use crate::ir::source::Line;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;

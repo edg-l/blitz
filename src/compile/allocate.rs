@@ -5,8 +5,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::{BlockId, EffectfulOp, Line};
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::regalloc::coloring::planned_colors;
 use crate::regalloc::fast::allocate_fast;

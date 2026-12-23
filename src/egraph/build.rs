@@ -15,8 +15,8 @@ use smallvec::SmallVec;
 
 use crate::egraph::egraph::EGraph;
 use crate::egraph::enode::ENode;
-use crate::ir::effectful::Line;
 use crate::ir::op::ClassId;
+use crate::ir::source::Line;
 
 /// The rewritten graph, and where each old class went.
 pub struct Rebuilt {

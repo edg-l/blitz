@@ -242,7 +242,7 @@ fn reads(addr: &Addr, reg: Reg) -> bool {
 }
 
 /// Whether a load may not move down past `inst`.
-fn writes_memory(inst: &MachInst) -> bool {
+pub(super) fn writes_memory(inst: &MachInst) -> bool {
     inst.mem_store_addr().is_some()
         || matches!(
             inst,

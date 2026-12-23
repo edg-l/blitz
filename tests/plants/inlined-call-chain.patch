@@ -3,12 +3,12 @@ check: bash tests/run_lines.sh
 
 --- a/src/inline/remap.rs
 +++ b/src/inline/remap.rs
-@@ -174,7 +174,7 @@
+@@ -175,7 +175,7 @@
              return line;
          }
-         let through = match line.through {
--            Some(InlinedCallId(earlier)) => Some(InlinedCallId(earlier + self.inlined_offset)),
-+            Some(InlinedCallId(_)) => self.call,
+         let scope = match line.scope {
+-            Some(ScopeId(inner)) => Some(ScopeId(inner + self.scope_offset)),
++            Some(ScopeId(_)) => self.call,
              None => self.call,
          };
-         Line { through, ..line }
+         Line { scope, ..line }

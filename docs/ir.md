@@ -155,7 +155,14 @@ b.ret(Some(r));
 ```
 
 `set_line(line)` says which source line the ops built after it are for, and the first call
-where the function starts. Set `source` on the `ObjectFile` and debuggers can use them.
+where the function starts. Set `module_source` on the `ObjectFile` and debuggers can use them.
+
+Debuggers show a variable that is in one stack slot for as long as it is in scope.
+`describe_variable(name, type, slot, is_parameter)` says so, `open_scope` and `close_scope` go
+around a block that declares some, and `describe_return` gives the function's type. The types
+are `SourceType`s in `ModuleSource::types`, which name each other by index, and the global
+variables are in `ModuleSource::globals`. The slot has to hold the value at every statement.
+Compile at `-O0` for that, since the passes above it move, merge and drop stores.
 
 An access that has to happen exactly as written, for a device register or for another
 thread, is a `sync` with a `SyncOp`. No pass moves, merges or drops one, or carries what it

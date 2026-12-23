@@ -1,7 +1,7 @@
 use crate::lexer::Span;
 use blitzgen::ir::types::Type;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CType {
     Void,
     Char,   // i8, signed

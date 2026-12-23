@@ -1,4 +1,4 @@
-use crate::ir::effectful::Line;
+use crate::ir::source::Line;
 use crate::test_utils::ret;
 use smallvec::smallvec;
 

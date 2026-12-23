@@ -1,4 +1,4 @@
-use crate::ir::effectful::Line;
+use crate::ir::source::Line;
 use std::sync::LazyLock;
 
 use super::report::{most_common_definitions, op_kind};
