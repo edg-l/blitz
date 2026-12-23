@@ -73,15 +73,15 @@ for (long i = 0; i < n; i++) {
 ```
 
 <table>
-<tr><th>blitz: 14.8 µs for 64 KiB</th><th>gcc -O2: 34.9 µs for 64 KiB</th></tr>
+<tr><th>blitz: 1.44 cycles a byte</th><th>gcc -O2: 3.00 cycles a byte</th></tr>
 <tr><td>
 
 ```asm
 loop:
     movzx  rax, BYTE PTR [rdi+r8]
     add    edx, eax
-    add    ecx, edx
     lea    r8, [r8+1]
+    add    ecx, edx
     cmp    r8, rsi
     jl     loop
 ```
@@ -105,8 +105,8 @@ loop:
 
 gcc cuts both totals to 16 bits on each pass. The next pass has to wait for that. Blitz
 sees that the low 16 bits come out the same either way. It masks once, after the loop.
-That makes it 2.4 times as fast as `gcc -O2` and `-O3`. Against `clang -O2` and `-O3` it is
-twice as fast. Time it on your machine with `cargo run --release --example checksum`.
+That makes it 2.1 times as fast as `gcc -O2` and `-O3`, and 1.4 times as fast as `clang -O2`
+and `-O3`. Time it on your machine with `cargo run --release --example checksum`.
 
 This loop was picked because blitz wins it. [Below](#how-fast-is-the-generated-code) are
 all the benchmarks, including the ones it loses.
@@ -217,8 +217,8 @@ undoes the other's work.
 Around that, blitz has:
 
 - **Loops:** invariant code motion, strength reduction, loop rotation, and an SSE2
-  vectorizer for sums, interleaved records, outer loops and `if`s that only choose a
-  value. Short inner loops are unrolled. A loop that only counts and sums becomes its
+  vectorizer for sums, the largest or smallest element, interleaved records, outer loops, bytes
+  computed at a wider size, and `if`s that choose a value or guard a store. Short inner loops are unrolled. A loop that only counts and sums becomes its
   formula. When a loop reads one
   pointer argument and writes through another, a check on entry picks the vector loop
   unless the two overlap.
@@ -250,12 +250,15 @@ the IR or a small program that shows it.
 | **Platform** | x86-64 Linux, ELF object files. System V calling convention, and the Windows one per function |
 | **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
 | **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
+| **Memory** | Volatile and atomic accesses, fences, thread-local variables |
+| **Low level** | Inline machine code, sections and alignment per symbol, and code without a red zone or SSE for kernels |
+| **Debugging** | Unwind tables always; DWARF 5 source lines, functions, inlined calls and, in unoptimized code, variables, for a frontend that describes them |
 | **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |
 | **Not yet** | Variables in the debug info of optimized code, position-independent code |
 | **Not planned** | Other architectures |
 
-Compile time still trails the big compilers: a generated 6,048-line C file takes 0.22 s,
-against 0.16 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
+Compile time still trails the big compilers: a generated 6,048-line C file takes 0.19 s,
+against 0.13 s for `gcc -O2` and 0.10 s for `clang -O2`. That build of blitz had its
 internal assertions switched on.
 
 You need Rust 1.88 or newer and a linker such as `cc` for the object files.
