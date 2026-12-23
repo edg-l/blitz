@@ -17,8 +17,10 @@ use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
 use crate::ir::function::{Function, Placement};
+use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
+use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
@@ -38,6 +40,8 @@ pub(super) struct Body<'a> {
     frame: &'a FrameLayout,
     slots: &'a SlotAllocator,
     opts: &'a CompileOptions,
+    /// The operations each block came from.
+    schedules: &'a [Vec<ScheduledInst>],
     /// Block indices in the order they are emitted.
     layout_order: &'a [usize],
     /// What each block emits, parallel to `layout_order`. A block's own label
@@ -68,6 +72,7 @@ impl<'a> Body<'a> {
             frame: ctx.frame,
             slots: &ctx.st.slots,
             opts: ctx.st.opts,
+            schedules: &ctx.st.schedules,
             layout_order,
             items: lowered.items,
             rotated_headers: BTreeMap::new(),
@@ -353,9 +358,36 @@ impl<'a> Body<'a> {
             code: encoder.buf,
             externals: collect_externals(self.func),
             globals: vec![],
-            rodata: vector_constants(&insts),
+            rodata: vector_constants(&insts)
+                .into_iter()
+                .chain(self.xor_tables())
+                .collect(),
             module_source: None,
         }
+    }
+
+    /// The `.rodata` entry for every table the function reads, once each, under the name
+    /// `XorTable::symbol` gives it.
+    fn xor_tables(&self) -> Vec<GlobalInfo> {
+        let ops = self.schedules.iter().flatten().map(|inst| &inst.op);
+        let tables: BTreeSet<&XorTable> = ops
+            .filter_map(|op| match op {
+                Op::Mach(MachOp::X86Lookup(table)) => Some(table),
+                _ => None,
+            })
+            .collect();
+        let entries = tables.into_iter().map(|table| {
+            let bytes = table.bytes();
+            GlobalInfo {
+                name: table.symbol(),
+                size: bytes.len(),
+                // Whole in one cache line.
+                placement: Placement::aligned(bytes.len().min(64)),
+                thread_local: false,
+                init: Some(bytes),
+            }
+        });
+        entries.collect()
     }
 
     /// What debuggers make of each instruction of the body.

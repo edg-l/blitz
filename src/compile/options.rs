@@ -117,6 +117,9 @@ pub struct CompileOptions {
     /// Compute what a loop that only counts and sums would; see
     /// `compile::closed_form`.
     pub enable_closed_form: bool,
+    /// Read a chain of shifts and xors, such as a CRC's, from small tables; see
+    /// `compile::xor_tables`.
+    pub enable_xor_tables: bool,
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
@@ -204,6 +207,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("unroll", |o| &mut o.enable_unroll),
     ("mask-sink", |o| &mut o.enable_mask_sink),
     ("closed-form", |o| &mut o.enable_closed_form),
+    ("xor-tables", |o| &mut o.enable_xor_tables),
     ("branch-cond", |o| &mut o.enable_branch_cond),
     ("phi-removal", |o| &mut o.enable_phi_removal),
     ("sccp", |o| &mut o.enable_sccp),
@@ -310,6 +314,7 @@ impl CompileOptions {
             enable_unroll: false,
             enable_mask_sink: false,
             enable_closed_form: false,
+            enable_xor_tables: false,
             enable_branch_cond: false,
             enable_phi_removal: true,
             enable_sccp: false,
@@ -355,6 +360,7 @@ impl CompileOptions {
             enable_unroll: true,
             enable_mask_sink: true,
             enable_closed_form: true,
+            enable_xor_tables: true,
             enable_branch_cond: true,
             enable_phi_removal: true,
             enable_sccp: true,

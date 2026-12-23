@@ -47,6 +47,7 @@ impl MachOp {
             | MachOp::X86Sar
             | MachOp::X86Shr
             | MachOp::X86CmpI { .. }
+            | MachOp::X86Lookup(_)
             | MachOp::X86AddI(_)
             | MachOp::X86SubI(_)
             | MachOp::X86ImulI(_)
@@ -149,6 +150,7 @@ impl PureOp {
             // The pairs are an integer result beside its flags or remainder.
             | PureOp::Proj0
             | PureOp::Proj1
+            | PureOp::Lookup(_)
             | PureOp::Addr { .. } => GPR,
         }
     }
@@ -192,6 +194,7 @@ impl PureOp {
             | PureOp::IntToFloat(_)
             | PureOp::Proj0
             | PureOp::Proj1
+            | PureOp::Lookup(_)
             | PureOp::Addr { .. } => Some(GPR),
         }
     }

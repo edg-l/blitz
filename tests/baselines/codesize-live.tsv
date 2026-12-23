@@ -25,7 +25,7 @@ call_in_pressure.c	O1	184	757	19	34	15	4
 clamp.c	O0	524	2929	137	176	94	98
 clamp.c	O1	171	797	0	0	34	3
 crc_bits.c	O0	333	1808	93	109	57	61
-crc_bits.c	O1	154	644	0	0	36	4
+crc_bits.c	O1	113	541	0	0	24	4
 early_exit.c	O0	427	2531	123	145	75	76
 early_exit.c	O1	136	600	2	3	18	1
 edit_distance.c	O0	569	3272	153	191	100	105

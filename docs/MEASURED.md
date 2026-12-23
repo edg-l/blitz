@@ -65,6 +65,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Floats in lanes: 3.5 times on `particles`](#floats-in-lanes-35-times-on-particles)
+- [A CRC's bit loop from two small tables: 2.2 times](#a-crcs-bit-loop-from-two-small-tables-22-times)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
@@ -2769,6 +2770,49 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+
+## A CRC's bit loop from two small tables: 2.2 times
+
+clang recognizes a CRC and reads each byte's eight steps from a table of 256 entries.
+`compile::xor_tables` proves instead that a chain is linear in the bits of one value, and reads it from
+at most two tables of 16. By hand, cycles a call of `crc_bits`' function:
+
+| form | tables | 480 bytes | 16 bytes | 16 bytes, L1 flushed |
+|---|---|---|---|---|
+| eight steps | | 11983 | 377 | 327 |
+| the same with `test c, 1` for `and; test` | | 11964 | | |
+| the same with the carry of the shift and `cmovc` | | 11972 | | |
+| the same with `sbb` for a mask | | 15783 | | |
+| one table of 256 | 1 KB | 3744 | 83 | 151 |
+| **two tables of 16** | 128 bytes | 4273 | 109 | 94 |
+| one table of 16, twice in a row | 64 bytes | 7107 | | |
+
+So no better instruction for a step helps: the steps wait for each other. The small tables lose 14% to
+the big one on long inputs and win when the cache is cold. Emitted, in millions of cycles, at 30 arguments:
+
+```
+                    steps   tables   gcc -O2   clang -O2
+crc_bits             8.49     3.83     10.92        3.22
+CRC-16, 400 bytes   21.70     5.20     10.80        4.32
+CRC-16, 4 bytes     10.14     5.31      8.12        2.01
+```
+
+When it pays, a CRC-32 of k steps a byte, cycles a byte:
+
+| k | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|
+| steps | 7.4 | 10.4 | 13.4 | 16.4 | 19.4 | 22.4 | 26.2 |
+| tables | 8.2 | 8.2 | 8.2 | 10.3 | 10.3 | 10.3 | 11.1 |
+
+A step waits for three operations, so 3 steps against one table is where it starts to win. The pass asks for
+a chain half as long again as the lookup, since these tables were always in the cache.
+
+The table's address is an operand of the lookup before the rewrite, so that LICM hoists it: with the
+`lea` left in the loop `crc_bits` took 3.91.
+
+**A narrowing is free.** The 16-bit CRC kept its branches, because if-conversion counted each `Trunc` as
+an operation it would have to run on every path. It reads the low part of a register. Uncounted, only
+`ternary_result_type.c` changes besides the CRCs.
 
 ## Floats in lanes: 3.5 times on `particles`
 

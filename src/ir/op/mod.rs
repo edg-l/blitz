@@ -7,6 +7,7 @@ use crate::ir::effectful::SyncOp;
 use crate::ir::machine_code::AsmOp;
 use crate::ir::types::Type;
 pub use crate::ir::vector::{SseOp, VecOp};
+pub use crate::ir::xor_table::XorTable;
 use crate::x86::reg::RegClass;
 
 /// Opaque identifier for an e-class.
@@ -125,9 +126,14 @@ pub enum PureOp {
         disp: i32,
     },
 
-    /// A lane-wise operation on a `V128` (`ir::vector`). Last, for the reason
-    /// `MachOp::X86Sse` is.
+    /// A lane-wise operation on a `V128` (`ir::vector`). After the scalar ones, for the
+    /// reason `MachOp::X86Sse` is.
     Vec(VecOp),
+
+    /// An entry of a constant table: the address of the table, then an `I64` index, which
+    /// must be below 16. The address says nothing the table does not. It is an operand so
+    /// that a loop can keep it in a register.
+    Lookup(XorTable),
 }
 
 /// x86-64 machine operations: what instruction selection produces and what
@@ -380,6 +386,10 @@ pub enum MachOp {
     /// the first legal one: a variant declared mid-enum reorders every op after
     /// it and changes code that has no vector in it.
     X86Sse(SseOp),
+
+    /// `mov dst, [table + index * width]`: a [`PureOp::Lookup`]. The memory never changes,
+    /// so this is a value like any other.
+    X86Lookup(XorTable),
 }
 
 /// Schedule-level pseudo operations.

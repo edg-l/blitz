@@ -1,0 +1,14 @@
+A sum that carries is taken for an xor.
+check: bash tests/fuzz/run_fuzz.sh 300 bits
+
+--- a/src/compile/xor_tables.rs
++++ b/src/compile/xor_tables.rs
+@@ -303,7 +303,7 @@
+             // Where no bit is set in both, nothing carries.
+             (PureOp::Or | PureOp::Add, &[a, b]) => {
+                 let (a, b) = (self.linear(a), self.linear(b));
+-                (a.bits() & b.bits() == 0).then(|| a.xor(&b)).flatten()
++                a.xor(&b)
+             }
+             (PureOp::And, &[a, b]) => {
+                 let (a, b) = (self.linear(a), self.linear(b));

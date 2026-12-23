@@ -213,6 +213,9 @@ impl AliasInfo {
             | Op::Pure(PureOp::Fdiv)
             | Op::Pure(PureOp::Fsqrt) => AddrBase::Unknown,
 
+            // An entry of a constant table
+            Op::Pure(PureOp::Lookup(_)) | Op::Mach(MachOp::X86Lookup(_)) => AddrBase::Unknown,
+
             // Conditional select
             Op::Pure(PureOp::Select(_)) => AddrBase::Unknown,
 

@@ -354,13 +354,15 @@ const SPECULATION_BUDGET: usize = 2;
 /// A value that already exists, or one the branching block computes anyway,
 /// adds nothing. Anything else must be a pure integer operation that cannot
 /// trap -- a division would divide on a path the program never took -- built
-/// from values that qualify in turn, and costs one.
+/// from values that qualify in turn, and costs one. A `Trunc` is free: it reads the low
+/// part of the register the value is in.
 fn speculation_cost(
     egraph: &EGraph,
     roots: &[ClassId],
     computed_anyway: &BTreeSet<ClassId>,
 ) -> Option<usize> {
     let mut added: BTreeSet<ClassId> = BTreeSet::new();
+    let mut cost = 0;
     let mut stack: Vec<ClassId> = roots.to_vec();
     while let Some(class) = stack.pop() {
         if class == ClassId::NONE {
@@ -376,9 +378,10 @@ fn speculation_cost(
             .nodes
             .iter()
             .find(|n| speculable(egraph, n))?;
+        cost += usize::from(!matches!(node.op, Op::Pure(PureOp::Trunc(_))));
         stack.extend(node.children.iter().copied());
     }
-    Some(added.len())
+    Some(cost)
 }
 
 fn speculable(egraph: &EGraph, node: &ENode) -> bool {

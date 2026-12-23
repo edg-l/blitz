@@ -253,6 +253,10 @@ pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
                 None
             }
         }
+        Op::Pure(PureOp::Lookup(table)) => Some(KnownBits {
+            known_ones: 0,
+            known_zeros: !table.bits() & type_mask(&table.ty),
+        }),
         // Truncate: keep only the lower bits
         Op::Pure(PureOp::Trunc(target_ty)) if snap.children.len() == 1 => {
             let a = egraph.get_known_bits(snap.children[0]);

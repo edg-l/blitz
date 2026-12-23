@@ -9,9 +9,13 @@
   field's address where only the front of it was allocated.
 - `x86::inst::FloatOp` is now `ir::vector::FloatOp`, and `VecOp` and `SseOp` have new variants for
   floats.
+- `PureOp::Lookup` and `MachOp::X86Lookup` are new variants: an entry of a constant table.
 
 ### Changed
 
+- A chain of shifts and xors over one value, as in a CRC computed bit by bit, is read from one or two
+  tables of 16 entries: 2.2 to 4 times as fast on CRCs of 32 and 16 bits. Each formula adds up to 128
+  bytes of tables, 256 for a 64-bit one.
 - Loops that compute and store `float` or `double` values are vectorized, also where `if`s choose the
   value, and so is a nest that computes one float total per element. Every element is rounded as the
   scalar loop rounds it. A single total over the loop stays scalar.

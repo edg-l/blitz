@@ -24,8 +24,19 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("fp", fp),
     ("conv", conv),
     ("div", div),
+    ("lookup", lookup),
     ("vector", super::vector::isel),
 ];
+
+/// Lookup(address, i) -> X86Lookup(address, i)
+fn lookup(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    match &snap.op {
+        Op::Pure(PureOp::Lookup(table)) => {
+            smallvec![egraph.add_op(MachOp::X86Lookup(table.clone()), &snap.children)]
+        }
+        _ => smallvec![],
+    }
+}
 
 /// SDiv(a,b) -> Proj0(X86Idiv(a,b))
 /// SRem(a,b) -> Proj1(X86Idiv(a,b))

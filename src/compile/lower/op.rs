@@ -9,6 +9,8 @@ use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand, SseBinary, SseShift};
 use crate::x86::reg::{Reg, RegClass};
 
+use super::memory::load;
+
 /// What an op lowers to, or what is wrong with it. The caller names the
 /// instruction and its registers.
 type Lowered = Result<Vec<MachInst>, String>;
@@ -178,6 +180,16 @@ impl PlacedOp<'_> {
             MachOp::X86Lea2 => self.lea(Some(self.src(1)?), 1, 0),
             MachOp::X86Lea3 { scale } => self.lea(Some(self.src(1)?), *scale, 0),
             MachOp::X86Lea4 { scale, disp } => self.lea(self.optional_src(1)?, *scale, *disp),
+
+            MachOp::X86Lookup(table) => {
+                let entry = Addr {
+                    base: Some(self.src(0)?),
+                    index: Some(self.src(1)?),
+                    scale: OpSize::from_int_type(&table.ty).byte_width() as u8,
+                    disp: 0,
+                };
+                Ok(vec![load(&table.ty, self.dst()?, entry)])
+            }
 
             MachOp::X86Movsx { from, .. } => self.sign_extend(from),
             MachOp::X86Movzx { from, .. } => self.zero_extend(from),

@@ -11,17 +11,16 @@ wrong.
 
 ## Where it stands
 
-- **`x0.75` against `gcc -O2` (14.2), `x0.99` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.73` against `gcc -O2` (14.2), `x0.97` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
   By age: the first 24 are `x0.78` and `x0.97`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.76` and `x1.02`, but
-  **`x1.01` and `x1.21` without `blend_pixels`, `heat_grid` and `particles`**, which blitz vectorizes
-  and `gcc -O2` does not. Those 12
+  `global_random`, `clamp` and `min_max` `x0.55` and `x1.02`; the last 12 `x0.71` and `x0.95`, but
+  **`x1.05` and `x1.08` without `blend_pixels`, `heat_grid` and `particles`**, which blitz vectorizes
+  and `gcc -O2` does not, **and `crc_bits`**, which it reads from tables. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `struct_fields` (`x1.28`), `read_numbers` (`x1.16`).
-  Worst against clang: `crc_bits` (`x2.96`), `nested_carried` (`x1.81`),
-  `tail_recursion` (`x1.80`).
+  Worst against gcc: `struct_fields` (`x1.27`), `read_numbers` (`x1.17`).
+  Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `min_max` (`x1.53`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
@@ -138,10 +137,11 @@ where one target and one e-graph can do what gcc and clang do not.
 
 ### Small, each measured or seen once
 
-- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` (`crc_bits`) where
-  `test c, 1; jne` says it. A bitwise CRC-32 has it eight times per byte once its inner loop
-  is unrolled, and clang is `x1.44` ahead there. *First*: find which use of `and` keeps its
-  value alive beside the flags, with `BLITZ_DEBUG=waste` on `tests/lit/bench/crc32.c`.
+- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
+  `test c, 1; jne` says it. Worth under 1% by hand on a CRC's bit loop, eight per byte
+  (`docs/MEASURED.md`). *First*: find which use of `and` keeps its value alive beside the flags.
+- `compile::xor_tables` gives up where two tables of 16 do not do, as for 16 steps in one go. Cut
+  into pieces of 8 steps, such a chain would share one pair of tables.
 - A formula's trip count reaches its uses as `lea r8d, [rdi]`, a copy that costs a register,
   where the count is the counter's own start (`tail_recursion`'s `main`).
 - `compile::closed_form` refuses `i <= n` with `n` unknown, which never ends for the largest
@@ -160,7 +160,7 @@ where one target and one e-graph can do what gcc and clang do not.
   behind a pointer keeps reloading what it stored. Guard the first load with the loop's
   own entry test instead.
 - `and ecx, 1` followed by `test ecx, ecx`: a logic instruction sets every flag the `test` does, so the compare with
-  zero is the pair's own flags (`crc_bits`, once per bit).
+  zero is the pair's own flags.
 - `BLITZ_DEBUG=waste` lists what is left over the `live` kernels: mostly register copies
   whose value could have been computed in place, and loops closed by a `jmp`.
 - `BLITZ_VERIFY` does not check that loads and stores keep their order.

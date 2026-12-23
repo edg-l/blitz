@@ -74,6 +74,7 @@ mod tail_loop;
 mod terminator;
 mod unroll;
 mod vectorize;
+mod xor_tables;
 
 pub use alias::{AddrBase, AliasInfo};
 pub use error::{CompileError, DiagnosticSink, IrLocation};

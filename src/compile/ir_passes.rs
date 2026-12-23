@@ -20,7 +20,7 @@ use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, carry, closed_form, dce,
     dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, store_join,
-    unroll, vectorize,
+    unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -323,6 +323,15 @@ pub(super) fn run_ir_passes(
         vectorize::run_vectorize(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("vectorize", func, egraph);
+    }
+
+    // A CRC's bit loop, unrolled by now, read from two small tables. After the vectorizer,
+    // which would rather have the shifts, and before LICM, which hoists the tables'
+    // addresses.
+    if opts.enable_xor_tables && xor_tables::run_xor_tables(func, egraph) {
+        crate::trace::fired("xor-tables");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("xor-tables", func, egraph);
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.

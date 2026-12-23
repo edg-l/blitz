@@ -63,6 +63,9 @@ pub fn fmt_op(op: &Op) -> String {
         // Select
         Op::Pure(PureOp::Select(cc)) => format!("select({cc:?})"),
 
+        Op::Pure(PureOp::Lookup(table)) => format!("lookup({})", table.symbol()),
+        Op::Mach(MachOp::X86Lookup(table)) => format!("x86_lookup({})", table.symbol()),
+
         // Projections
         Op::Pure(PureOp::Proj0) => "proj0".into(),
         Op::Pure(PureOp::Proj1) => "proj1".into(),

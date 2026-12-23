@@ -935,6 +935,10 @@ impl<'a> Run<'a> {
         if self.hopeless.contains(&class) || self.wrong.is_some() {
             return None;
         }
+        if self.budget == 0 {
+            self.fill(class);
+            return self.known.get(&class).cloned();
+        }
         if !self.open.insert(class) {
             self.cut = true;
             return None;
@@ -943,17 +947,7 @@ impl<'a> Run<'a> {
         let egraph = self.shape.egraph;
         let data = egraph.class(class);
 
-        let current: Vec<Value> = self
-            .defined
-            .get(&class)
-            .into_iter()
-            .flatten()
-            .filter(|(b, _)| self.shape.dom.dominates(*b, self.here))
-            .map(|(_, v)| v.clone())
-            .collect();
-        for v in current {
-            self.agree(class, None, v);
-        }
+        self.take_current(class);
 
         // An undefined form settles nothing: another may define the value.
         let settled = |run: &Self| {
@@ -971,12 +965,13 @@ impl<'a> Run<'a> {
             if done(self) || self.wrong.is_some() {
                 break;
             }
-            // Past the budget a class still gets a value, from its first node
-            // that has one.
-            if self.budget == 0 && settled(self) {
+            if self.budget == 0 {
+                if !settled(self) {
+                    self.fill(class);
+                }
                 break;
             }
-            self.budget = self.budget.saturating_sub(1);
+            self.budget -= 1;
             self.node(class, i);
         }
 
@@ -988,6 +983,89 @@ impl<'a> Run<'a> {
         // A class with a value was not held back by the cycle it met.
         self.cut = outer_cut || (v.is_none() && self.cut);
         v
+    }
+
+    /// Gives `class` and what it is computed from a value each, from the first node whose
+    /// operands all have one, and marks the rest hopeless.
+    ///
+    /// Each node is tried once, where the search in [`Self::eval`] comes back to the
+    /// classes of a cycle on every way through it.
+    fn fill(&mut self, class: ClassId) {
+        let egraph = self.shape.egraph;
+        let mut reached = HashSet::default();
+        let mut work = vec![class];
+        // The nodes that read each class, and how many classes each still waits for.
+        let mut readers: HashMap<ClassId, Vec<(ClassId, usize)>> = HashMap::default();
+        let mut waits: HashMap<(ClassId, usize), usize> = HashMap::default();
+        let mut ready = Vec::new();
+        while let Some(c) = work.pop() {
+            if !reached.insert(c) {
+                continue;
+            }
+            for (i, node) in egraph.class(c).nodes.iter().enumerate() {
+                let operands = node.children.iter().filter(|&&k| k != ClassId::NONE);
+                let mut missing: Vec<ClassId> = operands
+                    .map(|&k| egraph.find_immutable(k))
+                    .filter(|k| !self.known.contains_key(k))
+                    .collect();
+                missing.sort_unstable();
+                missing.dedup();
+                if missing.is_empty() {
+                    ready.push((c, i));
+                }
+                waits.insert((c, i), missing.len());
+                for k in missing {
+                    readers.entry(k).or_default().push((c, i));
+                    work.push(k);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for &c in &reached {
+            if self.take_current(c) {
+                found.push(c);
+            }
+        }
+        loop {
+            while let Some(c) = found.pop() {
+                for reader in readers.remove(&c).unwrap_or_default() {
+                    let left = waits.get_mut(&reader).expect("counted above");
+                    *left -= 1;
+                    if *left == 0 {
+                        ready.push(reader);
+                    }
+                }
+            }
+            let Some((c, i)) = ready.pop() else {
+                break;
+            };
+            if self.known.contains_key(&c) || self.wrong.is_some() {
+                continue;
+            }
+            self.node(c, i);
+            if self.known.contains_key(&c) {
+                found.push(c);
+            }
+        }
+        let without = reached.iter().filter(|c| !self.known.contains_key(c));
+        self.hopeless.extend(without);
+    }
+
+    /// Takes the value an operation of the CFG gave `class`, where one did on the way
+    /// here. Returns whether the class has a value now.
+    fn take_current(&mut self, class: ClassId) -> bool {
+        let given: Vec<Value> = self
+            .defined
+            .get(&class)
+            .into_iter()
+            .flatten()
+            .filter(|(b, _)| self.shape.dom.dominates(*b, self.here))
+            .map(|(_, v)| v.clone())
+            .collect();
+        for v in given {
+            self.agree(class, None, v);
+        }
+        self.known.contains_key(&class)
     }
 
     /// Evaluate one node of a class and hold it to the others.
@@ -1560,6 +1638,7 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         },
         PureOp::Addr { scale, disp } => address_sum(args, *scale, *disp, ty),
         PureOp::Vec(v) => lanewise(v, args),
+        PureOp::Lookup(table) => table.entry(int(args, 1)?).map(Value::Int),
         PureOp::Param(..) | PureOp::BlockParam(..) | PureOp::Select(_) => None,
     }
 }
@@ -1715,6 +1794,7 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86BtsI(n) => bit(*n as u64, &set),
         MachOp::X86BtrI(n) => bit(*n as u64, &clear),
         MachOp::X86BtcI(n) => bit(*n as u64, &flip),
+        MachOp::X86Lookup(table) => table.entry(int(args, 1)?).map(Value::Int),
         MachOp::X86CmpI { imm, ty } => {
             let w = ty.bit_width();
             let b = mask(*imm as i64 as u64, w);

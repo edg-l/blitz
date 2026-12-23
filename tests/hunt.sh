@@ -37,7 +37,7 @@ STATE="${HUNT_DIR:-$HOME/.cache/blitz-hunt}"
 FOUND="$STATE/found"
 MINUTES="${1:-10}"
 WHAT="${2:-all}"
-SHAPES=(mixed args pressure state index mask tail sum cond pick float)
+SHAPES=(mixed args pressure state index mask tail sum cond pick float bits)
 
 case "$MINUTES" in
     ''|*[!0-9]*) echo "usage: hunt.sh [minutes] [all|programs|passes|ir|bytes]" >&2; exit 2 ;;

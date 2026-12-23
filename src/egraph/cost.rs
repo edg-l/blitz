@@ -270,6 +270,14 @@ impl CostModel {
                     * 0.9
             } // discount so extraction prefers it over Proj1(X86Sub) when possible
 
+            // ── A table entry: a load that finds its line in L1 ───────────────────
+            Op::Mach(MachOp::X86Lookup(_)) => CostTuple {
+                latency: 4.0,
+                throughput: 0.5,
+                size: 4.0,
+            }
+            .weighted(),
+
             // ── LEA variants ─────────────────────────────────────────────────────
             Op::Mach(MachOp::X86Lea2) => CostTuple {
                 latency: 1.0,

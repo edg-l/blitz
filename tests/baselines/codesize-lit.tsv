@@ -689,7 +689,7 @@ operators/comma_ternary.c	O1	2	3	0	0	0	0
 operators/lvalues.c	O0	631	3520	136	190	127	102
 operators/lvalues.c	O1	188	755	0	0	55	14
 operators/ternary_result_type.c	O0	256	1502	69	77	27	27
-operators/ternary_result_type.c	O1	85	379	0	0	17	7
+operators/ternary_result_type.c	O1	84	371	0	0	17	9
 optimization/atomics.c	O0	865	4496	191	260	190	161
 optimization/atomics.c	O1	266	1013	2	7	73	29
 optimization/atomics_two_processes.c	O0	237	1156	53	76	48	40
@@ -824,6 +824,8 @@ optimization/vectorize_widen.c	O0	1070	5819	269	340	206	208
 optimization/vectorize_widen.c	O1	446	2006	6	21	70	19
 optimization/volatile.c	O0	671	3504	166	211	108	96
 optimization/volatile.c	O1	225	906	0	0	49	16
+optimization/xor_tables.c	O0	1123	6056	332	384	182	184
+optimization/xor_tables.c	O1	360	1407	0	0	94	8
 pointers/cast_and_deref.c	O0	24	102	6	7	1	1
 pointers/cast_and_deref.c	O1	9	29	0	0	0	0
 pointers/char_ptr.c	O0	11	48	3	3	0	0

@@ -125,6 +125,10 @@ impl Op {
 fn pure(op: &PureOp, operands: &Operands) -> Type {
     match op {
         PureOp::Vec(v) => v.result_type(operands.types),
+        PureOp::Lookup(table) => {
+            operands.all::<2>(&Type::I64);
+            table.ty.clone()
+        }
 
         PureOp::Add
         | PureOp::Sub
@@ -201,6 +205,10 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         MachOp::X86Sse(sse) => {
             operands.count(sse.arity());
             sse.result_type()
+        }
+        MachOp::X86Lookup(table) => {
+            operands.all::<2>(&Type::I64);
+            table.ty.clone()
         }
 
         MachOp::X86Add

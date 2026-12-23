@@ -11,6 +11,7 @@ pub mod source;
 pub mod types;
 pub mod variable;
 pub mod vector;
+pub mod xor_table;
 
 pub use builder::{BuildError, FunctionBuilder, Value};
 pub use call_conv::CallConv;
