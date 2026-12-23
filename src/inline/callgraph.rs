@@ -10,6 +10,7 @@ pub fn build_call_graph(functions: &[Function]) -> BTreeMap<String, BTreeSet<Str
     let mut graph = BTreeMap::new();
     for func in functions {
         let callees = graph.entry(func.name.clone()).or_insert_with(BTreeSet::new);
+        callees.extend(func.machine_code_symbols().cloned());
         for block in &func.blocks {
             for op in &block.ops {
                 if let EffectfulOp::Call { func: callee, .. } = op {

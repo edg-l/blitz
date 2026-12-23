@@ -19,6 +19,7 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
     }
 }
 
+mod asm;
 mod atomics;
 mod describe;
 use describe::SourceTypes;

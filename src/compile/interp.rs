@@ -701,6 +701,9 @@ impl<'a> Run<'a> {
         ty: &Type,
         result: Option<&EffOperand>,
     ) -> Result<(), Stop> {
+        if matches!(op, SyncOp::Asm(_)) {
+            return Err(unjudged("it runs machine code"));
+        }
         let Some((addr, values)) = args.split_first() else {
             return Ok(());
         };
@@ -713,7 +716,7 @@ impl<'a> Run<'a> {
         }
         let old = (0..bytes).fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
         let new = match op {
-            SyncOp::Load | SyncOp::Fence => None,
+            SyncOp::Load | SyncOp::Fence | SyncOp::Asm(_) => None,
             SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange => Some(operands[0]),
             SyncOp::CompareExchange => (old == operands[0]).then(|| operands[1]),
             SyncOp::FetchAdd => Some(old.wrapping_add(operands[0]) & mask),

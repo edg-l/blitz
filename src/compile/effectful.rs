@@ -1,14 +1,17 @@
 //! Lowers loads, stores and calls.
 
+use std::sync::Arc;
+
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
 use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase, SyncOp};
+use crate::ir::machine_code::AsmOp;
 use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
-    ArgLoc, ArgSrc, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR, assign_args, setup_call_args,
-    stack_arg_bytes,
+    ArgLoc, ArgSrc, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR, assign_args,
+    sequentialize_copies, setup_call_args, stack_arg_bytes,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
@@ -78,6 +81,16 @@ pub(super) fn lower_effectful_op(
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
             Err(site.error("a terminator is not lowered here"))
         }
+    }
+}
+
+/// Copies an integer of `size` as a load of it would leave it, with zeros above.
+fn zero_extend(size: OpSize, dst: Reg, src: Reg) -> MachInst {
+    let (dst, src) = (Operand::Reg(dst), Operand::Reg(src));
+    match size {
+        OpSize::S8 => MachInst::MovzxBR { dst, src },
+        OpSize::S16 => MachInst::MovzxWR { dst, src },
+        _ => MachInst::MovRR { size, dst, src },
     }
 }
 
@@ -189,8 +202,10 @@ impl Site<'_> {
     /// Lowers a volatile or atomic access. A value the instruction overwrites is
     /// first copied to the scratch register, since its own may be read again.
     fn sync(&self, op: SyncOp, ty: &Type) -> Result<Vec<MachInst>, CompileError> {
-        if op == SyncOp::Fence {
-            return Ok(vec![MachInst::Mfence]);
+        match op {
+            SyncOp::Fence => return Ok(vec![MachInst::Mfence]),
+            SyncOp::Asm(asm) => return self.machine_code(asm, ty),
+            _ => {}
         }
         let addr = at(self.role_reg(0, "the address")?);
         let value = |i: usize| self.role_reg(1 + i, "an atomic operand");
@@ -239,13 +254,37 @@ impl Site<'_> {
             }
         };
         if op.has_result() {
-            // Zero-extended, as a load of the type leaves it.
-            let (dst, src) = (Operand::Reg(self.result_reg()?), Operand::Reg(old));
-            insts.push(match size {
-                OpSize::S8 => MachInst::MovzxBR { dst, src },
-                OpSize::S16 => MachInst::MovzxWR { dst, src },
-                _ => MachInst::MovRR { size, dst, src },
+            insts.push(zero_extend(size, self.result_reg()?, old));
+        }
+        Ok(insts)
+    }
+
+    /// Runs machine code between the copies that bring its operands to where it reads them
+    /// and the one that takes its result away.
+    fn machine_code(&self, asm: AsmOp, ty: &Type) -> Result<Vec<MachInst>, CompileError> {
+        let code = &self.ctx.st.func.machine_code[asm.code as usize];
+        let mut copies = Vec::with_capacity(code.inputs.len());
+        for (i, &to) in code.inputs.iter().enumerate() {
+            copies.push((self.role_reg(i, "an operand of machine code")?, to));
+        }
+        let mut insts = Vec::new();
+        for step in sequentialize_copies(&copies, SCRATCH_GPR) {
+            let CopyStep::Move(src, dst) = step else {
+                return Err(self.error("an XMM register among the operands of machine code"));
+            };
+            insts.push(MachInst::MovRR {
+                size: OpSize::S64,
+                dst: Operand::Reg(dst),
+                src: Operand::Reg(src),
             });
+        }
+        insts.push(MachInst::Asm(Arc::clone(code)));
+        if let Some(from) = code.output {
+            insts.push(zero_extend(
+                OpSize::from_int_type(ty),
+                self.result_reg()?,
+                from,
+            ));
         }
         Ok(insts)
     }

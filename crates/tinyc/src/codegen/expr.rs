@@ -216,12 +216,16 @@ impl<'b> FnCtx<'b> {
 
     pub(super) fn compile_expr(&mut self, sexpr: &SpannedExpr) -> Result<(Value, CType), TinyErr> {
         let outer = self.builder.set_line(sexpr.span.line);
-        let done = self.compile_expr_on_its_line(sexpr);
+        let done = self.compile_expr_here(sexpr);
         self.builder.set_line(outer);
         done
     }
 
-    fn compile_expr_on_its_line(&mut self, sexpr: &SpannedExpr) -> Result<(Value, CType), TinyErr> {
+    /// Compiles an expression that belongs to the line the builder is at.
+    pub(super) fn compile_expr_here(
+        &mut self,
+        sexpr: &SpannedExpr,
+    ) -> Result<(Value, CType), TinyErr> {
         let span = sexpr.span;
         match &sexpr.expr {
             Expr::IntLit(constant) => {

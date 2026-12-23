@@ -166,7 +166,7 @@ fn run_allocator(
         block_params: &inputs.block_params,
         copy_pairs: &inputs.copy_pairs,
         loop_depths: &fixed.loop_depths,
-        uses_frame_pointer: st.opts.force_frame_pointer,
+        uses_frame_pointer: st.frame_pointer,
     };
     allocator(&request, &mut st.slots, &mut st.vreg_types)
 }
@@ -220,8 +220,8 @@ fn split_until_it_colours(
             schedules: &st.schedules,
             class_to_vreg: &st.class_to_vreg,
             liveness: &liveness,
-            gpr_budget: planned_colors(RegClass::GPR, st.opts.force_frame_pointer),
-            xmm_budget: planned_colors(RegClass::XMM, st.opts.force_frame_pointer),
+            gpr_budget: planned_colors(RegClass::GPR, st.frame_pointer),
+            xmm_budget: planned_colors(RegClass::XMM, st.frame_pointer),
             call_crossing_reserve,
             slot_params: &st.slot_params,
         };

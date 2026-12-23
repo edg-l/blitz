@@ -407,6 +407,11 @@ pub(super) fn collect_externals(func: &Function) -> Vec<String> {
             }
         }
     }
+    for symbol in func.machine_code_symbols() {
+        if !externals.contains(symbol) {
+            externals.push(symbol.clone());
+        }
+    }
     externals
 }
 

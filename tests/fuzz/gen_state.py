@@ -5,7 +5,7 @@ The shape `compile::specialize` copies loops for and `gen_c.py` seldom builds: a
 variable that only ever holds a few constants, assigned in the arms of a chain
 that tests it. Around it goes everything a copy of the loop has to carry
 correctly -- loads, stores and calls in the arms, accumulators that cross from
-one state to another, volatile and atomic accesses, stores of a byte inside an int, a
+one state to another, volatile and atomic accesses, `asm` statements, stores of a byte inside an int, a
 second constant-valued flag, ways out of the middle of the loop, and values read after it.
 
 Free of undefined behavior by construction: every value is masked to 16 bits
@@ -59,7 +59,7 @@ class Gen:
     def effect(self, depth):
         r = self.r
         x, y = r.choice(ACCS), r.choice(ACCS)
-        kind = r.randrange(9)
+        kind = r.randrange(10)
         if kind == 0:
             self.line(depth, f"{x} = ({x} + c * {r.randrange(1, 9)}) & {MASK};")
         elif kind == 1:
@@ -77,6 +77,8 @@ class Gen:
             self.sync(depth, x, y)
         elif kind == 8:
             self.overlap(depth, x, y)
+        elif kind == 9:
+            self.assembly(depth)
         else:
             self.line(depth, f"{x} = ({x} + 1) & {MASK};")
 
@@ -134,6 +136,63 @@ class Gen:
             self.line(depth, f"{x} = ({x} + {old} * 3) & {MASK};")
         else:
             self.line(depth, f"{x} = ({x} + {old} * 3 + {cell}) & {MASK};")
+
+    def assembly(self, depth):
+        """An `asm` statement whose outputs are sums of its inputs.
+
+        It fills every register it says it overwrites, so a value the compiler left in
+        one comes out wrong. No more registers are named than the machine has: at most
+        three outputs, four inputs and one the compiler takes for itself, of thirteen.
+        """
+        r = self.r
+        self.names += 1
+        n = self.names
+        letters = dict(a="eax", b="ebx", c="ecx", d="edx", S="esi", D="edi")
+        free = r.sample(list(letters), len(letters))
+        registers = list(letters.values()) + [f"r{i}d" for i in range(8, 16)]
+
+        def place():
+            return free.pop() if free and r.random() < 0.4 else "r"
+
+        inputs = r.sample(ACCS + ["i", "c"], r.randrange(5))
+        outputs = []
+        for x in r.sample(ACCS, r.randrange(4)):
+            sign = r.choice(["=&", "+"])
+            outputs.append((x, sign, place()))
+        reads = [(x, "m" if x in ACCS and r.random() < 0.15 else place()) for x in inputs]
+        named = {letters[at] for *_, at in outputs + reads if at in letters}
+        spare = [reg for reg in registers if reg not in named]
+        # The operands that may be anywhere need registers too.
+        most = 13 - 8 if outputs or reads else len(spare)
+        trashed = r.sample(spare, r.randrange(most + 1))
+
+        text = [f"movl $-{7 + i}, %%{reg}" for i, reg in enumerate(trashed)]
+        vectors = r.random() < 0.3
+        if vectors:
+            text.append("pcmpeqd %%xmm0, %%xmm0; pcmpeqd %%xmm3, %%xmm3")
+        if r.random() < 0.3:
+            text.append("pushq $-1; pushq $-1; addq $16, %%rsp")
+        results = []
+        for i, (x, sign, _) in enumerate(outputs):
+            addend = r.randrange(99)
+            text.append(f"{'movl' if sign == '=&' else 'addl'} ${addend}, %{i}")
+            terms = [str(addend)] + ([x] if sign == "+" else [])
+            for j, name in enumerate(inputs):
+                if r.random() < 0.7:
+                    text.append(f"addl %{len(outputs) + j}, %{i}")
+                    terms.append(name)
+            text.append(f"andl ${MASK}, %{i}")
+            results.append(f"({' + '.join(terms)}) & {MASK}")
+        clobbers = [f'"{"r" + reg[1:] if reg[0] == "e" else reg[:-1]}"' for reg in trashed]
+        clobbers += ['"xmm0"', '"xmm3"'] if vectors else []
+        clobbers += ['"cc"', '"memory"']
+        self.line(depth,
+                  f'asm volatile("{"; ".join(text)}" : '
+                  + ", ".join(f'"{sign}{at}"({x})' for x, sign, at in outputs) + " : "
+                  + ", ".join(f'"{at}"({x})' for x, at in reads) + " : "
+                  + ", ".join(clobbers) + ");",
+                  ", ".join(x for x, *_ in outputs) + " = " + ", ".join(results)
+                  if outputs else "pass")
 
     def overlap(self, depth, x, y):
         """A store of an int and one of a byte inside it, then a read of either.

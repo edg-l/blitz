@@ -1,3 +1,4 @@
+use super::machine_code::AsmOp;
 use super::source::Line;
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
@@ -254,7 +255,9 @@ impl TermArgs {
     }
 }
 
-/// What an [`EffectfulOp::Sync`] does to the memory at its address.
+/// What an [`EffectfulOp::Sync`] does: an access to the memory at its address, a fence, or
+/// code that the compiler did not make. No pass moves one, drops it or runs it twice, or
+/// moves another access to memory across it.
 ///
 /// Atomic accesses are sequentially consistent, the strongest order C11 has
 /// (7.17.3). On x86-64 a plain load already has it, and so does every locked
@@ -276,6 +279,8 @@ pub enum SyncOp {
     FetchAdd,
     /// Orders every access before it against every access after it.
     Fence,
+    /// Runs a [`MachineCode`](super::machine_code::MachineCode) on its operands.
+    Asm(AsmOp),
 }
 
 impl SyncOp {
@@ -283,6 +288,28 @@ impl SyncOp {
         match self {
             SyncOp::Load | SyncOp::Exchange | SyncOp::CompareExchange | SyncOp::FetchAdd => true,
             SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Fence => false,
+            SyncOp::Asm(asm) => asm.has_output,
+        }
+    }
+
+    /// Whether its first operand is the address of the one place in memory it accesses.
+    pub fn has_address(self) -> bool {
+        !matches!(self, SyncOp::Fence | SyncOp::Asm(_))
+    }
+
+    /// The number of operands it has.
+    pub fn operand_count(self) -> usize {
+        usize::from(self.has_address()) + self.value_count()
+    }
+
+    /// The same op in a function whose machine code starts at `offset` in the list.
+    pub(crate) fn with_code_offset(self, offset: u32) -> Self {
+        match self {
+            SyncOp::Asm(asm) => SyncOp::Asm(AsmOp {
+                code: asm.code + offset,
+                ..asm
+            }),
+            other => other,
         }
     }
 
@@ -292,6 +319,7 @@ impl SyncOp {
             SyncOp::Load | SyncOp::Fence => 0,
             SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange | SyncOp::FetchAdd => 1,
             SyncOp::CompareExchange => 2,
+            SyncOp::Asm(asm) => usize::from(asm.inputs),
         }
     }
 }
@@ -534,6 +562,18 @@ impl EffectfulOp {
             | EffectfulOp::Branch { line, .. }
             | EffectfulOp::Ret { line, .. } => Some(line),
             EffectfulOp::Jump { .. } => None,
+        }
+    }
+
+    /// Whether running this can write below RSP, as a push and a call do.
+    pub(crate) fn uses_stack(&self) -> bool {
+        match self {
+            EffectfulOp::Call { .. } => true,
+            EffectfulOp::Sync {
+                op: SyncOp::Asm(asm),
+                ..
+            } => asm.uses_stack,
+            _ => false,
         }
     }
 

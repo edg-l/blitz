@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use blitzgen::x86::encode::{Reloc, RelocKind};
 
@@ -11,9 +12,12 @@ pub(crate) struct Assembled {
     pub(crate) relocations: Vec<Reloc>,
 }
 
-/// Assembles `text`, in AT&T syntax unless it says otherwise, as the function `name`.
-pub(crate) fn assemble(name: &str, text: &str) -> Result<Assembled, String> {
-    let object = std::env::temp_dir().join(format!("tinyc_{}_{name}.o", std::process::id()));
+/// Assembles `text`, in AT&T syntax unless it says otherwise. `name` is the function it is,
+/// or none when it is a part of one.
+pub(crate) fn assemble(name: Option<&str>, text: &str) -> Result<Assembled, String> {
+    static ASSEMBLED: AtomicUsize = AtomicUsize::new(0);
+    let number = ASSEMBLED.fetch_add(1, Ordering::Relaxed);
+    let object = std::env::temp_dir().join(format!("tinyc_{}_{number}.o", std::process::id()));
     let result = run_as(&object, &format!(".text\n{text}\n"))
         .and_then(|()| {
             std::fs::read(&object).map_err(|e| format!("cannot read what as wrote: {e}"))
@@ -88,7 +92,7 @@ impl Elf<'_> {
 
 /// Takes `.text` and its relocations out of an object file. `as` always makes `.text` the
 /// first section.
-fn read_object(bytes: &[u8], name: &str) -> Result<Assembled, String> {
+fn read_object(bytes: &[u8], name: Option<&str>) -> Result<Assembled, String> {
     const TEXT: usize = 1;
     const SHT_PROGBITS: u32 = 1;
     const SHT_RELA: u32 = 4;
@@ -96,7 +100,7 @@ fn read_object(bytes: &[u8], name: &str) -> Result<Assembled, String> {
     let sections = elf.sections();
     let holds_data = |section: &Section| section.kind == SHT_PROGBITS && section.size > 0;
     if sections.iter().skip(TEXT + 1).any(holds_data) {
-        return Err("a naked function has only code, and this has another section".into());
+        return Err("only code is supported, and this has another section".into());
     }
     let mut relocations = Vec::new();
     for rela in sections
@@ -119,6 +123,7 @@ fn read_object(bytes: &[u8], name: &str) -> Result<Assembled, String> {
             let addend = elf.number(at + 16, 8) as i64;
             // A label in the text is some way into the function.
             let (symbol, addend) = if section == TEXT as u64 {
+                let name = name.ok_or("the absolute address of a label is not supported")?;
                 (name.to_string(), addend + value as i64)
             } else {
                 (

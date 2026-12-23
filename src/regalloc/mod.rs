@@ -35,8 +35,8 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::ArgLoc;
-use crate::x86::reg::{Reg, RegClass};
+use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
+use crate::x86::reg::{Reg, RegClass, RegSet};
 
 /// Where one VReg lives once allocation has finished.
 ///
@@ -122,6 +122,25 @@ pub struct Allocation {
     /// `assignment`, and the class map still says the old name, so a lookup from a
     /// class resolves through this first.
     pub coalesce_aliases: CoalesceAliases,
+}
+
+/// The callee-saved registers a function overwrites, in order: those `assigned` to its
+/// values, and those its machine code names.
+fn callee_saved_used(
+    assigned: impl Iterator<Item = Reg>,
+    schedules: &[Vec<ScheduledInst>],
+) -> Vec<Reg> {
+    let mut used: RegSet = assigned.collect();
+    for asm in schedules
+        .iter()
+        .flatten()
+        .filter_map(|i| i.op.machine_code())
+    {
+        used.extend(asm.overwritten.iter());
+    }
+    used.iter()
+        .filter(|reg| CALLEE_SAVED.contains(reg))
+        .collect()
 }
 
 impl Allocation {

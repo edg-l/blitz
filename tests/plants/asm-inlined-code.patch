@@ -1,0 +1,14 @@
+Inlined assembly runs the caller's instead of its own.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/inline/remap.rs
++++ b/src/inline/remap.rs
+@@ -57,7 +57,7 @@
+             block_map,
+             slot_offset,
+             uid_offset,
+-            code_offset: caller.machine_code.len() as u32,
++            code_offset: 0,
+             call,
+             scope_offset: caller.source.scopes.len() as u32,
+         }

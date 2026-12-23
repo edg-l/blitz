@@ -22,7 +22,6 @@ use crate::egraph::extract::VReg;
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
-use crate::x86::abi::CALLEE_SAVED;
 use crate::x86::reg::Reg;
 
 use super::coalesce::{CoalesceAliases, coalesce};
@@ -30,7 +29,7 @@ use super::interference::VRegSet;
 use super::spill::{insert_spills_global, route_call_args_to_slots};
 use super::{
     AllocRequest, Allocation, Assignment, SlotAllocator, build_vreg_classes_from_all_blocks,
-    first_unused_vreg,
+    callee_saved_used, first_unused_vreg,
 };
 
 mod colour;
@@ -312,12 +311,8 @@ impl<'a> Attempt<'a> {
     }
 
     fn finish(self, colouring: Colouring, unprecolored_params: Vec<(VReg, Reg)>) -> Allocation {
-        let used: BTreeSet<Reg> = colouring
-            .registers
-            .values()
-            .copied()
-            .filter(|reg| CALLEE_SAVED.contains(reg))
-            .collect();
+        let assigned = colouring.registers.values().copied();
+        let callee_saved_used = callee_saved_used(assigned, &self.schedules);
         let in_registers = colouring
             .registers
             .into_iter()
@@ -329,7 +324,7 @@ impl<'a> Attempt<'a> {
         Allocation {
             per_block_insts: self.schedules,
             assignment: in_registers.chain(in_slots).collect(),
-            callee_saved_used: used.into_iter().collect(),
+            callee_saved_used,
             unprecolored_params,
             coalesce_aliases: self.aliases,
         }

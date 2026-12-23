@@ -16,6 +16,8 @@ pub struct RemapContext {
     pub block_map: BTreeMap<BlockId, BlockId>,
     pub slot_offset: u32,
     pub uid_offset: u32,
+    /// Where the callee's machine code goes in the caller's list: at its end.
+    pub code_offset: u32,
     /// The call that the copy stands in place of, or none when it is no call's callee.
     pub call: Option<ScopeId>,
     /// Where the callee's scopes go in the caller's list: at its end.
@@ -55,6 +57,7 @@ impl RemapContext {
             block_map,
             slot_offset,
             uid_offset,
+            code_offset: caller.machine_code.len() as u32,
             call,
             scope_offset: caller.source.scopes.len() as u32,
         }
@@ -98,7 +101,8 @@ impl RemapContext {
                     Op::Pseudo(PseudoOp::CallResult(uid + self.uid_offset, ty.clone()))
                 }
                 Op::Pseudo(PseudoOp::SyncResult(uid, op, ty)) => {
-                    Op::Pseudo(PseudoOp::SyncResult(uid + self.uid_offset, *op, ty.clone()))
+                    let op = op.with_code_offset(self.code_offset);
+                    Op::Pseudo(PseudoOp::SyncResult(uid + self.uid_offset, op, ty.clone()))
                 }
                 Op::Pseudo(PseudoOp::StackAddr(slot)) => {
                     Op::Pseudo(PseudoOp::StackAddr(slot + self.slot_offset))
@@ -206,6 +210,9 @@ impl RemapContext {
         let mut op = op.clone();
         op.for_each_class_id_mut(|id| *id = self.remap_class_id(*id));
         op.for_each_target_mut(|block| *block = self.remap_block_id(*block));
+        if let EffectfulOp::Sync { op, .. } = &mut op {
+            *op = op.with_code_offset(self.code_offset);
+        }
         if let Some(line) = op.line_mut() {
             *line = self.remap_line(*line);
         }

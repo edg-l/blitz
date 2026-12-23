@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{EffOperand, EffectfulOp};
-use crate::ir::function::Function;
+use crate::ir::effectful::{EffOperand, EffectfulOp, SyncOp};
+use crate::ir::function::{BasicBlock, Function};
 use crate::regalloc::CallArgVRegs;
 use crate::x86::abi::{ArgLoc, FP_RETURN_REG, GPR_RETURN_REG, assign_args};
 use crate::x86::reg::Reg;
@@ -101,8 +101,49 @@ pub(super) fn call_precolors(func: &Function) -> Vec<(VReg, Reg)> {
     let mut precolors = Vec::new();
     for block in &func.blocks {
         add_call_precolors_for_block(block, &mut precolors, &mut BTreeSet::new());
+        add_machine_code_precolors(func, block, &mut precolors);
     }
     precolors
+}
+
+/// Asks for the operands and the result of a block's machine code in the registers it
+/// names, when nothing else in the block has such wishes.
+fn add_machine_code_precolors(
+    func: &Function,
+    block: &BasicBlock,
+    precolors: &mut Vec<(VReg, Reg)>,
+) {
+    let mut callers = block.ops.iter().filter(|op| {
+        matches!(
+            op,
+            EffectfulOp::Call { .. }
+                | EffectfulOp::Sync {
+                    op: SyncOp::Asm(_),
+                    ..
+                }
+        )
+    });
+    let (
+        Some(EffectfulOp::Sync {
+            op: SyncOp::Asm(asm),
+            args,
+            result,
+            ..
+        }),
+        None,
+    ) = (callers.next(), callers.next())
+    else {
+        return;
+    };
+    let code = &func.machine_code[asm.code as usize];
+    let operands = args.iter().zip(&code.inputs);
+    for (operand, &reg) in operands.chain(result.iter().zip(&code.output)) {
+        if let Some(vreg) = operand.vreg()
+            && !precolors.iter().any(|&(v, _)| v == vreg)
+        {
+            precolors.push((vreg, reg));
+        }
+    }
 }
 
 /// Pre-color call argument and result VRegs for a single block.
@@ -111,7 +152,7 @@ pub(super) fn call_precolors(func: &Function) -> Vec<(VReg, Reg)> {
 /// call-arg precolorings from one block from leaking into another block's
 /// register allocation.
 pub(super) fn add_call_precolors_for_block(
-    block: &crate::ir::function::BasicBlock,
+    block: &BasicBlock,
     param_vregs: &mut Vec<(VReg, Reg)>,
     live_out: &mut BTreeSet<VReg>,
 ) {
@@ -175,7 +216,6 @@ pub(super) fn add_call_precolors_for_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::function::BasicBlock;
     use crate::ir::op::ClassId;
     use crate::ir::source::Line;
     use crate::ir::types::Type;

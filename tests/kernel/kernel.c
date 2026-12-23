@@ -59,20 +59,27 @@ __attribute__((naked)) void enter(void) {
         "jmp 1b\n");
 }
 
-__attribute__((naked)) void outb(int port, int value) {
-    asm("movl %edi, %edx; movl %esi, %eax; outb %al, %dx; ret");
+void outb(int port, int value) {
+    asm volatile("outb %b0, %w1" : : "a"(value), "Nd"(port));
 }
 
-__attribute__((naked)) int inb(int port) {
-    asm("movl %edi, %edx; xorl %eax, %eax; inb %dx, %al; ret");
+int inb(int port) {
+    unsigned char value;
+    asm volatile("inb %w1, %0" : "=a"(value) : "Nd"(port));
+    return value;
 }
 
-__attribute__((naked)) void load_idt(short* pointer) {
-    asm("lidt (%rdi); ret");
+void load_idt(short* pointer) {
+    asm volatile("lidt (%0)" : : "r"(pointer) : "memory");
 }
 
-__attribute__((naked)) void interrupts_on(void) { asm("sti; ret"); }
-__attribute__((naked)) void interrupts_off(void) { asm("cli; ret"); }
+void interrupts_on(void) {
+    asm volatile("sti");
+}
+
+void interrupts_off(void) {
+    asm volatile("cli");
+}
 
 // What an interrupt goes through: a C function may change these registers.
 __attribute__((naked)) void timer_entry(void) {
@@ -89,8 +96,17 @@ __attribute__((naked)) void fault_entry(void) {
     asm("andq $-16, %rsp; call fault");
 }
 
-__attribute__((naked)) long timer_address(void) { asm("movl $timer_entry, %eax; ret"); }
-__attribute__((naked)) long fault_address(void) { asm("movl $fault_entry, %eax; ret"); }
+long timer_address(void) {
+    long address;
+    asm("movl $timer_entry, %k0" : "=r"(address));
+    return address;
+}
+
+long fault_address(void) {
+    long address;
+    asm("movl $fault_entry, %k0" : "=r"(address));
+    return address;
+}
 
 void put(int c) {
     while ((inb(0x3FD) & 0x20) == 0) {
@@ -177,11 +193,15 @@ __attribute__((noinline)) int in_frame(int seed) {
     return t[0] ^ t[seed & 7];
 }
 
-// The same at -O0, where every value has a slot.
+// The same at -O0, where every value has a slot. QEMU's emulator takes an interrupt only
+// where a block ends, so one has to end while the array is in use.
 __attribute__((noinline)) int in_small_frame(int a) {
     int t[2];
-    t[a & 1] = a;
-    return t[a & 1];
+    t[0] = a;
+    if (a & 1) {
+        t[0] = a;
+    }
+    return t[0];
 }
 
 int main(void) {

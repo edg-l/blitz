@@ -60,16 +60,16 @@ use crate::ir::Type;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
+use crate::x86::abi::ArgLoc;
 use crate::x86::reg::{Reg, RegClass};
 
 use super::coalesce::CoalesceAliases;
 use super::coloring::allocatable_order;
-use super::interference::{VRegSet, fixed_operand, instruction_clobbers};
+use super::interference::{VRegSet, fixed_operand, gathers_operands, instruction_clobbers};
 use super::slots::{SlotAllocator, SlotOwner};
 use super::{
-    AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, class_of,
-    first_unused_vreg, slot_bytes,
+    AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, callee_saved_used,
+    class_of, first_unused_vreg, slot_bytes,
 };
 
 /// Where every value of the function lives, and what the scratch VRegs minted
@@ -271,15 +271,8 @@ pub fn allocate_fast(
         }
     }
 
-    let callee_saved: BTreeSet<Reg> = CALLEE_SAVED.iter().copied().collect();
-    let mut used: Vec<Reg> = frame
-        .assignment
-        .values()
-        .filter_map(|a| a.reg())
-        .filter(|r| callee_saved.contains(r))
-        .collect();
-    used.sort_by_key(|r| *r as u8);
-    used.dedup();
+    let assigned = frame.assignment.values().filter_map(|a| a.reg());
+    let callee_saved_used = callee_saved_used(assigned, &out);
 
     if crate::trace::enabled_for("regalloc", func_name) {
         eprintln!(
@@ -292,7 +285,7 @@ pub fn allocate_fast(
     Ok(Allocation {
         per_block_insts: out,
         assignment: frame.assignment,
-        callee_saved_used: used,
+        callee_saved_used,
         unprecolored_params: Vec::new(),
         coalesce_aliases: CoalesceAliases::default(),
     })
@@ -630,7 +623,9 @@ fn reserved_registers(inst: &ScheduledInst, frame: &Frame<'_>) -> BTreeSet<Reg> 
         taken.extend(colours);
     }
     taken.extend(frame.precolored.get(&inst.dst));
-    taken.extend(instruction_clobbers(&inst.op));
+    if !gathers_operands(&inst.op) {
+        taken.extend(instruction_clobbers(&inst.op).iter());
+    }
     taken
 }
 

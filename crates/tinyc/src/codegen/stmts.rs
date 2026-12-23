@@ -199,6 +199,7 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::ExprStmt(expr, _span) => {
             ctx.compile_expr(expr)?;
         }
+        Stmt::Asm(stmt, span) => ctx.compile_asm(stmt, *span)?,
         Stmt::Block(stmts, _span) => {
             compile_block(ctx, stmts)?;
         }

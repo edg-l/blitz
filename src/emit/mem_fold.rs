@@ -248,6 +248,7 @@ pub(super) fn writes_memory(inst: &MachInst) -> bool {
             inst,
             MachInst::CallDirect { .. }
                 | MachInst::CallIndirect { .. }
+                | MachInst::Asm(_)
                 | MachInst::Push { .. }
                 | MachInst::Pop { .. }
         )

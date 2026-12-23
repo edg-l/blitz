@@ -4,7 +4,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::BasicBlock;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
@@ -521,17 +521,14 @@ pub(super) fn populate_effectful_operands(
 
     // Collect markers to insert (for Store and void Call only).
     let mut markers: Vec<(usize, ScheduledInst)> = Vec::new();
-    // An op reads nothing from a register only as a call without arguments, a
-    // fence or a load from a fixed frame address (a folded stack slot, no index).
+    // An op reads nothing from a register only as a call or machine code without
+    // arguments, a fence or a load from a fixed frame address (a folded stack slot, no index).
     debug_assert!(
         non_term_ops.iter().all(|op| role_operand_count(op) > 0
             || matches!(op, EffectfulOp::Call { args, .. } if args.is_empty())
             || matches!(
                 op,
-                EffectfulOp::Sync {
-                    op: SyncOp::Fence,
-                    ..
-                }
+                EffectfulOp::Sync { op, .. } if op.operand_count() == 0
             )
             || matches!(
                 op,

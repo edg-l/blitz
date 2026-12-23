@@ -1,4 +1,5 @@
 mod addr_analysis;
+pub mod asm;
 mod assembler;
 pub mod ast;
 pub mod codegen;
@@ -94,11 +95,12 @@ fn backend(
         cg.extern_globals,
     )?;
     for naked in cg.naked_functions {
-        let assembled = assembler::assemble(&naked.name, &naked.text).map_err(|msg| TinyErr {
-            line: naked.span.line,
-            col: naked.span.col,
-            msg,
-        })?;
+        let assembled =
+            assembler::assemble(Some(&naked.name), &naked.text).map_err(|msg| TinyErr {
+                line: naked.span.line,
+                col: naked.span.col,
+                msg,
+            })?;
         let line = Line::new(naked.span.line);
         object.append_code(&naked.name, assembled.code, assembled.relocations, line);
     }

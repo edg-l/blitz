@@ -147,10 +147,11 @@ pub fn compile(
         trace::fired("tail-call");
     }
     // A tail call pushes no return address and runs after the frame is gone, so
-    // only a call that returns here needs RSP moved and aligned.
+    // only a call that returns here needs RSP moved and aligned. Machine code that
+    // uses the stack does too.
     let returning_calls = func.blocks.iter().zip(&tail_calls).any(|(block, tail)| {
-        let calls = |op: &&EffectfulOp| matches!(op, EffectfulOp::Call { .. });
-        block.ops.iter().filter(calls).count() > usize::from(tail.is_some())
+        let uses_stack = |op: &&EffectfulOp| op.uses_stack();
+        block.ops.iter().filter(uses_stack).count() > usize::from(tail.is_some())
     });
     let frame = compute_frame_layout(
         st.slots.count(),
@@ -158,7 +159,7 @@ pub fn compile(
         0,
         returning_calls,
         FrameRules {
-            frame_pointer: opts.force_frame_pointer,
+            frame_pointer: st.frame_pointer,
             red_zone: opts.red_zone,
         },
         func.stack_slots.iter().map(|s| s.size.div_ceil(8)).sum(),

@@ -310,7 +310,7 @@ fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
                 EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
                     roots.push(addr.class());
                 }
-                EffectfulOp::Sync { args, .. } => {
+                EffectfulOp::Sync { op, args, .. } if op.has_address() => {
                     roots.extend(args.first().map(EffOperand::class));
                 }
                 _ => {}

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use smallvec::smallvec;
 
@@ -8,6 +9,7 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
+use crate::ir::machine_code::{AsmOp, MachineCode};
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::source::{
     FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
@@ -121,6 +123,7 @@ pub struct FunctionBuilder {
 
     // ── Stack slots ──────────────────────────────────────────────────────────
     stack_slots: Vec<StackSlotData>,
+    machine_code: Vec<Arc<MachineCode>>,
     source: FunctionSource,
 
     // ── Unique ID counter for LoadResult/CallResult e-class disambiguation ──
@@ -182,6 +185,7 @@ impl FunctionBuilder {
             next_block_id: 1,
             entry_params,
             stack_slots: Vec::new(),
+            machine_code: Vec::new(),
             source: FunctionSource::default(),
             next_uid: 0,
             next_var: 0,
@@ -776,7 +780,7 @@ impl FunctionBuilder {
     /// as `op` lists them. Returns what memory held, for an `op` that says.
     pub fn sync(&mut self, op: SyncOp, addr: Value, values: &[Value], ty: Type) -> Option<Value> {
         assert_eq!(values.len(), op.value_count(), "{op:?} with {values:?}");
-        assert_ne!(op, SyncOp::Fence, "a fence has no address");
+        assert!(op.has_address(), "{op:?} has no address");
         let args = std::iter::once(&addr).chain(values);
         let args = args.map(|v| EffOperand::Class(v.0)).collect();
         self.push_sync(op, args, ty)
@@ -785,6 +789,26 @@ impl FunctionBuilder {
     /// Emits a full memory fence.
     pub fn fence(&mut self) {
         self.push_sync(SyncOp::Fence, Vec::new(), Type::I64);
+    }
+
+    /// Runs machine code from outside the compiler on `args`, each in the register that
+    /// `code` names for it. Returns its result, of integer type `ty`, if it leaves one.
+    ///
+    /// # Panics
+    ///
+    /// If the code needs a register that belongs to the frame or to the compiler, or if two
+    /// inputs share one.
+    pub fn machine_code(&mut self, code: MachineCode, args: &[Value], ty: Type) -> Option<Value> {
+        assert_eq!(args.len(), code.inputs.len(), "one operand per input");
+        assert!(ty.is_integer(), "machine code with a result of type {ty:?}");
+        if let Some(defect) = code.defect() {
+            panic!("{defect}");
+        }
+        let code = Arc::new(code);
+        let op = SyncOp::Asm(AsmOp::new(self.machine_code.len(), &code));
+        self.machine_code.push(code);
+        let args = args.iter().map(|v| EffOperand::Class(v.0)).collect();
+        self.push_sync(op, args, ty)
     }
 
     fn push_sync(&mut self, op: SyncOp, args: Vec<EffOperand>, ty: Type) -> Option<Value> {
@@ -1073,6 +1097,7 @@ impl FunctionBuilder {
             egraph: Some(self.egraph),
             source: self.source,
             stack_slots: self.stack_slots,
+            machine_code: self.machine_code,
             noinline: false,
             next_block_id: self.next_block_id,
         };

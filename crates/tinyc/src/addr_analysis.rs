@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use crate::ast::{Expr, SpannedExpr, Stmt, UnaryOp};
 
 /// Recursively walk all expressions and statements to find variables that have
-/// to live in memory: those whose address is taken via `&var_name`, and the
-/// volatile ones, whose every access is a memory access.
+/// to live in memory: those whose address is taken via `&var_name`, those an
+/// `asm` statement uses in memory, and the volatile ones, whose every access is
+/// a memory access.
 pub(crate) fn find_addressed_vars(stmts: &[Stmt]) -> HashSet<String> {
     let mut set = HashSet::new();
     for stmt in stmts {
@@ -13,28 +14,24 @@ pub(crate) fn find_addressed_vars(stmts: &[Stmt]) -> HashSet<String> {
     set
 }
 
+/// Adds the variable that `object` is, or is a field of.
+fn add_root(object: &SpannedExpr, set: &mut HashSet<String>) {
+    let mut root = object;
+    while let Expr::FieldAccess { expr, .. } = &root.expr {
+        root = expr;
+    }
+    if let Expr::Var(name) = &root.expr {
+        set.insert(name.clone());
+    }
+}
+
 fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
     match &sexpr.expr {
         Expr::UnaryOp {
             op: UnaryOp::AddrOf,
             expr: inner,
         } => {
-            match &inner.expr {
-                Expr::Var(name) => {
-                    set.insert(name.clone());
-                }
-                Expr::FieldAccess { expr, .. } => {
-                    // &s.field: mark the root variable as addressed
-                    let mut root = expr.as_ref();
-                    while let Expr::FieldAccess { expr: inner, .. } = &root.expr {
-                        root = inner.as_ref();
-                    }
-                    if let Expr::Var(name) = &root.expr {
-                        set.insert(name.clone());
-                    }
-                }
-                _ => {}
-            }
+            add_root(inner, set);
             walk_expr(inner, set);
         }
         Expr::IntLit(..) => {}
@@ -96,6 +93,14 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
         Stmt::Return(Some(expr), _) => walk_expr(expr, set),
         Stmt::Return(None, _) => {}
         Stmt::ExprStmt(expr, _) => walk_expr(expr, set),
+        Stmt::Asm(stmt, _) => {
+            for operand in stmt.operands() {
+                if operand.constraint.is_memory() {
+                    add_root(&operand.value, set);
+                }
+                walk_expr(&operand.value, set);
+            }
+        }
         Stmt::Block(stmts, _) => {
             for s in stmts {
                 walk_stmt(s, set);

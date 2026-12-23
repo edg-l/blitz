@@ -120,9 +120,10 @@ pub(super) fn frame_escapes(func: &Function, egraph: &EGraph) -> bool {
         .any(|op| match op {
             EffectfulOp::Store { val, .. } => is_derived(val.class()),
             EffectfulOp::Call { args, .. } => args.iter().any(|arg| is_derived(arg.class())),
-            // Through its first operand, never storing it.
-            EffectfulOp::Sync { args, .. } => {
-                args.iter().skip(1).any(|arg| is_derived(arg.class()))
+            // Through its address, never storing it.
+            EffectfulOp::Sync { op, args, .. } => {
+                let values = args.iter().skip(usize::from(op.has_address()));
+                values.map(EffOperand::class).any(is_derived)
             }
             EffectfulOp::Load { .. }
             | EffectfulOp::Branch { .. }

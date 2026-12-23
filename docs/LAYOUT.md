@@ -91,11 +91,11 @@ Source (C via tinyc)
   -> ELF emission
 ```
 
-**IR dual representation**: the CFG (`func.blocks`) holds effectful ops (Load, Store, Sync for a volatile or atomic access, Call, Branch, Jump, Ret) and control flow structure. The e-graph holds pure ops (arithmetic, constants, comparisons). Effectful ops reference pure values via ClassId. LICM operates on the CFG for loop detection and preheader insertion, and walks e-graph children for invariance checking.
+**IR dual representation**: the CFG (`func.blocks`) holds effectful ops (Load, Store, Sync for a volatile or atomic access or machine code, Call, Branch, Jump, Ret) and control flow structure. The e-graph holds pure ops (arithmetic, constants, comparisons). Effectful ops reference pure values via ClassId. LICM operates on the CFG for loop detection and preheader insertion, and walks e-graph children for invariance checking.
 
 ## Source
 
-- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `vector.rs` (`Lanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
+- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `machine_code.rs` (code from outside the compiler that a function runs, and the registers it takes), `vector.rs` (`Lanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
   `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
   | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args). A new op states its
   type in `op/typing.rs` and its register classes in `op/classes.rs`
@@ -211,7 +211,7 @@ Source (C via tinyc)
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
 - `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
-- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR)
+- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR). `asm.rs` has the constraints and operands of `asm` statements, `assembler.rs` runs `as` on the text
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against

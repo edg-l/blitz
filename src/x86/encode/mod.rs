@@ -12,6 +12,7 @@ use crate::ir::condcode::CondCode;
 use super::addr::Addr;
 use super::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
 use super::reg::Reg;
+use crate::ir::machine_code::MachineCode;
 
 // ── Relocation ────────────────────────────────────────────────────────────────
 
@@ -29,7 +30,7 @@ pub enum RelocKind {
     Abs32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reloc {
     /// Byte offset in the output buffer where the relocation applies.
     pub offset: usize,
@@ -205,6 +206,17 @@ impl Encoder {
             addend: -4,
         });
         self.emit_le32(0);
+    }
+
+    /// Emits code that is encoded already.
+    fn append_code(&mut self, asm: &MachineCode) {
+        let start = self.buf.len();
+        self.relocations
+            .extend(asm.relocations.iter().map(|reloc| Reloc {
+                offset: start + reloc.offset,
+                ..reloc.clone()
+            }));
+        self.buf.extend_from_slice(&asm.code);
     }
 
     /// Emits a jump's displacement field, which `resolve_fixups` fills.
@@ -397,6 +409,7 @@ impl Encoder {
             MachInst::AddRR { size, dst, src } => self.encode_add_rr(*size, reg(dst), reg(src)),
             MachInst::AddRI { size, dst, imm } => self.encode_add_ri(*size, reg(dst), *imm),
             MachInst::Volatile(inst) => self.encode_inst(inst),
+            MachInst::Asm(asm) => self.append_code(asm),
             MachInst::Xchg { size, addr, reg: r } => self.encode_xchg_mr(*size, addr, reg(r)),
             MachInst::LockXadd { size, addr, reg: r } => {
                 self.encode_locked_mr(*size, 0xC1, addr, reg(r));

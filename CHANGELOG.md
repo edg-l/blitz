@@ -19,6 +19,10 @@
   `CompileOptions::red_zone` and `CompileOptions::sse`, or `tinyc -mno-red-zone -mno-sse`.
 - `ObjectFile::append_code` adds a function that is machine code already. tinyc has
   `__attribute__((naked))` functions with it, whose body is `asm` statements.
+- Assembly inside a function. `FunctionBuilder::machine_code` runs a `MachineCode`: bytes, the
+  registers they read and write, and what they overwrite. tinyc has gcc's `asm` statements
+  with it, operands, clobbers and names included. There is no `asm goto` and no operand in an
+  XMM register.
 - Volatile and atomic accesses: `FunctionBuilder::sync` loads, stores, exchanges,
   compare-exchanges and adds, and `FunctionBuilder::fence` orders everything around it. Every
   atomic operation is sequentially consistent.

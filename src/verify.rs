@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -253,8 +253,7 @@ impl Verifier<'_> {
                 result,
                 ..
             } => {
-                let address = usize::from(*op != SyncOp::Fence);
-                if args.len() != address + op.value_count() || result.is_some() != op.has_result() {
+                if args.len() != op.operand_count() || result.is_some() != op.has_result() {
                     self.error(format!(
                         "{at}: {op:?} with {} operands and result {result:?}",
                         args.len()

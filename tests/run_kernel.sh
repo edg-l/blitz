@@ -29,8 +29,11 @@ boot() {
     "$TINYC" "$ROOT/tests/kernel/kernel.c" -c "$@" -o "$work/$name.o"
     ld -nostdlib -static --no-warn-rwx-segments -z noexecstack \
         -T "$ROOT/tests/kernel/kernel.ld" "$work/$name.o" -o "$work/$name.elf"
+    # One that is meant to break can hang instead of crashing.
+    limit=30
+    case "$name" in *-*) limit=5 ;; esac
     st=0
-    timeout 30 qemu-system-x86_64 -accel "${ACCEL:-tcg}" -display none -serial stdio \
+    timeout "$limit" qemu-system-x86_64 -accel "${ACCEL:-tcg}" -display none -serial stdio \
         -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=4 \
         -kernel "$work/$name.elf" > "$work/$name" 2>&1 < /dev/null || st=$?
     echo "status $st" >> "$work/$name"

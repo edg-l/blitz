@@ -36,10 +36,15 @@ impl Place {
     }
 
     /// The type of the value it holds.
-    fn ty(&self) -> &CType {
+    pub(super) fn ty(&self) -> &CType {
         match self {
             Place::Local(_, ty) | Place::Memory(_, ty) | Place::Volatile(_, ty) => ty,
         }
+    }
+
+    /// The IR type of the scalar it holds.
+    pub(super) fn scalar_type(&self) -> Type {
+        scalar_type(self.ty())
     }
 }
 
@@ -133,7 +138,7 @@ impl<'b> FnCtx<'b> {
     }
 
     /// The current value of a scalar place.
-    fn read_scalar(&mut self, place: &Place) -> Value {
+    pub(super) fn read_scalar(&mut self, place: &Place) -> Value {
         match place {
             Place::Local(var, _) => self.builder.use_var(*var),
             Place::Memory(addr, ty) => self.builder.load(*addr, scalar_type(ty)),
@@ -145,7 +150,7 @@ impl<'b> FnCtx<'b> {
     }
 
     /// Store `val`, already of the place's type, into a scalar place.
-    fn store_place(&mut self, place: &Place, val: Value) {
+    pub(super) fn store_place(&mut self, place: &Place, val: Value) {
         match place {
             Place::Local(var, _) => self.builder.def_var(*var, val),
             Place::Memory(addr, _) => self.builder.store(*addr, val),

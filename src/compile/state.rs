@@ -27,6 +27,8 @@ pub(super) struct FnState<'a> {
     pub extraction: &'a ExtractionResult,
     pub block_param_map: &'a BlockParamClasses,
     pub cost_model: CostModel,
+    /// Whether RBP points at the frame, and so holds no value.
+    pub frame_pointer: bool,
     /// Where the ABI puts each parameter of this function.
     pub arg_locs: Vec<ArgLoc>,
 
@@ -60,6 +62,8 @@ impl<'a> FnState<'a> {
             extraction: &linear.extraction,
             block_param_map: &linear.block_param_map,
             cost_model: CostModel::new(),
+            frame_pointer: opts.force_frame_pointer
+                || func.machine_code.iter().any(|code| code.uses_stack),
             arg_locs: assign_args(&func.param_types),
             schedules,
             class_to_vreg: linear.lin.class_to_vreg.clone(),

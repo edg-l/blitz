@@ -6,6 +6,7 @@ use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::interference::gathers_operands;
 use super::slots::{SlotAllocator, SlotOwner};
 use super::{carry_vreg_type, class_of, slot_bytes};
 
@@ -67,14 +68,14 @@ pub fn is_rematerializable(inst: &ScheduledInst) -> bool {
 }
 
 /// Collect the set of VRegs that are call arguments (operands of CallResult or
-/// VoidCallBarrier instructions). These VRegs must NOT be rematerialized away
+/// VoidCallBarrier instructions) or operands of machine code. These VRegs must NOT be rematerialized away
 /// from their use position, because the call needs the value in a register at
 /// the call point and rematerialization would shorten the live range past
 /// call clobber points.
 pub fn collect_call_arg_vregs(insts: &[ScheduledInst]) -> BTreeSet<usize> {
     let mut call_args = BTreeSet::new();
     for inst in insts {
-        if inst.op.is_call() {
+        if gathers_operands(&inst.op) {
             for &op in &inst.operands {
                 call_args.insert(op.0 as usize);
             }
@@ -366,7 +367,7 @@ impl SpillPlacement<'_> {
             // instruction is emitted: a call's *own* argument reloads land ahead
             // of it and are live at it rather than across it, so they may still
             // reuse. What may not is anything held on the far side.
-            let ends_runs = inst.op.is_call();
+            let ends_runs = gathers_operands(&inst.op);
             // Before this instruction, insert reloads for any spilled operands.
             //
             // One per (instruction, spilled VReg), not one per occurrence: every

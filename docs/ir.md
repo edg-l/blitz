@@ -180,6 +180,24 @@ b.fence();
 The values are integers for all but the volatile forms. A result comes back as `Option`,
 `None` for the stores.
 
+An instruction the builder has no name for goes in as `machine_code`, which is under the same
+rule as a `sync`. You assemble it, blitz puts each operand in the register you name.
+
+```rust
+let rdtsc = MachineCode {
+    code: vec![0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0], // rdtsc; shl rdx, 32; or rax, rdx
+    relocations: vec![],
+    inputs: vec![],
+    output: Some(Reg::RAX),
+    clobbers: vec![Reg::RDX],
+    uses_stack: false,
+};
+let cycles = b.machine_code(rdtsc, &[], Type::I64);
+```
+
+It has one result, so leave any other in memory the code gets the address of. Code that
+pushes or calls says so in `uses_stack`. RSP, RBP and R11 cannot be operands, and RSP and RBP cannot be clobbers.
+
 Store-to-load forwarding replaces that `load` with the 7 that was just stored,
 and the addition then folds. `bump` never reads memory back; the store stays
 because it is observable, and the return value is a constant:

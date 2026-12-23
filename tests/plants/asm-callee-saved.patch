@@ -1,0 +1,14 @@
+A function overwrites its caller's registers in an asm statement without saving them.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/regalloc/mod.rs
++++ b/src/regalloc/mod.rs
+@@ -136,7 +136,7 @@
+         .flatten()
+         .filter_map(|i| i.op.machine_code())
+     {
+-        used.extend(asm.overwritten.iter());
++        used.extend(asm.overwritten.iter().take(0));
+     }
+     used.iter()
+         .filter(|reg| CALLEE_SAVED.contains(reg))

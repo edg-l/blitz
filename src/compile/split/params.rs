@@ -15,7 +15,8 @@ use crate::compile::cfg::{block_loop_depths, resolve_block_param_vreg};
 use crate::egraph::extract::VReg;
 use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
-use crate::x86::reg::RegClass;
+use crate::regalloc::interference::clobbered_registers;
+use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::{live_before, pressures_only};
 use super::plan::{PlanBuilder, SlotSpilledParamInfo};
@@ -161,14 +162,16 @@ impl<'a> ParamRouter<'a> {
         is_new
     }
 
-    /// Routes each XMM parameter live into a block with a call.
+    /// Routes each XMM parameter live into a block with a call, or with machine code that
+    /// overwrites XMM registers.
     ///
     /// Every XMM register is caller-saved, so the parameter interferes with all of
     /// them at the call and has no colour.
     fn route_xmm_live_at_calls(&mut self) {
         let req = self.round.req;
+        let takes_xmm = |op: &Op| clobbered_registers(op).iter().any(|reg: Reg| reg.is_xmm());
         let call_blocks: Vec<usize> = (0..req.schedules.len())
-            .filter(|&block| req.schedules[block].iter().any(|inst| inst.op.is_call()))
+            .filter(|&block| req.schedules[block].iter().any(|inst| takes_xmm(&inst.op)))
             .collect();
         let routed: Vec<(VReg, usize)> = self
             .groups

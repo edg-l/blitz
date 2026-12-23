@@ -230,7 +230,7 @@ the IR or a small program that shows it.
 | **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
 | **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
 | **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |
-| **Not yet** | Variables in the debug info of optimized code, position-independent code, thread-local storage, inline assembly |
+| **Not yet** | Variables in the debug info of optimized code, position-independent code, thread-local storage |
 | **Not planned** | Other architectures |
 
 Compile time still trails the big compilers: a generated 6,048-line C file takes 0.22 s,

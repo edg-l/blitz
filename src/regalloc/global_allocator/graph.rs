@@ -9,14 +9,14 @@ use crate::regalloc::coloring::colour_order;
 use crate::regalloc::global_liveness::compute_global_liveness_excluding;
 use crate::regalloc::interference::{
     InterferenceGraph, VRegSet, build_interference_into, clobber_exempt_operands,
-    instruction_clobbers, result_avoids_clobbers,
+    clobbered_registers, result_avoids_clobbers,
 };
 use crate::regalloc::liveness::{LivenessInfo, compute_liveness_excluding};
 use crate::regalloc::{AllocRequest, build_vreg_classes_from_all_blocks, first_unused_vreg};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
-use crate::x86::abi::{ArgLoc, CALLER_SAVED_GPR, CALLER_SAVED_XMM, marker_is_entry_resident};
-use crate::x86::reg::{Reg, RegClass};
+use crate::x86::abi::{ArgLoc, marker_is_entry_resident};
+use crate::x86::reg::RegClass;
 
 use super::report;
 
@@ -80,17 +80,12 @@ impl Interference {
         schedules: &[Vec<ScheduledInst>],
         uses_frame_pointer: bool,
     ) -> BTreeMap<usize, u32> {
-        let sources: [(RegClass, ClobbersOf); 3] = [
-            (RegClass::GPR, |op| call_clobbers(op, &CALLER_SAVED_GPR)),
-            (RegClass::XMM, |op| call_clobbers(op, &CALLER_SAVED_XMM)),
-            (RegClass::GPR, instruction_clobbers),
-        ];
         let mut phantoms = BTreeMap::new();
-        for (class, clobbers_of) in sources {
+        for class in [RegClass::GPR, RegClass::XMM] {
             let order = colour_order(class, uses_frame_pointer);
             for (sched, live) in schedules.iter().zip(&self.live) {
                 for (i, inst) in sched.iter().enumerate() {
-                    let clobbered = clobbers_of(&inst.op);
+                    let clobbered = clobbered_registers(&inst.op).of_class(class);
                     if clobbered.is_empty() {
                         continue;
                     }
@@ -98,9 +93,9 @@ impl Interference {
                     if kept_out.is_empty() {
                         continue;
                     }
-                    for reg in clobbered {
+                    for reg in clobbered.iter() {
                         // The scratch register is clobbered and never allocated.
-                        let Some(colour) = order.iter().position(|r| r == reg) else {
+                        let Some(colour) = order.iter().position(|&r| r == reg) else {
                             continue;
                         };
                         let phantom = self.graph.add_node(class);
@@ -114,12 +109,6 @@ impl Interference {
         }
         phantoms
     }
-}
-
-type ClobbersOf = fn(&Op) -> &'static [Reg];
-
-fn call_clobbers(op: &Op, caller_saved: &'static [Reg]) -> &'static [Reg] {
-    if op.is_call() { caller_saved } else { &[] }
 }
 
 /// The values of `class` that may not sit in a register `inst` overwrites.

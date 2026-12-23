@@ -23,6 +23,7 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::AluMI { .. }
             | MachInst::LockXadd { .. }
             | MachInst::LockCmpxchg { .. }
+            | MachInst::Asm(_)
             | MachInst::SubRR { .. }
             | MachInst::SubRI { .. }
             | MachInst::AndRR { .. }

@@ -21,7 +21,7 @@ use crate::ir::op::{ClassId, Op};
 use crate::ir::types::Type;
 use crate::regalloc::coloring::{allocatable_caller_saved_gprs, available_colors};
 use crate::regalloc::global_liveness::GlobalLiveness;
-use crate::regalloc::interference::instruction_clobbers;
+use crate::regalloc::interference::{clobbered_registers, gathers_operands};
 use crate::regalloc::{SlotAllocator, VRegBitSet, build_vreg_classes_from_all_blocks};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
@@ -221,34 +221,39 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
 
     // A value live across an instruction that takes registers away has only the
     // others to sit in. A call takes every caller-saved one, a division RAX and
-    // RDX, a variable shift RCX. The allocator makes a phantom interfere at each of
-    // these, so leaving one out would relieve a different graph than it colours.
+    // RDX, a variable shift RCX, and machine code what it says. The allocator makes a
+    // phantom interfere at each of these, so leaving one out would relieve a
+    // different graph than it colours.
     let gpr_left = |op: &Op| -> Option<u32> {
         if op.is_call() {
             return Some(callee_saved);
         }
-        match instruction_clobbers(op).len() {
-            0 => None,
-            taken => Some(round.gpr.budget.saturating_sub(taken as u32)),
-        }
+        left_after(&round.gpr, op)
     };
     if let Some(overshoot) = call_crossing_overshoot(&round.gpr, &scan, gpr_left) {
         trace::fired("spill-across-call");
         relieve(round, &scan, overshoot, plan);
     }
     // Every XMM register is caller-saved, so none is left across a call.
-    let xmm_left = |op: &Op| op.is_call().then_some(0);
+    let xmm_left = |op: &Op| left_after(&round.xmm, op);
     if let Some(overshoot) = call_crossing_overshoot(&round.xmm, &scan, xmm_left) {
         trace::fired("xmm-across-call");
         relieve(round, &scan, overshoot, plan);
     }
 }
 
-/// The call arguments of one block.
+/// How many registers of the class still hold what they did once `op` has run, or
+/// `None` when it takes none away.
+fn left_after(class: &ClassBudget, op: &Op) -> Option<u32> {
+    let taken = clobbered_registers(op).of_class(class.class).len() as u32;
+    (taken > 0).then(|| class.budget.saturating_sub(taken))
+}
+
+/// The call arguments of one block, and the operands of its machine code.
 fn call_args(schedule: &[ScheduledInst]) -> BTreeSet<VReg> {
     schedule
         .iter()
-        .filter(|inst| inst.op.is_call())
+        .filter(|inst| gathers_operands(&inst.op))
         .flat_map(|inst| inst.operands.iter().copied())
         .collect()
 }

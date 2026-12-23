@@ -96,6 +96,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
         args: TermArgs::classes(looped.param_class_ids.iter().copied()),
     });
     looped.stack_slots = func.stack_slots.clone();
+    looped.machine_code = func.machine_code.clone();
     looped.source = func.source.clone();
     looped.next_block_id = header + func.blocks.len() as BlockId;
     looped.egraph = Some(graph);

@@ -3,6 +3,7 @@ mod typing;
 
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::SyncOp;
+use crate::ir::machine_code::AsmOp;
 use crate::ir::types::Type;
 pub use crate::ir::vector::{SseOp, VecOp};
 use crate::x86::reg::RegClass;
@@ -600,6 +601,17 @@ impl Op {
             self,
             Op::Pseudo(PseudoOp::SpillLoad(_) | PseudoOp::XmmSpillLoad(_))
         )
+    }
+
+    /// The machine code this stands in the schedule for, if it does.
+    pub fn machine_code(&self) -> Option<AsmOp> {
+        match self {
+            Op::Pseudo(
+                PseudoOp::SyncResult(_, SyncOp::Asm(asm), _)
+                | PseudoOp::SyncBarrier(SyncOp::Asm(asm)),
+            ) => Some(*asm),
+            _ => None,
+        }
     }
 
     /// Whether this stands in the schedule for a call.

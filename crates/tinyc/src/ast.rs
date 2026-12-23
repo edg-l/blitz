@@ -1,3 +1,4 @@
+use crate::asm::AsmStmt;
 use crate::lexer::Span;
 use blitzgen::ir::types::Type;
 
@@ -377,6 +378,7 @@ pub enum Stmt {
     Break(Span),
     Continue(Span),
     ExprStmt(SpannedExpr, Span),
+    Asm(AsmStmt, Span),
     /// A bare compound statement, `{ ... }`. Its own scope, so a declaration
     /// inside it shadows for the block and no longer.
     Block(Vec<Stmt>, Span),
@@ -394,6 +396,7 @@ impl Stmt {
             | Stmt::Break(span)
             | Stmt::Continue(span)
             | Stmt::ExprStmt(_, span)
+            | Stmt::Asm(_, span)
             | Stmt::Block(_, span) => *span,
         }
     }

@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
 use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::machine_code::MachineCode;
 use crate::ir::op::ClassId;
 use crate::ir::source::{FunctionSource, Line};
 use crate::ir::types::Type;
@@ -136,6 +139,8 @@ pub struct Function {
     pub egraph: Option<EGraph>,
     /// Stack slots allocated for this function's frame.
     pub stack_slots: Vec<StackSlotData>,
+    /// What the function's [`SyncOp::Asm`](crate::ir::effectful::SyncOp::Asm) operations run.
+    pub machine_code: Vec<Arc<MachineCode>>,
     /// If true, the inliner should never inline this function.
     pub noinline: bool,
     /// Next available BlockId for inserting new blocks (e.g. LICM preheaders).
@@ -158,6 +163,12 @@ impl std::fmt::Debug for Function {
 }
 
 impl Function {
+    /// Every symbol the function's machine code names.
+    pub fn machine_code_symbols(&self) -> impl Iterator<Item = &String> {
+        let relocations = self.machine_code.iter().flat_map(|asm| &asm.relocations);
+        relocations.map(|reloc| &reloc.symbol)
+    }
+
     /// Create a new function with no blocks.
     pub fn new(name: impl Into<String>, param_types: Vec<Type>, return_types: Vec<Type>) -> Self {
         Self {
@@ -168,6 +179,7 @@ impl Function {
             param_class_ids: Vec::new(),
             egraph: None,
             stack_slots: Vec::new(),
+            machine_code: Vec::new(),
             noinline: false,
             next_block_id: 0,
             source: FunctionSource::default(),

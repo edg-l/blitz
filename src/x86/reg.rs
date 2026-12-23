@@ -66,6 +66,11 @@ impl Reg {
         (8..=15).contains(&v) || (24..=31).contains(&v)
     }
 
+    /// XMM register `number`, if there is one.
+    pub fn xmm(number: u8) -> Option<Self> {
+        ALL_REGS.get(16 + usize::from(number)).copied()
+    }
+
     pub fn is_gpr(self) -> bool {
         (self as u8) <= 15
     }
@@ -83,12 +88,48 @@ impl Reg {
     }
 }
 
+const ALL_REGS: [Reg; 32] = {
+    use Reg::*;
+    [
+        RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, XMM0, XMM1,
+        XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15,
+    ]
+};
+
 /// A set of registers, one bit each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct RegSet(u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct RegSet(u32);
 
 impl RegSet {
-    pub(crate) fn contains(self, reg: Reg) -> bool {
+    pub(crate) const EMPTY: Self = Self(0);
+
+    pub(crate) const fn of(regs: &[Reg]) -> Self {
+        let mut bits = 0;
+        let mut i = 0;
+        while i < regs.len() {
+            bits |= 1 << regs[i] as u8;
+            i += 1;
+        }
+        Self(bits)
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Reg> {
+        ALL_REGS.into_iter().filter(move |&reg| self.contains(reg))
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub(crate) fn of_class(self, class: RegClass) -> Self {
+        self.iter().filter(|r| r.reg_class() == class).collect()
+    }
+
+    pub fn contains(self, reg: Reg) -> bool {
         self.0 & (1 << reg as u8) != 0
     }
 
@@ -96,12 +137,18 @@ impl RegSet {
         self.0 &= !(1 << reg as u8);
     }
 
-    pub(crate) fn union(self, other: Self) -> Self {
+    pub(crate) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
     pub(crate) fn difference(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+}
+
+impl std::fmt::Debug for RegSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
     }
 }
 

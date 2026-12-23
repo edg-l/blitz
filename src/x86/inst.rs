@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
+use crate::ir::machine_code::MachineCode;
 use crate::ir::types::Type;
 use crate::ir::vector::Lanes;
 
@@ -283,6 +286,8 @@ pub enum MachInst {
     /// A load or store that has to happen as written. What rewrites machine code
     /// looks for instructions by name and does not find the one inside.
     Volatile(Box<MachInst>),
+    /// Code from outside the compiler, which nothing here looks into.
+    Asm(Arc<MachineCode>),
     /// `xchg [addr], reg`, which locks the bus without a prefix.
     Xchg {
         size: OpSize,
@@ -932,6 +937,7 @@ impl MachInst {
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
             MachInst::AluMR { .. } | MachInst::AluMI { .. } => Vec::new(),
             MachInst::Volatile(inst) => inst.defs(),
+            MachInst::Asm(asm) => asm.overwritten().iter().collect(),
             MachInst::Xchg { reg, .. } | MachInst::LockXadd { reg, .. } => collect(&[reg]),
             MachInst::LockCmpxchg { .. } => vec![Reg::RAX],
             MachInst::Mfence => Vec::new(),
@@ -1078,6 +1084,7 @@ impl MachInst {
             }
             MachInst::MovMI { addr, .. } | MachInst::AluMI { addr, .. } => addr_regs(addr),
             MachInst::Volatile(inst) => inst.uses(),
+            MachInst::Asm(asm) => asm.inputs.clone(),
             MachInst::Xchg { addr, reg, .. } | MachInst::LockXadd { addr, reg, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[reg]));

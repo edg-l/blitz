@@ -94,6 +94,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
 
     // Append callee stack slots to caller.
     caller.stack_slots.extend_from_slice(&callee.stack_slots);
+    caller.machine_code.extend_from_slice(&callee.machine_code);
 
     let caller_egraph = caller.egraph.as_mut().expect("caller must have an egraph");
     let callee_egraph = callee.egraph.as_ref().expect("callee must have an egraph");

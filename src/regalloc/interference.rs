@@ -5,7 +5,7 @@ use crate::ir::effectful::SyncOp;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
-use crate::x86::reg::{Reg, RegClass};
+use crate::x86::reg::{Reg, RegClass, RegSet};
 
 use super::liveness::LivenessInfo;
 
@@ -322,19 +322,31 @@ pub fn build_interference_into(
 ///   overwrites whatever RCX held. Without this the allocator could leave a
 ///   value in RCX across the shift, the shift's own result included: `c << n`
 ///   with `n` live past a call came out as `n << n`.
+/// - Machine code says which it overwrites.
 ///
 /// Calls are not here: what a call clobbers is the ABI's caller-saved set,
 /// handled with its own phantoms.
-pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
-    match op {
-        op if op.is_division() => &[Reg::RAX, Reg::RDX],
-        // The expected value goes in RAX and the old one comes back there.
-        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => &[Reg::RAX],
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
-            &[Reg::RCX]
-        }
-        _ => &[],
+pub fn instruction_clobbers(op: &Op) -> RegSet {
+    const DIVISION: RegSet = RegSet::of(&[Reg::RAX, Reg::RDX]);
+    const COMPARE_EXCHANGE: RegSet = RegSet::of(&[Reg::RAX]);
+    const SHIFT: RegSet = RegSet::of(&[Reg::RCX]);
+    if let Some(asm) = op.machine_code() {
+        return asm.overwritten;
     }
+    match op {
+        op if op.is_division() => DIVISION,
+        // The expected value goes in RAX and the old one comes back there.
+        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => COMPARE_EXCHANGE,
+        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => SHIFT,
+        _ => RegSet::EMPTY,
+    }
+}
+
+/// Whether `op` copies its operands to where it reads them from wherever each is, all
+/// before it overwrites anything: a call and machine code do. So an operand that dies there
+/// may be in a register it overwrites.
+pub fn gathers_operands(op: &Op) -> bool {
+    op.is_call() || op.machine_code().is_some()
 }
 
 /// The operand a machine instruction reads in a register of its own, and that
@@ -351,14 +363,21 @@ pub fn fixed_operand(op: &Op) -> Option<(usize, Reg)> {
     }
 }
 
+/// Every register `op` may leave with something else in it, apart from its result's.
+pub fn clobbered_registers(op: &Op) -> RegSet {
+    const CALL: RegSet = RegSet::of(&CALLER_SAVED_GPR).union(RegSet::of(&CALLER_SAVED_XMM));
+    if op.is_call() {
+        CALL
+    } else {
+        instruction_clobbers(op)
+    }
+}
+
 /// Whether executing `op` can leave `reg` holding something other than what it
 /// held before, apart from the result `op` writes: a call takes every
 /// caller-saved register, and some instructions have registers of their own.
 pub fn op_clobbers(op: &Op, reg: Reg) -> bool {
-    match op {
-        op if op.is_call() => CALLER_SAVED_GPR.contains(&reg) || CALLER_SAVED_XMM.contains(&reg),
-        _ => instruction_clobbers(op).contains(&reg),
-    }
+    clobbered_registers(op).contains(reg)
 }
 
 /// Whether the instruction's own result must stay out of the registers it
@@ -384,8 +403,8 @@ pub fn result_avoids_clobbers(op: &Op) -> bool {
 ///
 /// Which operands qualify depends on the instruction:
 ///
-/// - a call consumes every argument in its ABI register, so all dying operands
-///   qualify;
+/// - a call consumes every argument in its ABI register, and machine code every
+///   operand in the one it names, so all dying operands qualify;
 /// - a division consumes only the dividend (operand 0) in RAX, and only when it
 ///   dies there. The divisor is *not* excluded even though it usually dies
 ///   there too: `cqo` writes RDX and `idiv` writes both RAX and RDX before
@@ -407,7 +426,7 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
             .collect()
     };
     match inst.op {
-        ref op if op.is_call() => dying(&inst.operands),
+        ref op if gathers_operands(op) => dying(&inst.operands),
         ref op if op.is_division() => {
             // `x / x` names one VReg as both, and as the divisor it may not be
             // in RAX.
