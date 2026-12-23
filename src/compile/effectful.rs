@@ -2,7 +2,7 @@
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
-use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase};
+use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase, SyncOp};
 use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
@@ -73,6 +73,7 @@ pub(super) fn lower_effectful_op(
             let src = site.role_reg(address_role_count(addr), "the stored value")?;
             Ok(vec![store(ty, site.memory_operand(addr, Some(src))?, src)])
         }
+        EffectfulOp::Sync { op, ty, .. } => site.sync(*op, ty),
         EffectfulOp::Call { .. } => site.call(tail_call),
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
             Err(site.error("a terminator is not lowered here"))
@@ -146,9 +147,9 @@ impl Site<'_> {
     /// The addressing mode that computes what the `Addr` op behind role 0 did,
     /// when the registers that op read still hold its operands here.
     ///
-    /// They do unless an instruction in between wrote its result there or, like a
-    /// call, clobbered them. The allocator may reuse them at once, since the
-    /// `Addr` can be the last to read them. `also_read` must be none of them.
+    /// They do unless the `Addr` or an instruction after it wrote its result there
+    /// or, like a call, clobbered them. The allocator may reuse them at once, since
+    /// the `Addr` can be the last to read them. `also_read` must be none of them.
     fn refolded(&self, also_read: Option<Reg>) -> Option<Addr> {
         let addr = self.role(0)?;
         // After coalescing several instructions can write one VReg. The last one
@@ -167,10 +168,10 @@ impl Site<'_> {
             _ => None,
         };
 
-        let between = &self.schedule[made_at + 1..self.at.pos];
+        let since = &self.schedule[made_at..self.at.pos];
         let is_lost = |r: Reg| {
             also_read == Some(r)
-                || between
+                || since
                     .iter()
                     .any(|i| reg_of(i.dst) == Some(r) || op_clobbers(&i.op, r))
         };
@@ -183,6 +184,70 @@ impl Site<'_> {
             scale,
             disp,
         })
+    }
+
+    /// Lowers a volatile or atomic access. A value the instruction overwrites is
+    /// first copied to the scratch register, since its own may be read again.
+    fn sync(&self, op: SyncOp, ty: &Type) -> Result<Vec<MachInst>, CompileError> {
+        if op == SyncOp::Fence {
+            return Ok(vec![MachInst::Mfence]);
+        }
+        let addr = at(self.role_reg(0, "the address")?);
+        let value = |i: usize| self.role_reg(1 + i, "an atomic operand");
+        match op {
+            SyncOp::Load => {
+                let inst = load(ty, self.result_reg()?, addr);
+                return Ok(vec![MachInst::Volatile(Box::new(inst))]);
+            }
+            SyncOp::VolatileStore => {
+                let inst = store(ty, addr, value(0)?);
+                return Ok(vec![MachInst::Volatile(Box::new(inst))]);
+            }
+            _ if !ty.is_integer() => {
+                return Err(self.error("an atomic operation on a type that is not an integer"));
+            }
+            _ => {}
+        }
+        let size = OpSize::from_int_type(ty);
+        let copy = |dst: Reg, src: Reg| MachInst::MovRR {
+            size: OpSize::S64,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        };
+        let reg = Operand::Reg(SCRATCH_GPR);
+        let mut insts = Vec::new();
+        let old = match op {
+            SyncOp::CompareExchange => {
+                insts.push(copy(SCRATCH_GPR, value(1)?));
+                insts.push(copy(Reg::RAX, value(0)?));
+                insts.push(MachInst::LockCmpxchg {
+                    size,
+                    addr,
+                    src: reg,
+                });
+                Reg::RAX
+            }
+            SyncOp::FetchAdd => {
+                insts.push(copy(SCRATCH_GPR, value(0)?));
+                insts.push(MachInst::LockXadd { size, addr, reg });
+                SCRATCH_GPR
+            }
+            _ => {
+                insts.push(copy(SCRATCH_GPR, value(0)?));
+                insts.push(MachInst::Xchg { size, addr, reg });
+                SCRATCH_GPR
+            }
+        };
+        if op.has_result() {
+            // Zero-extended, as a load of the type leaves it.
+            let (dst, src) = (Operand::Reg(self.result_reg()?), Operand::Reg(old));
+            insts.push(match size {
+                OpSize::S8 => MachInst::MovzxBR { dst, src },
+                OpSize::S16 => MachInst::MovzxWR { dst, src },
+                _ => MachInst::MovRR { size, dst, src },
+            });
+        }
+        Ok(insts)
     }
 
     fn call(&self, tail_call: Option<TailCall>) -> Result<Vec<MachInst>, CompileError> {

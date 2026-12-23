@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -308,6 +308,9 @@ fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
                 EffectfulOp::Branch { cond, .. } => roots.push(cond.class()),
                 EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
                     roots.push(addr.class());
+                }
+                EffectfulOp::Sync { args, .. } => {
+                    roots.extend(args.first().map(EffOperand::class));
                 }
                 _ => {}
             }

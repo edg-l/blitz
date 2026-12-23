@@ -21,7 +21,7 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
                 ids.insert(addr.class());
                 ids.insert(val.class());
             }
-            EffectfulOp::Call { args, .. } => {
+            EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
                 ids.extend(args.iter().map(EffOperand::class));
             }
             EffectfulOp::Branch {
@@ -50,19 +50,10 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
 
 /// Collect ClassIds produced (defined) by effectful ops (Load results, Call results).
 fn collect_produced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
-    let mut ids = BTreeSet::new();
-    for op in ops {
-        match op {
-            EffectfulOp::Load { result, .. } => {
-                ids.insert(result.class());
-            }
-            EffectfulOp::Call { results, .. } => {
-                ids.extend(results.iter().map(EffOperand::class));
-            }
-            _ => {}
-        }
-    }
-    ids
+    ops.iter()
+        .flat_map(EffectfulOp::results)
+        .map(EffOperand::class)
+        .collect()
 }
 
 /// Inline a single call site in the caller function.
@@ -242,6 +233,20 @@ fn substitute_class_ids(op: &EffectfulOp, subst: &[(ClassId, ClassId)]) -> Effec
             addr: EffOperand::Class(sub(addr.class())),
             val: EffOperand::Class(sub(val.class())),
             ty: ty.clone(),
+        },
+        EffectfulOp::Sync {
+            op,
+            args,
+            ty,
+            result,
+        } => EffectfulOp::Sync {
+            op: *op,
+            args: args
+                .iter()
+                .map(|a| EffOperand::Class(sub(a.class())))
+                .collect(),
+            ty: ty.clone(),
+            result: *result,
         },
         EffectfulOp::Call {
             func,

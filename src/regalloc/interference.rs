@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::op::{MachOp, Op, PureOp};
+use crate::ir::effectful::SyncOp;
+use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use crate::x86::reg::{Reg, RegClass};
@@ -327,10 +328,26 @@ pub fn build_interference_into(
 pub fn instruction_clobbers(op: &Op) -> &'static [Reg] {
     match op {
         op if op.is_division() => &[Reg::RAX, Reg::RDX],
+        // The expected value goes in RAX and the old one comes back there.
+        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => &[Reg::RAX],
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
             &[Reg::RCX]
         }
         _ => &[],
+    }
+}
+
+/// The operand a machine instruction reads in a register of its own, and that
+/// register: a division's dividend, a variable shift's count, the value a
+/// compare-exchange expects. Lowering moves the operand there from wherever it is.
+pub fn fixed_operand(op: &Op) -> Option<(usize, Reg)> {
+    match op {
+        op if op.is_division() => Some((0, Reg::RAX)),
+        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
+            Some((1, Reg::RCX))
+        }
+        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => Some((1, Reg::RAX)),
+        _ => None,
     }
 }
 
@@ -377,6 +394,8 @@ pub fn result_avoids_clobbers(op: &Op) -> bool {
 /// - a variable shift consumes its count (operand 1) in RCX, live after it or
 ///   not: the shift only reads CL, and the move that fills RCX writes the count
 ///   itself, so a count that stays live keeps its value there.
+/// - a compare-exchange consumes the expected value (operand 1) in RAX, and only
+///   when it dies there, since the old value comes back in RAX.
 ///
 /// `live_after` is the live set at the following program point.
 pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BTreeSet<usize> {
@@ -395,6 +414,16 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
             match inst.operands[..] {
                 [dividend, divisor] if dividend != divisor => dying(&[dividend]),
                 _ => BTreeSet::new(),
+            }
+        }
+        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => {
+            // The address and the new value may not be in RAX.
+            let expected = inst.operands[1];
+            let read_elsewhere = inst.operands.iter().filter(|&&v| v == expected).count() > 1;
+            if read_elsewhere {
+                BTreeSet::new()
+            } else {
+                dying(&[expected])
             }
         }
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => inst

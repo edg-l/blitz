@@ -126,7 +126,7 @@ impl CostModel {
             Op::Pseudo(PseudoOp::LoadResult(_, _)) => 0.0,
 
             // ── Call result placeholder: free (result captured after CallDirect) ──
-            Op::Pseudo(PseudoOp::CallResult(_, _)) => 0.0,
+            Op::Pseudo(PseudoOp::CallResult(_, _) | PseudoOp::SyncResult(..)) => 0.0,
 
             // ── Addr: inlined into load/store, no separate instruction ───────────
             Op::Pure(PureOp::Addr { .. }) => 0.0,
@@ -479,6 +479,7 @@ impl CostModel {
             }
 
             Op::Pseudo(PseudoOp::StoreBarrier)
+            | Op::Pseudo(PseudoOp::SyncBarrier(_))
             | Op::Pseudo(PseudoOp::VoidCallBarrier)
             | Op::Pseudo(PseudoOp::TerminatorArgs(_))
             | Op::Pseudo(PseudoOp::BranchCond) => {

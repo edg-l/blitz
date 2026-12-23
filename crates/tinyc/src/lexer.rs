@@ -70,6 +70,7 @@ pub enum Token {
     Tilde,
     // Struct
     Struct,
+    Volatile,
     Dot,
     Ellipsis,
     Arrow,
@@ -173,6 +174,7 @@ fn keyword(word: &str) -> Option<Token> {
         "sizeof" => Token::Sizeof,
         "extern" => Token::Extern,
         "struct" => Token::Struct,
+        "volatile" => Token::Volatile,
         _ => return None,
     })
 }

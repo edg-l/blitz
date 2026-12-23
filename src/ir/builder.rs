@@ -5,7 +5,7 @@ use smallvec::smallvec;
 use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -712,6 +712,36 @@ impl FunctionBuilder {
             val: EffOperand::Class(val.0),
             ty,
         });
+    }
+
+    /// Emits a volatile or atomic access of type `ty` at `addr`, reading `values`
+    /// as `op` lists them. Returns what memory held, for an `op` that says.
+    pub fn sync(&mut self, op: SyncOp, addr: Value, values: &[Value], ty: Type) -> Option<Value> {
+        assert_eq!(values.len(), op.value_count(), "{op:?} with {values:?}");
+        assert_ne!(op, SyncOp::Fence, "a fence has no address");
+        let args = std::iter::once(&addr).chain(values);
+        let args = args.map(|v| EffOperand::Class(v.0)).collect();
+        self.push_sync(op, args, ty)
+    }
+
+    /// Emits a full memory fence.
+    pub fn fence(&mut self) {
+        self.push_sync(SyncOp::Fence, Vec::new(), Type::I64);
+    }
+
+    fn push_sync(&mut self, op: SyncOp, args: Vec<EffOperand>, ty: Type) -> Option<Value> {
+        let result = op.has_result().then(|| {
+            let uid = self.next_uid;
+            self.next_uid += 1;
+            self.add_op(PseudoOp::SyncResult(uid, op, ty.clone()), &[])
+        });
+        self.current_block_mut().ops.push(EffectfulOp::Sync {
+            op,
+            args,
+            ty,
+            result: result.map(|r| EffOperand::Class(r.0)),
+        });
+        result
     }
 
     /// Emit a call to `func` with the given `args`. Returns Values for each

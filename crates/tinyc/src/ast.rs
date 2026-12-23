@@ -17,11 +17,27 @@ pub enum CType {
     Ptr(Box<CType>),
     Struct(String),
     Array(Box<CType>, usize),
+    /// A volatile scalar. Only an object has this type, as a declaration or a
+    /// pointer's target: reading it yields the unqualified type (C17 6.3.2.1p2).
+    Volatile(Box<CType>),
 }
 
 impl CType {
+    /// The type of the value an object of this type holds.
+    pub fn unqualified(&self) -> &CType {
+        match self {
+            CType::Volatile(inner) => inner,
+            _ => self,
+        }
+    }
+
+    pub fn is_volatile(&self) -> bool {
+        matches!(self, CType::Volatile(_))
+    }
+
     pub fn to_ir_type(&self) -> Option<Type> {
         match self {
+            CType::Volatile(inner) => inner.to_ir_type(),
             CType::Void => None,
             CType::Char | CType::UChar => Some(Type::I8),
             CType::Short | CType::UShort => Some(Type::I16),
@@ -37,6 +53,7 @@ impl CType {
 
     pub fn bit_width(&self) -> u32 {
         match self {
+            CType::Volatile(inner) => inner.bit_width(),
             CType::Void => panic!("bit_width called on Void"),
             CType::Char | CType::UChar => 8,
             CType::Short | CType::UShort => 16,
@@ -71,6 +88,7 @@ impl CType {
                 | CType::Ptr(_)
                 | CType::Struct(_)
                 | CType::Array(_, _)
+                | CType::Volatile(_)
         )
     }
 
@@ -143,6 +161,7 @@ impl CType {
     /// Integer conversion rank per C standard.
     pub fn rank(&self) -> u8 {
         match self {
+            CType::Volatile(_) => panic!("rank() called on a volatile object type"),
             CType::Void => 0,
             CType::Char | CType::UChar => 1,
             CType::Short | CType::UShort => 2,

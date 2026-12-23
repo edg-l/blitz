@@ -175,6 +175,14 @@ pub(super) fn emit_struct_copy(
         let src_field = ctx.builder.add(src_addr, offset_val);
         let dst_field = ctx.builder.add(dst_addr, offset_val);
         if fty.is_array() {
+            let mut elem = fty;
+            while elem.is_array() {
+                elem = elem.array_element();
+            }
+            if elem.is_volatile() {
+                let msg = "copying a struct that holds a volatile array is not supported";
+                return Err(err(span, msg));
+            }
             let total = type_byte_size(fty, ctx.struct_registry) as usize;
             let mut pos = 0;
             while pos < total {
@@ -207,9 +215,8 @@ pub(super) fn emit_struct_copy(
         } else if let CType::Struct(inner_name) = fty {
             emit_struct_copy(ctx, dst_field, src_field, inner_name, span)?;
         } else {
-            let ir_ty = fty.to_ir_type().unwrap();
-            let val = ctx.builder.load(src_field, ir_ty);
-            ctx.builder.store(dst_field, val);
+            let val = ctx.load_object(src_field, fty);
+            ctx.store_object(dst_field, fty, val);
         }
     }
     Ok(())

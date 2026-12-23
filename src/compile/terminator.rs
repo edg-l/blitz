@@ -178,7 +178,10 @@ pub(super) fn lower_terminator(
             Ok(lower_branch(*cc, taken, other, next_label, out_of_line))
         }
 
-        EffectfulOp::Load { .. } | EffectfulOp::Store { .. } | EffectfulOp::Call { .. } => {
+        EffectfulOp::Load { .. }
+        | EffectfulOp::Store { .. }
+        | EffectfulOp::Sync { .. }
+        | EffectfulOp::Call { .. } => {
             unreachable!("non-terminators handled by lower_effectful_op")
         }
     }

@@ -64,7 +64,7 @@ use crate::x86::reg::{Reg, RegClass};
 
 use super::coalesce::CoalesceAliases;
 use super::coloring::allocatable_order;
-use super::interference::VRegSet;
+use super::interference::{VRegSet, fixed_operand, instruction_clobbers};
 use super::slots::{SlotAllocator, SlotOwner};
 use super::{
     AllocRequest, Allocation, Assignment, build_vreg_classes_from_all_blocks, class_of,
@@ -622,9 +622,7 @@ fn reserved_registers(inst: &ScheduledInst, frame: &Frame<'_>) -> BTreeSet<Reg> 
         taken.extend(colours);
     }
     taken.extend(frame.precolored.get(&inst.dst));
-    if inst.op.is_division() {
-        taken.extend([Reg::RAX, Reg::RDX]);
-    }
+    taken.extend(instruction_clobbers(&inst.op));
     taken
 }
 
@@ -643,7 +641,7 @@ fn load_operands(
     frame: &mut Frame<'_>,
     ctx: &Ctx<'_>,
 ) -> Result<Vec<VReg>, String> {
-    let division = inst.op.is_division();
+    let fixed = fixed_operand(&inst.op);
     let calls = inst.op.is_call();
     // The registers earlier operands of this instruction have committed to.
     // `taken` cannot answer that: it is seeded with every operand's colour up
@@ -679,10 +677,11 @@ fn load_operands(
             ));
         };
         let class = ctx.class_of(op);
-        // `idiv` reads its dividend in RDX:RAX and writes both, so the
-        // dividend's load targets RAX and the divisor's may target neither. A
-        // call argument must be in its argument register where the call reads
-        // it, so its load targets that rather than a scratch.
+        // An operand the instruction reads in a register of its own is loaded
+        // there. The others may target none of the registers it overwrites, which
+        // `reserved_registers` holds back. A call argument must be in its argument
+        // register where the call reads it, so its load targets that rather than a
+        // scratch.
         // A call argument's colour is a hint, not a constraint: `setup_call_args`
         // moves each argument from wherever its operand landed into the ABI
         // register for its position, so the only thing that has to hold here is
@@ -695,10 +694,10 @@ fn load_operands(
             .get(&op)
             .copied()
             .filter(|r| calls && !committed.contains(r));
-        let reg = match colour {
-            _ if division && idx == 0 => Reg::RAX,
-            Some(r) => r,
-            None => ctx.pick(class, taken, &inst.op)?,
+        let reg = match (fixed, colour) {
+            (Some((at, r)), _) if at == idx => r,
+            (_, Some(r)) => r,
+            _ => ctx.pick(class, taken, &inst.op)?,
         };
         committed.insert(reg);
         taken.insert(reg);

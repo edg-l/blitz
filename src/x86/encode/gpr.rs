@@ -122,6 +122,34 @@ impl Encoder {
         self.emit_addr(s, addr);
     }
 
+    /// XCHG r/m, r.
+    pub fn encode_xchg_mr(&mut self, size: OpSize, addr: &Addr, reg: Reg) {
+        let r = reg.hw_enc();
+        let (idx, base) = Self::addr_regs(addr);
+        self.emit_prefix_and_rex(size, r, idx, base);
+        self.emit_sized_opcode(size, 0x87);
+        self.emit_addr(r, addr);
+    }
+
+    /// `LOCK op r/m, r` for the two-byte opcodes `0F opcode`: XADD and CMPXCHG.
+    pub fn encode_locked_mr(&mut self, size: OpSize, opcode: u8, addr: &Addr, reg: Reg) {
+        let r = reg.hw_enc();
+        let (idx, base) = Self::addr_regs(addr);
+        // Legacy prefixes come in any order, but all of them before REX, which the
+        // next call emits (Intel SDM volume 2, 2.1.1 and 2.2.1).
+        self.emit_byte(0xF0);
+        self.emit_prefix_and_rex(size, r, idx, base);
+        self.emit_byte(0x0F);
+        self.emit_sized_opcode(size, opcode);
+        self.emit_addr(r, addr);
+    }
+
+    pub fn encode_mfence(&mut self) {
+        for byte in [0x0F, 0xAE, 0xF0] {
+            self.emit_byte(byte);
+        }
+    }
+
     /// `op r/m, imm`, sign-extended from eight bits where that holds the value.
     pub fn encode_alu_mi(&mut self, op: AluOp, size: OpSize, addr: &Addr, imm: i32) {
         let (idx, base) = Self::addr_regs(addr);

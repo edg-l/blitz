@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::emit::const_mul::has_short_form;
-use crate::ir::effectful::{EffectfulOp, TermArgs};
+use crate::ir::effectful::{EffectfulOp, SyncOp, TermArgs};
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 
 use super::cfg;
@@ -142,6 +142,9 @@ fn latency(op: &Op) -> u32 {
         ) => 4,
         Op::Mach(_) => 1,
         Op::Pseudo(PseudoOp::LoadResult(..)) => 4,
+        Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::Load, _)) => 4,
+        // A locked instruction, on a line this core already owns.
+        Op::Pseudo(PseudoOp::SyncResult(..)) => 18,
         Op::Pseudo(PseudoOp::StoreBarrier) => 1,
         _ => 0,
     }

@@ -18,6 +18,7 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
     }
 }
 
+mod atomics;
 mod structs;
 use structs::{StructRegistry, build_struct_registry, compute_global_size_align};
 mod stmts;

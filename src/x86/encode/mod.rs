@@ -380,6 +380,10 @@ impl Encoder {
 
     // ── Top-level dispatch ────────────────────────────────────────────────
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "an exhaustive table, one arm per instruction"
+    )]
     pub fn encode_inst(&mut self, inst: &MachInst) {
         let reg = Self::expect_reg;
         match inst {
@@ -390,6 +394,15 @@ impl Encoder {
             MachInst::MovMI { size, addr, imm } => self.encode_mov_mi(*size, addr, *imm),
             MachInst::AddRR { size, dst, src } => self.encode_add_rr(*size, reg(dst), reg(src)),
             MachInst::AddRI { size, dst, imm } => self.encode_add_ri(*size, reg(dst), *imm),
+            MachInst::Volatile(inst) => self.encode_inst(inst),
+            MachInst::Xchg { size, addr, reg: r } => self.encode_xchg_mr(*size, addr, reg(r)),
+            MachInst::LockXadd { size, addr, reg: r } => {
+                self.encode_locked_mr(*size, 0xC1, addr, reg(r));
+            }
+            MachInst::LockCmpxchg { size, addr, src } => {
+                self.encode_locked_mr(*size, 0xB1, addr, reg(src));
+            }
+            MachInst::Mfence => self.encode_mfence(),
             MachInst::AluMR {
                 op,
                 size,

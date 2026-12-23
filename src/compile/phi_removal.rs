@@ -274,6 +274,7 @@ fn is_placed_value(extraction: &ExtractionResult, class: ClassId) -> bool {
         Some(node) => matches!(
             node.op,
             Op::Pseudo(PseudoOp::LoadResult(..))
+                | Op::Pseudo(PseudoOp::SyncResult(..))
                 | Op::Pseudo(PseudoOp::CallResult(..))
                 | Op::Pure(PureOp::Param(..))
                 | Op::Pure(PureOp::BlockParam(..))
@@ -325,6 +326,10 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
                     .iter_mut()
                     .chain(results.iter_mut())
                     .for_each(EffOperand::uncommit),
+                EffectfulOp::Sync { args, result, .. } => args
+                    .iter_mut()
+                    .chain(result.iter_mut())
+                    .for_each(EffOperand::uncommit),
                 EffectfulOp::Branch { cond, .. } => cond.uncommit(),
                 EffectfulOp::Ret { val: Some(val) } => val.uncommit(),
                 _ => {}
@@ -353,7 +358,6 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
 /// Rather than predict that composition, the pass does the removal, linearizes,
 /// and asks. A `false` here puts the CFG back exactly as it was.
 pub(super) fn barrier_offenders(func: &Function, lin: &Linearized) -> BTreeSet<BlockId> {
-    use crate::ir::effectful::EffectfulOp;
     use crate::ir::op::Op;
     let mut offenders = BTreeSet::new();
     for (idx, block) in func.blocks.iter().enumerate() {
@@ -361,18 +365,18 @@ pub(super) fn barrier_offenders(func: &Function, lin: &Linearized) -> BTreeSet<B
         // Load, and one per Call that has results.
         let owned = block.ops[..block.non_term_count()]
             .iter()
-            .filter(|op| match op {
-                EffectfulOp::Load { .. } => true,
-                EffectfulOp::Call { results, .. } => !results.is_empty(),
-                _ => false,
-            })
+            .filter(|op| !op.results().is_empty())
             .count();
         let emitted = lin.block_vreg_insts[idx]
             .iter()
             .filter(|inst| {
                 matches!(
                     inst.op,
-                    Op::Pseudo(PseudoOp::LoadResult(..)) | Op::Pseudo(PseudoOp::CallResult(..))
+                    Op::Pseudo(
+                        PseudoOp::LoadResult(..)
+                            | PseudoOp::SyncResult(..)
+                            | PseudoOp::CallResult(..)
+                    )
                 )
             })
             .count();

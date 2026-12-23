@@ -154,6 +154,22 @@ b.ret(Some(r));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+An access that has to happen exactly as written, for a device register or for another
+thread, is a `sync` with a `SyncOp`. No pass moves, merges or drops one, or carries what it
+knows of memory across it.
+
+```rust
+let status = b.sync(SyncOp::Load, port, &[], Type::I32);           // volatile or atomic
+b.sync(SyncOp::VolatileStore, port, &[v], Type::I32);              // a plain `mov`
+b.sync(SyncOp::AtomicStore, flag, &[one], Type::I32);              // seen by all before it ends
+let old = b.sync(SyncOp::FetchAdd, count, &[one], Type::I64);      // the value before
+let old = b.sync(SyncOp::CompareExchange, p, &[expected, new], Type::I64);
+b.fence();
+```
+
+The values are integers for all but the volatile forms. A result comes back as `Option`,
+`None` for the stores.
+
 Store-to-load forwarding replaces that `load` with the 7 that was just stored,
 and the addition then folds. `bump` never reads memory back; the store stays
 because it is observable, and the return value is a constant:

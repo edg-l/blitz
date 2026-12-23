@@ -29,7 +29,8 @@ So the CFG states registers, and nothing downstream reconstructs them:
   an argument out of the register file. `Op::TerminatorArgs` is the carrier from
   there on: its operands are tagged with argument indices, so one can be missing.
 - **Operands of a call, load or store ride on its barrier instruction**
-  (`CallResult`, `LoadResult`, `StoreBarrier`, `VoidCallBarrier`), so liveness and
+  (`CallResult`, `LoadResult`, `SyncResult`, `StoreBarrier`, `SyncBarrier`,
+  `VoidCallBarrier`), so liveness and
   the splitter's rewriting see them.
 - **A foldable address is committed folded** (`EffOperand::Folded`): the barrier
   names its base and index, and `barrier::address_role_count` says how many roles

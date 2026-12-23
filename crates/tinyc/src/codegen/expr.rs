@@ -333,6 +333,7 @@ impl<'b> FnCtx<'b> {
             Expr::Call { name, args } => self.compile_call(name, args, span),
             Expr::Cast { ty, expr } => {
                 let (val, from_ty) = self.compile_expr(expr)?;
+                let ty = ty.unqualified();
                 let converted = self.emit_convert(val, &from_ty, ty);
                 Ok((converted, ty.clone()))
             }
@@ -574,6 +575,9 @@ impl<'b> FnCtx<'b> {
         args: &[SpannedExpr],
         call_span: Span,
     ) -> Result<(Value, CType), TinyErr> {
+        if let Some(result) = self.compile_atomic(name, args, call_span)? {
+            return Ok(result);
+        }
         let (ret_type, param_types, variadic) = self
             .fn_signatures
             .get(name)

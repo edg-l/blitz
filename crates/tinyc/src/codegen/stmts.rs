@@ -206,12 +206,12 @@ fn compile_stmt(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr> {
                 }
             } else if let Some(init) = init {
                 let (val, init_ty) = ctx.compile_expr(init)?;
-                let converted = ctx.emit_convert(val, &init_ty, ty);
+                let converted = ctx.emit_convert(val, &init_ty, ty.unqualified());
                 if ctx.addressed_vars.contains(name) {
                     let size = ty.bit_width() / 8;
                     let slot = ctx.builder.create_stack_slot(size, 8);
                     let addr = ctx.builder.stack_addr(slot);
-                    ctx.builder.store(addr, converted);
+                    ctx.store_object(addr, ty, converted);
                     ctx.stack_slots.insert(name.clone(), (slot, ty.clone()));
                 } else {
                     let ir_ty = ty.to_ir_type().unwrap();

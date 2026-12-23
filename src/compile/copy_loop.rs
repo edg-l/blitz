@@ -28,11 +28,11 @@ pub(super) fn definitions(
     for &b in body {
         let block = &func.blocks[b];
         let fresh = egraph.block_params_of(block.id).all(|(_, c)| define(c))
-            && block.ops.iter().all(|op| match op {
-                EffectfulOp::Load { result, .. } => define(result.class()),
-                EffectfulOp::Call { results, .. } => results.iter().all(|r| define(r.class())),
-                _ => true,
-            });
+            && block
+                .ops
+                .iter()
+                .flat_map(EffectfulOp::results)
+                .all(|r| define(r.class()));
         if !fresh {
             return None;
         }
@@ -40,7 +40,7 @@ pub(super) fn definitions(
     Some(defined)
 }
 
-/// Gives each load and call result of `block` a new class in `names`, numbering
+/// Gives each load, sync and call result of `block` a new class in `names`, numbering
 /// the effects from `uid` on.
 pub(super) fn name_results(
     egraph: &mut EGraph,
@@ -49,20 +49,13 @@ pub(super) fn name_results(
     names: &mut BTreeMap<ClassId, ClassId>,
 ) {
     for op in &block.ops {
-        let (results, is_load) = match op {
-            EffectfulOp::Load { result, .. } => (vec![result.class()], true),
-            EffectfulOp::Call { results, .. } => {
-                (results.iter().map(|r| r.class()).collect(), false)
-            }
-            _ => continue,
-        };
-        for class in results {
-            let class = egraph.find_immutable(class);
+        for result in op.results() {
+            let class = egraph.find_immutable(result.class());
             let ty = egraph.class(class).ty.clone();
-            let op = if is_load {
-                PseudoOp::LoadResult(*uid, ty)
-            } else {
-                PseudoOp::CallResult(*uid, ty)
+            let op = match op {
+                EffectfulOp::Load { .. } => PseudoOp::LoadResult(*uid, ty),
+                EffectfulOp::Sync { op, .. } => PseudoOp::SyncResult(*uid, *op, ty),
+                _ => PseudoOp::CallResult(*uid, ty),
             };
             *uid += 1;
             names.insert(class, leaf(egraph, Op::Pseudo(op)));

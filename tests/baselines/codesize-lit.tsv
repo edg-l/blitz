@@ -666,6 +666,10 @@ operators/lvalues.c	O0	629	3505	135	190	127	102
 operators/lvalues.c	O1	189	762	1	2	54	15
 operators/ternary_result_type.c	O0	260	1525	70	78	27	27
 operators/ternary_result_type.c	O1	88	392	0	0	17	7
+optimization/atomics.c	O0	865	4490	191	260	190	161
+optimization/atomics.c	O1	269	1025	2	7	73	33
+optimization/atomics_two_processes.c	O0	237	1156	53	76	48	40
+optimization/atomics_two_processes.c	O1	80	326	0	0	24	8
 optimization/branch_on_materialized_condition.c	O0	81	338	20	21	17	13
 optimization/branch_on_materialized_condition.c	O1	30	110	0	0	11	4
 optimization/carry_stored_value.c	O0	788	4478	182	263	160	169
@@ -716,6 +720,8 @@ optimization/mask_sink.c	O0	618	2772	166	194	119	116
 optimization/mask_sink.c	O1	231	856	0	0	52	10
 optimization/memory_update.c	O0	362	1809	87	112	66	58
 optimization/memory_update.c	O1	87	327	0	0	25	11
+optimization/refolded_address_over_its_base.c	O0	320	1858	85	107	53	55
+optimization/refolded_address_over_its_base.c	O1	100	441	0	0	24	5
 optimization/return_tail_duplicated.c	O0	118	503	28	34	28	25
 optimization/return_tail_duplicated.c	O1	37	133	0	0	12	4
 optimization/sccp_constant_through_loop_nest.c	O0	297	1685	77	98	56	60
@@ -772,6 +778,8 @@ optimization/vectorize_stride2.c	O0	195	1061	50	59	37	38
 optimization/vectorize_stride2.c	O1	131	608	0	0	15	0
 optimization/vectorize_unsigned.c	O0	771	3630	193	237	156	162
 optimization/vectorize_unsigned.c	O1	397	1632	8	24	51	22
+optimization/volatile.c	O0	675	3533	167	212	108	96
+optimization/volatile.c	O1	228	921	0	0	50	16
 pointers/cast_and_deref.c	O0	24	102	6	7	1	1
 pointers/cast_and_deref.c	O1	9	29	0	0	0	0
 pointers/char_ptr.c	O0	11	48	3	3	0	0

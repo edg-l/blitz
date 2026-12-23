@@ -279,6 +279,31 @@ pub enum MachInst {
         imm: i32,
     },
 
+    // ── Volatile and atomic accesses ──────────────────────────────────────────
+    /// A load or store that has to happen as written. What rewrites machine code
+    /// looks for instructions by name and does not find the one inside.
+    Volatile(Box<MachInst>),
+    /// `xchg [addr], reg`, which locks the bus without a prefix.
+    Xchg {
+        size: OpSize,
+        addr: Addr,
+        reg: Operand,
+    },
+    /// `lock xadd [addr], reg`: adds `reg` and leaves the old value there.
+    LockXadd {
+        size: OpSize,
+        addr: Addr,
+        reg: Operand,
+    },
+    /// `lock cmpxchg [addr], src`: writes `src` if memory equals RAX. RAX holds
+    /// the old value afterwards either way.
+    LockCmpxchg {
+        size: OpSize,
+        addr: Addr,
+        src: Operand,
+    },
+    Mfence,
+
     // ── Shifts ────────────────────────────────────────────────────────────────
     ShlRI {
         size: OpSize,
@@ -771,7 +796,11 @@ impl MachInst {
             | MachInst::MovzxWRM { addr, .. }
             | MachInst::MovsdRM { addr, .. }
             | MachInst::MovdquRM { addr, .. }
+            | MachInst::Xchg { addr, .. }
+            | MachInst::LockXadd { addr, .. }
+            | MachInst::LockCmpxchg { addr, .. }
             | MachInst::MovssRM { addr, .. } => Some(addr),
+            MachInst::Volatile(inst) => inst.mem_load_addr(),
             _ => None,
         }
     }
@@ -785,7 +814,11 @@ impl MachInst {
             | MachInst::AluMI { addr, .. }
             | MachInst::MovsdMR { addr, .. }
             | MachInst::MovdquMR { addr, .. }
+            | MachInst::Xchg { addr, .. }
+            | MachInst::LockXadd { addr, .. }
+            | MachInst::LockCmpxchg { addr, .. }
             | MachInst::MovssMR { addr, .. } => Some(addr),
+            MachInst::Volatile(inst) => inst.mem_store_addr(),
             _ => None,
         }
     }
@@ -876,6 +909,10 @@ impl MachInst {
             MachInst::MovdquRM { dst, .. } => collect(&[dst]),
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
             MachInst::AluMR { .. } | MachInst::AluMI { .. } => Vec::new(),
+            MachInst::Volatile(inst) => inst.defs(),
+            MachInst::Xchg { reg, .. } | MachInst::LockXadd { reg, .. } => collect(&[reg]),
+            MachInst::LockCmpxchg { .. } => vec![Reg::RAX],
+            MachInst::Mfence => Vec::new(),
             MachInst::MovMR { .. } => Vec::new(),
             MachInst::MovMI { .. } => Vec::new(),
             MachInst::MovsdMR { .. } => Vec::new(),
@@ -902,6 +939,10 @@ impl MachInst {
     }
 
     /// Registers this instruction reads.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "an exhaustive table, one arm per instruction"
+    )]
     pub fn uses(&self) -> Vec<Reg> {
         // `xor r, r`, `sub r, r` and `pxor x, x` are zeroing idioms: the
         // result does not depend on the previous contents, and every x86
@@ -1014,6 +1055,19 @@ impl MachInst {
                 v
             }
             MachInst::MovMI { addr, .. } | MachInst::AluMI { addr, .. } => addr_regs(addr),
+            MachInst::Volatile(inst) => inst.uses(),
+            MachInst::Xchg { addr, reg, .. } | MachInst::LockXadd { addr, reg, .. } => {
+                let mut v = addr_regs(addr);
+                v.extend(collect(&[reg]));
+                v
+            }
+            MachInst::LockCmpxchg { addr, src, .. } => {
+                let mut v = addr_regs(addr);
+                v.extend(collect(&[src]));
+                v.push(Reg::RAX);
+                v
+            }
+            MachInst::Mfence => Vec::new(),
             MachInst::MovsdMR { addr, src, .. } | MachInst::MovdquMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));

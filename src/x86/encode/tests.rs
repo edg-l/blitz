@@ -1273,6 +1273,68 @@ fn sse2_integer_encodings_match_the_assembler() {
 
 // ALU with a memory operand ───────────────────────────────────────────────
 
+/// Checked against `as`, which writes the 16-bit form with its two legacy prefixes
+/// the other way round.
+#[test]
+fn atomic_forms() {
+    let at = |base| Addr::new(Some(base), None, 1, 0);
+    let reg = Operand::Reg(Reg::R11);
+    let xchg = |size, addr| MachInst::Xchg {
+        size,
+        addr,
+        reg: reg.clone(),
+    };
+    let xadd = |size, addr| MachInst::LockXadd {
+        size,
+        addr,
+        reg: reg.clone(),
+    };
+    let cmpxchg = |size, addr| MachInst::LockCmpxchg {
+        size,
+        addr,
+        src: reg.clone(),
+    };
+    let above_rsp = Addr::new(Some(Reg::RSP), None, 1, 8);
+    let cases: [(MachInst, &[u8]); 10] = [
+        (xchg(OpSize::S8, at(Reg::RDI)), &[0x44, 0x86, 0x1F]),
+        (
+            xchg(OpSize::S16, at(Reg::R13)),
+            &[0x66, 0x45, 0x87, 0x5D, 0x00],
+        ),
+        (
+            xchg(OpSize::S32, above_rsp),
+            &[0x44, 0x87, 0x5C, 0x24, 0x08],
+        ),
+        (xchg(OpSize::S64, at(Reg::R12)), &[0x4D, 0x87, 0x1C, 0x24]),
+        (
+            xadd(OpSize::S8, at(Reg::RDI)),
+            &[0xF0, 0x44, 0x0F, 0xC0, 0x1F],
+        ),
+        (
+            xadd(OpSize::S16, at(Reg::R8)),
+            &[0xF0, 0x66, 0x45, 0x0F, 0xC1, 0x18],
+        ),
+        (
+            xadd(OpSize::S32, at(Reg::RDI)),
+            &[0xF0, 0x44, 0x0F, 0xC1, 0x1F],
+        ),
+        (
+            cmpxchg(OpSize::S64, at(Reg::RSI)),
+            &[0xF0, 0x4C, 0x0F, 0xB1, 0x1E],
+        ),
+        (
+            cmpxchg(OpSize::S8, at(Reg::RDI)),
+            &[0xF0, 0x44, 0x0F, 0xB0, 0x1F],
+        ),
+        (MachInst::Mfence, &[0x0F, 0xAE, 0xF0]),
+    ];
+    for (inst, bytes) in cases {
+        let mut e = enc();
+        e.encode_inst(&inst);
+        check(&e.buf, bytes);
+    }
+}
+
 /// Checked against `as`: `sub [rdi+rsi*4],r9d`, `xor [rsp+8],r12`,
 /// `add dword ptr [rsp],1`, `and qword ptr [r13],0x12345678`.
 #[test]

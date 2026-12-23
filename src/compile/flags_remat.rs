@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
+use crate::ir::effectful::SyncOp;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::carry_vreg_type;
@@ -59,6 +60,10 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | PseudoOp::XmmSpillLoad(..)
                 | PseudoOp::LoadResult(..)
                 | PseudoOp::StoreBarrier
+                // `xchg` and `mfence` leave the flags alone; `lock xadd` and
+                // `lock cmpxchg` do not, and both have a result.
+                | PseudoOp::SyncBarrier(_)
+                | PseudoOp::SyncResult(_, SyncOp::Load | SyncOp::Exchange, _)
                 | PseudoOp::TerminatorArgs(..)
                 | PseudoOp::BranchCond
         )

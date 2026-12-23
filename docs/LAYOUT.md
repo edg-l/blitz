@@ -91,7 +91,7 @@ Source (C via tinyc)
   -> ELF emission
 ```
 
-**IR dual representation**: the CFG (`func.blocks`) holds effectful ops (Load, Store, Call, Branch, Jump, Ret) and control flow structure. The e-graph holds pure ops (arithmetic, constants, comparisons). Effectful ops reference pure values via ClassId. LICM operates on the CFG for loop detection and preheader insertion, and walks e-graph children for invariance checking.
+**IR dual representation**: the CFG (`func.blocks`) holds effectful ops (Load, Store, Sync for a volatile or atomic access, Call, Branch, Jump, Ret) and control flow structure. The e-graph holds pure ops (arithmetic, constants, comparisons). Effectful ops reference pure values via ClassId. LICM operates on the CFG for loop detection and preheader insertion, and walks e-graph children for invariance checking.
 
 ## Source
 

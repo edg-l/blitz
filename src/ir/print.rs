@@ -121,6 +121,9 @@ pub fn fmt_op(op: &Op) -> String {
 
         // Load/Call result placeholders
         Op::Pseudo(PseudoOp::LoadResult(id, ty)) => format!("load_result({id}, {ty:?})"),
+        Op::Pseudo(PseudoOp::SyncResult(id, op, ty)) => {
+            format!("sync_result({id}, {op:?}, {ty:?})")
+        }
         Op::Pseudo(PseudoOp::CallResult(id, ty)) => format!("call_result({id}, {ty:?})"),
 
         // x86 FP double
@@ -172,6 +175,7 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Pseudo(PseudoOp::XmmSpillLoad(s)) => format!("xmm_spill_load({s})"),
 
         // Barrier pseudo-ops
+        Op::Pseudo(PseudoOp::SyncBarrier(op)) => format!("sync_barrier({op:?})"),
         Op::Pseudo(PseudoOp::StoreBarrier) => "store_barrier".into(),
         Op::Pseudo(PseudoOp::TerminatorArgs(_)) => "terminator_args".into(),
         Op::Pseudo(PseudoOp::BranchCond) => "branch_cond".into(),
@@ -241,6 +245,16 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             "store {ty:?} {}, {}",
             names.name(addr.class()),
             names.name(val.class())
+        ),
+        EffectfulOp::Sync {
+            op,
+            args,
+            ty,
+            result,
+        } => format!(
+            "sync {op:?} {ty:?} ({}) -> [{}]",
+            names.list(args.iter().map(|a| a.class())),
+            names.list(result.iter().map(|r| r.class()))
         ),
         EffectfulOp::Call {
             func,

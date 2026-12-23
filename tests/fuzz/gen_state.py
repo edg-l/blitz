@@ -5,7 +5,7 @@ The shape `compile::specialize` copies loops for and `gen_c.py` seldom builds: a
 variable that only ever holds a few constants, assigned in the arms of a chain
 that tests it. Around it goes everything a copy of the loop has to carry
 correctly -- loads, stores and calls in the arms, accumulators that cross from
-one state to another, a second constant-valued flag, ways out of the middle of
+one state to another, volatile and atomic accesses, a second constant-valued flag, ways out of the middle of
 the loop, and values read after it.
 
 Free of undefined behavior by construction: every value is masked to 16 bits
@@ -28,6 +28,7 @@ class Gen:
     def __init__(self, seed):
         self.r = swarm.source(seed)
         self.c, self.py = [], []
+        self.names = 0
 
     def line(self, depth, c, py=None):
         self.c.append("    " * depth + c)
@@ -58,7 +59,7 @@ class Gen:
     def effect(self, depth):
         r = self.r
         x, y = r.choice(ACCS), r.choice(ACCS)
-        kind = r.randrange(6)
+        kind = r.randrange(8)
         if kind == 0:
             self.line(depth, f"{x} = ({x} + c * {r.randrange(1, 9)}) & {MASK};")
         elif kind == 1:
@@ -72,8 +73,65 @@ class Gen:
                       f"{x} = ({x} + out[{at}]) & {MASK}")
         elif kind == 4:
             self.line(depth, f"{x} = step({y}, c);")
+        elif kind >= 6:
+            self.sync(depth, x, y)
         else:
             self.line(depth, f"{x} = ({x} + 1) & {MASK};")
+
+    def sync(self, depth, x, y):
+        """A volatile or atomic access between plain ones to the same cell.
+
+        The plain store before it and the plain load after it are what a pass that
+        does not see the access would drop or answer from the stored value.
+        """
+        r = self.r
+        self.names += 1
+        n = self.names
+        array, ty, at, mask = r.choice([
+            ("out", "unsigned char", f"{y} & 63", 255),
+            ("cell", "int", f"{y} & 7", 65535),
+        ])
+        self.line(depth, f"int at{n} = {at};", f"at{n} = {at}")
+        cell = f"{array}[at{n}]"
+        if r.random() < 0.5:
+            self.line(depth, f"{cell} = ({ty})(c & 127);", f"{cell} = c & 127")
+        val = f"(({x} + {r.randrange(99)}) & {mask})"
+        old = f"was{n}"
+        op = r.randrange(6)
+        if op == 0:
+            self.line(depth, f"{ty} {old} = __atomic_exchange_n(&{cell}, {val}, 5);",
+                      f"{old} = {cell}; {cell} = {val}")
+        elif op == 1:
+            # The sum of an int cell stays far below overflow: every operand is under
+            # 2**16 and a program runs a few thousand rounds at most.
+            add = f"(c & {r.choice([1, 15, 255])})"
+            wrap = " & 255" if array == "out" else ""
+            self.line(depth, f"{ty} {old} = __atomic_fetch_add(&{cell}, {add}, 5);",
+                      f"{old} = {cell}; {cell} = ({cell} + {add}){wrap}")
+        elif op == 2:
+            want = r.choice(["(c & 127)", "0", f"({y} & 127)"])
+            self.line(depth, f"{ty} {old} = {want};", f"{old} = {want}")
+            self.line(depth, f"int won{n} = __atomic_compare_exchange_n"
+                             f"(&{cell}, &{old}, {val}, 0, 5, 5);",
+                      f"won{n} = int({cell} == {old}); {old} = {cell}; "
+                      f"{cell} = {val} if won{n} else {cell}")
+            self.line(depth, f"{y} = ({y} + won{n}) & {MASK};")
+        elif op == 3:
+            self.line(depth, f"volatile {ty}* p{n} = &{cell};", "pass")
+            self.line(depth, f"*p{n} = {val};", f"{cell} = {val}")
+            self.line(depth, f"{ty} {old} = *p{n};", f"{old} = {cell}")
+        elif op == 4:
+            self.line(depth, f"__atomic_store_n(&{cell}, {val}, 5);", f"{cell} = {val}")
+            self.line(depth, f"{ty} {old} = __atomic_load_n(&{cell}, 5);", f"{old} = {cell}")
+        else:
+            self.line(depth, "__atomic_thread_fence(5);", "pass")
+            self.line(depth, f"{ty} {old} = {cell};", f"{old} = {cell}")
+        if r.random() < 0.4:
+            # Nothing but the access reads the store before it, which this one covers.
+            self.line(depth, f"{cell} = ({ty})({y} & 127);", f"{cell} = {y} & 127")
+            self.line(depth, f"{x} = ({x} + {old} * 3) & {MASK};")
+        else:
+            self.line(depth, f"{x} = ({x} + {old} * 3 + {cell}) & {MASK};")
 
     def go(self, depth, states, codes, flag):
         """Assign the next state: outright, by a choice, or not at all."""
@@ -149,12 +207,14 @@ class Gen:
 
         env = {}
         exec("def step(x, y):\n    return ((x * 3) ^ y) & 65535\n"
-             "def run(inp, out):\n    a = b = k = s = f = c = i = 0\n"
+             "def run(inp, out, cell):\n    a = b = k = s = f = c = i = 0\n"
              + "\n".join(self.py) + "\n    return a, b, k, s, i\n", env)
         inp = [(j * mul + add) & 255 for j in range(64)]
         out = [0] * 64
-        a, b, k, s, i = env["run"](inp, out)
-        total = sum(v * (j + 1) for j, v in enumerate(out)) & MASK
+        cell = [0] * 8
+        a, b, k, s, i = env["run"](inp, out, cell)
+        total = sum(v * (j + 1) for j, v in enumerate(out)) + sum(v & MASK for v in cell)
+        total &= MASK
         body = "\n".join(self.c)
         return f"""// EXIT: 0
 // OUTPUT: {a} {b} {k} {s} {i} {total}
@@ -174,6 +234,10 @@ int main(int argc, char** argv) {{
         in[j] = (unsigned char)((j * {mul} + {add}) & 255);
         out[j] = (unsigned char)0;
     }}
+    int cell[8];
+    for (int j = 0; j < 8; j = j + 1) {{
+        cell[j] = 0;
+    }}
     int a = 0;
     int b = 0;
     int k = 0;
@@ -185,6 +249,9 @@ int main(int argc, char** argv) {{
     int total = 0;
     for (int j = 0; j < 64; j = j + 1) {{
         total = (total + (int)out[j] * (j + 1)) & 65535;
+    }}
+    for (int j = 0; j < 8; j = j + 1) {{
+        total = (total + (cell[j] & 65535)) & 65535;
     }}
     printf("%d %d %d %d %d %d\\n", a, b, k, s, i, total);
     return 0;

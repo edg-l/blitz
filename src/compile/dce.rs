@@ -179,7 +179,7 @@ fn collect_consumed_class_ids(
                     seeds.push(addr.class());
                     seeds.push(val.class());
                 }
-                EffectfulOp::Call { args, .. } => {
+                EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
                     // args are inputs; results are outputs (not seeded)
                     seeds.extend(args.iter().map(EffOperand::class));
                 }
@@ -269,7 +269,8 @@ fn eliminate_dead_loads(
 
 /// The functions in this module that cannot be observed by calling them.
 ///
-/// A function is pure here when it performs no store and calls nothing impure.
+/// A function is pure here when it performs no store, no volatile or atomic access
+/// and calls nothing impure.
 /// A *load* does not disqualify it: reading memory has no effect, and a load
 /// whose result nobody wants is already what `eliminate_dead_loads` removes.
 /// A function this module does not define -- `printf` and every other extern --
@@ -287,11 +288,14 @@ pub(super) fn pure_functions(functions: &[Function]) -> BTreeSet<String> {
                 continue;
             }
             let impure = func.blocks.iter().flat_map(|b| &b.ops).any(|op| match op {
-                EffectfulOp::Store { .. } => true,
+                EffectfulOp::Store { .. } | EffectfulOp::Sync { .. } => true,
                 EffectfulOp::Call { func: callee, .. } => {
                     !defined.contains(callee.as_str()) || !pure.contains(callee.as_str())
                 }
-                _ => false,
+                EffectfulOp::Load { .. }
+                | EffectfulOp::Branch { .. }
+                | EffectfulOp::Jump { .. }
+                | EffectfulOp::Ret { .. } => false,
             });
             if impure {
                 lost = Some(func.name.clone());

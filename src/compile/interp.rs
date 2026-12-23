@@ -36,7 +36,7 @@ use super::cfg::{DomOrder, compute_idom, compute_rpo};
 use crate::egraph::EGraph;
 use crate::egraph::egraph::NodeHasher;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -621,6 +621,12 @@ impl<'a> Run<'a> {
                         }
                         self.forget();
                     }
+                    EffectfulOp::Sync {
+                        op,
+                        args,
+                        ty,
+                        result,
+                    } => self.sync(*op, args, ty, result.as_ref())?,
                     EffectfulOp::Call {
                         func: callee,
                         args,
@@ -680,6 +686,44 @@ impl<'a> Run<'a> {
             }
         }
         Err(unjudged("it does not finish"))
+    }
+
+    /// Runs a volatile or atomic access. One thread runs here, so each does what
+    /// the plain accesses it is made of would.
+    fn sync(
+        &mut self,
+        op: SyncOp,
+        args: &[EffOperand],
+        ty: &Type,
+        result: Option<&EffOperand>,
+    ) -> Result<(), Stop> {
+        let Some((addr, values)) = args.split_first() else {
+            return Ok(());
+        };
+        let at = self.address(addr.class(), ty)?;
+        let bytes = ty.byte_size().expect("an accessed type has a size") as u64;
+        let mask = u128::MAX >> (128 - 8 * bytes);
+        let mut operands = Vec::with_capacity(values.len());
+        for v in values {
+            operands.push(to_bits(&self.need(v.class(), "an atomic operand")?) & mask);
+        }
+        let old = (0..bytes).fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
+        let new = match op {
+            SyncOp::Load | SyncOp::Fence => None,
+            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange => Some(operands[0]),
+            SyncOp::CompareExchange => (old == operands[0]).then(|| operands[1]),
+            SyncOp::FetchAdd => Some(old.wrapping_add(operands[0]) & mask),
+        };
+        if let Some(result) = result {
+            self.define(result.class(), from_bits(old, ty));
+        }
+        if let Some(new) = new {
+            for i in 0..bytes {
+                self.write(at + i, (new >> (8 * i)) as u8);
+            }
+            self.forget();
+        }
+        Ok(())
     }
 
     /// Whether narrow signed arithmetic leading to `class` wraps, looking down

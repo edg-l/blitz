@@ -4,7 +4,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::{ClassVRegMap, VReg};
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::BasicBlock;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::regalloc::interference::VRegSet;
@@ -118,6 +118,14 @@ pub(super) fn build_barrier_maps(
                 mark_address(&mut vreg_to_arg, addr, barrier_k);
                 mark(&mut vreg_to_arg, val.class(), barrier_k);
             }
+            EffectfulOp::Sync { args, result, .. } => {
+                if let Some(result) = result {
+                    mark(&mut vreg_to_result, result.class(), barrier_k);
+                }
+                for arg in args {
+                    mark(&mut vreg_to_arg, arg.class(), barrier_k);
+                }
+            }
             EffectfulOp::Call { args, results, .. } => {
                 for &result_cid in results {
                     mark(&mut vreg_to_result, result_cid.class(), barrier_k);
@@ -165,7 +173,9 @@ fn last_barrier_reads(non_term_ops: &[EffectfulOp]) -> BTreeMap<VReg, usize> {
         let read: Vec<&EffOperand> = match op {
             EffectfulOp::Load { addr, .. } => vec![addr],
             EffectfulOp::Store { addr, val, .. } => vec![addr, val],
-            EffectfulOp::Call { args, .. } => args.iter().collect(),
+            EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
+                args.iter().collect()
+            }
             _ => Vec::new(),
         };
         for vreg in read.into_iter().flat_map(EffOperand::role_vregs) {
@@ -426,6 +436,7 @@ pub(super) fn assign_barrier_groups(
 /// |---------------|----------------------------------------|----------------------|
 /// | `Load`        | address                                | folded Addr children |
 /// | `Store`       | address, value                         | folded Addr children |
+/// | `Sync`        | address, value, value                  | folded Addr children |
 /// | `Call`        | arg 0 in ABI order, arg 1, ...         | folded Addr children |
 ///
 /// A folded address ([`EffOperand::Folded`]) fills the address's place with its
@@ -440,7 +451,7 @@ pub(crate) fn role_operand_count(op: &EffectfulOp) -> usize {
     match op {
         EffectfulOp::Load { addr, .. } => address_role_count(addr),
         EffectfulOp::Store { addr, .. } => address_role_count(addr) + 1,
-        EffectfulOp::Call { args, .. } => args.len(),
+        EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => args.len(),
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
     }
 }
@@ -461,6 +472,7 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 /// existing `CallResult`.
 /// For void Call: inserts a `VoidCallBarrier` with the arg VRegs.
 /// For Store: inserts a `StoreBarrier` with addr, val, then Addr children.
+/// For Sync: as a Call, on the `SyncResult` or a `SyncBarrier`.
 ///
 /// Operands live directly on the barrier instruction so liveness analysis sees
 /// them without separate pseudo-ops.
@@ -508,11 +520,18 @@ pub(super) fn populate_effectful_operands(
 
     // Collect markers to insert (for Store and void Call only).
     let mut markers: Vec<(usize, ScheduledInst)> = Vec::new();
-    // An op reads nothing from a register only as a call without arguments or
-    // a load from a fixed frame address (a folded stack slot, no index).
+    // An op reads nothing from a register only as a call without arguments, a
+    // fence or a load from a fixed frame address (a folded stack slot, no index).
     debug_assert!(
         non_term_ops.iter().all(|op| role_operand_count(op) > 0
             || matches!(op, EffectfulOp::Call { args, .. } if args.is_empty())
+            || matches!(
+                op,
+                EffectfulOp::Sync {
+                    op: SyncOp::Fence,
+                    ..
+                }
+            )
             || matches!(
                 op,
                 EffectfulOp::Load {
@@ -605,6 +624,25 @@ pub(super) fn populate_effectful_operands(
                         },
                     ));
                 }
+            }
+            EffectfulOp::Sync {
+                op, args, result, ..
+            } => {
+                let vregs = committed_roles(&args.iter().collect::<Vec<_>>());
+                if let Some(result) = result {
+                    append_operands(defining_inst(schedule, result), vregs);
+                    continue;
+                }
+                let dst = VReg(*next_vreg);
+                *next_vreg += 1;
+                markers.push((
+                    barrier_k,
+                    ScheduledInst {
+                        op: Op::Pseudo(PseudoOp::SyncBarrier(*op)),
+                        dst,
+                        operands: vregs,
+                    },
+                ));
             }
             EffectfulOp::Store { addr, val, .. } => {
                 let vregs = committed_roles(&[addr, val]);

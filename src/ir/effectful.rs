@@ -253,6 +253,48 @@ impl TermArgs {
     }
 }
 
+/// What an [`EffectfulOp::Sync`] does to the memory at its address.
+///
+/// Atomic accesses are sequentially consistent, the strongest order C11 has
+/// (7.17.3). On x86-64 a plain load already has it, and so does every locked
+/// instruction (Intel SDM volume 3, 10.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SyncOp {
+    /// Reads memory exactly once, where the program says. Serves an atomic load too.
+    Load,
+    /// Writes memory exactly once, where the program says, in no order another
+    /// processor can rely on beyond that of a plain store.
+    VolatileStore,
+    /// Writes memory and waits until every processor can see it.
+    AtomicStore,
+    /// Writes operand 0 and returns what was there.
+    Exchange,
+    /// Writes operand 1 if memory holds operand 0, and returns what was there.
+    CompareExchange,
+    /// Adds operand 0 and returns what was there.
+    FetchAdd,
+    /// Orders every access before it against every access after it.
+    Fence,
+}
+
+impl SyncOp {
+    pub fn has_result(self) -> bool {
+        match self {
+            SyncOp::Load | SyncOp::Exchange | SyncOp::CompareExchange | SyncOp::FetchAdd => true,
+            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Fence => false,
+        }
+    }
+
+    /// The number of values it reads besides the address.
+    pub fn value_count(self) -> usize {
+        match self {
+            SyncOp::Load | SyncOp::Fence => 0,
+            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange | SyncOp::FetchAdd => 1,
+            SyncOp::CompareExchange => 2,
+        }
+    }
+}
+
 /// Effectful operations that must appear in the CFG skeleton (not the e-graph).
 ///
 /// All operands that are pure computed values are referenced by `ClassId`,
@@ -274,6 +316,21 @@ pub enum EffectfulOp {
         addr: EffOperand,
         val: EffOperand,
         ty: Type,
+    },
+
+    /// A volatile or atomic access, or a fence.
+    ///
+    /// An op of its own and not a flag on `Load` and `Store`: what moves, merges
+    /// or drops accesses looks for those two by name, and what has not heard of
+    /// this one leaves it alone.
+    Sync {
+        op: SyncOp,
+        /// The address, unless `op` is a fence, then the values `op` reads.
+        args: Vec<EffOperand>,
+        /// The type of the memory accessed.
+        ty: Type,
+        /// The class of the `PseudoOp::SyncResult` node standing for the result.
+        result: Option<EffOperand>,
     },
 
     /// Call a named function with the given argument e-classes.
@@ -331,6 +388,10 @@ impl EffectfulOp {
                 f(addr.class());
                 f(val.class());
             }
+            EffectfulOp::Sync { args, result, .. } => {
+                args.iter().map(EffOperand::class).for_each(&mut f);
+                result.iter().map(EffOperand::class).for_each(&mut f);
+            }
             EffectfulOp::Call { args, results, .. } => {
                 args.iter().map(EffOperand::class).for_each(&mut f);
                 results.iter().map(EffOperand::class).for_each(&mut f);
@@ -368,6 +429,13 @@ impl EffectfulOp {
                 f(addr.class_mut());
                 f(val.class_mut());
             }
+            EffectfulOp::Sync { args, result, .. } => {
+                args.iter_mut().map(EffOperand::class_mut).for_each(&mut f);
+                result
+                    .iter_mut()
+                    .map(EffOperand::class_mut)
+                    .for_each(&mut f);
+            }
             EffectfulOp::Call { args, results, .. } => {
                 args.iter_mut().map(EffOperand::class_mut).for_each(&mut f);
                 results
@@ -392,6 +460,21 @@ impl EffectfulOp {
                     f(v.class_mut());
                 }
             }
+        }
+    }
+
+    /// The values this op defines: what a load read or a call returned.
+    ///
+    /// Exhaustive for the reason [`Self::for_each_class_id`] is.
+    pub fn results(&self) -> &[EffOperand] {
+        match self {
+            EffectfulOp::Load { result, .. } => std::slice::from_ref(result),
+            EffectfulOp::Sync { result, .. } => result.as_slice(),
+            EffectfulOp::Call { results, .. } => results,
+            EffectfulOp::Store { .. }
+            | EffectfulOp::Branch { .. }
+            | EffectfulOp::Jump { .. }
+            | EffectfulOp::Ret { .. } => &[],
         }
     }
 

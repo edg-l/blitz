@@ -61,8 +61,9 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
                     });
                 }
 
-                // Calls may read any memory: all pending stores are live.
-                EffectfulOp::Call { .. } => pending.clear(),
+                // Calls may read any memory: all pending stores are live. A synchronizing
+                // access can publish them to another processor.
+                EffectfulOp::Call { .. } | EffectfulOp::Sync { .. } => pending.clear(),
 
                 // Terminators end the block; successors (or the caller) may
                 // observe the pending stores.

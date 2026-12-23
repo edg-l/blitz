@@ -84,6 +84,9 @@ impl RemapContext {
                 Op::Pseudo(PseudoOp::CallResult(uid, ty)) => {
                     Op::Pseudo(PseudoOp::CallResult(uid + self.uid_offset, ty.clone()))
                 }
+                Op::Pseudo(PseudoOp::SyncResult(uid, op, ty)) => {
+                    Op::Pseudo(PseudoOp::SyncResult(uid + self.uid_offset, *op, ty.clone()))
+                }
                 Op::Pseudo(PseudoOp::StackAddr(slot)) => {
                     Op::Pseudo(PseudoOp::StackAddr(slot + self.slot_offset))
                 }
@@ -162,6 +165,20 @@ impl RemapContext {
                 val: EffOperand::Class(self.remap_class_id(val.class())),
                 ty: ty.clone(),
             },
+            EffectfulOp::Sync {
+                op,
+                args,
+                ty,
+                result,
+            } => {
+                let remap = |o: &EffOperand| EffOperand::Class(self.remap_class_id(o.class()));
+                EffectfulOp::Sync {
+                    op: *op,
+                    args: args.iter().map(remap).collect(),
+                    ty: ty.clone(),
+                    result: result.as_ref().map(remap),
+                }
+            }
             EffectfulOp::Call {
                 func,
                 args,
@@ -242,7 +259,7 @@ impl RemapContext {
     }
 }
 
-/// Returns the highest UID a `LoadResult` or `CallResult` of `func` carries.
+/// Returns the highest UID a `LoadResult`, `SyncResult` or `CallResult` of `func` carries.
 fn max_uid_in_function(func: &Function) -> u32 {
     let mut max_uid = 0u32;
 
@@ -252,6 +269,7 @@ fn max_uid_in_function(func: &Function) -> u32 {
             for enode in &eclass.nodes {
                 match &enode.op {
                     Op::Pseudo(PseudoOp::LoadResult(uid, _))
+                    | Op::Pseudo(PseudoOp::SyncResult(uid, _, _))
                     | Op::Pseudo(PseudoOp::CallResult(uid, _)) => {
                         max_uid = max_uid.max(*uid);
                     }

@@ -648,6 +648,14 @@ pub(super) fn commit_effectful_vregs(
                         ("Store value".to_string(), val),
                     ]
                 }
+                EffectfulOp::Sync {
+                    op, args, result, ..
+                } => args
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(i, arg)| (format!("{op:?} operand {i}"), arg))
+                    .chain(result.iter_mut().map(|r| (format!("{op:?} result"), r)))
+                    .collect(),
                 EffectfulOp::Call { args, results, .. } => args
                     .iter_mut()
                     .enumerate()

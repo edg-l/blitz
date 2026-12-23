@@ -46,14 +46,11 @@ come first, then speed.
 
 ### Features
 
-1. **Atomics and volatile.** Both are accesses the memory passes may not move, merge, drop or
-  repeat, so they share the groundwork. *First*: list every pass that reads `EffectfulOp::Load`
-  and `Store` (forwarding, DSE, store joining, LICM, carry, the vectorizer, `emit::mem_fold`,
-  the scheduler's barrier groups) and add a `volatile` flag each one respects. Then the atomic
-  operations: load, store, exchange, compare-exchange, fetch-and-op and fence. x86 gives plain
-  loads and stores acquire and release order, so only a sequentially consistent store, the
-  read-modify-writes and the full fence need an instruction of their own. Test with two threads
-  through pthreads as well as by value.
+1. **Atomics: what is left.** `EffectfulOp::Sync` has every access sequentially consistent. *First*:
+  fetch-and-and, or and xor: `lock and` and its kin where nobody reads the old value, a
+  compare-exchange loop where somebody does. Then an exchange or add whose result is unread
+  (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
+  `xchg`.
 
 2. **Debug info.** *First*: `.eh_frame`, which gives a backtrace through optimized code and is
   the prologue and epilogue described, then a DWARF line table, which needs a source position

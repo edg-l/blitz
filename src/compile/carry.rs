@@ -110,6 +110,9 @@ fn accesses(
                     ty: ty.clone(),
                 }),
                 EffectfulOp::Call { .. } => return Err("a call may write any memory"),
+                EffectfulOp::Sync { .. } => {
+                    return Err("a volatile or atomic access orders the others");
+                }
                 _ => {}
             }
         }

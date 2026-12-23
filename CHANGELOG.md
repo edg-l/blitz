@@ -15,6 +15,14 @@
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.
+- Volatile and atomic accesses: `FunctionBuilder::sync` loads, stores, exchanges,
+  compare-exchanges and adds, and `FunctionBuilder::fence` orders everything around it. Every
+  atomic operation is sequentially consistent.
+
+### Fixed
+
+- A store could go to a wrong address when registers were scarce and its address was also used
+  for something else.
 
 ## 0.3.0 (2026-12-23)
 

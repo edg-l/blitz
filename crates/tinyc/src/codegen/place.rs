@@ -3,6 +3,7 @@
 //! it, incrementing it and taking its address.
 
 use blitzgen::ir::builder::{Value, Variable};
+use blitzgen::ir::effectful::SyncOp;
 use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
@@ -19,14 +20,31 @@ pub(super) enum Place {
     /// An object in memory: a stack slot, a global, or anything reached
     /// through a pointer.
     Memory(Value, CType),
+    /// A volatile scalar in memory, with its unqualified type.
+    Volatile(Value, CType),
 }
 
 impl Place {
-    fn ty(&self) -> &CType {
-        match self {
-            Place::Local(_, ty) | Place::Memory(_, ty) => ty,
+    /// The object of type `ty` at `addr`.
+    fn memory(addr: Value, ty: &CType) -> Self {
+        let value_ty = ty.unqualified().clone();
+        if ty.is_volatile() {
+            Place::Volatile(addr, value_ty)
+        } else {
+            Place::Memory(addr, value_ty)
         }
     }
+
+    /// The type of the value it holds.
+    fn ty(&self) -> &CType {
+        match self {
+            Place::Local(_, ty) | Place::Memory(_, ty) | Place::Volatile(_, ty) => ty,
+        }
+    }
+}
+
+fn scalar_type(ty: &CType) -> Type {
+    ty.to_ir_type().expect("a scalar object type")
 }
 
 impl<'b> FnCtx<'b> {
@@ -39,12 +57,12 @@ impl<'b> FnCtx<'b> {
             Expr::Var(name) => {
                 if let Some((slot, ty)) = self.stack_slots.get(name) {
                     let (slot, ty) = (*slot, ty.clone());
-                    Ok(Place::Memory(self.builder.stack_addr(slot), ty))
+                    Ok(Place::memory(self.builder.stack_addr(slot), &ty))
                 } else if let Some(&var) = self.locals.get(name) {
                     Ok(Place::Local(var, self.local_types[name].clone()))
                 } else if let Some(ty) = self.global_types.get(name) {
                     let ty = ty.clone();
-                    Ok(Place::Memory(self.builder.global_addr(name), ty))
+                    Ok(Place::memory(self.builder.global_addr(name), &ty))
                 } else {
                     Err(err(span, format!("undefined variable '{name}'")))
                 }
@@ -60,7 +78,7 @@ impl<'b> FnCtx<'b> {
                 let idx_val = self.emit_convert(idx_val, &idx_ty, &CType::Long);
                 let scale = self.builder.iconst(elem_size, Type::I64);
                 let offset = self.builder.mul(idx_val, scale);
-                Ok(Place::Memory(self.builder.add(base_val, offset), pointee))
+                Ok(Place::memory(self.builder.add(base_val, offset), &pointee))
             }
             Expr::FieldAccess { expr, field } => {
                 let (struct_addr, struct_ty) = self.compile_expr(expr)?;
@@ -74,7 +92,7 @@ impl<'b> FnCtx<'b> {
                     resolve_field(self.struct_registry, struct_name, field, span)?;
                 let offset_val = self.builder.iconst(offset as i64, Type::I64);
                 let field_addr = self.builder.add(struct_addr, offset_val);
-                Ok(Place::Memory(field_addr, field_ty))
+                Ok(Place::memory(field_addr, &field_ty))
             }
             Expr::UnaryOp {
                 op: UnaryOp::Deref,
@@ -82,7 +100,7 @@ impl<'b> FnCtx<'b> {
             } => {
                 let (ptr, ptr_ty) = self.compile_expr(inner)?;
                 let pointee = self.pointee_of(&ptr_ty, inner.span, "operand of unary '*'")?;
-                Ok(Place::Memory(ptr, pointee))
+                Ok(Place::memory(ptr, &pointee))
             }
             _ => Err(err(span, "expression is not an lvalue")),
         }
@@ -107,7 +125,7 @@ impl<'b> FnCtx<'b> {
             Place::Local(var, ty) => (self.builder.use_var(var), ty),
             Place::Memory(addr, ty) if ty.is_array() => (addr, ty.decay()),
             Place::Memory(addr, ty) if ty.is_struct() => (addr, ty),
-            place @ Place::Memory(..) => {
+            place @ (Place::Memory(..) | Place::Volatile(..)) => {
                 let val = self.read_scalar(&place);
                 (val, place.ty().clone())
             }
@@ -118,10 +136,11 @@ impl<'b> FnCtx<'b> {
     fn read_scalar(&mut self, place: &Place) -> Value {
         match place {
             Place::Local(var, _) => self.builder.use_var(*var),
-            Place::Memory(addr, ty) => {
-                let ir_ty = ty.to_ir_type().expect("a scalar object type");
-                self.builder.load(*addr, ir_ty)
-            }
+            Place::Memory(addr, ty) => self.builder.load(*addr, scalar_type(ty)),
+            Place::Volatile(addr, ty) => self
+                .builder
+                .sync(SyncOp::Load, *addr, &[], scalar_type(ty))
+                .expect("a load has a result"),
         }
     }
 
@@ -130,7 +149,22 @@ impl<'b> FnCtx<'b> {
         match place {
             Place::Local(var, _) => self.builder.def_var(*var, val),
             Place::Memory(addr, _) => self.builder.store(*addr, val),
+            Place::Volatile(addr, ty) => {
+                let ty = scalar_type(ty);
+                self.builder.sync(SyncOp::VolatileStore, *addr, &[val], ty);
+            }
         }
+    }
+
+    /// Loads the scalar object of type `ty` at `addr`.
+    pub(super) fn load_object(&mut self, addr: Value, ty: &CType) -> Value {
+        self.read_scalar(&Place::memory(addr, ty))
+    }
+
+    /// Stores `val`, already of its unqualified type, to the scalar object of
+    /// type `ty` at `addr`.
+    pub(super) fn store_object(&mut self, addr: Value, ty: &CType, val: Value) {
+        self.store_place(&Place::memory(addr, ty), val);
     }
 
     /// `&e`: the address of the object `e` designates (C17 6.5.3.2p3).
@@ -140,6 +174,10 @@ impl<'b> FnCtx<'b> {
     ) -> Result<(Value, CType), TinyErr> {
         match self.compile_place(inner)? {
             Place::Memory(addr, ty) => Ok((addr, CType::Ptr(Box::new(ty)))),
+            Place::Volatile(addr, ty) => {
+                let object = CType::Volatile(Box::new(ty));
+                Ok((addr, CType::Ptr(Box::new(object))))
+            }
             // `addr_analysis` gives every variable whose address is taken a
             // stack slot before its declaration is compiled.
             Place::Local(..) => Err(err(

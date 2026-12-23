@@ -297,9 +297,9 @@ impl AliasInfo {
             | Op::Mach(MachOp::X86Bitcast { .. }) => AddrBase::Unknown,
 
             // Result placeholders
-            Op::Pseudo(PseudoOp::LoadResult(_, _)) | Op::Pseudo(PseudoOp::CallResult(_, _)) => {
-                AddrBase::Unknown
-            }
+            Op::Pseudo(
+                PseudoOp::LoadResult(_, _) | PseudoOp::CallResult(_, _) | PseudoOp::SyncResult(..),
+            ) => AddrBase::Unknown,
 
             // Spill pseudo-ops
             Op::Pseudo(PseudoOp::SpillStore(_))
@@ -309,6 +309,7 @@ impl AliasInfo {
 
             // Barrier pseudo-ops
             Op::Pseudo(PseudoOp::StoreBarrier)
+            | Op::Pseudo(PseudoOp::SyncBarrier(_))
             | Op::Pseudo(PseudoOp::VoidCallBarrier)
             | Op::Pseudo(PseudoOp::TerminatorArgs(_))
             | Op::Pseudo(PseudoOp::BranchCond) => AddrBase::Unknown,

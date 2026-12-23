@@ -200,17 +200,8 @@ pub(super) fn collect_loop_defined_classes(
     for &block_idx in loop_body {
         let block = &func.blocks[block_idx];
         for op in &block.ops {
-            match op {
-                EffectfulOp::Load { result, .. } => {
-                    defined.insert(egraph.unionfind.find_immutable(result.class()));
-                }
-                EffectfulOp::Call { results, .. } => {
-                    for &r in results {
-                        defined.insert(egraph.unionfind.find_immutable(r.class()));
-                    }
-                }
-                // Store, Branch, Jump, Ret produce no new values.
-                _ => {}
+            for result in op.results() {
+                defined.insert(egraph.unionfind.find_immutable(result.class()));
             }
         }
     }
@@ -261,7 +252,9 @@ pub(super) fn is_class_loop_invariant(
         // loop, and has no children to vary. The barriers are not values.
         if matches!(
             node.op,
-            Op::Pseudo(PseudoOp::StoreBarrier | PseudoOp::VoidCallBarrier)
+            Op::Pseudo(
+                PseudoOp::StoreBarrier | PseudoOp::SyncBarrier(_) | PseudoOp::VoidCallBarrier
+            )
         ) {
             return false;
         }

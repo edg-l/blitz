@@ -156,8 +156,9 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                     }
                 }
 
-                // Call-barrier axiom: any call may read/write any memory.
-                EffectfulOp::Call { .. } => {
+                // Call-barrier axiom: any call may read/write any memory. So may another
+                // processor by the time a synchronizing access has run.
+                EffectfulOp::Call { .. } | EffectfulOp::Sync { .. } => {
                     if crate::trace::enabled_for("alias", &func.name) {
                         eprintln!("[alias] forward bb{b} call-barrier clears PendingMem");
                     }

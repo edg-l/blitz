@@ -2,6 +2,7 @@ mod classes;
 mod typing;
 
 use crate::ir::condcode::CondCode;
+use crate::ir::effectful::SyncOp;
 use crate::ir::types::Type;
 pub use crate::ir::vector::{SseOp, VecOp};
 use crate::x86::reg::RegClass;
@@ -411,6 +412,13 @@ pub enum PseudoOp {
     /// Has no children. Cost is zero (instruction emitted by effectful lowering).
     CallResult(u32, Type),
 
+    /// Placeholder node for the result of a Sync effectful op, numbered as
+    /// `LoadResult` is.
+    SyncResult(u32, SyncOp, Type),
+
+    /// Pseudo-instruction for a Sync op without a result, carrying its operands.
+    SyncBarrier(SyncOp),
+
     // ── Spill/reload pseudo-ops ──────────────────────────────────────────────
     /// GPR spill store: `operand[0]` is the VReg to spill, `i64` is the slot index.
     SpillStore(i64),
@@ -538,6 +546,7 @@ impl PseudoOp {
         matches!(
             self,
             PseudoOp::StoreBarrier
+                | PseudoOp::SyncBarrier(_)
                 | PseudoOp::VoidCallBarrier
                 | PseudoOp::TerminatorArgs(_)
                 | PseudoOp::BranchCond
@@ -614,6 +623,8 @@ impl Op {
                 PseudoOp::LoadResult(_, _)
                     | PseudoOp::CallResult(_, _)
                     | PseudoOp::StoreBarrier
+                    | PseudoOp::SyncResult(..)
+                    | PseudoOp::SyncBarrier(_)
                     | PseudoOp::VoidCallBarrier
             )
         )

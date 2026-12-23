@@ -186,6 +186,7 @@ impl Parser {
                 | Token::Long
                 | Token::Signed
                 | Token::Unsigned
+                | Token::Volatile
                 | Token::Float
                 | Token::Double
                 | Token::Struct
@@ -229,11 +230,8 @@ impl Parser {
     /// A type name: base specifiers, then any `*`s and array dimensions, as a
     /// cast, `sizeof` or a parameter writes it.
     fn parse_type(&mut self) -> Result<CType, TinyErr> {
-        let mut ty = self.parse_base_type()?;
-        while self.at(Token::Star) {
-            self.advance();
-            ty = CType::Ptr(Box::new(ty));
-        }
+        let base = self.parse_base_type()?;
+        let ty = self.parse_pointers(base)?;
         // Parse array dimensions in type context (e.g. sizeof(int[10]))
         self.parse_array_dims(ty)
     }
@@ -242,6 +240,47 @@ impl Parser {
     /// S` or a run of arithmetic specifiers. The `*`s belong to each
     /// declarator, not to this (C17 6.7.6): `int *p, q` declares one pointer.
     fn parse_base_type(&mut self) -> Result<CType, TinyErr> {
+        let before = self.eat_volatile();
+        let ty = self.parse_unqualified_type()?;
+        let after = self.eat_volatile();
+        self.qualify(ty, before || after)
+    }
+
+    /// The `*`s of a declarator, each with its qualifier (C17 6.7.6.1).
+    fn parse_pointers(&mut self, mut ty: CType) -> Result<CType, TinyErr> {
+        while self.at(Token::Star) {
+            self.advance();
+            let volatile = self.eat_volatile();
+            ty = self.qualify(CType::Ptr(Box::new(ty)), volatile)?;
+        }
+        Ok(ty)
+    }
+
+    fn eat_volatile(&mut self) -> bool {
+        let mut found = false;
+        while self.at(Token::Volatile) {
+            self.advance();
+            found = true;
+        }
+        found
+    }
+
+    fn qualify(&self, ty: CType, volatile: bool) -> Result<CType, TinyErr> {
+        if !volatile {
+            return Ok(ty);
+        }
+        if ty.is_struct() || ty == CType::Void {
+            let span = *self.span();
+            return Err(TinyErr {
+                line: span.line,
+                col: span.col,
+                msg: format!("volatile {ty:?} is not supported"),
+            });
+        }
+        Ok(CType::Volatile(Box::new(ty)))
+    }
+
+    fn parse_unqualified_type(&mut self) -> Result<CType, TinyErr> {
         let base = if self.at(Token::Struct) {
             self.advance();
             let name_tok = self.advance().clone();
@@ -271,11 +310,7 @@ impl Parser {
         let mut decls = Vec::new();
         loop {
             let span = *self.span();
-            let mut ty = base.clone();
-            while self.at(Token::Star) {
-                self.advance();
-                ty = CType::Ptr(Box::new(ty));
-            }
+            let ty = self.parse_pointers(base.clone())?;
             let name = self.expect_ident("variable name")?;
             let ty = self.parse_array_dims(ty)?;
             if ty == CType::Void {
@@ -478,6 +513,13 @@ impl Parser {
                 _ => None,
             };
             let ty = self.parse_array_dims(ty)?.decay();
+            if ty.is_volatile() {
+                return Err(TinyErr {
+                    line: span.line,
+                    col: span.col,
+                    msg: format!("volatile parameter {name:?} is not supported"),
+                });
+            }
             params.push(ParsedParam { ty, name, span });
             if self.at(Token::Comma) {
                 self.advance();

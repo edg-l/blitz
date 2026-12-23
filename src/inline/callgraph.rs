@@ -84,6 +84,8 @@ fn op_cost(op: &Op) -> u32 {
         | Op::Pure(PureOp::BlockParam(..))
         | Op::Pseudo(PseudoOp::LoadResult(..))
         | Op::Pseudo(PseudoOp::CallResult(..))
+        | Op::Pseudo(PseudoOp::SyncResult(..))
+        | Op::Pseudo(PseudoOp::SyncBarrier(_))
         | Op::Pseudo(PseudoOp::StoreBarrier)
         | Op::Pseudo(PseudoOp::VoidCallBarrier)
         | Op::Pseudo(PseudoOp::StackAddr(..))
@@ -145,6 +147,7 @@ fn effectful_op_cost(op: &EffectfulOp) -> u32 {
         EffectfulOp::Call { .. } => 20,
         EffectfulOp::Load { .. } => 3,
         EffectfulOp::Store { .. } => 3,
+        EffectfulOp::Sync { .. } => 3,
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
     }
 }

@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use crate::ast::{Expr, SpannedExpr, Stmt, UnaryOp};
 
-/// Recursively walk all expressions and statements to find variables whose
-/// address is taken via `&var_name`.
+/// Recursively walk all expressions and statements to find variables that have
+/// to live in memory: those whose address is taken via `&var_name`, and the
+/// volatile ones, whose every access is a memory access.
 pub(crate) fn find_addressed_vars(stmts: &[Stmt]) -> HashSet<String> {
     let mut set = HashSet::new();
     for stmt in stmts {
@@ -100,7 +101,10 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
                 walk_stmt(s, set);
             }
         }
-        Stmt::VarDecl { init, .. } => {
+        Stmt::VarDecl { init, ty, name, .. } => {
+            if ty.is_volatile() {
+                set.insert(name.clone());
+            }
             if let Some(init) = init {
                 walk_expr(init, set);
             }
