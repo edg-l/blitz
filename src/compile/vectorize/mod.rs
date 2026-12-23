@@ -31,7 +31,7 @@
 //! each lane to its own record. A unit-stride access is a record of one field.
 //!
 //! Whether the loads and stores may run a vector's worth of iterations at once
-//! is one rule, [`window_conflict`]: the vector body keeps the scalar body's
+//! is one rule, [`overlap_checks`]: the vector body keeps the scalar body's
 //! effect order, and no access may need what a later access in the body did in
 //! an earlier iteration of the same vector.
 //!
@@ -131,6 +131,7 @@ use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 mod flatten;
 mod group;
 mod outer;
+mod ranges;
 mod reduce;
 mod repeat;
 mod splice;

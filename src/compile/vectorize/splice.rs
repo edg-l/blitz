@@ -14,6 +14,7 @@ use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use super::group::{Group, store_effects};
+use super::ranges::{RangeCheck, unless_ranges_meet};
 use super::reduce::{Reduction, ReductionKind, horizontal};
 use super::translate::{Placed, Translator};
 use super::{Counter, End, Plan, VecBound};
@@ -154,7 +155,11 @@ pub(super) fn splice(
     placed.sort_by_key(|&(key, _)| key);
 
     let entry_params = entry_values(func, egraph, loop_info, edges).ok_or(NOT_ENTERED)?;
-    let bound = entry_bound(egraph, plan, &entry_params)?;
+    let entry = Entry {
+        params: &entry_params,
+        loop_defined: &plan.loop_defined,
+    };
+    let bound = entry_bound(egraph, counter, &plan.vec_bound, &entry, &plan.checks, &[])?;
     // Leaving for the scalar loop when the test does not hold.
     let keep_going = counter.vector_test();
     let cond = egraph.add_op(PureOp::Icmp(keep_going), &[vec_i, bound]);
@@ -296,24 +301,57 @@ fn next_accumulator(
     ))
 }
 
+/// Where a loop is entered, and what its values are there.
+pub(super) struct Entry<'a> {
+    /// Each header parameter's value.
+    pub(super) params: &'a BTreeMap<ClassId, ClassId>,
+    pub(super) loop_defined: &'a BTreeSet<ClassId>,
+}
+
+impl Entry<'_> {
+    /// Returns `value` computed on entry, with `set` in place of the loop's own
+    /// values.
+    pub(super) fn value_with(
+        &self,
+        egraph: &mut EGraph,
+        value: ClassId,
+        set: &[(ClassId, ClassId)],
+    ) -> Result<ClassId, String> {
+        let mut params = self.params.clone();
+        params.extend(set.iter().copied());
+        rebuild_at_entry(
+            egraph,
+            value,
+            &params,
+            self.loop_defined,
+            &mut HashMap::new(),
+        )
+        .ok_or_else(|| "a value not computable on entry to the loop".into())
+    }
+
+    /// Returns one end of a counter of type `ty`, computed on entry.
+    pub(super) fn end(&self, egraph: &mut EGraph, end: End, ty: &Type) -> Result<ClassId, String> {
+        match end {
+            End::Const(k) => Ok(constant(egraph, k, ty)),
+            End::Value(value) => self.value_with(egraph, value, &[]),
+        }
+    }
+}
+
 /// Returns the limit the vector loop tests its counter against, computed where
-/// the loop is entered. `entry_params` gives each header parameter's value there.
-fn entry_bound(
+/// the loop is entered: `vec_bound`, or one the test fails from the start where a
+/// check finds that the loop's accesses may meet.
+pub(super) fn entry_bound(
     egraph: &mut EGraph,
-    plan: &Plan,
-    entry_params: &BTreeMap<ClassId, ClassId>,
+    counter: &Counter,
+    vec_bound: &VecBound,
+    entry: &Entry,
+    checks: &[OverlapCheck],
+    ranges: &[RangeCheck],
 ) -> Result<ClassId, String> {
-    let counter = &plan.counter;
-    let on_entry = |egraph: &mut EGraph, value| {
-        let memo = &mut HashMap::new();
-        rebuild_at_entry(egraph, value, entry_params, &plan.loop_defined, memo)
-            .ok_or("a value not computable on entry to the loop")
-    };
-    let end = |egraph: &mut EGraph, end| match end {
-        End::Const(k) => Ok(constant(egraph, k, &counter.ty)),
-        End::Value(value) => on_entry(egraph, value),
-    };
-    let mut bound = match plan.vec_bound {
+    let on_entry = |egraph: &mut EGraph, value| entry.value_with(egraph, value, &[]);
+    let end = |egraph: &mut EGraph, end| entry.end(egraph, end, &counter.ty);
+    let mut bound = match *vec_bound {
         VecBound::Const(k) => constant(egraph, k, &counter.ty),
         VecBound::Below {
             limit,
@@ -342,12 +380,15 @@ fn entry_bound(
             egraph.add_op(onward, &[init, covered])
         }
     };
-    if !plan.checks.is_empty() {
+    if !checks.is_empty() || !ranges.is_empty() {
         let never = end(egraph, counter.never())?;
-        for check in &plan.checks {
+        for check in checks {
             let first = on_entry(egraph, check.first)?;
             let second = on_entry(egraph, check.second)?;
             bound = unless_overlapping(egraph, check, first, second, never, bound);
+        }
+        for check in ranges {
+            bound = unless_ranges_meet(egraph, check, entry, never, bound)?;
         }
     }
     Ok(bound)
@@ -356,7 +397,7 @@ fn entry_bound(
 /// Returns the induction vector the loop is entered with, the first vector's
 /// elements in lane order: `{init, ..., init+L-1}` counting up,
 /// `{init-L+1, ..., init}` counting down.
-fn induction_start(
+pub(super) fn induction_start(
     egraph: &mut EGraph,
     counter: &Counter,
     lanes: Lanes,

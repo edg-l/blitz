@@ -293,7 +293,7 @@ pub(super) fn interleave(egraph: &mut EGraph, lanes: Lanes, fields: Vec<ClassId>
 /// Each store group's vector stores, keyed by position like the loads: its
 /// values over lanes, then its addresses in the vector loop's terms. Every
 /// vector access takes its group's place in the body, the order
-/// `dependence::window_conflict` proved a window may run in.
+/// `dependence::overlap_checks` proved a window may run in.
 pub(super) fn store_effects(
     tr: &mut Translator,
     egraph: &mut EGraph,

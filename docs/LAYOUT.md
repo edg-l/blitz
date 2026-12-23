@@ -135,7 +135,7 @@ Source (C via tinyc)
     `flatten.rs` a body's `if`s said as `Select`s, which become masks, and a store in
     an arm as one every lane makes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying
-    across lanes): a loop whose body is a
+    across lanes; `ranges.rs` whether such a nest reads what it writes, asked on entry): a loop whose body is a
     straight line, or branches around values and stores, storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shifts, truncation,
@@ -148,7 +148,7 @@ Source (C via tinyc)
   - `dependence.rs` -- Memory dependences of a counted loop in iterations: for
     each pair of accesses (one a store), the distances at which they touch a
     common byte, from their `indvar::linear_form`s, else `AliasInfo`.
-    `window_conflict` is the vectorizer's whole legality rule: no access may
+    `overlap_checks` is the vectorizer's whole legality rule: no access may
     see a later access's effect from an earlier iteration of the same window
   - `carry.rs` -- Loop-carried store-to-load forwarding: a load of what the previous iteration stored becomes a header parameter the store's value is passed into, seeded by one load in the preheader proved inside its stack slot. After LICM, before LSR. On at -O1 (`BLITZ_PASSES=-carry`)
   - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). In innermost loops a multiple of the counter that is a plain value becomes a running sum. On at -O1 (`BLITZ_PASSES=-lsr` turns it off)

@@ -226,18 +226,6 @@ impl Checks {
     }
 }
 
-/// The first pair of `accesses`, given in body order, that running `window`
-/// iterations at a time would reorder, or `None` when there is none.
-pub(super) fn window_conflict(
-    accesses: &[Access],
-    iv: &InductionVar,
-    window: i64,
-    alias: &AliasInfo,
-    egraph: &EGraph,
-) -> Option<Conflict> {
-    conflict_unless(accesses, iv, window, alias, egraph, &mut |_, _| false)
-}
-
 /// What has to be asked on entry to the loop before `accesses`, given in body
 /// order, may run `window` iterations at a time, or the first pair that no answer
 /// would allow.
@@ -258,7 +246,9 @@ pub(super) fn overlap_checks(
     }
 }
 
-/// [`window_conflict`], with `settled` asked about each pair of unknown relation.
+/// Returns the first pair of `accesses`, given in body order, that running `window`
+/// iterations at a time would reorder. `settled` is asked about each pair of unknown
+/// relation.
 fn conflict_unless(
     accesses: &[Access],
     iv: &InductionVar,
@@ -347,7 +337,14 @@ mod tests {
             step: 1,
         };
         let accesses = build(&mut egraph, b);
-        window_conflict(&accesses, &iv, 4, &AliasInfo::new(), &egraph)
+        conflict_unless(
+            &accesses,
+            &iv,
+            4,
+            &AliasInfo::new(),
+            &egraph,
+            &mut |_, _| false,
+        )
     }
 
     #[test]

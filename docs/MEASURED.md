@@ -312,6 +312,30 @@ not after: the frontend threads `j` through the inner header unchanged, and
 the outer back edge stepped that copy, so the outer loop had no counter. The
 move alone is cycle-neutral (five kernels changed code, all within 0.2%).
 
+### A length known at run time, and pointers
+
+The nest took constant ends and arrays it could tell apart, which a function handed a size and
+three pointers has neither of. The outer bound is now the flat loop's (`Counter::vector_bound`).
+For pointers, the bytes an inner load reads over the whole nest and those a store writes are
+compared as ranges on entry (`vectorize/ranges.rs`). An address linear in `k` has its ends at
+the first and last `k`, so `b[k*n + j]` needs nothing known about `n`. Millions of cycles, Zen 4:
+
+```
+int product, n = 24      before   after   gcc -O2   clang -O2
+local arrays, constant     38.1    38.1      30.9        43.7
+local arrays, runtime     117.6    47.5      68.1        49.1
+pointers, runtime         113.1    51.0      68.0        47.3
+```
+
+**A nest too short for a vector pays for the question**: 38% more cycles at `n = 2` and 30% at
+`n = 3`, against 40% fewer at `n = 4` and 56% fewer at `n = 8`. Sizes that small are mostly
+constants, which ask nothing.
+
+**Three bugs planted in the ranges passed 400 programs, four times over.** Vectors run in order, so a
+missed overlap shows only where one round reads what an earlier one of the same vector stored. Aiming the generator
+there still caught nothing, because `gen_index.py` printed one element of each array. Reading
+them whole caught all of them.
+
 ## A 32-bit lane multiply from `pmuludq`
 
 `egraph::vector::mul_dwords` states `a * b` in 32-bit lanes as `pmuludq` on
@@ -509,7 +533,7 @@ the scalar one would have, so the vectorizer hands it that range.
 
 ## Vectorizer legality as one dependence rule
 
-`compile::dependence::window_conflict` replaced the vectorizer's three
+`compile::dependence` replaced the vectorizer's three
 hand-written checks (unit-stride stores, stores that may overlap, a load that
 may read another iteration's store). For each pair of accesses with a store
 among them it finds the iteration distances at which they share a byte, from

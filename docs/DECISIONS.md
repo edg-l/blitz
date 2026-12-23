@@ -34,10 +34,10 @@ its own allocator, scheduler and extractor so that `run_diff.sh` sees a bug in e
 - **tinyc as a product.** It feeds the backend. A C feature is added when it blocks a
   codegen experiment. Not planned: preprocessor, typedef, enum, union, initializer
   lists, function pointers, bitfields, good diagnostics.
-- **Toolchain completeness, for now**: CFI, PIC/PIE, TLS, inline asm, atomics,
-  sanitizers, LTO, PGO.
+- **Toolchain completeness, for now**: PIC/PIE, TLS, sanitizers, LTO, PGO. Atomics, debug
+  info, inline asm and the rest of what a kernel needs are on the roadmap.
 
-DWARF is wanted eventually and constrains one thing today: `-O0` stays the level that
+DWARF constrains one thing today: `-O0` stays the level that
 maps to source, so a pass that deletes a value someone could inspect is `-O1` only.
 Removing an unreachable block is canonicalization and runs at both.
 

@@ -8,7 +8,9 @@ fails or they meet their limit, between ends that are constants or known only wh
 the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
 previous iteration stored (`compile::carry`), and a loop around a loop with a total
-of its own (`compile::vectorize::outer`), and a few rounds of a loop whose stride is
+of its own (`compile::vectorize::outer`), both lengths constants or known only when the
+program runs, over arrays or over pointers into one array a few elements apart
+(`compile::vectorize::ranges`), and a few rounds of a loop whose stride is
 the round's number (`compile::unroll`). A whole loop may sit under a condition
 that was stored in a variable first (`compile::branch_cond`). Some loops are in a
 function of their own that is handed two or three pointers, often into one array a few
@@ -208,7 +210,8 @@ class Gen:
         product = r.random() < 0.7
         term = (f"({x}[{at}] & 63) * ({y}[k * {width} + j] & 63)" if product
                 else f"{x}[{at}] + {y}[k * {width} + j]")
-        out.append(f"    for (int j = 0; j < {outer}; j = j + 1) {{")
+        end = f"{outer} + zero0" if r.random() < 0.5 else f"{outer}"
+        out.append(f"    for (int j = 0; j < {end}; j = j + 1) {{")
         out.append(f"        int t = {start};")
         out.append(f"        for (int k = 0; {test}; k = k + 1) {{")
         out.append(f"            t = t {op} ({term});")
@@ -222,6 +225,93 @@ class Gen:
                 v = (left & 63) * (right & 63) if product else left + right
                 t = t + v if op == "+" else t ^ v
             env[d][j] = t & mask
+
+    def pointer_nest(self, ty, arrays, env, out):
+        """`h(a + 3, a, a + 9, 5, 2, 8)`: a nest over pointers whose ranges may meet.
+
+        Mostly all into one array, where the nest may run a vector at a time only if what
+        it reads lies wholly before or behind what it writes, down to the byte. Vectors
+        run in order, so a wrong answer needs one round to read what an earlier one in the
+        same vector stored: a nest about a vector long, the last element it reads the
+        first it writes.
+        """
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        lanes = {"int": 4, "long": 2, "short": 8, "unsigned char": 16}[ty]
+        first = r.choice([0, 0, 0, 1, 2])
+        outer = first + r.choice([lanes] * 4 + [lanes + 1, min(2 * lanes, 16), lanes - 1, 0])
+        inner = r.choice([0, 1, 1, 2, 2, 3])
+        width = r.choice([1, 2, outer, outer + 1, 4])
+        while (max(inner, 1) - 1) * width + outer > N - 4:
+            width -= 1
+        rows = max(inner, 1)
+        # Which element of `y` a round reads: rows forward, rows backward, or the same.
+        y_text, y_at = r.choice([
+            ("k * w + j", lambda j, k: k * width + j),
+            ("k * w + j", lambda j, k: k * width + j),
+            ("(m - 1 - k) * w + j", lambda j, k: (inner - 1 - k) * width + j),
+            ("j", lambda j, k: j),
+            ("j + k", lambda j, k: j + k)])
+        x_text, x_at = r.choice([("k", lambda j, k: k), ("j", lambda j, k: j),
+                                 ("m - 1 - k", lambda j, k: inner - 1 - k)])
+        spans = {"d": outer, "x": max(rows, outer), "y": max((rows - 1) * width, rows) + outer}
+        base = r.choice(arrays)
+        at = {}
+        for name in spans:
+            a = base if r.random() < 0.7 else r.choice(arrays)
+            at[name] = [a, r.randrange(0, N - spans[name] + 1)]
+        name = r.choice(["x", "y"])
+        reads = x_at if name == "x" else y_at
+        cells = [reads(j, k) for j in range(first, outer) for k in range(inner)] or [0]
+        if r.random() < 0.7:
+            # The last element read is the first written, or a neighbour of it.
+            at[name][1] = r.randrange(0, min(4, N - spans[name]) + 1)
+            d = at[name][1] + max(cells) - first + r.choice([0, 0, 0, 0, 1, 1, -1, -2])
+        else:
+            # The first element read is just behind the last written.
+            d = at[name][1] + min(cells) - outer + r.choice([0, 0, 1, 2])
+        if r.random() < 0.8 and 0 <= d <= N - outer:
+            at["d"] = [at[name][0], d]
+            others = [a for a in arrays if a != at["d"][0]]
+            if r.random() < 0.8:
+                # Out of the way, or its own overlap keeps the nest scalar whatever the
+                # first one's answer is.
+                at["y" if name == "x" else "x"][0] = r.choice(others)
+        fixed_outer, fixed_inner = r.random() < 0.3, r.random() < 0.3
+        n_text, m_text = f"{outer}" if fixed_outer else "n", f"{inner}" if fixed_inner else "m"
+        y_text, x_text = (t.replace("m", m_text) for t in (y_text, x_text))
+        down = r.random() < 0.25
+        head = (f"int k = {m_text} - 1; k >= 0; k = k - 1" if down
+                else f"int k = 0; k < {m_text}; k = k + 1")
+        op = r.choice(["+", "+", "^"])
+        late = r.random() < 0.3
+        name = f"h{len(self.helpers)}"
+        ty_j = r.choice(["int", "int", "long"])
+        after = " + d[j]" if late else ""
+        self.helpers.append(f"""__attribute__((noinline)) void {name}({ty}* d, {ty}* x, {ty}* y, int n, int m, int w) {{
+    for ({ty_j} j = {first}; j < {n_text}; j = j + 1) {{
+        int t = 0;
+        for ({head}) {{
+            t = t {op} (x[{x_text}] & 63) * (y[{y_text}] & 63);
+        }}
+        d[j] = (t{after}) & {mask};
+    }}
+}}
+""")
+        given = ", ".join(f"{a} + {off}" for a, off in at.values())
+        out.append(f"    {name}({given}, {outer}, {inner}, {width});")
+
+        def cell(name, i):
+            a, off = at[name]
+            return a, off + i
+        for j in range(first, outer):
+            t = 0
+            for k in range(inner):
+                (xa, xi), (ya, yi) = cell("x", x_at(j, k)), cell("y", y_at(j, k))
+                v = (env[xa][xi] & 63) * (env[ya][yi] & 63)
+                t = t + v if op == "+" else t ^ v
+            a, i = cell("d", j)
+            env[a][i] = (t + (env[a][i] if late else 0)) & mask
 
     def strides(self, ty, arrays, env, out):
         """`for g in 1..5 { for i by g, or over i * g { ... } }`: a stride per round.
@@ -399,7 +489,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.strides] * 2)
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2)
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return
@@ -500,6 +590,13 @@ class Gen:
                     env[a][i if src == "i" else N - 1 - i] = (i * k + env["x"] + m) & mask
             for _ in range(r.randrange(1, 4)):
                 self.guarded(ty, ["p"] + locals_, env, out)
+            # One element at the end would show few of the wrong ones.
+            for a in ["p"] + locals_:
+                out.append(f"    for (int i = 0; i < {N}; i = i + 1) {{")
+                out.append(f"        s = (s * 3 + {a}[i]) & 65535;")
+                out.append("    }")
+                for v in env[a]:
+                    env["s"] = (env["s"] * 3 + v) & 65535
             if depth + 1 == count:
                 sub = r.randrange(N)
                 out.append(f"    return s + p[{sub}] * 3 + a[{sub}];")

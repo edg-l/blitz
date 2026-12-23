@@ -756,6 +756,8 @@ optimization/vectorize_mul32.c	O0	348	1746	87	106	68	70
 optimization/vectorize_mul32.c	O1	199	890	0	0	42	5
 optimization/vectorize_outer.c	O0	850	4681	213	271	169	178
 optimization/vectorize_outer.c	O1	304	1349	0	0	39	1
+optimization/vectorize_outer_runtime.c	O0	1089	6222	283	358	210	207
+optimization/vectorize_outer_runtime.c	O1	465	1992	8	37	82	23
 optimization/vectorize_overlap.c	O0	702	3438	160	212	164	150
 optimization/vectorize_overlap.c	O1	485	1871	0	0	120	12
 optimization/vectorize_records.c	O0	726	3608	177	222	146	146

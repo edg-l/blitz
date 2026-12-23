@@ -8,6 +8,10 @@
   faster. So is one where only the `if` stores, if the element is in a local array no other
   code can reach or was stored to earlier in the same round.
 
+- A loop around a loop, such as a matrix product, is vectorized when its size is a variable and
+  when its arrays are pointers, and takes less than half the time from 8 by 8 up. Products
+  smaller than 4 by 4 with a variable size get about a third slower.
+
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.

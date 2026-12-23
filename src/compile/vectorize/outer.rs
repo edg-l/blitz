@@ -25,9 +25,10 @@
 //!
 //! The inner loop's iterations for the four `j` of a vector run interleaved,
 //! `k` by `k`, where the scalar nest ran each `j`'s to the end first. So the
-//! inner loop may not store, and each of its loads has to be proved apart from
-//! every store of the nest. The accesses outside the inner loop run once per
-//! `j` in body order, which [`window_conflict`] judges as for a flat loop.
+//! inner loop may not store, and each of its loads has to be apart from every
+//! store of the nest: proved so, or found so on entry by comparing the ranges the
+//! two cover ([`RangeCheck`]). The accesses outside the inner loop run once per
+//! `j` in body order, which [`overlap_checks`] judges as for a flat loop.
 //! The original nest stays as the scalar tail, as in the flat case.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -42,17 +43,21 @@ use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, VecOp};
 
 use crate::compile::alias::AliasInfo;
-use crate::compile::dependence::{Access, disjoint, window_conflict};
-use crate::compile::indvar::{InductionVar, header_arg, header_edges, induction_vars, single_node};
+use crate::compile::dependence::{Access, OverlapCheck, disjoint, overlap_checks};
+use crate::compile::indvar::{
+    InductionVar, entry_values, header_arg, header_edges, induction_vars, single_node,
+};
 use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
 use super::flatten::Joins;
 use super::group::{Group, Member, group_moves, groups_of, store_effects};
+use super::ranges::{RangeCheck, Reach, Span};
 use super::splice::{
-    block_params, constant, enter_instead, lanes_add, loaded_fields, place_uniform_loads,
+    Entry, NOT_ENTERED, block_params, constant, enter_instead, entry_bound, induction_start,
+    loaded_fields, place_uniform_loads,
 };
 use super::translate::Translator;
-use super::{accesses_of, chain, counter_of, effects_of, header_test};
+use super::{Counter, VecBound, accesses_of, chain, counter_of, effects_of, header_test};
 
 /// An outer counted loop and the one loop inside it, each a chain of blocks.
 pub(super) struct Nest {
@@ -173,9 +178,6 @@ pub(super) fn vectorize_outer(
     let nest = nest_of(func, outer, loops)?;
     let counter = counter_of(func, egraph, outer, edges.preheader_idx)
         .ok_or("no counter stepped by one to a limit the loop does not change")?;
-    let (lo, hi) = counter
-        .range()
-        .ok_or("an outer counter whose ends are not constants")?;
     if counter.step != 1 {
         return Err("an outer counter that does not step up by one".into());
     }
@@ -251,14 +253,12 @@ pub(super) fn vectorize_outer(
     if !groups.iter().all(one_part) {
         return Err("one record's accesses in two parts of the nest".into());
     }
-    check_dependences(egraph, alias, &accesses, &body_range, &iv, per_vector)?;
+    let checks = around_checks(egraph, alias, &accesses, &body_range, &iv, per_vector)?;
+    let inner_counter = counter_of(func, egraph, &nest.inner, nest.inner.entries[0]);
+    let spans = Span::of(&counter).zip(inner_counter.as_ref().and_then(Span::of));
+    let ranges = range_checks(egraph, alias, &accesses, &body_range, &iv, spans)?;
 
-    // At least one whole vector of outer iterations.
-    let vectorizable = hi - lo - i64::from(groups.iter().any(Group::over_reads));
-    if vectorizable < per_vector {
-        return Err("fewer iterations than one vector holds".into());
-    }
-    let whole = (vectorizable / per_vector) * per_vector;
+    let vec_bound = counter.vector_bound(per_vector, groups.iter().any(Group::over_reads))?;
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, outer)
         .into_iter()
         .map(|iv| (iv.class, iv.step))
@@ -268,8 +268,6 @@ pub(super) fn vectorize_outer(
     let shape = Shape {
         outer_id,
         preheader_idx: edges.preheader_idx,
-        counter_idx: counter.param_idx,
-        init: lo,
         outer_types: func.blocks[outer.header_idx].param_types.clone(),
         inner_params,
         cond: cond.class(),
@@ -282,16 +280,32 @@ pub(super) fn vectorize_outer(
         param_steps,
         lanes,
         per_vector,
-        vec_bound: lo + whole,
+        vec_bound,
+        checks,
+        ranges,
     };
-    let vec_headers = splice_outer(func, egraph, &shape, &groups, counter.class)?;
+    let entry_params = entry_values(func, egraph, outer, &edges).ok_or(NOT_ENTERED)?;
+    let vec_headers = splice_outer(func, egraph, &shape, &groups, &counter, &entry_params)?;
+    for (name, is) in [
+        ("vec-outer-runtime", counter.range().is_none()),
+        ("vec-outer-ranges", !shape.ranges.is_empty()),
+    ] {
+        if is {
+            crate::trace::fired(name);
+        }
+    }
+    let elements = match counter.range() {
+        Some((lo, hi)) => format!("elements {lo}..{hi}"),
+        None => "a runtime trip count".into(),
+    };
     Ok((
         vec_headers,
         format!(
             "b{outer_id}: outer loop around b{} in {lanes:?} lanes, {} uniform load(s), \
-             elements {lo}..{hi}, {whole} iterations vectorized",
+             {elements}, {} range check(s)",
             func.blocks[nest.inner.header_idx].id,
-            shape.uniform_loads.len()
+            shape.uniform_loads.len(),
+            shape.ranges.len()
         ),
     ))
 }
@@ -421,39 +435,76 @@ fn uniform_classes(
     settled.filter(|&(_, &u)| u).map(|(&c, _)| c).collect()
 }
 
-/// Returns why the nest's accesses may not run a vector of outer iterations at
-/// a time, if they may not.
-fn check_dependences(
+/// Returns what to ask on entry about the accesses outside the inner loop, or why no
+/// answer lets them run a vector of outer iterations at a time.
+fn around_checks(
     egraph: &EGraph,
     alias: &AliasInfo,
     accesses: &[Access],
     body_range: &Range<usize>,
     iv: &InductionVar,
     per_vector: i64,
-) -> Result<(), String> {
+) -> Result<Vec<OverlapCheck>, String> {
     let around: Vec<Access> = accesses
         .iter()
         .enumerate()
         .filter(|(p, _)| !body_range.contains(p))
         .map(|(_, a)| a.clone())
         .collect();
-    if let Some(conflict) = window_conflict(&around, iv, per_vector, alias, egraph) {
-        return Err(format!("outside the inner loop, {conflict}"));
-    }
-    let stores = || accesses.iter().filter(|s| s.is_store);
-    let apart = |load| stores().all(|s| disjoint(load, s, iv, alias, egraph));
-    if !accesses[body_range.clone()].iter().all(apart) {
-        return Err("a load in the inner loop that may read what the nest stores".into());
-    }
-    Ok(())
+    overlap_checks(&around, iv, per_vector, alias, egraph)
+        .map_err(|conflict| format!("outside the inner loop, {conflict}"))
 }
+
+/// Returns what to ask on entry about each load of the inner loop and each store of
+/// the nest that are not proved apart, or why asking would not settle it. `spans` are
+/// the outer and the inner counter's.
+fn range_checks(
+    egraph: &EGraph,
+    alias: &AliasInfo,
+    accesses: &[Access],
+    body_range: &Range<usize>,
+    iv: &InductionVar,
+    spans: Option<(Span, Span)>,
+) -> Result<Vec<RangeCheck>, String> {
+    let mut checks = Vec::new();
+    for load in &accesses[body_range.clone()] {
+        for store in accesses.iter().filter(|s| s.is_store) {
+            if disjoint(load, store, iv, alias, egraph) {
+                continue;
+            }
+            let (outer, inner) = spans
+                .clone()
+                .ok_or("a load that may read what the nest stores, over an unknown range")?;
+            let rises = |a: &Access| a.per_iteration(iv).is_some_and(|step| step >= 0);
+            if !rises(load) || !rises(store) || !inner.moves_linearly(egraph, load.addr) {
+                return Err("a load in the inner loop that may read what the nest stores".into());
+            }
+            let reach = |a: &Access| Reach {
+                addr: a.addr,
+                bytes: a.bytes,
+            };
+            checks.push(RangeCheck {
+                load: reach(load),
+                store: reach(store),
+                outer,
+                inner,
+            });
+        }
+    }
+    if checks.len() > MAX_RANGE_CHECKS {
+        return Err("too many pairs of accesses to compare on entry".into());
+    }
+    Ok(checks)
+}
+
+/// The most pairs of accesses compared on entry to a nest. Each is about a dozen
+/// instructions, which a short nest does not earn back.
+const MAX_RANGE_CHECKS: usize = 4;
 
 /// What the analysis of a nest settled, for [`splice_outer`].
 struct Shape {
     outer_id: BlockId,
     preheader_idx: usize,
-    counter_idx: usize,
-    init: i64,
     outer_types: Vec<Type>,
     inner_params: Vec<InnerParam>,
     /// The inner header's test, uniform.
@@ -468,7 +519,10 @@ struct Shape {
     param_steps: BTreeMap<ClassId, i64>,
     lanes: Lanes,
     per_vector: i64,
-    vec_bound: i64,
+    vec_bound: VecBound,
+    /// What must not hold on entry for the vector nest to run at all.
+    checks: Vec<OverlapCheck>,
+    ranges: Vec<RangeCheck>,
 }
 
 /// Put a vector nest between the outer preheader and the outer header:
@@ -480,7 +534,8 @@ fn splice_outer(
     egraph: &mut EGraph,
     shape: &Shape,
     groups: &[Group],
-    counter: ClassId,
+    counter: &Counter,
+    entry_params: &BTreeMap<ClassId, ClassId>,
 ) -> Result<Vec<BlockId>, String> {
     let lanes = shape.lanes;
     let ids: [BlockId; 5] = std::array::from_fn(|_| func.fresh_block_id());
@@ -511,7 +566,7 @@ fn splice_outer(
     }
     let mut tr = Translator {
         lanes,
-        counter,
+        counter: counter.class,
         induction_param: (vec_outer, arity as u32),
         induction: None,
         substitution,
@@ -563,19 +618,29 @@ fn splice_outer(
     let [pre_ops, body_ops, post_ops] = parts;
 
     // The outer counter steps a vector at a time, the induction vector with it.
-    let counter_ty = shape.outer_types[shape.counter_idx].clone();
-    let vec_j = outer_params[shape.counter_idx];
-    let bound = constant(egraph, shape.vec_bound, &counter_ty);
-    let keep_going = egraph.add_op(PureOp::Icmp(CondCode::Slt), &[vec_j, bound]);
-    let step = constant(egraph, shape.per_vector, &counter_ty);
+    let vec_j = outer_params[counter.param_idx];
+    let entry = Entry {
+        params: entry_params,
+        loop_defined: &shape.loop_defined,
+    };
+    let bound = entry_bound(
+        egraph,
+        counter,
+        &shape.vec_bound,
+        &entry,
+        &shape.checks,
+        &shape.ranges,
+    )?;
+    let order = counter.vector_test();
+    let keep_going = egraph.add_op(PureOp::Icmp(order), &[vec_j, bound]);
+    let step = constant(egraph, shape.per_vector, &counter.ty);
     let mut next = outer_params.clone();
-    next[shape.counter_idx] = egraph.add_op(PureOp::Add, &[vec_j, step]);
+    next[counter.param_idx] = egraph.add_op(PureOp::Add, &[vec_j, step]);
     let mut entry_extra = Vec::new();
     let mut outer_types = shape.outer_types.clone();
     if let Some(induction) = induction {
         outer_types.push(Type::V128);
-        let start = lanes_add(lanes, lanes.splat_bits(shape.init), lanes.iota_bits());
-        entry_extra.push(Translator::vec(egraph, VecOp::Const(start), &[]));
+        entry_extra.push(induction_start(egraph, counter, lanes, shape.per_vector));
         let by = VecOp::Const(lanes.splat_bits(shape.per_vector));
         let by = Translator::vec(egraph, by, &[]);
         next.push(Translator::vec(egraph, VecOp::Add(lanes), &[induction, by]));
@@ -608,13 +673,7 @@ fn splice_outer(
         true_args: TermArgs::Classes(vec![]),
         false_args: TermArgs::Classes(false_args),
     };
-    let outer_test = branch(
-        keep_going,
-        CondCode::Slt,
-        vec_pre,
-        shape.outer_id,
-        outer_params,
-    );
+    let outer_test = branch(keep_going, order, vec_pre, shape.outer_id, outer_params);
     block(vec_outer, outer_types, vec![], outer_test);
     block(vec_pre, vec![], pre_ops, jump(vec_inner, entry_args));
     let inner_test = branch(cond, shape.cc, vec_body, vec_post, vec![]);

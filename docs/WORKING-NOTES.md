@@ -41,15 +41,55 @@ wrong.
 
 ## Roadmap
 
-A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
+A known bug comes before any item here. In order: the features a real program or kernel needs
+come first, then speed.
+
+### Features
+
+1. **Atomics and volatile.** Both are accesses the memory passes may not move, merge, drop or
+  repeat, so they share the groundwork. *First*: list every pass that reads `EffectfulOp::Load`
+  and `Store` (forwarding, DSE, store joining, LICM, carry, the vectorizer, `emit::mem_fold`,
+  the scheduler's barrier groups) and add a `volatile` flag each one respects. Then the atomic
+  operations: load, store, exchange, compare-exchange, fetch-and-op and fence. x86 gives plain
+  loads and stores acquire and release order, so only a sequentially consistent store, the
+  read-modify-writes and the full fence need an instruction of their own. Test with two threads
+  through pthreads as well as by value.
+
+2. **Debug info.** *First*: `.eh_frame`, which gives a backtrace through optimized code and is
+  the prologue and epilogue described, then a DWARF line table, which needs a source position
+  carried from tinyc through the IR to each instruction. Variables come last and at `-O0` only,
+  where every value has a frame slot.
+
+3. **Bare-metal code**, enough to compile a small kernel. The red zone is already a choice of
+  `x86::abi::compute_frame_layout`, so turning it off is an option. *First*: that and a mode
+  that uses no SSE register, which an interrupt handler needs. Then naked functions, inline
+  asm, a section and alignment per symbol, and the kernel code model. Done when a kernel boots
+  under QEMU and prints to the serial port.
+
+4. **The Windows calling convention.** *First*: per function, as `ms_abi`, which gcc has on
+  Linux too, so `gen_abi.py` can check it here against gcc. It differs in the argument registers
+  (four, by position), 32 bytes of shadow space, `rdi`, `rsi` and `xmm6` to `xmm15` saved by the
+  callee, and no red zone. `src/x86/abi.rs` states today's convention as constants that the
+  allocator, the clobber lists and lowering read directly, so those become a value first. A
+  Windows program also needs COFF objects, unwind tables and stack probes: a separate step.
+
+### Speed
+
+Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **Programs that are not ours.** Every number above is from 24 kernels written for this
+5. **A multiple of the counter by a value the loop does not change.** `b[k * n + j]` does an
+  `imul` and a `movsxd` every round, since `compile::lsr` takes constant strides only. The
+  vectorized product with a size argument takes 47M cycles where the same one of constant size
+  takes 38M. *First*: a running sum stepped by `n * 4`, with the sign extension taken off as
+  it is for a constant stride.
+
+6. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-2. **Vectorizer: what is left.** Legality is one rule
-  (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
+7. **Vectorizer: what is left.** Legality is one rule
+  (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
   An `if` becomes a mask (`vectorize/flatten.rs`), and a store in one arm puts back what was there. Still refused:
@@ -65,18 +105,14 @@ where one target and one e-graph can do what gcc and clang do not.
   for loops of constant length only: one with a length known at run time needs a loop for
   the vectors left over.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
-  with the inner loop storing nothing and every load proved apart from every
-  store; a pointer-parameter nest is refused on aliasing alone, where gcc
-  emits a runtime overlap check. `overlap_checks` does not carry over as it is: the inner
-  loop's loads sweep a range, so the check has to compare ranges. Not reachable yet: min/max reductions: a max loop is `p = Select(v > p, v, p)`, whose condition reads the total,
+  with the inner loop storing nothing and every load apart from every store, proved or
+  compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: min/max reductions: a max loop is `p = Select(v > p, v, p)`, whose condition reads the total,
   and `reduce::step_of` takes only a step that adds to it. An outer loop's chains still have
   to be free of branches.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
-  known only at run time. Refused: a runtime limit counted down to, and an outer loop with
-  a runtime bound.
-  *First*: a nest whose outer bound is a runtime value, through `Counter::vector_bound` as
-  flat loops have it, and time a matrix product with a size argument.
+  known only at run time. Refused: a runtime limit counted down to.
+  *First*: min/max reductions. Time a max loop by hand before building it.
 
 ### Small, each measured or seen once
 
