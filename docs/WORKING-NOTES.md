@@ -66,7 +66,7 @@ come first, then speed.
 3. **Bare-metal code**, enough to compile a small kernel. `CompileOptions::red_zone` and `sse`
   are there. *First*: naked functions, which need inline asm to have a body. Then a section and
   alignment per symbol, and the kernel code model. Done when a kernel boots under QEMU and
-  prints to the serial port (QEMU is not installed here: `qemu-system-x86`).
+  prints to the serial port (`qemu-system-x86_64 -accel tcg -display none -serial stdio`).
 
 4. **The Windows calling convention.** *First*: per function, as `ms_abi`, which gcc has on
   Linux too, so `gen_abi.py` can check it here against gcc. It differs in the argument registers
