@@ -23,10 +23,10 @@ queens.c	O1	139	543	4	12	26	5
 sieve.c	O0	253	1410	63	84	42	44
 sieve.c	O1	73	346	0	0	12	1
 sort_insert.c	O0	442	2495	107	140	89	89
-sort_insert.c	O1	96	380	0	0	20	3
+sort_insert.c	O1	96	381	0	0	20	3
 sort_quick.c	O0	489	2606	120	170	87	85
-sort_quick.c	O1	122	480	0	0	31	3
+sort_quick.c	O1	122	482	0	0	31	3
 strops.c	O0	565	2761	136	177	112	111
 strops.c	O1	130	544	0	0	18	6
 struct_walk.c	O0	398	2196	92	124	82	83
-struct_walk.c	O1	257	1047	0	0	40	8
+struct_walk.c	O1	229	1047	0	0	37	5

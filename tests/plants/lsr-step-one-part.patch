@@ -1,0 +1,14 @@
+A counter stepped in several parts is taken to step by the first of them.
+check: bash tests/fuzz/run_fuzz.sh 200 index
+
+--- a/src/compile/indvar.rs
++++ b/src/compile/indvar.rs
+@@ -384,7 +384,7 @@
+             Op::Pure(PureOp::Sub) => (x, k(y)?.checked_neg()?),
+             _ => return None,
+         };
+-        total = total.checked_add(part)?;
++        total = part;
+         c = egraph.unionfind.find_immutable(rest);
+     }
+     None

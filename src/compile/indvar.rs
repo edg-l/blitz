@@ -349,7 +349,9 @@ pub(super) fn header_arg(
         _ => None,
     }
 }
-/// `c` as `base + k` (or `base - k`), for a constant `k`.
+/// `c` as `base + k` (or `base - k`), for a constant `k`, which may be added in
+/// several parts: a body holding four copies of a round ends in
+/// `(((i + 4) + 4) + 4) + 4`.
 ///
 /// A parameter a back edge passes back untouched has step 0, and saying so is
 /// what makes a value the loop only *carries* -- a bound, a base, an outer
@@ -358,27 +360,39 @@ pub(super) fn header_arg(
 /// is defined in the loop by its rule, which is right for the recurrence and
 /// wrong for everything riding beside it.
 pub(super) fn increment_of(egraph: &EGraph, c: ClassId, base: ClassId) -> Option<i64> {
-    if egraph.unionfind.find_immutable(c) == base {
-        return Some(0);
-    }
-    let node = single_node(egraph, c)?;
-    let (x, y) = (
-        egraph
-            .unionfind
-            .find_immutable(node.children.first().copied()?),
-        egraph
-            .unionfind
-            .find_immutable(node.children.get(1).copied()?),
-    );
     let k = |c: ClassId| egraph.get_constant(c).map(|(v, _)| v);
-    match node.op {
-        Op::Pure(PureOp::Add) if x == base => k(y),
-        Op::Pure(PureOp::Add) if y == base => k(x),
-        // `i - 1`, which is how a loop counting down is written.
-        Op::Pure(PureOp::Sub) if x == base => k(y)?.checked_neg(),
-        _ => None,
+    let mut c = egraph.unionfind.find_immutable(c);
+    let mut total = 0i64;
+    // Each round of the search takes off one addition, and `MAX_PARTS` ends it on a class
+    // that holds a sum of itself.
+    for _ in 0..=MAX_PARTS {
+        if c == base {
+            let bits = egraph.class(c).ty.bit_width();
+            let fits = bits >= 64 || (total << (64 - bits)) >> (64 - bits) == total;
+            return fits.then_some(total);
+        }
+        let node = single_node(egraph, c)?;
+        let &[x, y] = node.children.as_slice() else {
+            return None;
+        };
+        let (rest, part) = match node.op {
+            Op::Pure(PureOp::Add) => match k(y) {
+                Some(part) => (x, part),
+                None => (y, k(x)?),
+            },
+            // `i - 1`, which is how a loop counting down is written.
+            Op::Pure(PureOp::Sub) => (x, k(y)?.checked_neg()?),
+            _ => return None,
+        };
+        total = total.checked_add(part)?;
+        c = egraph.unionfind.find_immutable(rest);
     }
+    None
 }
+
+/// The most constants [`increment_of`] adds up.
+const MAX_PARTS: usize = 32;
+
 /// A linear combination of leaf classes plus a constant: `stack + i*4 - 4` is
 /// `{stack: 1, i: 4}` and `-4`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -709,5 +723,36 @@ pub(super) fn single_node(egraph: &EGraph, c: ClassId) -> Option<&ENode> {
     match class.nodes.as_slice() {
         [node] => Some(node),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::types::Type;
+
+    #[test]
+    fn a_step_may_be_added_in_parts() {
+        let mut g = EGraph::new();
+        let i = g.add_op(PureOp::Param(0, Type::I32), &[]);
+        let other = g.add_op(PureOp::Param(1, Type::I32), &[]);
+        let k = |g: &mut EGraph, v| g.add_op(PureOp::Iconst(v, Type::I32), &[]);
+        let (four, one, half) = (k(&mut g, 4), k(&mut g, 1), k(&mut g, 1 << 30));
+        assert_eq!(increment_of(&g, i, i), Some(0));
+
+        let mut sum = i;
+        for parts in 1..=4 {
+            sum = g.add_op(PureOp::Add, &[sum, four]);
+            assert_eq!(increment_of(&g, sum, i), Some(4 * parts));
+        }
+        let less = g.add_op(PureOp::Sub, &[sum, one]);
+        assert_eq!(increment_of(&g, less, i), Some(15));
+        assert_eq!(increment_of(&g, less, other), None);
+
+        // Together the parts wrap, so no step of the type says what they do.
+        let once = g.add_op(PureOp::Add, &[i, half]);
+        let twice = g.add_op(PureOp::Add, &[once, half]);
+        assert_eq!(increment_of(&g, once, i), Some(1 << 30));
+        assert_eq!(increment_of(&g, twice, i), None);
     }
 }

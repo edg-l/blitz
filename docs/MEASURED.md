@@ -19,6 +19,8 @@ when a loop is slower than its instructions explain, and add to it.
 - Dropping one instruction can make a loop slower, through how the rest fall into groups: [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
 - A 21-byte loop that straddles two 64-byte lines runs 13% slower than in one, and more than 8 branches in a
   line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
+- Four arithmetic operations leave in one cycle and a fifth waits for the next, so one redundant `movzx` took a
+  byte-compare loop from 1 cycle a round to 2: [A step added in four parts hid the counter](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
 **Finding bugs**
@@ -48,6 +50,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **Loops**
 
+- [A step added in four parts hid the counter: 10.2% on `struct_fields`](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - [A multiple of the counter as a running sum](#a-multiple-of-the-counter-as-a-running-sum)
 - [A preheader with one entry passes its values through](#a-preheader-with-one-entry-passes-its-values-through)
 - [Loop strength reduction](#loop-strength-reduction)
@@ -2771,6 +2774,46 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+
+## A step added in four parts hid the counter: 10.2% on `struct_fields`
+
+Its update loop holds four vectors a round, and took 1540 cycles against gcc's 1226. By hand, on the whole kernel:
+
+```
+lanes stored with `movd [m], xmm`                 -8.1%
+copies 2 to 4 step the first one's pointer        -4.4%
+both                                             -10.6%, gcc's speed
+```
+
+- **The pointer.** `vectorize::repeat` leaves the counter's next value as `(((i + 4) + 4) + 4) + 4`, and
+  `indvar::increment_of` read a single addition. No loop pass found a counter in any repeated vector loop. It now adds
+  the parts up.
+- **The store.** `mem_fold` turned a load and a `movd` into `movss xmm, [m]`, and nothing did the reverse.
+
+**Finding the counter alone made `byte_copy` 74% slower.** `lsr` left `[base + i*4]` to the encoding and made a pointer
+for `[base + (i + 4)*4]`, which the encoding holds too, in its displacement, when `i + 4` cannot wrap.
+`is_addressing_mode` now says so, and only addresses with a larger scale get the pointer.
+
+The 74% came from elsewhere in that kernel: other registers left a redundant `movzx r10, r14b` in a loop that compares
+two arrays of bytes. Patched in the binary, cycles for 13.4M rounds:
+
+| in place of the `movzx` | cycles, whole program |
+|---|---|
+| the loop without it, as before | 20.7M |
+| a `nop` | 21.1M |
+| `mov r10d, r14d` | 25.1M |
+| the `movzx` | 35.1M |
+| the `movzx`, its result unread | 35.0M |
+
+The loop is two loads and four arithmetic operations, counting a compare and its branch as one. AMD's guide for Zen 3
+allows four arithmetic operations in a group of six, so it leaves in one cycle. The `movzx` is a fifth: every round
+takes a second cycle, whether or not anything waits for the result. A copy needs no arithmetic unit and a `nop`
+nothing at all.
+
+```
+cycles      struct_fields -10.2%; 5 of 40 kernels changed, the others within 0.5%
+codesize    changed programs: -O1 insts -1.3%  bytes +0.2%  reloads -25%
+```
 
 ## Division by a constant: 12.8% on `struct_fields`
 

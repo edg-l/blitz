@@ -15,6 +15,8 @@
 
 ### Changed
 
+- A vector loop that does several vectors a round steps a pointer where the addressing mode does not hold the
+  address, and stores single lanes straight from the vector register.
 - Division and remainder by a constant are multiplies and shifts, for every integer type: 36% to 51% fewer
   cycles in a loop that waits for each quotient.
 - A chain of shifts and xors over one value, as in a CRC computed bit by bit, is read from one or two

@@ -25,7 +25,9 @@
 //!
 //! **A load into a vector register does fold.** `mov r, [m]; movd x, r` is
 //! `movss x, [m]`, which clears the lanes above as `movd` does. It saves the trip
-//! through a general register, one per lane where a vector is gathered.
+//! through a general register, one per lane where a vector is gathered. The other way
+//! round, `movd r, x; mov [m], r` is `movss [m], x`, one per lane where a vector is
+//! scattered.
 //!
 //! Only 32- and 64-bit accesses fold. A narrow one is a widening load, 32-bit
 //! arithmetic and a truncating store, whose flags are those of the wide result.
@@ -61,6 +63,7 @@ pub fn fold_memory_updates(
         for at in block.range.clone() {
             block.fold_into_store(at);
             block.fold_into_vector_load(at);
+            block.fold_into_vector_store(at);
             block.fold_into_float(at);
         }
     }
@@ -151,6 +154,51 @@ impl Block<'_> {
         };
         self.removed.insert(load_at);
         Some(())
+    }
+
+    /// `movd r, x; mov [m], r` becomes `movss [m], x`, and `movq` becomes `movsd`.
+    fn fold_into_vector_store(&mut self, at: usize) -> Option<()> {
+        let MachInst::MovMR {
+            size,
+            addr,
+            src: Operand::Reg(value),
+        } = self.insts[at].clone()
+        else {
+            return None;
+        };
+        if reads(&addr, value) || !self.dead_after(at, value) {
+            return None;
+        }
+        let (take_at, src) = self.lane_reaching(at, value, size)?;
+        self.insts[at] = match size {
+            OpSize::S32 => MachInst::MovssMR { addr, src },
+            _ => MachInst::MovsdMR { addr, src },
+        };
+        self.removed.insert(take_at);
+        Some(())
+    }
+
+    /// The `movd value, x` of `size` that reaches `at`, and `x`, if `x` still holds the
+    /// lane there and nothing between reads `value`.
+    fn lane_reaching(&self, at: usize, value: Reg, size: OpSize) -> Option<(usize, Operand)> {
+        let mut written: Vec<Reg> = Vec::new();
+        for (i, inst) in self.before(at) {
+            let defs = inst.defs();
+            if defs.contains(&value) {
+                let (src, taken) = match inst {
+                    MachInst::MovdFromXmm { src, .. } => (src, OpSize::S32),
+                    MachInst::MovqFromXmm { src, .. } => (src, OpSize::S64),
+                    _ => return None,
+                };
+                let moves = taken == size && !inst.uses().iter().any(|x| written.contains(x));
+                return moves.then(|| (i, src.clone()));
+            }
+            if inst.uses().contains(&value) {
+                return None;
+            }
+            written.extend(defs);
+        }
+        None
     }
 
     /// `movsd y, [m]; addsd x, y` becomes `addsd x, [m]`.
@@ -581,6 +629,34 @@ mod tests {
         // `movd` of a value loaded 64 bits wide reads half of it.
         let mixed = vec![wide, movd(Reg::RCX)];
         assert_eq!(fold(mixed.clone()), mixed);
+    }
+
+    #[test]
+    fn a_lane_only_memory_wants_goes_straight_there() {
+        let lane = Operand::Reg(Reg::XMM3);
+        let take = MachInst::MovdFromXmm {
+            dst: Operand::Reg(Reg::RCX),
+            src: lane.clone(),
+        };
+        let shuffle = |dst| MachInst::Pshufd {
+            dst: Operand::Reg(dst),
+            src: lane.clone(),
+            imm: 1,
+        };
+        let put = store(Reg::RDI, Reg::RCX);
+        let expected = MachInst::MovssMR {
+            addr: at(Reg::RDI),
+            src: lane.clone(),
+        };
+        let apart = vec![take.clone(), shuffle(Reg::XMM1), put.clone()];
+        assert_eq!(fold(apart), vec![shuffle(Reg::XMM1), expected]);
+
+        let lane_overwritten = vec![take.clone(), shuffle(Reg::XMM3), put.clone()];
+        assert_eq!(fold(lane_overwritten.clone()), lane_overwritten);
+        let read_again = vec![take.clone(), put, mov(Reg::RAX, Reg::RCX)];
+        assert_eq!(fold(read_again.clone()), read_again);
+        let through_the_lane = vec![take, store(Reg::RCX, Reg::RCX)];
+        assert_eq!(fold(through_the_lane.clone()), through_the_lane);
     }
 
     #[test]

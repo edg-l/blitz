@@ -144,8 +144,8 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 
 | | vs gcc 14.2 | vs clang 23.1 |
 |---|:---:|:---:|
-| **Geometric mean, all 40** | **0.73** | **0.97** |
-| The first 24 | 0.78 | 0.97 |
+| **Geometric mean, all 40** | **0.73** | **0.96** |
+| The first 24 | 0.77 | 0.96 |
 | The last 12 | 0.71 | 0.95 |
 | The last 12 without the three blitz vectorizes and the CRC | 1.05 | 1.08 |
 | Best | 0.15 | 0.19 |
@@ -159,7 +159,7 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 | `blend_pixels` | 0.15 | 0.19 |
 | `particles` | 0.29 | 0.96 |
 | `call_inlinable` | 0.30 | 0.34 |
-| `array_stride` | 0.38 | 0.93 |
+| `array_stride` | 0.38 | 0.92 |
 | `bitscan` | 0.43 | 0.95 |
 | `branchy_filter` | 0.44 | 0.94 |
 | `min_max` | 0.45 | 1.53 |
@@ -168,7 +168,7 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 | `tail_recursion` | 0.57 | 1.80 |
 | `early_exit` | 0.61 | 1.47 |
 | `accum_pair` | 0.60 | 0.85 |
-| `byte_copy` | 0.61 | 0.41 |
+| `byte_copy` | 0.62 | 0.41 |
 | `global_random` | 0.72 | 0.81 |
 | `crc_bits` | 0.32 | 1.24 |
 | `heat_grid` | 0.77 | 1.21 |
@@ -195,7 +195,7 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 | `float_reduce` | 1.14 | 1.09 |
 | `sort_search` | 1.14 | 1.05 |
 | `read_numbers` | 1.18 | 1.11 |
-| `struct_fields` | 1.11 | 1.16 |
+| `struct_fields` | 1.00 | 1.04 |
 
 </details>
 

@@ -89,8 +89,8 @@ use super::cfg::{DomOrder, compute_idom, compute_rpo, predecessor_indices};
 use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, bounded_induction_vars, entry_values, header_edges,
-    induction_vars, is_invariant, linear_form, loop_linear_form, push_header_arg, rebuild_at_entry,
-    single_node,
+    increment_of, induction_vars, is_invariant, linear_form, loop_linear_form, push_header_arg,
+    rebuild_at_entry, single_node,
 };
 use super::licm::{ExtraRoots, LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -714,12 +714,19 @@ fn affine_addresses(
         }
     }
 
+    let preds = predecessor_indices(func);
+    let largest: BTreeMap<ClassId, u64> =
+        bounded_induction_vars(func, egraph, loop_info, &|| &preds[..])
+            .into_iter()
+            .collect();
+
     let mut out: Vec<Candidate> = Vec::new();
     for addr in addresses {
         let encoded = is_addressing_mode(
             egraph,
             addr,
             ivs,
+            &largest,
             invariants.param_steps,
             invariants.loop_defined,
             invariants.cache,
@@ -849,7 +856,10 @@ fn recomputed_classes(egraph: &EGraph, c: ClassId, facts: &LoopFacts) -> usize {
     seen.len()
 }
 
-/// Whether `c` is `base + iv * scale`, which one `[base + index*scale]` encodes.
+/// Whether `c` is `base + iv * scale`, which one `[base + index*scale]` encodes, or
+/// `base + (iv + k) * scale`, whose constant goes in the displacement. The second needs
+/// `iv + k` not to wrap: `sext(iv + k)` is then `iv + k`, and `largest` holds the
+/// greatest value of each counter that is never negative.
 ///
 /// **This is what makes strength reduction on x86-64 a much narrower win than
 /// the textbook describes.** A scaled index is part of every load and store's
@@ -862,6 +872,7 @@ fn is_addressing_mode(
     egraph: &EGraph,
     c: ClassId,
     ivs: &[InductionVar],
+    largest: &BTreeMap<ClassId, u64>,
     param_steps: &BTreeMap<ClassId, i64>,
     loop_defined: &BTreeSet<ClassId>,
     invariant_cache: &mut HashMap<ClassId, bool>,
@@ -893,7 +904,16 @@ fn is_addressing_mode(
         index = egraph.unionfind.find_immutable(node.children[0]);
     }
 
-    ivs.iter().any(|iv| iv.step != 0 && iv.class == index)
+    ivs.iter().filter(|iv| iv.step != 0).any(|iv| {
+        let Some(offset) = increment_of(egraph, index, iv.class) else {
+            return false;
+        };
+        let max = (1i128 << (egraph.class(iv.class).ty.bit_width() - 1)) - 1;
+        offset == 0
+            || largest
+                .get(&iv.class)
+                .is_some_and(|&most| i128::from(most) + i128::from(offset) <= max)
+    })
 }
 
 /// `c` without the scale of 1, 2, 4 or 8 that an addressing mode applies itself.
