@@ -1,7 +1,8 @@
-// A kernel for QEMU, all of it compiled by tinyc. It enters 64-bit mode, takes timer
+// A kernel for QEMU, all of it compiled by tinyc. It runs in the top 2 GiB of the address
+// space, as Linux does, where an address cut to 32 bits is a wrong one. It takes timer
 // interrupts while functions with small frames work, and checks that the interrupts left
-// them alone. What it finds goes to the serial port, and the machine is turned off with
-// an exit status that says whether all is well.
+// them alone. What it finds goes to the serial port, and the machine is turned off with an
+// exit status that says whether all is well.
 //
 // The CPU starts out with SSE turned off, so an SSE instruction anywhere is a fault, and
 // an interrupt handler runs on the stack of what it interrupts, so anything below RSP is
@@ -17,23 +18,28 @@ volatile int faults;
 // The limit and the address that `lidt` reads, as the 10 bytes behind the padding.
 short idt_pointer[8];
 
-// 32-bit code, without paging: maps the first GiB onto itself in 2 MiB pages, turns on
-// 64-bit mode and goes on in `enter`. The linker script puts it in front.
+// 32-bit code, without paging and at its physical address, where the linker script puts it.
+// Everything else is linked KERNEL = 0xFFFFFFFF80000000 above where it is loaded, so an
+// address of it plus 0x80000000 is the physical one. This maps the first GiB in 2 MiB pages,
+// both onto itself and at KERNEL, turns on 64-bit mode and goes on in `enter`.
 __attribute__((naked, section(".boot"))) void start(void) {
     asm(".code32\n"
         "cli\n"
-        "movl $stack + 16384, %esp\n"
-        "movl $page_tables + 0x1003, page_tables\n"
-        "movl $page_tables + 0x2003, page_tables + 0x1000\n"
-        "movl $page_tables + 0x2000, %edi\n"
+        "movl $page_tables + 0x80000000, %ebx\n"
+        "leal 0x1003(%ebx), %eax\n"
+        "movl %eax, (%ebx)\n"
+        "movl %eax, 0xFF8(%ebx)\n"        // Entry 511: the top 512 GiB.
+        "leal 0x2003(%ebx), %eax\n"
+        "movl %eax, 0x1000(%ebx)\n"
+        "movl %eax, 0x1FF0(%ebx)\n"       // Entry 510: the second GiB from the top.
+        "leal 0x2000(%ebx), %edi\n"
         "movl $0x83, %eax\n"
         "1: movl %eax, (%edi)\n"
         "addl $8, %edi\n"
         "addl $0x200000, %eax\n"
         "cmpl $0x40000083, %eax\n"
         "jne 1b\n"
-        "movl $page_tables, %eax\n"
-        "movl %eax, %cr3\n"
+        "movl %ebx, %cr3\n"
         "movl $0x20, %eax\n"          // CR4.PAE, and no CR4.OSFXSR
         "movl %eax, %cr4\n"
         "movl $0xC0000080, %ecx\n"    // EFER.LME
@@ -43,11 +49,14 @@ __attribute__((naked, section(".boot"))) void start(void) {
         "movl $0x80000011, %eax\n"    // CR0.PG, CR0.ET and CR0.PE
         "movl %eax, %cr0\n"
         "lgdt 3f\n"
-        "ljmp $8, $enter\n"
+        "ljmp $8, $4f\n"
         ".balign 8\n"
         "2: .quad 0, 0x00209A0000000000, 0x0000920000000000\n"
         "3: .word 23\n"
-        ".long 2b\n");
+        ".long 2b\n"
+        ".code64\n"
+        "4: movq $enter, %rax\n"
+        "jmp *%rax\n");
 }
 
 __attribute__((naked)) void enter(void) {
@@ -55,6 +64,7 @@ __attribute__((naked)) void enter(void) {
         "movw %ax, %ds\n"
         "movw %ax, %es\n"
         "movw %ax, %ss\n"
+        "movq $stack + 16384, %rsp\n"
         "xorl %ebp, %ebp\n"
         "call main\n"
         "1: hlt\n"
@@ -100,13 +110,13 @@ __attribute__((naked)) void fault_entry(void) {
 
 long timer_address(void) {
     long address;
-    asm("movl $timer_entry, %k0" : "=r"(address));
+    asm("movq $timer_entry, %0" : "=r"(address));
     return address;
 }
 
 long fault_address(void) {
     long address;
-    asm("movl $fault_entry, %k0" : "=r"(address));
+    asm("movq $fault_entry, %0" : "=r"(address));
     return address;
 }
 

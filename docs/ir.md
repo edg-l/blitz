@@ -406,7 +406,8 @@ them off.
 
 Two options are for kernels. `red_zone: false` keeps every frame above RSP, where an interrupt
 on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a floating-point
-value is then an error.
+value is then an error. Code and data are reached relative to RIP, so a kernel can be linked
+anywhere, as long as it all fits in 2 GiB.
 
 What cannot be written as IR, such as where an interrupt enters, goes in as machine code:
 `ObjectFile::append_code(name, placement, code, relocations, line)` adds it as a function of

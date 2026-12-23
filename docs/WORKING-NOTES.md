@@ -63,12 +63,11 @@ come first, then speed.
   - Types tinyc has no use for: variants for tagged enums, unions, typedefs.
   - Columns in the line table, for stepping within a line.
 
-3. **Bare-metal code: what is left.** `tests/kernel/kernel.c` boots under QEMU, takes interrupts
-  and prints, with `red_zone` and `sse` off, naked functions, `asm` statements and symbols with
-  a section and an alignment. *First*: the kernel code model (addresses in the top 2 GiB,
-  `Abs32S`). `asm` statements have no `asm goto`, no operand
-  in an XMM register and one result in a register (tinyc stores the others to a slot), each to
-  be added when a program needs it.
+3. **Bare-metal code: what is left**, each only when a program needs it. `tests/kernel/kernel.c`
+  boots under QEMU in the top 2 GiB, takes interrupts and prints. Code reaches everything
+  relative to RIP, so it needs no kernel code model to run there. `asm` statements have no
+  `asm goto`, no operand in an XMM register and one result in a register (tinyc stores the
+  others to a slot).
 
 4. **Thread-local variables.** Neither `_Thread_local` nor a way to say it in the IR exists.
   *First*: the local-exec model, for a variable of the program itself: `.tdata` and `.tbss`
