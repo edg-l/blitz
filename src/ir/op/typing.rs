@@ -348,7 +348,7 @@ fn has_lea(ty: &Type) -> bool {
 fn pseudo(op: &PseudoOp, operands: &Operands) -> Type {
     match op {
         PseudoOp::LoadResult(_, ty)
-        | PseudoOp::CallResult(_, ty)
+        | PseudoOp::CallResult(_, ty, _)
         | PseudoOp::SyncResult(_, _, ty) => {
             operands.count(0);
             ty.clone()
@@ -359,7 +359,7 @@ fn pseudo(op: &PseudoOp, operands: &Operands) -> Type {
         }
         PseudoOp::StoreBarrier
         | PseudoOp::SyncBarrier(_)
-        | PseudoOp::VoidCallBarrier
+        | PseudoOp::VoidCallBarrier(..)
         | PseudoOp::TerminatorArgs(_)
         | PseudoOp::BranchCond => Type::I64,
         PseudoOp::SpillStore(_)

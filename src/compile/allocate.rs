@@ -1,6 +1,8 @@
 //! Splitting and register allocation: every VReg of the ordered schedules ends in
 //! a register or a frame slot.
 
+use crate::regalloc::coloring::RegisterFile;
+use crate::x86::reg::RegSet;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -90,16 +92,17 @@ pub(super) fn allocate(
     groups: &mut [order::BlockGroups],
 ) -> Result<Allocated, CompileError> {
     let func = st.func;
-    let entry_has_calls = func.blocks[0]
-        .ops
-        .iter()
-        .any(|op| matches!(op, EffectfulOp::Call { .. }));
+    let overwritten_by = |op: &EffectfulOp| match op {
+        EffectfulOp::Call { conv, .. } => conv.caller_saved(),
+        _ => RegSet::EMPTY,
+    };
+    let overwritten = func.blocks[0].ops.iter().map(overwritten_by);
     let mut fixed = FixedInputs {
         param_vregs: assign_param_vregs_from_map(
             func,
             &st.class_to_vreg,
             st.egraph,
-            entry_has_calls,
+            overwritten.fold(RegSet::EMPTY, RegSet::union),
             &st.arg_locs,
         ),
         call_arg_precolors: call_precolors(func),
@@ -166,7 +169,10 @@ fn run_allocator(
         block_params: &inputs.block_params,
         copy_pairs: &inputs.copy_pairs,
         loop_depths: &fixed.loop_depths,
-        uses_frame_pointer: st.frame_pointer,
+        registers: RegisterFile {
+            frame_pointer: st.frame_pointer,
+            conv: st.func.conv,
+        },
     };
     allocator(&request, &mut st.slots, &mut st.vreg_types)
 }

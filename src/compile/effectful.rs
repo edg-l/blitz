@@ -1,5 +1,6 @@
 //! Lowers loads, stores and calls.
 
+use crate::ir::call_conv::CallConv;
 use std::sync::Arc;
 
 use crate::egraph::extract::VReg;
@@ -10,8 +11,8 @@ use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
-    ArgLoc, ArgSrc, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR, assign_args,
-    sequentialize_copies, setup_call_args, stack_arg_bytes,
+    ArgLoc, ArgSrc, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR, sequentialize_copies,
+    setup_call_args,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
@@ -294,14 +295,16 @@ impl Site<'_> {
             func: callee,
             arg_tys,
             ret_tys,
+            conv,
             variadic,
             ..
         } = self.op
         else {
             return Err(self.error("not a call"));
         };
-        let locs = assign_args(arg_tys);
-        let mut insts = setup_call_args(arg_tys, &self.argument_sources(&locs)?, SCRATCH_GPR);
+        let locs = conv.assign_args(arg_tys);
+        let mut insts =
+            setup_call_args(*conv, arg_tys, &self.argument_sources(&locs)?, SCRATCH_GPR);
         let mut reads: Vec<Reg> = locs
             .iter()
             .filter_map(|l| match l {
@@ -330,28 +333,16 @@ impl Site<'_> {
             None => {}
         }
 
-        // AL is the number of vector registers that hold arguments (System V
-        // AMD64 ABI 3.2.3). A variadic callee saves XMM0-7 only when it is not
-        // zero. Only a callee declared `...` is told, so declaring a variadic
-        // function with a fixed signature and passing it a double is wrong.
-        //
-        // `xor al, al` would be shorter for zero, but it writes EFLAGS, which may
-        // be live across the argument setup.
         if *variadic {
-            let in_xmm = reads.iter().filter(|r| r.is_xmm()).count();
-            insts.push(MachInst::MovRI {
-                size: OpSize::S8,
-                dst: Operand::Reg(Reg::RAX),
-                imm: in_xmm as i64,
-            });
-            reads.push(Reg::RAX);
+            insts.extend(self.variadic_setup(*conv, &locs, &mut reads));
         }
         insts.push(MachInst::CallDirect {
             target: callee.clone(),
+            conv: *conv,
             reads,
         });
 
-        let stack_bytes = stack_arg_bytes(arg_tys);
+        let stack_bytes = conv.stack_arg_bytes(arg_tys);
         if stack_bytes > 0 {
             insts.push(MachInst::AddRI {
                 size: OpSize::S64,
@@ -363,6 +354,50 @@ impl Site<'_> {
             insts.extend(self.result_move(ty));
         }
         Ok(insts)
+    }
+
+    /// Tells a variadic callee where its floating-point arguments are. Only a callee
+    /// declared `...` is told, so declaring a variadic function with a fixed signature
+    /// and passing it a double is wrong.
+    fn variadic_setup(
+        &self,
+        conv: CallConv,
+        locs: &[ArgLoc],
+        reads: &mut Vec<Reg>,
+    ) -> Vec<MachInst> {
+        match conv {
+            // AL is the number of vector registers that hold arguments (System V
+            // AMD64 ABI 3.2.3). A variadic callee saves XMM0-7 only when it is not
+            // zero.
+            //
+            // `xor al, al` would be shorter for zero, but it writes EFLAGS, which may
+            // be live across the argument setup.
+            CallConv::SysV => {
+                let in_xmm = reads.iter().filter(|r| r.is_xmm()).count();
+                reads.push(Reg::RAX);
+                vec![MachInst::MovRI {
+                    size: OpSize::S8,
+                    dst: Operand::Reg(Reg::RAX),
+                    imm: in_xmm as i64,
+                }]
+            }
+            // One in an XMM register is also in the integer register of its position,
+            // which is where the callee looks for every argument.
+            CallConv::Win64 => {
+                let positions = conv.int_args().iter().zip(locs);
+                let floats = positions.filter_map(|(&int, loc)| match *loc {
+                    ArgLoc::Reg(reg) if reg.is_xmm() => Some((int, reg)),
+                    _ => None,
+                });
+                let floats: Vec<(Reg, Reg)> = floats.collect();
+                reads.extend(floats.iter().map(|&(int, _)| int));
+                let copy = |(int, xmm)| MachInst::MovqFromXmm {
+                    dst: Operand::Reg(int),
+                    src: Operand::Reg(xmm),
+                };
+                floats.into_iter().map(copy).collect()
+            }
+        }
     }
 
     /// Where each argument is before the call.

@@ -201,7 +201,7 @@ impl PseudoOp {
     fn result_reg_class(&self) -> RegClass {
         match self {
             PseudoOp::LoadResult(_, ty)
-            | PseudoOp::CallResult(_, ty)
+            | PseudoOp::CallResult(_, ty, _)
             | PseudoOp::SyncResult(_, _, ty) => ty.reg_class(),
             PseudoOp::XmmSpillLoad(_) => XMM,
             PseudoOp::StackAddr(_)
@@ -212,7 +212,7 @@ impl PseudoOp {
             | PseudoOp::XmmSpillStore(_)
             | PseudoOp::StoreBarrier
             | PseudoOp::SyncBarrier(_)
-            | PseudoOp::VoidCallBarrier
+            | PseudoOp::VoidCallBarrier(..)
             | PseudoOp::TerminatorArgs(_)
             | PseudoOp::BranchCond => GPR,
         }
@@ -229,7 +229,7 @@ impl PseudoOp {
             | PseudoOp::SpillLoad(_)
             | PseudoOp::XmmSpillLoad(_)
             | PseudoOp::CallResult(..)
-            | PseudoOp::VoidCallBarrier
+            | PseudoOp::VoidCallBarrier(..)
             | PseudoOp::SyncResult(..)
             | PseudoOp::SyncBarrier(_)
             | PseudoOp::StoreBarrier

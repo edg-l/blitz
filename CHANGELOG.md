@@ -23,6 +23,9 @@
 - Thread-local variables: `GlobalInfo::thread_local` for one the module defines, and
   `FunctionBuilder::thread_local_addr` for its address. tinyc has `_Thread_local` and
   `__thread`.
+- The Windows calling convention, per function and per call: `Function::conv` and
+  `FunctionBuilder::call_with` take a `CallConv`. tinyc has `__attribute__((ms_abi))`. Object
+  files are still ELF.
 - `ObjectFile::append_code` adds a function that is machine code already. tinyc has
   `__attribute__((naked))` functions with it, whose body is `asm` statements.
 - Assembly inside a function. `FunctionBuilder::machine_code` runs a `MachineCode`: bytes, the

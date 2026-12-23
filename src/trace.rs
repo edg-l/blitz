@@ -15,6 +15,7 @@
 //!
 //! Example: `BLITZ_DEBUG=sched,regalloc BLITZ_DEBUG_FN=swap cargo test`
 
+use crate::ir::call_conv::CallConv;
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
@@ -541,7 +542,7 @@ pub fn classify_copies(
         )
     };
     let is_arg_reg = |r: crate::x86::reg::Reg| {
-        crate::x86::abi::GPR_ARG_REGS.contains(&r) || crate::x86::abi::FP_ARG_REGS.contains(&r)
+        CallConv::SysV.int_args().contains(&r) || CallConv::SysV.float_args().contains(&r)
     };
 
     // A copy belongs to at most one kind. These sets claim their members in the

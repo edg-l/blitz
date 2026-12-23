@@ -591,10 +591,10 @@ impl<'b> FnCtx<'b> {
         if let Some(result) = self.compile_atomic(name, args, call_span)? {
             return Ok(result);
         }
-        let (ret_type, param_types, variadic) = self
+        let (ret_type, param_types, variadic, conv) = self
             .fn_signatures
             .get(name)
-            .map(|sig| (sig.ret.clone(), sig.params.clone(), sig.variadic))
+            .map(|sig| (sig.ret.clone(), sig.params.clone(), sig.variadic, sig.conv))
             .ok_or_else(|| err(call_span, format!("undefined function '{name}'")))?;
 
         if variadic {
@@ -667,11 +667,9 @@ impl<'b> FnCtx<'b> {
         }
 
         let ret_ir_tys: Vec<Type> = ret_type.to_ir_type().map(|t| vec![t]).unwrap_or_default();
-        let results = if variadic {
-            self.builder.call_variadic(name, &arg_vals, &ret_ir_tys)
-        } else {
-            self.builder.call(name, &arg_vals, &ret_ir_tys)
-        };
+        let results = self
+            .builder
+            .call_with(name, &arg_vals, &ret_ir_tys, conv, variadic);
 
         if ret_type == CType::Void {
             let dummy = self.builder.iconst(0, Type::I32);

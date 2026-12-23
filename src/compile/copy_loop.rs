@@ -55,7 +55,8 @@ pub(super) fn name_results(
             let op = match op {
                 EffectfulOp::Load { .. } => PseudoOp::LoadResult(*uid, ty),
                 EffectfulOp::Sync { op, .. } => PseudoOp::SyncResult(*uid, *op, ty),
-                _ => PseudoOp::CallResult(*uid, ty),
+                EffectfulOp::Call { conv, .. } => PseudoOp::CallResult(*uid, ty, *conv),
+                _ => unreachable!("{op:?} has a result"),
             };
             *uid += 1;
             names.insert(class, leaf(egraph, Op::Pseudo(op)));

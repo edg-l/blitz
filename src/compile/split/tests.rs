@@ -1,3 +1,4 @@
+use crate::ir::call_conv::CallConv;
 use crate::ir::source::Line;
 use crate::test_utils::ret;
 use smallvec::smallvec;
@@ -51,11 +52,19 @@ fn proj0(dst: u32, pair: u32) -> ScheduledInst {
 }
 
 fn float_call(dst: u32, args: &[u32]) -> ScheduledInst {
-    inst(dst, Op::Pseudo(PseudoOp::CallResult(0, Type::F64)), args)
+    inst(
+        dst,
+        Op::Pseudo(PseudoOp::CallResult(0, Type::F64, CallConv::SysV)),
+        args,
+    )
 }
 
 fn void_call(dst: u32, args: &[u32]) -> ScheduledInst {
-    inst(dst, Op::Pseudo(PseudoOp::VoidCallBarrier), args)
+    inst(
+        dst,
+        Op::Pseudo(PseudoOp::VoidCallBarrier(CallConv::SysV)),
+        args,
+    )
 }
 
 /// Everything a [`SplitRequest`] borrows, for a function whose blocks hold only

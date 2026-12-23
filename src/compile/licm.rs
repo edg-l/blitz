@@ -253,7 +253,7 @@ pub(super) fn is_class_loop_invariant(
         if matches!(
             node.op,
             Op::Pseudo(
-                PseudoOp::StoreBarrier | PseudoOp::SyncBarrier(_) | PseudoOp::VoidCallBarrier
+                PseudoOp::StoreBarrier | PseudoOp::SyncBarrier(_) | PseudoOp::VoidCallBarrier(..)
             )
         ) {
             return false;

@@ -589,79 +589,31 @@ pub(super) fn populate_effectful_operands(
             inst.operands = merged;
         };
 
-        match op {
-            EffectfulOp::Load { addr, result, .. } => {
-                let vregs = committed_roles(&[addr]);
-                if vregs.is_empty() {
-                    continue;
-                }
-                // The LoadResult instruction is the one defining the result's
-                // VReg, which the CFG states.
-                append_operands(defining_inst(schedule, result), vregs);
-            }
-            EffectfulOp::Call { args, results, .. } => {
-                let vregs = committed_roles(&args.iter().collect::<Vec<_>>());
-                if let Some(first_result) = results.first() {
-                    // Non-void call: attach to existing CallResult.
-                    if vregs.is_empty() {
-                        continue;
-                    }
-                    append_operands(defining_inst(schedule, first_result), vregs);
-                } else {
-                    // Void call: always insert VoidCallBarrier, even with no
-                    // arg VRegs. The barrier is needed as a call-clobber marker
-                    // so the register allocator sees the call point.
-                    let dst = VReg(*next_vreg);
-                    *next_vreg += 1;
-                    markers.push((
-                        barrier_k,
-                        ScheduledInst {
-                            op: Op::Pseudo(PseudoOp::VoidCallBarrier),
-                            dst,
-                            operands: vregs,
-                            line: Line::NONE,
-                        },
-                    ));
-                }
-            }
-            EffectfulOp::Sync {
-                op, args, result, ..
-            } => {
-                let vregs = committed_roles(&args.iter().collect::<Vec<_>>());
-                if let Some(result) = result {
+        let Some((operands, carrier)) = operands_and_carrier(op) else {
+            continue;
+        };
+        let vregs = committed_roles(&operands);
+        match carrier {
+            Carrier::Result(result) => {
+                if !vregs.is_empty() {
                     append_operands(defining_inst(schedule, result), vregs);
-                    continue;
                 }
+            }
+            // A constant stored to a fixed frame address reads no register.
+            Carrier::Marker(PseudoOp::StoreBarrier) if vregs.is_empty() => {}
+            Carrier::Marker(marker) => {
                 let dst = VReg(*next_vreg);
                 *next_vreg += 1;
                 markers.push((
                     barrier_k,
                     ScheduledInst {
-                        op: Op::Pseudo(PseudoOp::SyncBarrier(*op)),
+                        op: Op::Pseudo(marker),
                         dst,
                         operands: vregs,
                         line: Line::NONE,
                     },
                 ));
             }
-            EffectfulOp::Store { addr, val, .. } => {
-                let vregs = committed_roles(&[addr, val]);
-                if vregs.is_empty() {
-                    continue;
-                }
-                let dst = VReg(*next_vreg);
-                *next_vreg += 1;
-                markers.push((
-                    barrier_k,
-                    ScheduledInst {
-                        op: Op::Pseudo(PseudoOp::StoreBarrier),
-                        dst,
-                        operands: vregs,
-                        line: Line::NONE,
-                    },
-                ));
-            }
-            _ => continue,
         }
     }
 
@@ -679,6 +631,43 @@ pub(super) fn populate_effectful_operands(
             .unwrap_or(0);
         vreg_group.insert(marker.dst, barrier_k);
         schedule.insert(insert_pos, marker);
+    }
+}
+
+/// The instruction an effectful op's operands go on.
+enum Carrier<'a> {
+    /// The one that defines this result of the op.
+    Result(&'a EffOperand),
+    /// A new one of this kind, for an op without a result. A call has one even when it
+    /// reads nothing, so that the allocator sees which registers it overwrites.
+    Marker(PseudoOp),
+}
+
+/// The operands of an effectful op in the order of their roles, and what carries them.
+fn operands_and_carrier(op: &EffectfulOp) -> Option<(Vec<&EffOperand>, Carrier<'_>)> {
+    let carrier =
+        |result: Option<_>, marker| result.map_or_else(|| Carrier::Marker(marker), Carrier::Result);
+    match op {
+        EffectfulOp::Load { addr, result, .. } => Some((vec![addr], Carrier::Result(result))),
+        EffectfulOp::Store { addr, val, .. } => {
+            Some((vec![addr, val], Carrier::Marker(PseudoOp::StoreBarrier)))
+        }
+        EffectfulOp::Call {
+            args,
+            results,
+            conv,
+            ..
+        } => {
+            let marker = PseudoOp::VoidCallBarrier(*conv);
+            Some((args.iter().collect(), carrier(results.first(), marker)))
+        }
+        EffectfulOp::Sync {
+            op, args, result, ..
+        } => {
+            let marker = PseudoOp::SyncBarrier(*op);
+            Some((args.iter().collect(), carrier(result.as_ref(), marker)))
+        }
+        _ => None,
     }
 }
 
@@ -929,6 +918,7 @@ pub(crate) fn terminator_uses(schedules: &[Vec<ScheduledInst>]) -> Vec<VRegSet> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::effectful::Symbol;
     use crate::ir::types::Type;
     use crate::test_utils::{inst, ret};
@@ -988,6 +978,7 @@ mod tests {
                 arg_tys: vec![Type::I64; 3],
                 ret_tys: vec![],
                 results: vec![],
+                conv: CallConv::SysV,
                 variadic: false,
                 line: Line::NONE
             }),
@@ -1056,11 +1047,12 @@ mod tests {
                 arg_tys: vec![],
                 ret_tys: vec![],
                 results: vec![],
+                conv: CallConv::SysV,
                 variadic: false,
                 line: Line::NONE,
             }],
         );
-        assert!(operands_of(&schedule, PseudoOp::VoidCallBarrier).is_empty());
+        assert!(operands_of(&schedule, PseudoOp::VoidCallBarrier(CallConv::SysV)).is_empty());
     }
 
     /// A call's arguments land on the existing `CallResult` in ABI order, ahead
@@ -1071,7 +1063,11 @@ mod tests {
             vec![
                 inst(Op::Pure(PureOp::Iconst(1, Type::I64)), 0, &[]),
                 inst(Op::Pure(PureOp::Iconst(2, Type::I64)), 1, &[]),
-                inst(Op::Pseudo(PseudoOp::CallResult(0, Type::I64)), 2, &[1]),
+                inst(
+                    Op::Pseudo(PseudoOp::CallResult(0, Type::I64, CallConv::SysV)),
+                    2,
+                    &[1],
+                ),
             ],
             &[EffectfulOp::Call {
                 func: Symbol::from("g"),
@@ -1079,12 +1075,16 @@ mod tests {
                 arg_tys: vec![Type::I64; 2],
                 ret_tys: vec![Type::I64],
                 results: vec![committed(2)],
+                conv: CallConv::SysV,
                 variadic: false,
                 line: Line::NONE,
             }],
         );
         assert_eq!(
-            operands_of(&schedule, PseudoOp::CallResult(0, Type::I64)),
+            operands_of(
+                &schedule,
+                PseudoOp::CallResult(0, Type::I64, CallConv::SysV)
+            ),
             vec![VReg(1), VReg(0)],
         );
     }

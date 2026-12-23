@@ -11,6 +11,7 @@
 //! - `params`: block parameters that have to live in a slot
 //! - `plan`: the plan, how it is built and how it is applied
 
+use crate::x86::abi::SCRATCH_GPR;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::EGraph;
@@ -19,7 +20,7 @@ use crate::egraph::extract::{ClassVRegMap, ExtractionResult, VReg};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op};
 use crate::ir::types::Type;
-use crate::regalloc::coloring::{allocatable_caller_saved_gprs, available_colors};
+use crate::regalloc::coloring::available_colors;
 use crate::regalloc::global_liveness::GlobalLiveness;
 use crate::regalloc::interference::{clobbered_registers, gathers_operands};
 use crate::regalloc::{SlotAllocator, VRegBitSet, build_vreg_classes_from_all_blocks};
@@ -192,15 +193,10 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
     let gpr_pressure = pressure_of(&round.gpr, &scan, plan.victims());
     let xmm_pressure = pressure_of(&round.xmm, &scan, plan.victims());
 
-    // GPR values that can stay live across a call.
-    let callee_saved = round
-        .gpr
-        .budget
-        .saturating_sub(allocatable_caller_saved_gprs().count() as u32 + req.call_crossing_reserve);
     if round.traced() {
         tracing::debug!(
             target: "blitz::split",
-            "[{}] block {block_idx}: gpr_budget={} xmm_budget={} callee_saved_budget={callee_saved}\n{}",
+            "[{}] block {block_idx}: gpr_budget={} xmm_budget={}\n{}",
             req.func.name,
             round.gpr.budget,
             round.xmm.budget,
@@ -220,21 +216,22 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
     }
 
     // A value live across an instruction that takes registers away has only the
-    // others to sit in. A call takes every caller-saved one, a division RAX and
+    // others to sit in. A call takes its convention's caller-saved ones, a division RAX and
     // RDX, a variable shift RCX, and machine code what it says. The allocator makes a
     // phantom interfere at each of these, so leaving one out would relieve a
     // different graph than it colours.
     let gpr_left = |op: &Op| -> Option<u32> {
-        if op.is_call() {
-            return Some(callee_saved);
-        }
-        left_after(&round.gpr, op)
+        let reserve = if op.is_call() {
+            req.call_crossing_reserve
+        } else {
+            0
+        };
+        Some(left_after(&round.gpr, op)?.saturating_sub(reserve))
     };
     if let Some(overshoot) = call_crossing_overshoot(&round.gpr, &scan, gpr_left) {
         trace::fired("spill-across-call");
         relieve(round, &scan, overshoot, plan);
     }
-    // Every XMM register is caller-saved, so none is left across a call.
     let xmm_left = |op: &Op| left_after(&round.xmm, op);
     if let Some(overshoot) = call_crossing_overshoot(&round.xmm, &scan, xmm_left) {
         trace::fired("xmm-across-call");
@@ -245,7 +242,10 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
 /// How many registers of the class still hold what they did once `op` has run, or
 /// `None` when it takes none away.
 fn left_after(class: &ClassBudget, op: &Op) -> Option<u32> {
-    let taken = clobbered_registers(op).of_class(class.class).len() as u32;
+    let mut taken = clobbered_registers(op).of_class(class.class);
+    // No value is ever in the scratch register.
+    taken.remove(SCRATCH_GPR);
+    let taken = taken.len() as u32;
     (taken > 0).then(|| class.budget.saturating_sub(taken))
 }
 

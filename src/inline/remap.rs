@@ -97,9 +97,9 @@ impl RemapContext {
                 Op::Pseudo(PseudoOp::LoadResult(uid, ty)) => {
                     Op::Pseudo(PseudoOp::LoadResult(uid + self.uid_offset, ty.clone()))
                 }
-                Op::Pseudo(PseudoOp::CallResult(uid, ty)) => {
-                    Op::Pseudo(PseudoOp::CallResult(uid + self.uid_offset, ty.clone()))
-                }
+                Op::Pseudo(PseudoOp::CallResult(uid, ty, conv)) => Op::Pseudo(
+                    PseudoOp::CallResult(uid + self.uid_offset, ty.clone(), *conv),
+                ),
                 Op::Pseudo(PseudoOp::SyncResult(uid, op, ty)) => {
                     let op = op.with_code_offset(self.code_offset);
                     Op::Pseudo(PseudoOp::SyncResult(uid + self.uid_offset, op, ty.clone()))
@@ -250,7 +250,7 @@ fn max_uid_in_function(func: &Function) -> u32 {
                 match &enode.op {
                     Op::Pseudo(PseudoOp::LoadResult(uid, _))
                     | Op::Pseudo(PseudoOp::SyncResult(uid, _, _))
-                    | Op::Pseudo(PseudoOp::CallResult(uid, _)) => {
+                    | Op::Pseudo(PseudoOp::CallResult(uid, ..)) => {
                         max_uid = max_uid.max(*uid);
                     }
                     _ => {}

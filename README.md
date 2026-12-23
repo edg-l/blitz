@@ -226,7 +226,7 @@ the IR or a small program that shows it.
 
 | | |
 |---|---|
-| **Platform** | x86-64 Linux, System V calling convention, ELF object files |
+| **Platform** | x86-64 Linux, ELF object files. System V calling convention, and the Windows one per function |
 | **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
 | **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
 | **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |

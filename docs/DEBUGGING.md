@@ -70,7 +70,7 @@ edge that should not exist.
 
 *A third shape, seen once:* **the compiler's own scratch register was
 allocatable.** R11 was hard-coded as the scratch in four lowering paths and still
-handed out by `allocatable_order`. Symptom was not a wrong register but a
+handed out by the allocator. Symptom was not a wrong register but a
 *hang*: parking a cycle source in a scratch the copies themselves read rewrites
 nothing, so the worklist never shrank. Whenever a fixed register appears in
 lowering, check it is excluded from allocation.
@@ -280,11 +280,15 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   both levels.
 - `tests/fuzz/run_fuzz.sh` -- UB-free random programs, both levels checked
   independently. Its `abi` shape is not random: `gen_abi.py` enumerates the
-  argument surface (counts 0..16 x type mix x leaf/caller) and each program's
+  argument surface (counts 0..25 x type mix x leaf/caller/busy x SysV/`ms_abi`) and each program's
   callee returns the 1-based index of the first argument that did not arrive, so
   the oracle's `printed 7, generator predicted 0` *is* the localization. Reach for
   it first on anything that smells like a calling convention -- it is 4.7s, and it
   found three defects on its first run that 1200 random programs had not.
+- `tests/run_abi.sh` -- the same programs with one half compiled by cc. A convention both
+  halves get wrong in the same way passes everything else. gcc's caller keeps nothing in
+  XMM6 to XMM15 across an `ms_abi` call, so gcc alone does not notice one that is lost:
+  `tests/abi/probe.S` does.
 - `tests/fuzz/triage.py`, `tests/fuzz/reduce.py` -- see above.
 - `tests/plant.py [patch...]` -- whether a check catches the bug it is there for. Each new
   check gets a patch in `tests/plants/`.

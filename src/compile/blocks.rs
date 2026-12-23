@@ -209,7 +209,7 @@ fn assert_operands_are_assigned(ctx: &LowerCtx, block_idx: usize, schedule: &Vec
         if matches!(
             inst.op,
             Op::Pseudo(
-                PseudoOp::StoreBarrier | PseudoOp::SyncBarrier(_) | PseudoOp::VoidCallBarrier
+                PseudoOp::StoreBarrier | PseudoOp::SyncBarrier(_) | PseudoOp::VoidCallBarrier(..)
             )
         ) {
             continue;

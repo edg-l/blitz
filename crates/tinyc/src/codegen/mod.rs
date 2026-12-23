@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
+use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::function::{Function, Placement, StackSlot};
@@ -79,6 +80,7 @@ pub(super) struct FnSig {
     pub(super) ret: CType,
     pub(super) params: Vec<CType>,
     pub(super) variadic: bool,
+    pub(super) conv: CallConv,
 }
 
 impl Codegen {
@@ -110,6 +112,7 @@ impl Codegen {
                     ret: ext.return_type.clone(),
                     params: ext.params.clone(),
                     variadic: ext.variadic,
+                    conv: ext.conv,
                 },
             );
         }
@@ -122,6 +125,16 @@ impl Codegen {
                     format!("function '{}' cannot have struct return type", func.name),
                 ));
             }
+            let declared = fn_signatures.get(&func.name).map(|sig| sig.conv);
+            if declared.is_some_and(|conv| conv != func.conv) {
+                return Err(err(
+                    func.span,
+                    format!(
+                        "function '{}' was declared with another calling convention",
+                        func.name
+                    ),
+                ));
+            }
             let param_types: Vec<CType> = func.params.iter().map(|(ty, _)| ty.clone()).collect();
             fn_signatures.insert(
                 func.name.clone(),
@@ -130,6 +143,7 @@ impl Codegen {
                     params: param_types,
                     // A definition with `...` is rejected in the parser.
                     variadic: false,
+                    conv: func.conv,
                 },
             );
         }

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
+use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::machine_code::MachineCode;
 use crate::ir::op::ClassId;
@@ -150,6 +151,7 @@ pub struct Function {
     pub name: String,
     pub param_types: Vec<Type>,
     pub return_types: Vec<Type>,
+    pub conv: CallConv,
     pub blocks: Vec<BasicBlock>,
     /// The ClassIds of the function's parameters in the e-graph.
     /// Populated by `FunctionBuilder::finalize()`; empty if constructed manually.
@@ -197,6 +199,7 @@ impl Function {
             name: name.into(),
             param_types,
             return_types,
+            conv: CallConv::default(),
             blocks: Vec::new(),
             param_class_ids: Vec::new(),
             egraph: None,

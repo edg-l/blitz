@@ -368,7 +368,7 @@ impl EGraph {
         debug_assert!(
             matches!(
                 op,
-                Op::Pseudo(PseudoOp::LoadResult(_, _)) | Op::Pseudo(PseudoOp::CallResult(_, _))
+                Op::Pseudo(PseudoOp::LoadResult(_, _)) | Op::Pseudo(PseudoOp::CallResult(..))
             ),
             "remove_result_placeholder only accepts LoadResult/CallResult"
         );
@@ -517,7 +517,7 @@ impl EGraph {
             .iter()
             .flat_map(|class| &class.nodes)
             .filter_map(|node| match node.op {
-                Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, _)) => {
+                Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, ..)) => {
                     Some(uid)
                 }
                 _ => None,

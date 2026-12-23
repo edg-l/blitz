@@ -392,7 +392,9 @@ let results = b.call("callee", &[x], &[Type::I64]);
 
 Arguments and results follow the SysV AMD64 ABI: the first six integers in
 registers, the first eight floats in XMM, the rest on the stack, all handled for
-you. A callee that is not in the module becomes an undefined symbol for the
+you. A function whose `conv` is `CallConv::Win64` follows the Windows convention
+instead, and `call_with` calls one. The two mix freely in a module, and nothing checks
+that a call names the convention its callee has. A callee that is not in the module becomes an undefined symbol for the
 linker to resolve.
 
 Pass several functions to `compile_module` to get one object file, and inlining

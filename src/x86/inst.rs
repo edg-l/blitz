@@ -6,9 +6,9 @@ use crate::ir::machine_code::MachineCode;
 use crate::ir::types::Type;
 use crate::ir::vector::Lanes;
 
-use super::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use super::addr::Addr;
 use super::reg::Reg;
+use crate::ir::call_conv::CallConv;
 
 pub type LabelId = u32;
 pub type Symbol = String;
@@ -448,11 +448,13 @@ pub enum MachInst {
     /// known where the call is lowered and nowhere after, so it rides here.
     CallDirect {
         target: Symbol,
+        conv: CallConv,
         reads: Vec<Reg>,
     },
     /// `reads` as for [`MachInst::CallDirect`].
     CallIndirect {
         target: Operand,
+        conv: CallConv,
         reads: Vec<Reg>,
     },
     Ret,
@@ -970,10 +972,8 @@ impl MachInst {
             | MachInst::LoadThreadPointer { dst }
             | MachInst::LeaThreadLocal { dst, .. }
             | MachInst::LoadThreadOffset { dst, .. } => collect(&[dst]),
-            MachInst::CallDirect { .. } | MachInst::CallIndirect { .. } => {
-                let mut v: Vec<Reg> = CALLER_SAVED_GPR.to_vec();
-                v.extend(CALLER_SAVED_XMM);
-                v
+            MachInst::CallDirect { conv, .. } | MachInst::CallIndirect { conv, .. } => {
+                conv.caller_saved().iter().collect()
             }
             // cdq/cqo sign-extend RAX into RDX; cbw/cwd widen within RAX.
             MachInst::Cdq | MachInst::Cqo | MachInst::Cwd => vec![Reg::RDX],
@@ -1145,7 +1145,7 @@ impl MachInst {
             MachInst::CallDirect { reads, .. } | MachInst::TailCallDirect { reads, .. } => {
                 reads.clone()
             }
-            MachInst::CallIndirect { target, reads } => {
+            MachInst::CallIndirect { target, reads, .. } => {
                 let mut v = collect(&[target]);
                 v.extend(reads.iter().copied());
                 v

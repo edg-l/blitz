@@ -1,8 +1,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use crate::ir::call_conv::CallConv;
 use crate::stress::{self, Part};
-use crate::x86::abi::{CALLEE_SAVED, CALLER_SAVED_GPR, CALLER_SAVED_XMM, SCRATCH_GPR};
+use crate::x86::abi::SCRATCH_GPR;
 use crate::x86::reg::{Reg, RegClass};
 
 use super::interference::InterferenceGraph;
@@ -198,40 +199,40 @@ pub fn greedy_color(
 
 // ── Colours and registers ────────────────────────────────────────────────────
 
-/// The allocatable GPRs a call clobbers: the caller-saved ones, minus the
-/// scratch register, which no value ever holds.
-pub fn allocatable_caller_saved_gprs() -> impl Iterator<Item = Reg> {
-    CALLER_SAVED_GPR.into_iter().filter(|&r| r != SCRATCH_GPR)
+/// What decides which registers a function's values may have, and in what order.
+#[derive(Debug, Clone, Copy)]
+pub struct RegisterFile {
+    /// RBP is taken by the frame pointer.
+    pub frame_pointer: bool,
+    /// The convention the function was called by.
+    pub conv: CallConv,
 }
 
-/// The registers of `class` an allocator may hand out.
-///
-/// Caller-saved registers come first, since they need no push and pop. RBP comes
-/// last, and only where it is not the frame pointer. No value ever sits in EFLAGS
-/// as in a register an instruction names, so `Flags` has none.
-pub fn allocatable_order(class: RegClass, uses_frame_pointer: bool) -> Vec<Reg> {
-    match class {
-        RegClass::GPR => {
-            let callee_saved = CALLEE_SAVED.into_iter().filter(|&r| r != Reg::RBP);
-            let rbp = (!uses_frame_pointer).then_some(Reg::RBP);
-            allocatable_caller_saved_gprs()
-                .chain(callee_saved)
-                .chain(rbp)
-                .collect()
+impl RegisterFile {
+    /// The registers of `class` an allocator may hand out.
+    ///
+    /// Caller-saved registers come first, since the function need not save them. RBP
+    /// comes last, and only where it is not the frame pointer. No value ever sits in
+    /// EFLAGS as in a register an instruction names, so `Flags` has none, nor in the
+    /// scratch register.
+    pub fn allocatable(self, class: RegClass) -> Vec<Reg> {
+        let mut first = self.conv.caller_saved().of_class(class);
+        first.remove(SCRATCH_GPR);
+        let mut then = self.conv.callee_saved().of_class(class);
+        then.remove(Reg::RBP);
+        let rbp = (class == RegClass::GPR && !self.frame_pointer).then_some(Reg::RBP);
+        first.iter().chain(then.iter()).chain(rbp).collect()
+    }
+
+    /// The register each colour stands for: [`Self::allocatable`], which `BLITZ_STRESS`
+    /// shuffles.
+    pub fn colour_order(self, class: RegClass) -> Vec<Reg> {
+        let mut order = self.allocatable(class);
+        if stress::choice(Part::Regs, 0).is_some_and(|r| r.is_multiple_of(2)) {
+            order.sort_by_key(|&reg| stress::choice(Part::Regs, 16 + reg as u64));
         }
-        RegClass::XMM => CALLER_SAVED_XMM.to_vec(),
-        RegClass::Flags => Vec::new(),
+        order
     }
-}
-
-/// The register each colour stands for: [`allocatable_order`], which `BLITZ_STRESS`
-/// shuffles.
-pub fn colour_order(class: RegClass, uses_frame_pointer: bool) -> Vec<Reg> {
-    let mut order = allocatable_order(class, uses_frame_pointer);
-    if stress::choice(Part::Regs, 0).is_some_and(|r| r.is_multiple_of(2)) {
-        order.sort_by_key(|&reg| stress::choice(Part::Regs, 16 + reg as u64));
-    }
-    order
 }
 
 /// How many values of `class` can be live at once.
@@ -341,40 +342,48 @@ mod tests {
         assert_ne!(result.colors[1], 0, "v1 must not use same color as v0");
     }
 
+    fn every_register_file() -> impl Iterator<Item = RegisterFile> {
+        [CallConv::SysV, CallConv::Win64]
+            .into_iter()
+            .flat_map(|conv| {
+                [true, false].map(|frame_pointer| RegisterFile {
+                    frame_pointer,
+                    conv,
+                })
+            })
+    }
+
     #[test]
     fn every_colour_has_a_register() {
-        for fp in [true, false] {
+        for file in every_register_file() {
             for class in [RegClass::GPR, RegClass::XMM] {
-                let order = allocatable_order(class, fp);
-                assert_eq!(order.len(), available_colors(class, fp) as usize);
-                assert!(
-                    order
-                        .iter()
-                        .all(|r| r.reg_class() == class && *r != Reg::RSP)
-                );
+                let order = file.allocatable(class);
+                let colours = available_colors(class, file.frame_pointer);
+                assert_eq!(order.len(), colours as usize, "{file:?}");
+                let fits = |r: &Reg| r.reg_class() == class && *r != Reg::RSP;
+                assert!(order.iter().all(fits), "{file:?}");
             }
         }
     }
 
     #[test]
     fn rbp_is_the_last_choice_and_never_the_frame_pointer() {
-        let order = allocatable_order(RegClass::GPR, false);
-        assert_eq!(order.last(), Some(&Reg::RBP));
-        assert!(!allocatable_order(RegClass::GPR, true).contains(&Reg::RBP));
+        for file in every_register_file() {
+            let order = file.allocatable(RegClass::GPR);
+            if file.frame_pointer {
+                assert!(!order.contains(&Reg::RBP));
+            } else {
+                assert_eq!(order.last(), Some(&Reg::RBP));
+            }
+        }
     }
 
-    /// The scratch register lowering uses for its own purposes -- the
-    /// three-address fixup, 64-bit constant materialisation, parallel-copy cycle
-    /// breaking -- must never be handed to a value. It was allocatable for a
-    /// long time, which made every one of those a latent clobber, and a phi copy
-    /// that read it inside a cycle hung the compiler outright.
+    /// Lowering uses it for the three-address fixup, for 64-bit constants and to break
+    /// cycles of copies.
     #[test]
     fn scratch_register_is_never_allocatable() {
-        for fp in [true, false] {
-            assert!(
-                !allocatable_order(RegClass::GPR, fp).contains(&SCRATCH_GPR),
-                "scratch register {SCRATCH_GPR:?} is allocatable (uses_frame_pointer={fp})",
-            );
+        for file in every_register_file() {
+            assert!(!file.allocatable(RegClass::GPR).contains(&SCRATCH_GPR));
         }
     }
 }

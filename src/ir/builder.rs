@@ -1,3 +1,4 @@
+use crate::ir::call_conv::CallConv;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -837,19 +838,22 @@ impl FunctionBuilder {
     /// Emit a call to `func` with the given `args`. Returns Values for each
     /// return type.
     pub fn call(&mut self, func: &str, args: &[Value], ret_tys: &[Type]) -> Vec<Value> {
-        self.call_maybe_variadic(func, args, ret_tys, false)
+        self.call_with(func, args, ret_tys, CallConv::SysV, false)
     }
 
     /// `call`, for a callee declared with a trailing `...`.
     pub fn call_variadic(&mut self, func: &str, args: &[Value], ret_tys: &[Type]) -> Vec<Value> {
-        self.call_maybe_variadic(func, args, ret_tys, true)
+        self.call_with(func, args, ret_tys, CallConv::SysV, true)
     }
 
-    fn call_maybe_variadic(
+    /// `call`, for a callee that follows `conv`, which has to be what the callee's
+    /// [`Function::conv`] says.
+    pub fn call_with(
         &mut self,
         func: &str,
         args: &[Value],
         ret_tys: &[Type],
+        conv: CallConv,
         variadic: bool,
     ) -> Vec<Value> {
         // Pre-compute UIDs for CallResult nodes before any closures capture &mut self.
@@ -865,7 +869,7 @@ impl FunctionBuilder {
             .map(|(i, ty)| {
                 let uid = uid_base + i as u32;
                 let node = ENode {
-                    op: Op::Pseudo(PseudoOp::CallResult(uid, ty.clone())),
+                    op: Op::Pseudo(PseudoOp::CallResult(uid, ty.clone(), conv)),
                     children: smallvec![],
                 };
                 Value(self.egraph.add(node))
@@ -890,6 +894,7 @@ impl FunctionBuilder {
                 .iter()
                 .map(|&c| EffOperand::Class(c))
                 .collect(),
+            conv,
             variadic,
         });
         ret_vals
@@ -1098,6 +1103,7 @@ impl FunctionBuilder {
             name: self.name,
             param_types: self.param_types,
             return_types: self.return_types,
+            conv: CallConv::default(),
             blocks: basic_blocks,
             param_class_ids,
             egraph: Some(self.egraph),

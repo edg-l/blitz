@@ -1,5 +1,6 @@
 use crate::asm::AsmStmt;
 use crate::lexer::Span;
+use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::Placement;
 use blitzgen::ir::types::Type;
 
@@ -298,6 +299,7 @@ pub struct ExternDecl {
     /// Declared with a trailing `...`. Only the caller's half is supported:
     /// defining a variadic function is a parse error.
     pub variadic: bool,
+    pub conv: CallConv,
     pub span: Span,
 }
 
@@ -345,6 +347,7 @@ pub struct FnDef {
     pub params: Vec<(CType, String)>,
     pub body: Vec<Stmt>,
     pub noinline: bool,
+    pub conv: CallConv,
     pub placement: Placement,
     pub span: Span,
     /// Where the body opens.

@@ -99,6 +99,7 @@ fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
 mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::source::Line;
     use crate::test_utils::{load, ret, store};
 
@@ -218,6 +219,7 @@ mod tests {
                 arg_tys: vec![],
                 ret_tys: vec![],
                 results: vec![],
+                conv: CallConv::SysV,
                 variadic: false,
                 line: Line::NONE,
             },

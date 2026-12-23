@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::regalloc::coloring::{
-    ColoringResult, available_colors, colour_order, greedy_color, mcs_ordering,
+    ColoringResult, RegisterFile, available_colors, greedy_color, mcs_ordering,
 };
 use crate::regalloc::interference::InterferenceGraph;
 use crate::schedule::scheduler::ScheduledInst;
@@ -41,16 +41,16 @@ pub(super) fn colour(
     schedules: &[Vec<ScheduledInst>],
     graph: &InterferenceGraph,
     fixed: &BTreeMap<usize, u32>,
-    uses_frame_pointer: bool,
+    registers: RegisterFile,
 ) -> Colouring {
-    let budget = |vreg: usize| available_colors(graph.reg_class[vreg], uses_frame_pointer);
+    let budget = |vreg: usize| available_colors(graph.reg_class[vreg], registers.frame_pointer);
     let coloring = best_coloring(schedules, graph, fixed, budget);
 
     let overshoot = |class: RegClass| {
         let in_class = |&(vreg, _): &(usize, &u32)| graph.reg_class[vreg] == class;
         let colours = coloring.colors.iter().enumerate().filter(in_class);
         let used = colours.map(|(_, &colour)| colour + 1).max().unwrap_or(0);
-        used.saturating_sub(available_colors(class, uses_frame_pointer))
+        used.saturating_sub(available_colors(class, registers.frame_pointer))
     };
     let (gpr_overshoot, xmm_overshoot) = (overshoot(RegClass::GPR), overshoot(RegClass::XMM));
     if (gpr_overshoot > 0 || xmm_overshoot > 0) && trace::is_enabled("split") {
@@ -62,8 +62,8 @@ pub(super) fn colour(
         );
     }
 
-    let gprs = colour_order(RegClass::GPR, uses_frame_pointer);
-    let xmms = colour_order(RegClass::XMM, uses_frame_pointer);
+    let gprs = registers.colour_order(RegClass::GPR);
+    let xmms = registers.colour_order(RegClass::XMM);
     let named: BTreeSet<VReg> = schedules
         .iter()
         .flatten()

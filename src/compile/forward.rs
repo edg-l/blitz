@@ -217,6 +217,7 @@ mod tests {
     use crate::compile::alias::AliasInfo;
     use crate::egraph::egraph::EGraph;
     use crate::egraph::enode::ENode;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::condcode::CondCode;
     use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
@@ -309,6 +310,7 @@ mod tests {
                 arg_tys: vec![],
                 ret_tys: vec![],
                 results: vec![],
+                conv: CallConv::SysV,
                 variadic: false,
                 line: Line::NONE,
             },

@@ -1,3 +1,4 @@
+use crate::ir::call_conv::CallConv;
 use crate::ir::source::Line;
 use std::sync::LazyLock;
 
@@ -5,8 +6,13 @@ use super::report::{most_common_definitions, op_kind};
 use super::*;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::regalloc::CallArgVRegs;
-use crate::regalloc::coloring::allocatable_order;
+use crate::regalloc::coloring::RegisterFile;
 use crate::x86::reg::RegClass;
+
+const REGISTERS: RegisterFile = RegisterFile {
+    frame_pointer: false,
+    conv: CallConv::SysV,
+};
 
 fn inst(dst: u32, op: Op, operands: &[u32]) -> ScheduledInst {
     ScheduledInst {
@@ -34,7 +40,11 @@ fn addsd(dst: u32, src: u32) -> ScheduledInst {
 }
 
 fn void_call(dst: u32, args: &[u32]) -> ScheduledInst {
-    inst(dst, Op::Pseudo(PseudoOp::VoidCallBarrier), args)
+    inst(
+        dst,
+        Op::Pseudo(PseudoOp::VoidCallBarrier(CallConv::SysV)),
+        args,
+    )
 }
 
 /// What an [`AllocRequest`] borrows, with RBP allocatable and nothing pinned.
@@ -77,7 +87,7 @@ impl Fixture {
             block_params: &self.block_params,
             copy_pairs: &self.copy_pairs,
             loop_depths: &NO_LOOPS,
-            uses_frame_pointer: false,
+            registers: REGISTERS,
         }
     }
 
@@ -97,18 +107,18 @@ impl Fixture {
     /// The fixed colours, and the parameters that lost their pin.
     fn fixed_colours(&self) -> (BTreeMap<usize, u32>, Vec<(VReg, Reg)>) {
         let mut interference = self.interference();
-        let phantoms = interference.add_clobber_phantoms(&self.schedules, false);
+        let phantoms = interference.add_clobber_phantoms(&self.schedules, REGISTERS);
         Pins::new(
             &self.request(),
             &self.schedules,
             &CoalesceAliases::default(),
         )
-        .into_colours(&interference.graph, phantoms, false)
+        .into_colours(&interference.graph, phantoms, REGISTERS)
     }
 
     fn colour(&self) -> Colouring {
         let graph = self.interference().graph;
-        colour(&self.schedules, &graph, &BTreeMap::new(), false)
+        colour(&self.schedules, &graph, &BTreeMap::new(), REGISTERS)
     }
 
     fn allocate(&self, slots: &mut SlotAllocator) -> Allocation {
@@ -129,7 +139,7 @@ fn reg_of(allocation: &Allocation, v: u32) -> Reg {
 }
 
 fn gpr_colour(reg: Reg) -> u32 {
-    let order = allocatable_order(RegClass::GPR, false);
+    let order = REGISTERS.allocatable(RegClass::GPR);
     order.iter().position(|&r| r == reg).unwrap() as u32
 }
 
@@ -200,7 +210,10 @@ fn a_value_live_into_a_loop_interferes_with_its_body() {
 
 #[test]
 fn a_call_adds_phantoms_only_where_a_value_lives_across_it() {
-    let phantoms = |f: &Fixture| f.interference().add_clobber_phantoms(&f.schedules, false);
+    let phantoms = |f: &Fixture| {
+        f.interference()
+            .add_clobber_phantoms(&f.schedules, REGISTERS)
+    };
     let across = Fixture::one_block(vec![iconst(0), void_call(1, &[]), read(2, 0)]);
     assert!(!phantoms(&across).is_empty());
     let argument = Fixture::one_block(vec![iconst(0), void_call(1, &[0])]);

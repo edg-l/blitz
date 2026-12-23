@@ -27,6 +27,9 @@ pub use interference::VRegSet;
 pub use slots::{SlotAllocator, SlotOwner};
 pub use vregset::VRegBitSet;
 
+use crate::ir::call_conv::CallConv;
+use coloring::RegisterFile;
+use interference::clobbered_registers;
 use std::collections::BTreeMap;
 
 use coalesce::CoalesceAliases;
@@ -35,7 +38,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{ArgLoc, CALLEE_SAVED};
+use crate::x86::abi::ArgLoc;
 use crate::x86::reg::{Reg, RegClass, RegSet};
 
 /// Where one VReg lives once allocation has finished.
@@ -99,8 +102,7 @@ pub struct AllocRequest<'a> {
     pub copy_pairs: &'a [(VReg, VReg)],
     /// How deep in loops each VReg is defined. Absent means outside every loop.
     pub loop_depths: &'a BTreeMap<VReg, u32>,
-    /// Whether RBP is taken by the frame pointer.
-    pub uses_frame_pointer: bool,
+    pub registers: RegisterFile,
 }
 
 /// The result of register allocation for one function.
@@ -124,22 +126,21 @@ pub struct Allocation {
     pub coalesce_aliases: CoalesceAliases,
 }
 
-/// The callee-saved registers a function overwrites, in order: those `assigned` to its
-/// values, and those its machine code names.
+/// The registers a function called by `conv` overwrites and has to give back, in order:
+/// those `assigned` to its values, and those its instructions take, such as a call to a
+/// function that saves fewer.
 fn callee_saved_used(
+    conv: CallConv,
     assigned: impl Iterator<Item = Reg>,
     schedules: &[Vec<ScheduledInst>],
 ) -> Vec<Reg> {
     let mut used: RegSet = assigned.collect();
-    for asm in schedules
-        .iter()
-        .flatten()
-        .filter_map(|i| i.op.machine_code())
-    {
-        used.extend(asm.overwritten.iter());
+    for inst in schedules.iter().flatten() {
+        used = used.union(clobbered_registers(&inst.op));
     }
+    let given_back = conv.callee_saved();
     used.iter()
-        .filter(|reg| CALLEE_SAVED.contains(reg))
+        .filter(|&reg| given_back.contains(reg))
         .collect()
 }
 

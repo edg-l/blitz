@@ -94,6 +94,24 @@ impl UnwindRecorder {
                 dst: Operand::Reg(Reg::RBP),
                 src: Operand::Reg(Reg::RSP),
             } => self.find_cfa_by(Reg::RBP, end),
+            MachInst::MovdquMR {
+                addr,
+                src: Operand::Reg(reg),
+            } => {
+                let cfa = self.now.cfa;
+                assert_eq!(
+                    addr.base,
+                    Some(cfa.reg),
+                    "the prologue saves {reg:?} elsewhere"
+                );
+                self.steps.push(UnwindStep {
+                    at: end,
+                    rule: UnwindRule::Saved {
+                        reg: *reg,
+                        below: cfa.offset - addr.disp,
+                    },
+                });
+            }
             _ => {}
         }
         self.body = self.now;
@@ -278,7 +296,7 @@ fn write_saved(out: &mut Vec<u8>, column: u8, below: i32) {
     uleb(out, (below / DATA_ALIGN) as u32);
 }
 
-/// The number DWARF knows a general register by (x86-64 psABI, figure 3.36), which
+/// The number DWARF knows a register by (x86-64 psABI, figure 3.36), which
 /// is not its encoding.
 fn dwarf_number(reg: Reg) -> u8 {
     match reg {
@@ -288,10 +306,8 @@ fn dwarf_number(reg: Reg) -> u8 {
         Reg::RDI => 5,
         Reg::RBP => 6,
         Reg::RSP => 7,
-        _ => {
-            assert!(reg.is_gpr(), "{reg:?} has no place in an unwind table");
-            reg.hw_enc()
-        }
+        _ if reg.is_xmm() => 17 + (reg as u8 - Reg::XMM0 as u8),
+        _ => reg.hw_enc(),
     }
 }
 
@@ -316,6 +332,7 @@ pub(super) fn sleb(out: &mut Vec<u8>, mut value: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x86::addr::Addr;
 
     fn push(reg: Reg) -> MachInst {
         MachInst::Push {
@@ -398,6 +415,27 @@ mod tests {
                 cfa(7, Reg::RSP, 8),
             ]
         );
+    }
+
+    #[test]
+    fn an_xmm_register_is_found_where_the_prologue_stored_it() {
+        let mut unwind = UnwindRecorder::new();
+        let reserve = MachInst::SubRI {
+            size: OpSize::S64,
+            dst: Operand::Reg(Reg::RSP),
+            imm: 56,
+        };
+        unwind.prologue(&reserve, 4);
+        let store = MachInst::MovdquMR {
+            addr: Addr::new(Some(Reg::RSP), None, 1, 32),
+            src: Operand::Reg(Reg::XMM6),
+        };
+        unwind.prologue(&store, 10);
+        assert_eq!(
+            unwind.finish(20),
+            [cfa(4, Reg::RSP, 64), saved(10, Reg::XMM6, 32)]
+        );
+        assert_eq!(dwarf_number(Reg::XMM6), 23);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compile::barrier::terminator_uses;
 use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PureOp};
-use crate::regalloc::coloring::colour_order;
+use crate::regalloc::coloring::RegisterFile;
 use crate::regalloc::global_liveness::compute_global_liveness_excluding;
 use crate::regalloc::interference::{
     InterferenceGraph, VRegSet, build_interference_into, clobber_exempt_operands,
@@ -78,11 +78,11 @@ impl Interference {
     pub(super) fn add_clobber_phantoms(
         &mut self,
         schedules: &[Vec<ScheduledInst>],
-        uses_frame_pointer: bool,
+        registers: RegisterFile,
     ) -> BTreeMap<usize, u32> {
         let mut phantoms = BTreeMap::new();
         for class in [RegClass::GPR, RegClass::XMM] {
-            let order = colour_order(class, uses_frame_pointer);
+            let order = registers.colour_order(class);
             for (sched, live) in schedules.iter().zip(&self.live) {
                 for (i, inst) in sched.iter().enumerate() {
                     let clobbered = clobbered_registers(&inst.op).of_class(class);

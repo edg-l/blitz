@@ -1,0 +1,16 @@
+A Win64 variadic callee is not told of the first double in the integer registers.
+check: bash tests/run_abi.sh
+
+diff --git a/src/compile/effectful.rs b/src/compile/effectful.rs
+index b44be52..63fe66c 100644
+--- a/src/compile/effectful.rs
++++ b/src/compile/effectful.rs
+@@ -395,7 +395,7 @@ impl Site<'_> {
+                     dst: Operand::Reg(int),
+                     src: Operand::Reg(xmm),
+                 };
+-                floats.into_iter().map(copy).collect()
++                floats.into_iter().skip(1).map(copy).collect()
+             }
+         }
+     }

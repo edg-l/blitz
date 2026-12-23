@@ -6,22 +6,21 @@ use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{EffOperand, EffectfulOp, SyncOp};
 use crate::ir::function::{BasicBlock, Function};
 use crate::regalloc::CallArgVRegs;
-use crate::x86::abi::{ArgLoc, FP_RETURN_REG, GPR_RETURN_REG, assign_args};
-use crate::x86::reg::Reg;
+use crate::x86::abi::{ArgLoc, FP_RETURN_REG, GPR_RETURN_REG};
+use crate::x86::reg::{Reg, RegSet};
 
 /// Map function parameters to (VReg, Reg) pairs for pre-coloring.
 ///
 /// Uses `func.param_class_ids` (populated by the builder) to look up the
-/// corresponding VRegs in the ClassId -> VReg map from extraction.
+/// corresponding VRegs in the ClassId -> VReg map from extraction. A parameter that
+/// arrives in one of the `overwritten` registers is left out.
 pub(super) fn assign_param_vregs_from_map(
     func: &Function,
     class_to_vreg: &ClassVRegMap,
     egraph: &EGraph,
-    block_has_calls: bool,
+    overwritten: RegSet,
     arg_locs: &[ArgLoc],
 ) -> Vec<(VReg, Reg)> {
-    use crate::x86::abi::CALLER_SAVED_GPR;
-
     if func.param_class_ids.is_empty() {
         return vec![];
     }
@@ -35,15 +34,10 @@ pub(super) fn assign_param_vregs_from_map(
         if let Some(vreg) = class_to_vreg.lookup(canon, entry_point)
             && let ArgLoc::Reg(reg) = arg_locs[param_idx]
         {
-            // Don't precolor params to caller-saved registers when the block
-            // has calls -- the call clobbers the register and the regalloc
-            // can't resolve the conflict. The param will get a callee-saved
-            // register and a mov will be emitted at function entry.
-            if block_has_calls && CALLER_SAVED_GPR.contains(&reg) {
-                continue;
-            }
-            // All XMM registers are caller-saved in SystemV AMD64 ABI.
-            if block_has_calls && reg.is_xmm() {
+            // The regalloc can't resolve a conflict with a call that clobbers the
+            // register. The param will get one that survives, and a mov will be
+            // emitted at function entry.
+            if overwritten.contains(reg) {
                 continue;
             }
             pairs.push((vreg, reg));
@@ -76,10 +70,16 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
     let mut in_reg = BTreeSet::new();
     for block in &func.blocks {
         for op in &block.ops {
-            let EffectfulOp::Call { args, arg_tys, .. } = op else {
+            let EffectfulOp::Call {
+                args,
+                arg_tys,
+                conv,
+                ..
+            } = op
+            else {
                 continue;
             };
-            for (arg, loc) in args.iter().zip(assign_args(arg_tys).iter()) {
+            for (arg, loc) in args.iter().zip(conv.assign_args(arg_tys).iter()) {
                 if let Some(vreg) = arg.vreg() {
                     match loc {
                         ArgLoc::Stack { .. } => on_stack.insert(vreg),
@@ -168,10 +168,11 @@ pub(super) fn add_call_precolors_for_block(
             arg_tys,
             ret_tys,
             results,
+            conv,
             ..
         } = op
         {
-            let locs = assign_args(arg_tys);
+            let locs = conv.assign_args(arg_tys);
             for (arg, loc) in args.iter().zip(locs.iter()) {
                 // The VReg the CFG states, which linearization chose for this
                 // block. `populate_effectful_operands` reads the same one. The
@@ -216,6 +217,7 @@ pub(super) fn add_call_precolors_for_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::op::ClassId;
     use crate::ir::source::Line;
     use crate::ir::types::Type;
@@ -236,6 +238,7 @@ mod tests {
             arg_tys: vec![Type::I64; arg_count as usize],
             ret_tys: vec![if float_ret { Type::F64 } else { Type::I64 }],
             results: vec![operand(100)],
+            conv: CallConv::SysV,
             variadic: false,
             line: Line::NONE,
         }

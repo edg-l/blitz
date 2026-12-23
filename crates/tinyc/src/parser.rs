@@ -5,6 +5,7 @@ use crate::ast::{
 };
 use crate::error::TinyErr;
 use crate::lexer::{Span, SpannedToken, Token};
+use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::Placement;
 
 /// What the `__attribute__((...))` of a definition say.
@@ -12,6 +13,7 @@ use blitzgen::ir::function::Placement;
 struct Attributes {
     noinline: bool,
     naked: bool,
+    conv: Option<CallConv>,
     placement: Placement,
 }
 
@@ -98,7 +100,7 @@ impl Parser {
                     }
                 } else {
                     // Global variable declaration.
-                    if attributes.noinline || attributes.naked {
+                    if attributes.noinline || attributes.naked || attributes.conv.is_some() {
                         return Err(TinyErr {
                             line: name_span.line,
                             col: name_span.col,
@@ -464,6 +466,15 @@ impl Parser {
     fn parse_extern(&mut self) -> Result<ExternItem, TinyErr> {
         let extern_span = *self.span();
         self.expect(Token::Extern)?;
+        let mut attributes = Attributes::default();
+        self.parse_attributes(&mut attributes)?;
+        if attributes.naked || attributes.placement != Placement::default() {
+            return Err(TinyErr {
+                line: extern_span.line,
+                col: extern_span.col,
+                msg: "this attribute goes on a definition".into(),
+            });
+        }
         let thread_local = self.take_thread_local();
         let ty = self.parse_type()?;
         let name = self.expect_ident("identifier")?;
@@ -478,6 +489,7 @@ impl Parser {
                 return_type: ty,
                 params,
                 variadic,
+                conv: attributes.conv.unwrap_or_default(),
                 span: extern_span,
             }))
         } else {
@@ -596,6 +608,8 @@ impl Parser {
         match name.as_str() {
             "noinline" => attributes.noinline = true,
             "naked" => attributes.naked = true,
+            "ms_abi" => attributes.conv = Some(CallConv::Win64),
+            "sysv_abi" => attributes.conv = Some(CallConv::SysV),
             "section" => {
                 self.expect(Token::LParen)?;
                 attributes.placement.section = Some(self.parse_strings()?);
@@ -774,6 +788,7 @@ impl Parser {
                 return_type,
                 params: param_types,
                 variadic,
+                conv: attributes.conv.unwrap_or_default(),
                 span: fn_span,
             }));
         }
@@ -793,6 +808,7 @@ impl Parser {
                 return_type,
                 params: params.into_iter().map(|p| p.ty).collect(),
                 variadic,
+                conv: attributes.conv.unwrap_or_default(),
                 span: fn_span,
             };
             let text = self.parse_asm_block()?;
@@ -823,6 +839,7 @@ impl Parser {
             params,
             body,
             noinline: attributes.noinline,
+            conv: attributes.conv.unwrap_or_default(),
             placement: attributes.placement,
             span: fn_span,
             body_span,

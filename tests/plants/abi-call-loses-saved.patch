@@ -1,0 +1,18 @@
+A Win64 function does not give back what a SysV callee of its own overwrote.
+check: bash tests/run_abi.sh
+
+diff --git a/src/regalloc/mod.rs b/src/regalloc/mod.rs
+index 722a3eb..35438c8 100644
+--- a/src/regalloc/mod.rs
++++ b/src/regalloc/mod.rs
+@@ -136,7 +136,9 @@ fn callee_saved_used(
+ ) -> Vec<Reg> {
+     let mut used: RegSet = assigned.collect();
+     for inst in schedules.iter().flatten() {
+-        used = used.union(clobbered_registers(&inst.op));
++        if !inst.op.is_call() {
++            used = used.union(clobbered_registers(&inst.op));
++        }
+     }
+     let given_back = conv.callee_saved();
+     used.iter()

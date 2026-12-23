@@ -1,5 +1,6 @@
 use crate::egraph::extract::{ClassVRegMap, ExtractionResult};
 use crate::egraph::unionfind::UnionFind;
+use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -124,7 +125,9 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Pseudo(PseudoOp::SyncResult(id, op, ty)) => {
             format!("sync_result({id}, {op:?}, {ty:?})")
         }
-        Op::Pseudo(PseudoOp::CallResult(id, ty)) => format!("call_result({id}, {ty:?})"),
+        Op::Pseudo(PseudoOp::CallResult(id, ty, conv)) => {
+            format!("call_result({id}, {ty:?}{})", conv_name(*conv, ", "))
+        }
 
         // x86 FP double
         Op::Mach(MachOp::X86Addsd) => "x86_addsd".into(),
@@ -180,7 +183,9 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Pseudo(PseudoOp::StoreBarrier) => "store_barrier".into(),
         Op::Pseudo(PseudoOp::TerminatorArgs(_)) => "terminator_args".into(),
         Op::Pseudo(PseudoOp::BranchCond) => "branch_cond".into(),
-        Op::Pseudo(PseudoOp::VoidCallBarrier) => "void_call_barrier".into(),
+        Op::Pseudo(PseudoOp::VoidCallBarrier(conv)) => {
+            format!("void_call_barrier{}", conv_name(*conv, " "))
+        }
     }
 }
 
@@ -264,9 +269,11 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             func,
             args,
             results,
+            conv,
             ..
         } => format!(
-            "call {func}({}) -> [{}]",
+            "call{} {func}({}) -> [{}]",
+            conv_name(*conv, " "),
             names.list(args.iter().map(|a| a.class())),
             names.list(results.iter().map(|r| r.class()))
         ),
@@ -292,10 +299,23 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
     }
 }
 
+/// Names a convention that is not the usual one, after `before`.
+fn conv_name(conv: CallConv, before: &str) -> String {
+    match conv {
+        CallConv::SysV => String::new(),
+        CallConv::Win64 => format!("{before}win64"),
+    }
+}
+
 /// Print the complete IR for a function given pre-computed printable blocks.
 pub fn print_function_ir(func: &Function, blocks: &[PrintableBlock], names: &ValueNames) -> String {
     let param_types_str: Vec<String> = func.param_types.iter().map(|t| format!("{t:?}")).collect();
-    let mut out = format!("function {}({}):\n", func.name, param_types_str.join(", "));
+    let mut out = format!(
+        "function {}({}){}:\n",
+        func.name,
+        param_types_str.join(", "),
+        conv_name(func.conv, " ")
+    );
 
     for block in blocks {
         // Block header with parameters

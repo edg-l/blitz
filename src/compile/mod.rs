@@ -153,14 +153,23 @@ pub fn compile(
         let uses_stack = |op: &&EffectfulOp| op.uses_stack();
         block.ops.iter().filter(uses_stack).count() > usize::from(tail.is_some())
     });
+    let shadow_space = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .map(|op| match op {
+            EffectfulOp::Call { conv, .. } => conv.shadow_space() as u32,
+            _ => 0,
+        });
     let frame = compute_frame_layout(
         st.slots.count(),
         &allocated.regs.callee_saved_used,
-        0,
+        shadow_space.max().unwrap_or(0),
         returning_calls,
         FrameRules {
             frame_pointer: st.frame_pointer,
             red_zone: opts.red_zone,
+            conv: func.conv,
         },
         func.stack_slots.iter().map(|s| s.size.div_ceil(8)).sum(),
     );

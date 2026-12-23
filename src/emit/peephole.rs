@@ -520,6 +520,7 @@ fn rewrite_one(insts: &[MachInst], i: usize) -> Option<MachInst> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::condcode::CondCode;
     use crate::x86::inst::{LabelId, Operand};
     use crate::x86::reg::Reg;
@@ -1258,6 +1259,7 @@ mod tests {
             lea(Reg::RDI, Reg::RSP, 8),
             MachInst::CallDirect {
                 target: "f".to_string(),
+                conv: CallConv::SysV,
                 reads: vec![Reg::RDI],
             },
             MachInst::MovRI {

@@ -88,7 +88,7 @@ fn op_cost(op: &Op) -> u32 {
         | Op::Pseudo(PseudoOp::SyncResult(..))
         | Op::Pseudo(PseudoOp::SyncBarrier(_))
         | Op::Pseudo(PseudoOp::StoreBarrier)
-        | Op::Pseudo(PseudoOp::VoidCallBarrier)
+        | Op::Pseudo(PseudoOp::VoidCallBarrier(..))
         | Op::Pseudo(PseudoOp::StackAddr(..))
         | Op::Pseudo(PseudoOp::GlobalAddr(..))
         | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))

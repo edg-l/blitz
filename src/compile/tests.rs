@@ -1,3 +1,4 @@
+use crate::ir::call_conv::CallConv;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -3386,7 +3387,11 @@ fn assign_barrier_groups_call_result_anchored_at_barrier_plus_one() {
     let sched = vec![
         make_inst(0, Op::Pure(PureOp::Iconst(1, Type::I64)), &[]),
         make_inst(1, Op::Pure(PureOp::Iconst(2, Type::I64)), &[]),
-        make_inst(2, Op::Pseudo(PseudoOp::CallResult(0, Type::I64)), &[]),
+        make_inst(
+            2,
+            Op::Pseudo(PseudoOp::CallResult(0, Type::I64, CallConv::SysV)),
+            &[],
+        ),
         make_inst(3, Op::Mach(MachOp::X86Add), &[2, 1]),
     ];
     let vreg_to_result = BTreeMap::from([(VReg(2), 2usize)]);

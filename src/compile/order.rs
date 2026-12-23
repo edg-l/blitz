@@ -188,7 +188,7 @@ fn sort_by_group(
             Op::Pure(PureOp::Param(_, _)) => 0,
             Op::Pseudo(
                 PseudoOp::LoadResult(_, _)
-                | PseudoOp::CallResult(_, _)
+                | PseudoOp::CallResult(..)
                 | PseudoOp::SyncResult(..)
                 | PseudoOp::SpillLoad(_)
                 | PseudoOp::XmmSpillLoad(_),

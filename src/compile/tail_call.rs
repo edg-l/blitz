@@ -19,7 +19,7 @@ use crate::egraph::egraph::EGraph;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp};
-use crate::x86::abi::{ArgLoc, assign_args};
+use crate::x86::abi::ArgLoc;
 use crate::x86::inst::LabelId;
 
 /// How a tail call reaches its callee.
@@ -64,6 +64,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
             arg_tys,
             ret_tys,
             results,
+            conv,
             variadic: false,
             ..
         },
@@ -72,6 +73,11 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     else {
         return None;
     };
+    // Its caller expects this function's registers back, and the callee's shadow space
+    // is the one this function's caller left.
+    if *conv != func.conv {
+        return None;
+    }
     let is_self = *callee == func.name;
     // The callee's return has to be this function's return. A `long` returned
     // where an `int` is declared would leave the caller reading a register
@@ -79,7 +85,8 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     if !is_self && ret_tys != &func.return_types {
         return None;
     }
-    let in_registers = assign_args(arg_tys)
+    let in_registers = conv
+        .assign_args(arg_tys)
         .iter()
         .all(|loc| matches!(loc, ArgLoc::Reg(_)));
     let returns_result = returns_call_result(egraph, val.as_ref(), results);

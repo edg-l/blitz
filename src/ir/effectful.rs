@@ -1,6 +1,7 @@
 use super::machine_code::AsmOp;
 use super::source::Line;
 use crate::egraph::extract::VReg;
+use crate::ir::call_conv::CallConv;
 use crate::ir::condcode::CondCode;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -379,6 +380,8 @@ pub enum EffectfulOp {
         arg_tys: Vec<Type>,
         ret_tys: Vec<Type>,
         results: Vec<EffOperand>,
+        /// The callee's calling convention.
+        conv: CallConv,
         /// The callee was declared with a trailing `...`.
         ///
         /// SysV passes the count of vector argument registers in AL and a

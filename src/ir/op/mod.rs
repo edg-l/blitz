@@ -1,6 +1,7 @@
 mod classes;
 mod typing;
 
+use crate::ir::call_conv::CallConv;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::SyncOp;
 use crate::ir::machine_code::AsmOp;
@@ -423,10 +424,11 @@ pub enum PseudoOp {
     // ── Call result placeholder ───────────────────────────────────────────────
     /// Placeholder node representing a return value of a Call effectful op.
     /// The `u32` is a globally unique ID (from `FunctionBuilder::next_uid`);
-    /// the `Type` is the type of this return value.
+    /// the `Type` is the type of this return value, and the [`CallConv`] says which
+    /// registers the call overwrites.
     ///
     /// Has no children. Cost is zero (instruction emitted by effectful lowering).
-    CallResult(u32, Type),
+    CallResult(u32, Type, CallConv),
 
     /// Placeholder node for the result of a Sync effectful op, numbered as
     /// `LoadResult` is.
@@ -452,7 +454,7 @@ pub enum PseudoOp {
     /// Pseudo-instruction for void Call barriers (calls with no return value).
     /// Carries call-arg VRegs as operands so regalloc sees correct liveness.
     /// Skipped during lowering.
-    VoidCallBarrier,
+    VoidCallBarrier(CallConv),
 
     /// Pseudo-instruction carrying the block terminator's arguments as operands.
     /// At most one per block, always its last instruction, skipped during
@@ -563,7 +565,7 @@ impl PseudoOp {
             self,
             PseudoOp::StoreBarrier
                 | PseudoOp::SyncBarrier(_)
-                | PseudoOp::VoidCallBarrier
+                | PseudoOp::VoidCallBarrier(..)
                 | PseudoOp::TerminatorArgs(_)
                 | PseudoOp::BranchCond
                 // A spill store writes memory. Its consumers read the slot back
@@ -631,10 +633,17 @@ impl Op {
 
     /// Whether this stands in the schedule for a call.
     pub fn is_call(&self) -> bool {
-        matches!(
-            self,
-            Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::VoidCallBarrier)
-        )
+        self.call_conv().is_some()
+    }
+
+    /// The convention of the call this stands for.
+    pub fn call_conv(&self) -> Option<CallConv> {
+        match self {
+            Op::Pseudo(PseudoOp::CallResult(_, _, conv) | PseudoOp::VoidCallBarrier(conv)) => {
+                Some(*conv)
+            }
+            _ => None,
+        }
     }
 
     /// Whether this takes one result out of an instruction that has two.
@@ -648,11 +657,11 @@ impl Op {
             self,
             Op::Pseudo(
                 PseudoOp::LoadResult(_, _)
-                    | PseudoOp::CallResult(_, _)
+                    | PseudoOp::CallResult(..)
                     | PseudoOp::StoreBarrier
                     | PseudoOp::SyncResult(..)
                     | PseudoOp::SyncBarrier(_)
-                    | PseudoOp::VoidCallBarrier
+                    | PseudoOp::VoidCallBarrier(..)
             )
         )
     }

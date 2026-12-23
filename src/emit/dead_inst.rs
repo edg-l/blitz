@@ -27,11 +27,10 @@
 //! checks -- shared rather than re-derived, because two recoveries of one CFG that
 //! disagree is how a dead-code pass deletes something live.
 
+use crate::ir::call_conv::CallConv;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::x86::abi::{
-    CALLEE_SAVED, CALLER_SAVED_GPR, CALLER_SAVED_XMM, FP_RETURN_REG, GPR_RETURN_REG,
-};
+use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::{Reg, RegSet};
 
@@ -439,11 +438,8 @@ fn exit_live_out(
 ) -> RegSet {
     let last = block.end.checked_sub(1).and_then(|i| insts.get(i));
     if !matches!(last, Some(MachInst::Ret)) {
-        return CALLER_SAVED_GPR
-            .into_iter()
-            .chain(CALLEE_SAVED)
-            .chain(CALLER_SAVED_XMM)
-            .collect();
+        let conv = CallConv::SysV;
+        return conv.caller_saved().union(conv.callee_saved());
     }
     let mut live: RegSet = [GPR_RETURN_REG, FP_RETURN_REG, Reg::RSP]
         .into_iter()
@@ -544,6 +540,7 @@ mod tests {
             lea(Reg::RDX),
             MachInst::CallDirect {
                 target: "f".to_string(),
+                conv: CallConv::SysV,
                 reads: vec![Reg::RDI],
             },
             MachInst::Ret,

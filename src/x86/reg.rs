@@ -88,7 +88,7 @@ impl Reg {
     }
 }
 
-const ALL_REGS: [Reg; 32] = {
+pub(crate) const ALL_REGS: [Reg; 32] = {
     use Reg::*;
     [
         RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, XMM0, XMM1,
@@ -141,7 +141,7 @@ impl RegSet {
         Self(self.0 | other.0)
     }
 
-    pub(crate) fn difference(self, other: Self) -> Self {
+    pub(crate) const fn difference(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
 }

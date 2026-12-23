@@ -92,10 +92,14 @@ lit_lane() {
     gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
 }
 
-program_lane() {
+debugger_lane() {
     gate unwind 'tail -1' -- bash tests/run_unwind.sh
     gate lines 'tail -1' -- bash tests/run_lines.sh
     gate variables 'tail -1' -- bash tests/run_variables.sh
+}
+
+object_lane() {
+    gate abi 'tail -1' -- bash tests/run_abi.sh
     gate kernel 'tail -1' -- bash tests/run_kernel.sh
     gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
     gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
@@ -110,7 +114,8 @@ fuzz_lane() {
 
 unit_lane &
 lit_lane &
-program_lane &
+debugger_lane &
+object_lane &
 if [ "$full" = 1 ]; then
     fuzz_lane &
 fi

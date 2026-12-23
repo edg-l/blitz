@@ -454,6 +454,7 @@ mod tests {
     use super::*;
     use crate::egraph::extract::{ClassVRegMap, VRegInst};
     use crate::ir::Type;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::effectful::Symbol;
     use crate::ir::function::BasicBlock;
     use crate::ir::source::Line;
@@ -500,6 +501,7 @@ mod tests {
             arg_tys: vec![],
             ret_tys: vec![Type::I64; results],
             results: vec![EffOperand::Class(ClassId(2)); results],
+            conv: CallConv::SysV,
             variadic: false,
             line: Line::NONE,
         }
@@ -538,7 +540,7 @@ mod tests {
         let func = func_with(vec![(0, vec![load(), store(), call(1), ret()])]);
         let lin = lin_with(vec![vec![
             result_inst(PseudoOp::LoadResult(0, Type::I64)),
-            result_inst(PseudoOp::CallResult(0, Type::I64)),
+            result_inst(PseudoOp::CallResult(0, Type::I64, CallConv::SysV)),
         ]]);
         assert!(barrier_offenders(&func, &lin).is_empty());
     }
@@ -548,7 +550,11 @@ mod tests {
     #[test]
     fn barrier_offenders_does_not_credit_a_void_call() {
         let func = func_with(vec![(0, vec![call(0), ret()])]);
-        let lin = lin_with(vec![vec![result_inst(PseudoOp::CallResult(0, Type::I64))]]);
+        let lin = lin_with(vec![vec![result_inst(PseudoOp::CallResult(
+            0,
+            Type::I64,
+            CallConv::SysV,
+        ))]]);
         assert_eq!(barrier_offenders(&func, &lin), BTreeSet::from([0]));
     }
 

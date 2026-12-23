@@ -64,7 +64,6 @@ use crate::x86::abi::ArgLoc;
 use crate::x86::reg::{Reg, RegClass};
 
 use super::coalesce::CoalesceAliases;
-use super::coloring::allocatable_order;
 use super::interference::{VRegSet, fixed_operand, gathers_operands, instruction_clobbers};
 use super::slots::{SlotAllocator, SlotOwner};
 use super::{
@@ -189,8 +188,8 @@ pub fn allocate_fast(
     let ctx = Ctx {
         pairs: &pairs,
         classes: &classes,
-        gpr_pool: allocatable_order(RegClass::GPR, request.uses_frame_pointer),
-        xmm_pool: allocatable_order(RegClass::XMM, request.uses_frame_pointer),
+        gpr_pool: request.registers.allocatable(RegClass::GPR),
+        xmm_pool: request.registers.allocatable(RegClass::XMM),
         arg_locs,
         stack_args: &request.call_args.on_stack,
         func_name,
@@ -272,7 +271,7 @@ pub fn allocate_fast(
     }
 
     let assigned = frame.assignment.values().filter_map(|a| a.reg());
-    let callee_saved_used = callee_saved_used(assigned, &out);
+    let callee_saved_used = callee_saved_used(request.registers.conv, assigned, &out);
 
     if crate::trace::enabled_for("regalloc", func_name) {
         eprintln!(

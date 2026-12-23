@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod call_conv;
 pub mod condcode;
 pub mod effectful;
 pub mod function;
@@ -12,6 +13,7 @@ pub mod variable;
 pub mod vector;
 
 pub use builder::{BuildError, FunctionBuilder, Value};
+pub use call_conv::CallConv;
 pub use condcode::CondCode;
 pub use effectful::{BlockId, EffOperand, EffectfulOp, Symbol, TermArgs};
 pub use function::{BasicBlock, Function, StackSlot, StackSlotData};

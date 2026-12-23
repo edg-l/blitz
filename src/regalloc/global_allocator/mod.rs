@@ -193,22 +193,17 @@ impl<'a> Attempt<'a> {
     }
 
     fn run(mut self, spill_rounds: usize) -> Result<Allocation, AllocFailure> {
-        let uses_frame_pointer = self.request.uses_frame_pointer;
+        let register_file = self.request.registers;
         let mut tried_stack_args = false;
         let mut round = 0;
         loop {
             let in_slots = self.slot_resident.keys().map(|v| v.0 as usize).collect();
             let mut interference =
                 Interference::build(self.request, &self.schedules, &self.block_params, &in_slots);
-            let phantoms = interference.add_clobber_phantoms(&self.schedules, uses_frame_pointer);
+            let phantoms = interference.add_clobber_phantoms(&self.schedules, register_file);
             let (pinned, unpinned_params) = Pins::new(self.request, &self.schedules, &self.aliases)
-                .into_colours(&interference.graph, phantoms, uses_frame_pointer);
-            let colouring = colour(
-                &self.schedules,
-                &interference.graph,
-                &pinned,
-                uses_frame_pointer,
-            );
+                .into_colours(&interference.graph, phantoms, register_file);
+            let colouring = colour(&self.schedules, &interference.graph, &pinned, register_file);
             if colouring.fits() {
                 return Ok(self.finish(colouring, unpinned_params));
             }
@@ -312,7 +307,8 @@ impl<'a> Attempt<'a> {
 
     fn finish(self, colouring: Colouring, unprecolored_params: Vec<(VReg, Reg)>) -> Allocation {
         let assigned = colouring.registers.values().copied();
-        let callee_saved_used = callee_saved_used(assigned, &self.schedules);
+        let callee_saved_used =
+            callee_saved_used(self.request.registers.conv, assigned, &self.schedules);
         let in_registers = colouring
             .registers
             .into_iter()

@@ -72,12 +72,12 @@ come first, then speed.
 4. **Thread-local variables: what is left.** `thread_local_addr` has the two models a program
   needs. The two for shared libraries need position-independent code first.
 
-5. **The Windows calling convention.** *First*: per function, as `ms_abi`, which gcc has on
-  Linux too, so `gen_abi.py` can check it here against gcc. It differs in the argument registers
-  (four, by position), 32 bytes of shadow space, `rdi`, `rsi` and `xmm6` to `xmm15` saved by the
-  callee, and no red zone. `src/x86/abi.rs` states today's convention as constants that the
-  allocator, the clobber lists and lowering read directly, so those become a value first. A
-  Windows program also needs COFF objects, unwind tables and stack probes: a separate step.
+5. **Windows programs.** A function or a call can follow the Windows convention
+  (`CallConv::Win64`, `ms_abi` in tinyc), and that is all there is. *First*: a COFF object
+  writer beside `emit/elf.rs`, linked with `lld-link` or mingw and run under Wine. Then unwind
+  tables in `.pdata` and `.xdata`, a stack probe (`__chkstk`) for frames over a page, and
+  the convention as a default of the whole module. An `ms_abi` function that calls a SysV one
+  saves ten XMM registers, as gcc's does. In a Windows program nothing is SysV.
 
 ### Speed
 

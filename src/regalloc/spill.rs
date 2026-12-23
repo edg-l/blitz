@@ -473,6 +473,7 @@ impl SpillPlacement<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::call_conv::CallConv;
     use crate::ir::op::{MachOp, Op, PureOp};
     use crate::ir::types::Type;
     use crate::test_utils::{iconst_inst, inst, use_inst};
@@ -516,7 +517,11 @@ mod tests {
     /// The splitter gave the call `v1` in place of the `v0` the CFG names.
     #[test]
     fn routing_an_argument_no_call_reads_changes_nothing() {
-        let call = inst(Op::Pseudo(PseudoOp::VoidCallBarrier), 2, &[1]);
+        let call = inst(
+            Op::Pseudo(PseudoOp::VoidCallBarrier(CallConv::SysV)),
+            2,
+            &[1],
+        );
         let before = vec![vec![iconst_inst(0, 5), iconst_inst(1, 5), call]];
         let route = |target: u32| {
             let (mut blocks, mut slots) = (before.clone(), SlotAllocator::new());
@@ -549,7 +554,11 @@ mod tests {
             inst(Op::Mach(MachOp::X86Idiv(Type::I32)), 1, &[0, 0]),
             inst(Op::Pure(PureOp::Proj1), 2, &[1]),
             inst(Op::Pure(PureOp::Proj0), 3, &[1]),
-            inst(Op::Pseudo(PseudoOp::VoidCallBarrier), 4, &[2, 3]),
+            inst(
+                Op::Pseudo(PseudoOp::VoidCallBarrier(CallConv::SysV)),
+                4,
+                &[2, 3],
+            ),
         ];
         let stores_at = |block: &[ScheduledInst]| -> Vec<usize> {
             let at = |(i, inst): (usize, &ScheduledInst)| inst.op.is_spill_store().then_some(i);

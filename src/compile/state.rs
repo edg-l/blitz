@@ -9,7 +9,7 @@ use crate::ir::function::Function;
 use crate::ir::types::Type;
 use crate::regalloc::{Allocation, SlotAllocator};
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{ArgLoc, FrameLayout, assign_args};
+use crate::x86::abi::{ArgLoc, FrameLayout};
 
 use super::ir_passes::{BlockParamClasses, LinearFunction};
 use super::split::BlockParamSlotMap;
@@ -64,7 +64,7 @@ impl<'a> FnState<'a> {
             cost_model: CostModel::new(),
             frame_pointer: opts.force_frame_pointer
                 || func.machine_code.iter().any(|code| code.uses_stack),
-            arg_locs: assign_args(&func.param_types),
+            arg_locs: func.conv.assign_args(&func.param_types),
             schedules,
             class_to_vreg: linear.lin.class_to_vreg.clone(),
             vreg_types: linear.lin.vreg_types.clone(),

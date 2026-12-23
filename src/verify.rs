@@ -55,6 +55,7 @@
 //! somebody else's value. Emission-order divergences of that shape stay the
 //! differential harness's job.
 
+use crate::ir::call_conv::CallConv;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -656,6 +657,7 @@ mod tests {
             arg_tys: vec![Type::I64],
             ret_tys: vec![],
             results: vec![],
+            conv: CallConv::SysV,
             variadic: false,
             line: Line::NONE,
         };
@@ -674,18 +676,18 @@ use crate::egraph::extract::VReg;
 use crate::regalloc::coalesce::CoalesceAliases;
 use crate::regalloc::interference::VRegSet;
 use crate::schedule::scheduler::ScheduledInst;
+use crate::x86::abi::FrameLayout;
 use crate::x86::inst::MachInst;
-use crate::x86::reg::Reg;
+use crate::x86::reg::{Reg, RegSet};
 
 // ── Machine level ────────────────────────────────────────────────────────────
 
 /// Registers that already hold something on entry to a function: the stack and
-/// frame pointers, and the SysV argument registers. Reading one of these before
+/// frame pointers, and the argument registers. Reading one of these before
 /// the function writes it is normal.
-fn entry_live(uses_frame_pointer: bool) -> BTreeSet<Reg> {
-    use crate::x86::abi::{FP_ARG_REGS, GPR_ARG_REGS};
-    let mut set: BTreeSet<Reg> = GPR_ARG_REGS.iter().copied().collect();
-    set.extend(FP_ARG_REGS);
+fn entry_live(conv: CallConv, uses_frame_pointer: bool) -> BTreeSet<Reg> {
+    let mut set: BTreeSet<Reg> = conv.int_args().iter().copied().collect();
+    set.extend(conv.float_args());
     set.insert(Reg::RSP);
     if uses_frame_pointer {
         set.insert(Reg::RBP);
@@ -706,6 +708,7 @@ fn entry_live(uses_frame_pointer: bool) -> BTreeSet<Reg> {
 pub fn verify_machinsts(
     insts: &[MachInst],
     labels: &BTreeMap<u32, usize>,
+    conv: CallConv,
     uses_frame_pointer: bool,
 ) -> Vec<String> {
     let mut errors = Vec::new();
@@ -722,7 +725,7 @@ pub fn verify_machinsts(
     // over the control-flow graph recovered from labels and branches. Meeting
     // predecessors with intersection is what makes this sound: a register
     // written on only one arm of a branch is not written at the join.
-    let live_in = entry_live(uses_frame_pointer);
+    let live_in = entry_live(conv, uses_frame_pointer);
     let leaders = block_leaders(insts, labels);
     let (blocks, succs) = build_cfg(insts, labels, &leaders);
 
@@ -1187,6 +1190,31 @@ fn has_vreg(inst: &MachInst) -> bool {
     format!("{inst:?}").contains("VReg(")
 }
 
+/// Every register the caller expects back is one the prologue saves before `insts`
+/// overwrites it, a call to a function that saves fewer included.
+fn verify_saved_registers(insts: &[MachInst], frame: &FrameLayout) -> Vec<String> {
+    let mut saved: RegSet = frame.callee_saved.iter().copied().collect();
+    saved.extend(frame.saved_xmm.iter().map(|&(reg, _)| reg));
+    if frame.uses_frame_pointer {
+        saved.extend([Reg::RBP]);
+    }
+    let owed = frame.conv.callee_saved().difference(saved);
+    let mut errors = Vec::new();
+    for (i, inst) in insts.iter().enumerate() {
+        let lost: RegSet = inst
+            .defs()
+            .into_iter()
+            .filter(|&r| owed.contains(r))
+            .collect();
+        if !lost.is_empty() {
+            errors.push(format!(
+                "inst {i}: overwrites {lost:?}, which the caller expects back: {inst:?}"
+            ));
+        }
+    }
+    errors
+}
+
 /// Verify an emitted function and panic on any violation. No-op unless
 /// `BLITZ_VERIFY` is set.
 pub fn verify_machinsts_stage(
@@ -1194,13 +1222,14 @@ pub fn verify_machinsts_stage(
     func_name: &str,
     insts: &[MachInst],
     labels: &BTreeMap<u32, usize>,
-    frame: &crate::x86::abi::FrameLayout,
+    frame: &FrameLayout,
     spill_slots: u32,
 ) {
     if level() == VerifyLevel::Off {
         return;
     }
-    let mut errors = verify_machinsts(insts, labels, frame.uses_frame_pointer);
+    let mut errors = verify_machinsts(insts, labels, frame.conv, frame.uses_frame_pointer);
+    errors.extend(verify_saved_registers(insts, frame));
     errors.extend(verify_spill_slots(
         insts,
         labels,
@@ -1222,6 +1251,7 @@ pub fn verify_machinsts_stage(
 #[cfg(test)]
 mod machine_tests {
     use super::*;
+    use crate::x86::abi::{FrameRules, compute_frame_layout};
     use crate::x86::addr::Addr;
     use crate::x86::inst::{MachInst, OpSize, Operand};
     use crate::x86::reg::Reg;
@@ -1240,7 +1270,7 @@ mod machine_tests {
     }
 
     fn verify(insts: &[MachInst]) -> Vec<String> {
-        verify_machinsts(insts, &BTreeMap::new(), false)
+        verify_machinsts(insts, &BTreeMap::new(), CallConv::SysV, false)
     }
 
     #[test]
@@ -1323,7 +1353,7 @@ mod machine_tests {
             },
             MachInst::Ret,
         ];
-        let errors = verify_machinsts(&insts, &labels, false);
+        let errors = verify_machinsts(&insts, &labels, CallConv::SysV, false);
         assert!(
             errors
                 .iter()
@@ -1364,7 +1394,7 @@ mod machine_tests {
             MachInst::Ret,
         ];
         assert_eq!(
-            verify_machinsts(&insts, &labels, false),
+            verify_machinsts(&insts, &labels, CallConv::SysV, false),
             Vec::<String>::new()
         );
     }
@@ -1401,12 +1431,35 @@ mod machine_tests {
         );
     }
 
+    /// A SysV callee may overwrite XMM6, which a Win64 function gives back.
+    #[test]
+    fn a_call_can_lose_a_register_the_caller_expects_back() {
+        let insts = [MachInst::CallDirect {
+            target: "f".to_string(),
+            conv: CallConv::SysV,
+            reads: vec![],
+        }];
+        let lost = |conv, saved: &[Reg]| {
+            let rules = FrameRules {
+                conv,
+                ..Default::default()
+            };
+            let frame = compute_frame_layout(0, saved, 0, true, rules, 0);
+            !verify_saved_registers(&insts, &frame).is_empty()
+        };
+        assert!(!lost(CallConv::SysV, &[]));
+        assert!(lost(CallConv::Win64, &[]));
+        let all: Vec<Reg> = CallConv::Win64.callee_saved().iter().collect();
+        assert!(!lost(CallConv::Win64, &all));
+    }
+
     /// A call leaves its result in RAX, so reading RAX afterwards is fine.
     #[test]
     fn call_defines_caller_saved_registers() {
         let insts = vec![
             MachInst::CallDirect {
                 target: "f".to_string(),
+                conv: CallConv::SysV,
                 reads: vec![],
             },
             MachInst::MovRR {

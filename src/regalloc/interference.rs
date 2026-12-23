@@ -4,7 +4,6 @@ use crate::egraph::extract::VReg;
 use crate::ir::effectful::SyncOp;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{CALLER_SAVED_GPR, CALLER_SAVED_XMM};
 use crate::x86::reg::{Reg, RegClass, RegSet};
 
 use super::liveness::LivenessInfo;
@@ -324,7 +323,7 @@ pub fn build_interference_into(
 ///   with `n` live past a call came out as `n << n`.
 /// - Machine code says which it overwrites.
 ///
-/// Calls are not here: what a call clobbers is the ABI's caller-saved set,
+/// Calls are not here: what a call clobbers is its convention's caller-saved set,
 /// handled with its own phantoms.
 pub fn instruction_clobbers(op: &Op) -> RegSet {
     const DIVISION: RegSet = RegSet::of(&[Reg::RAX, Reg::RDX]);
@@ -365,11 +364,9 @@ pub fn fixed_operand(op: &Op) -> Option<(usize, Reg)> {
 
 /// Every register `op` may leave with something else in it, apart from its result's.
 pub fn clobbered_registers(op: &Op) -> RegSet {
-    const CALL: RegSet = RegSet::of(&CALLER_SAVED_GPR).union(RegSet::of(&CALLER_SAVED_XMM));
-    if op.is_call() {
-        CALL
-    } else {
-        instruction_clobbers(op)
+    match op.call_conv() {
+        Some(conv) => conv.caller_saved(),
+        None => instruction_clobbers(op),
     }
 }
 
@@ -529,6 +526,7 @@ pub(crate) fn division_results(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::call_conv::CallConv;
     use crate::test_utils::{add_inst, iconst_inst, inst};
 
     fn set(elems: &[usize]) -> VRegSet {
@@ -656,7 +654,7 @@ mod tests {
     /// `instruction_clobbers` does not say.
     #[test]
     fn a_call_clobbers_what_the_abi_lets_it() {
-        let call = Op::Pseudo(crate::ir::op::PseudoOp::VoidCallBarrier);
+        let call = Op::Pseudo(crate::ir::op::PseudoOp::VoidCallBarrier(CallConv::SysV));
         assert!(op_clobbers(&call, Reg::RCX));
         assert!(!op_clobbers(&call, Reg::RBX));
         assert!(!op_clobbers(&Op::Pure(PureOp::Proj0), Reg::RCX));

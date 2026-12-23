@@ -1,11 +1,12 @@
-//! SystemV AMD64 ABI calling convention support.
+//! What each [`CallConv`] says about registers and the stack, and the frame that follows.
 
 use std::cmp::Reverse;
 
+use crate::ir::call_conv::CallConv;
 use crate::ir::types::Type;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
-use crate::x86::reg::Reg;
+use crate::x86::reg::{ALL_REGS, Reg, RegSet};
 
 fn align_up(value: u32, alignment: u32) -> u32 {
     (value + alignment - 1) & !(alignment - 1)
@@ -13,26 +14,10 @@ fn align_up(value: u32, alignment: u32) -> u32 {
 
 // ── 8.1 Calling convention data ───────────────────────────────────────────────
 
-pub const GPR_ARG_REGS: [Reg; 6] = [Reg::RDI, Reg::RSI, Reg::RDX, Reg::RCX, Reg::R8, Reg::R9];
-
-pub const FP_ARG_REGS: [Reg; 8] = [
-    Reg::XMM0,
-    Reg::XMM1,
-    Reg::XMM2,
-    Reg::XMM3,
-    Reg::XMM4,
-    Reg::XMM5,
-    Reg::XMM6,
-    Reg::XMM7,
-];
-
 pub const GPR_RETURN_REG: Reg = Reg::RAX;
 /// Second GPR return register for 128-bit integer returns.
 pub const GPR_RETURN_REG2: Reg = Reg::RDX;
 pub const FP_RETURN_REG: Reg = Reg::XMM0;
-
-/// Registers the callee must preserve across a call.
-pub const CALLEE_SAVED: [Reg; 6] = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
 /// The one register the compiler keeps for itself, never allocated to a value.
 ///
@@ -49,38 +34,133 @@ pub const CALLEE_SAVED: [Reg; 6] = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg:
 /// reserved alongside it.
 pub const SCRATCH_GPR: Reg = Reg::R11;
 
-/// GPR registers clobbered by a call (caller-saved).
-pub const CALLER_SAVED_GPR: [Reg; 9] = [
-    Reg::RAX,
-    Reg::RCX,
-    Reg::RDX,
-    Reg::RSI,
-    Reg::RDI,
-    Reg::R8,
-    Reg::R9,
-    Reg::R10,
-    Reg::R11,
-];
+/// Every register a value can cross a call in, or be lost in.
+const ALL_BUT_RSP: RegSet = RegSet::of(&ALL_REGS).difference(RegSet::of(&[Reg::RSP]));
 
-/// All XMM registers are caller-saved in the SystemV AMD64 ABI.
-pub const CALLER_SAVED_XMM: [Reg; 16] = [
-    Reg::XMM0,
-    Reg::XMM1,
-    Reg::XMM2,
-    Reg::XMM3,
-    Reg::XMM4,
-    Reg::XMM5,
-    Reg::XMM6,
-    Reg::XMM7,
-    Reg::XMM8,
-    Reg::XMM9,
-    Reg::XMM10,
-    Reg::XMM11,
-    Reg::XMM12,
-    Reg::XMM13,
-    Reg::XMM14,
-    Reg::XMM15,
-];
+/// Where the conventions differ. Both return in RAX and XMM0, and both want RSP a
+/// multiple of 16 at the call.
+impl CallConv {
+    /// The registers the first integer arguments go in.
+    pub fn int_args(self) -> &'static [Reg] {
+        match self {
+            CallConv::SysV => &[Reg::RDI, Reg::RSI, Reg::RDX, Reg::RCX, Reg::R8, Reg::R9],
+            CallConv::Win64 => &[Reg::RCX, Reg::RDX, Reg::R8, Reg::R9],
+        }
+    }
+
+    /// The registers the first floating-point arguments go in.
+    pub fn float_args(self) -> &'static [Reg] {
+        const FIRST: [Reg; 8] = [
+            Reg::XMM0,
+            Reg::XMM1,
+            Reg::XMM2,
+            Reg::XMM3,
+            Reg::XMM4,
+            Reg::XMM5,
+            Reg::XMM6,
+            Reg::XMM7,
+        ];
+        match self {
+            CallConv::SysV => &FIRST,
+            CallConv::Win64 => &FIRST[..4],
+        }
+    }
+
+    /// The registers a function hands back as it found them, RSP apart.
+    pub const fn callee_saved(self) -> RegSet {
+        const BOTH: RegSet =
+            RegSet::of(&[Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg::R14, Reg::R15]);
+        const WIN64: RegSet = RegSet::of(&[
+            Reg::RSI,
+            Reg::RDI,
+            Reg::XMM6,
+            Reg::XMM7,
+            Reg::XMM8,
+            Reg::XMM9,
+            Reg::XMM10,
+            Reg::XMM11,
+            Reg::XMM12,
+            Reg::XMM13,
+            Reg::XMM14,
+            Reg::XMM15,
+        ]);
+        match self {
+            CallConv::SysV => BOTH,
+            CallConv::Win64 => BOTH.union(WIN64),
+        }
+    }
+
+    /// The registers a call may overwrite.
+    pub const fn caller_saved(self) -> RegSet {
+        ALL_BUT_RSP.difference(self.callee_saved())
+    }
+
+    /// Bytes the caller leaves free above the return address, below any stack
+    /// arguments, for the callee to use as it likes.
+    pub const fn shadow_space(self) -> i32 {
+        match self {
+            CallConv::SysV => 0,
+            CallConv::Win64 => 32,
+        }
+    }
+
+    /// Whether what is below RSP survives a signal or an interrupt, 128 bytes of it.
+    pub const fn has_red_zone(self) -> bool {
+        matches!(self, CallConv::SysV)
+    }
+
+    /// Where the arguments of a call go.
+    ///
+    /// SysV gives out its integer and its floating-point registers separately. Win64
+    /// has four positions, each with a register of either kind. The arguments left
+    /// over are on the stack, eight bytes each.
+    ///
+    /// Every type must classify, which `check_signature` establishes at entry.
+    pub fn assign_args(self, param_types: &[Type]) -> Vec<ArgLoc> {
+        let (mut ints, mut floats) = (0, 0);
+        let mut stack_offset = self.shadow_space();
+        let place = |(position, ty): (usize, &Type)| {
+            let class = classify(ty).unwrap_or_else(|why| {
+                panic!("assign_args: {why}; check_signature admits no {ty:?}")
+            });
+            let (regs, used) = match class {
+                AbiClass::Integer => (self.int_args(), &mut ints),
+                AbiClass::Sse => (self.float_args(), &mut floats),
+            };
+            let index = match self {
+                CallConv::SysV => *used,
+                CallConv::Win64 => position,
+            };
+            if let Some(&reg) = regs.get(index) {
+                *used += 1;
+                return ArgLoc::Reg(reg);
+            }
+            let offset = stack_offset;
+            stack_offset += 8;
+            ArgLoc::Stack { offset }
+        };
+        param_types.iter().enumerate().map(place).collect()
+    }
+
+    /// Bytes RSP moves for a call with stack arguments, and 0 for one without.
+    ///
+    /// These are the arguments, the shadow space under them, and padding that keeps
+    /// `RSP % 16 == 0` at the `call`. The setup and the cleanup after the `call` both
+    /// take the number from here, since they have to move RSP by the same amount. A
+    /// call without stack arguments uses the shadow space the frame holds.
+    pub fn stack_arg_bytes(self, param_types: &[Type]) -> i32 {
+        let in_stack = |loc: &&ArgLoc| matches!(loc, ArgLoc::Stack { .. });
+        match self
+            .assign_args(param_types)
+            .iter()
+            .filter(in_stack)
+            .count() as i32
+        {
+            0 => 0,
+            pushed => (pushed + pushed % 2) * 8 + self.shadow_space(),
+        }
+    }
+}
 
 // ── 8.2 Argument assignment ───────────────────────────────────────────────────
 
@@ -124,7 +204,7 @@ pub fn classify(ty: &Type) -> Result<AbiClass, String> {
 /// returned (RAX or XMM0; the two-register returns are not implemented).
 ///
 /// `compile` runs this on the function's own signature and on every call it
-/// makes, so everything past it, `assign_args` first, may assume it holds.
+/// makes, so everything past it, [`CallConv::assign_args`] first, may assume it holds.
 pub fn check_signature(param_types: &[Type], return_types: &[Type]) -> Result<(), String> {
     for (i, ty) in param_types.iter().enumerate() {
         classify(ty).map_err(|why| format!("parameter {i} ({ty:?}): {why}"))?;
@@ -141,56 +221,6 @@ pub fn check_signature(param_types: &[Type], return_types: &[Type]) -> Result<()
     Ok(())
 }
 
-/// Assign argument locations for a function call per the SystemV AMD64 ABI.
-///
-/// `INTEGER` arguments consume GPR slots and `SSE` arguments XMM slots.
-/// Arguments that exceed the available register slots are placed on the stack
-/// at 8-byte intervals starting at offset 0.
-///
-/// Every type must classify; `check_signature` establishes that at entry.
-pub fn assign_args(param_types: &[Type]) -> Vec<ArgLoc> {
-    let mut gpr_idx = 0usize;
-    let mut fp_idx = 0usize;
-    let mut stack_offset = 0i32;
-    let mut locs = Vec::with_capacity(param_types.len());
-
-    for ty in param_types {
-        let class = classify(ty)
-            .unwrap_or_else(|why| panic!("assign_args: {why}; check_signature admits no {ty:?}"));
-        let (regs, idx): (&[Reg], &mut usize) = match class {
-            AbiClass::Integer => (&GPR_ARG_REGS, &mut gpr_idx),
-            AbiClass::Sse => (&FP_ARG_REGS, &mut fp_idx),
-        };
-        let loc = if let Some(&r) = regs.get(*idx) {
-            *idx += 1;
-            ArgLoc::Reg(r)
-        } else {
-            let off = stack_offset;
-            stack_offset += 8;
-            ArgLoc::Stack { offset: off }
-        };
-        locs.push(loc);
-    }
-    locs
-}
-
-/// Bytes RSP moves to pass a call's stack arguments, padded to keep
-/// `RSP % 16 == 0` at the `call`.
-///
-/// SystemV AMD64 (§3.2.2) requires the stack 16-byte aligned at the call, and
-/// the frame layout below already establishes that for the body, so an odd
-/// number of stack arguments is the only thing that can break it: each is one
-/// `push`. The padding is part of the same number as the arguments because the
-/// setup and the cleanup after the `call` have to move RSP by the same amount,
-/// and deriving that twice is how the two come to disagree.
-pub fn stack_arg_bytes(param_types: &[Type]) -> i32 {
-    let n_stack = assign_args(param_types)
-        .iter()
-        .filter(|l| matches!(l, ArgLoc::Stack { .. }))
-        .count() as i32;
-    (n_stack + n_stack % 2) * 8
-}
-
 // ── 8.3 Stack frame layout ────────────────────────────────────────────────────
 
 /// Describes the stack frame layout for a function.
@@ -204,8 +234,12 @@ pub struct FrameLayout {
     /// - When `!uses_frame_pointer && use_red_zone`: negative offset from RSP (into red zone).
     /// - When `!uses_frame_pointer && !use_red_zone`: non-negative offset from RSP (within frame).
     pub spill_offset: i32,
-    /// Which callee-saved registers are actually used and must be preserved.
+    /// The convention the function was called by.
+    pub conv: CallConv,
+    /// The callee-saved general registers the function overwrites, which it pushes.
     pub callee_saved: Vec<Reg>,
+    /// The callee-saved XMM registers it overwrites, and where in the frame each is kept.
+    pub saved_xmm: Vec<(Reg, Addr)>,
     pub uses_frame_pointer: bool,
     /// Space reserved for stack arguments passed to callees.
     pub outgoing_arg_space: u32,
@@ -239,8 +273,10 @@ impl FrameLayout {
 pub struct FrameRules {
     /// RBP points at the caller's.
     pub frame_pointer: bool,
-    /// The 128 bytes below RSP are the function's to use (System V ABI, section 3.2.2).
+    /// The 128 bytes below RSP are the function's to use (System V ABI, section 3.2.2),
+    /// where its convention has them at all.
     pub red_zone: bool,
+    pub conv: CallConv,
 }
 
 impl Default for FrameRules {
@@ -248,6 +284,7 @@ impl Default for FrameRules {
         FrameRules {
             frame_pointer: false,
             red_zone: true,
+            conv: CallConv::SysV,
         }
     }
 }
@@ -270,11 +307,14 @@ pub fn compute_frame_layout(
     rules: FrameRules,
     user_stack_slots: u32,
 ) -> FrameLayout {
-    // Total slots = regalloc spill slots + user-allocated stack slots.
-    // User stack slots sit at higher offsets than regalloc spill slots.
-    let total_slots = spill_slots + user_stack_slots;
+    let (xmms, pushed): (Vec<Reg>, Vec<Reg>) =
+        callee_saved_used.iter().partition(|reg| reg.is_xmm());
+    // The allocator's spill slots, above them the user's, and above those two slots
+    // for each XMM register to give back.
+    let value_slots = spill_slots + user_stack_slots;
+    let total_slots = value_slots + 2 * xmms.len() as u32;
     let uses_frame_pointer = rules.frame_pointer;
-    let n_callee = callee_saved_used.len() as u32;
+    let n_callee = pushed.len() as u32;
 
     // Leaf: no calls, no callee-saved, no spills (including user stack slots).
     // A leaf has no prologue, so a forced frame pointer makes it something else.
@@ -285,6 +325,7 @@ pub fn compute_frame_layout(
     // We must not push callee-saved regs when using the red zone because the ABI guarantees
     // only the 128 bytes *below* the current RSP, and any push would shift RSP.
     let use_red_zone = rules.red_zone
+        && rules.conv.has_red_zone()
         && !has_calls
         && callee_saved_used.is_empty()
         && !uses_frame_pointer
@@ -330,10 +371,16 @@ pub fn compute_frame_layout(
         Reg::RSP
     };
 
+    let saved_xmm = xmms.into_iter().zip(0..).map(|(reg, i)| {
+        let disp = spill_offset + (value_slots as i32 + 2 * i) * 8;
+        (reg, Addr::new(Some(spill_base), None, 1, disp))
+    });
     FrameLayout {
         frame_size,
         spill_offset,
-        callee_saved: callee_saved_used.to_vec(),
+        conv: rules.conv,
+        callee_saved: pushed,
+        saved_xmm: saved_xmm.collect(),
         uses_frame_pointer,
         outgoing_arg_space,
         is_leaf,
@@ -352,6 +399,7 @@ pub fn compute_frame_layout(
 ///   push rbp; mov rbp, rsp  (only if `uses_frame_pointer`)
 ///   push `<callee-saved>`…    (in declaration order)
 ///   sub rsp, frame_size     (if non-zero and not using red zone)
+///   movdqu [frame], `<callee-saved XMM>`…
 pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
     let mut insts = Vec::new();
     if layout.is_leaf {
@@ -377,6 +425,16 @@ pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
             imm: layout.frame_size as i32,
         });
     }
+    insts.extend(
+        layout
+            .saved_xmm
+            .iter()
+            .cloned()
+            .map(|(reg, addr)| MachInst::MovdquMR {
+                addr,
+                src: Operand::Reg(reg),
+            }),
+    );
     insts
 }
 
@@ -385,6 +443,7 @@ pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
 /// What a function runs before it leaves by a `ret` or a tail call: RSP and the
 /// callee-saved registers back as the caller had them.
 ///
+///   movdqu `<callee-saved XMM>`, [frame]…
 ///   add rsp, frame_size   (if non-zero and not using red zone)
 ///   pop `<callee-saved>`…   (reverse order)
 ///   pop rbp               (only if `uses_frame_pointer`)
@@ -397,6 +456,16 @@ pub fn frame_teardown(layout: &FrameLayout) -> Vec<MachInst> {
     if layout.is_leaf {
         return insts;
     }
+    insts.extend(
+        layout
+            .saved_xmm
+            .iter()
+            .cloned()
+            .map(|(reg, addr)| MachInst::MovdquRM {
+                dst: Operand::Reg(reg),
+                addr,
+            }),
+    );
     if layout.frame_size > 0 && !layout.use_red_zone {
         insts.push(MachInst::AddRI {
             size: OpSize::S64,
@@ -610,10 +679,15 @@ pub enum ArgSrc {
 /// A register-position argument given as [`ArgSrc::Mem`] is a bug in the caller
 /// rather than a shape to handle: the allocator is what decides where a value
 /// lives, and it is told that those positions need a register.
-pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Vec<MachInst> {
+pub fn setup_call_args(
+    conv: CallConv,
+    arg_types: &[Type],
+    arg_srcs: &[ArgSrc],
+    temp: Reg,
+) -> Vec<MachInst> {
     assert_eq!(arg_types.len(), arg_srcs.len());
 
-    let locs = assign_args(arg_types);
+    let locs = conv.assign_args(arg_types);
     let mut insts: Vec<MachInst> = Vec::new();
 
     // Push stack arguments right-to-left BEFORE doing register copies.
@@ -638,7 +712,7 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
     // An odd number of pushes would leave RSP eight out at the `call`. The pad
     // goes below the arguments, so their offsets from RSP at the call are the
     // ones the callee reads.
-    let pad = stack_arg_bytes(arg_types) - stack_args.len() as i32 * 8;
+    let pad = (stack_args.len() as i32 % 2) * 8;
     if pad > 0 {
         insts.push(MachInst::SubRI {
             size: OpSize::S64,
@@ -653,7 +727,12 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
     // push, and getting this wrong reads the neighbouring slot rather than
     // faulting. RBP-relative addresses are unaffected, which is why the base is
     // checked rather than assumed.
-    let mut rsp_moved = pad.max(0);
+    let shadow = if stack_args.is_empty() {
+        0
+    } else {
+        conv.shadow_space()
+    };
+    let mut rsp_moved = pad;
     for (_, src) in stack_args {
         // `push` addresses no XMM register, and a stack argument slot is eight
         // bytes whatever it holds, so a floating-point argument travels through
@@ -692,6 +771,13 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
         }
         rsp_moved += 8;
     }
+    if shadow > 0 {
+        insts.push(MachInst::SubRI {
+            size: OpSize::S64,
+            dst: Operand::Reg(Reg::RSP),
+            imm: shadow,
+        });
+    }
 
     // Collect register-to-register copies.
     let reg_copies: Vec<(Reg, Reg)> = locs
@@ -707,7 +793,7 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
         .collect();
 
     // Sequentialize register copies to handle cycles.
-    // S64 is intentional per the SystemV AMD64 ABI: the caller is responsible for
+    // S64 is intentional: the caller is responsible for
     // zero/sign-extending sub-word values to fill the full 64-bit register before
     // the call. Using S64 here avoids partial register writes.
     for step in sequentialize_copies(&reg_copies, temp) {
@@ -715,19 +801,6 @@ pub fn setup_call_args(arg_types: &[Type], arg_srcs: &[ArgSrc], temp: Reg) -> Ve
     }
 
     insts
-}
-
-// ── 8.7 Caller-saved clobber set ──────────────────────────────────────────────
-
-/// Returns all registers clobbered by a CALL instruction (caller-saved).
-///
-/// All XMM registers are caller-saved in the SystemV AMD64 ABI.
-pub fn caller_saved_clobbers() -> Vec<Reg> {
-    CALLER_SAVED_GPR
-        .iter()
-        .chain(CALLER_SAVED_XMM.iter())
-        .copied()
-        .collect()
 }
 
 // ── 8.8 Tests ─────────────────────────────────────────────────────────────────
@@ -742,7 +815,7 @@ mod tests {
 
     #[test]
     fn assign_args_three_i64() {
-        let locs = assign_args(&[Type::I64, Type::I64, Type::I64]);
+        let locs = CallConv::SysV.assign_args(&[Type::I64, Type::I64, Type::I64]);
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::RSI));
         assert_eq!(locs[2], ArgLoc::Reg(Reg::RDX));
@@ -751,7 +824,7 @@ mod tests {
     #[test]
     fn assign_args_eight_i64_two_on_stack() {
         let types = vec![Type::I64; 8];
-        let locs = assign_args(&types);
+        let locs = CallConv::SysV.assign_args(&types);
         // First 6 in registers.
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::RSI));
@@ -768,7 +841,7 @@ mod tests {
     fn assign_args_mixed_int_float() {
         // (i64, f64, i64, f64) -> RDI, XMM0, RSI, XMM1
         let types = [Type::I64, Type::F64, Type::I64, Type::F64];
-        let locs = assign_args(&types);
+        let locs = CallConv::SysV.assign_args(&types);
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::XMM0));
         assert_eq!(locs[2], ArgLoc::Reg(Reg::RSI));
@@ -833,7 +906,70 @@ mod tests {
     const WITH_FRAME_POINTER: FrameRules = FrameRules {
         frame_pointer: true,
         red_zone: true,
+        conv: CallConv::SysV,
     };
+
+    #[test]
+    fn win64_arguments_take_the_register_of_their_position() {
+        let (i, f) = (Type::I64, Type::F64);
+        let types = [i.clone(), f.clone(), i.clone(), f.clone(), i, f];
+        assert_eq!(
+            CallConv::Win64.assign_args(&types),
+            [
+                ArgLoc::Reg(Reg::RCX),
+                ArgLoc::Reg(Reg::XMM1),
+                ArgLoc::Reg(Reg::R8),
+                ArgLoc::Reg(Reg::XMM3),
+                ArgLoc::Stack { offset: 32 },
+                ArgLoc::Stack { offset: 40 },
+            ]
+        );
+    }
+
+    #[test]
+    fn win64_stack_arguments_sit_above_the_shadow_space() {
+        let bytes = |n| CallConv::Win64.stack_arg_bytes(&vec![Type::I64; n]);
+        assert_eq!([bytes(4), bytes(5), bytes(6), bytes(7)], [0, 48, 48, 64]);
+    }
+
+    #[test]
+    fn every_register_but_rsp_is_saved_by_one_side() {
+        for conv in [CallConv::SysV, CallConv::Win64] {
+            let (caller, callee) = (conv.caller_saved(), conv.callee_saved());
+            assert_eq!(caller.len() + callee.len(), 31);
+            assert!(!caller.union(callee).contains(Reg::RSP));
+            let args = conv.int_args().iter().chain(conv.float_args());
+            assert!(args.copied().all(|reg| caller.contains(reg)));
+        }
+    }
+
+    #[test]
+    fn saved_xmm_registers_have_the_top_of_the_frame() {
+        let saved = [Reg::RBX, Reg::XMM6, Reg::XMM7];
+        let rules = FrameRules {
+            conv: CallConv::Win64,
+            ..Default::default()
+        };
+        let layout = compute_frame_layout(3, &saved, 32, true, rules, 1);
+        assert_eq!(layout.callee_saved, [Reg::RBX]);
+        assert_eq!(layout.spill_offset, 32);
+        let at = |disp| Addr::new(Some(Reg::RSP), None, 1, disp);
+        // Above the shadow space and four slots of values.
+        assert_eq!(layout.saved_xmm, [(Reg::XMM6, at(64)), (Reg::XMM7, at(80))]);
+        assert_eq!(layout.frame_size, 96);
+    }
+
+    /// A leaf with one saved register or one slot would have it below RSP.
+    #[test]
+    fn win64_has_no_red_zone() {
+        let rules = FrameRules {
+            conv: CallConv::Win64,
+            ..Default::default()
+        };
+        let layout = compute_frame_layout(2, &[], 0, false, rules, 0);
+        assert!(!layout.use_red_zone);
+        assert!(layout.frame_size > 0);
+    }
 
     #[test]
     fn frame_layout_without_red_zone_moves_rsp() {
@@ -1177,7 +1313,7 @@ mod tests {
 
     /// Every combination of inputs `compute_frame_layout` can see in practice.
     fn all_layouts() -> impl Iterator<Item = (u32, usize, u32, bool, bool, u32, FrameLayout)> {
-        let callee_pool = CALLEE_SAVED;
+        let callee_pool = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
         (0..12u32).flat_map(move |spill_slots| {
             (0..=callee_pool.len()).flat_map(move |n_callee| {
                 (0..6u32).flat_map(move |outgoing_units| {

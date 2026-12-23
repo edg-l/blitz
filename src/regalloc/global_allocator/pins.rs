@@ -6,7 +6,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::{MachOp, Op};
 use crate::regalloc::AllocRequest;
 use crate::regalloc::coalesce::CoalesceAliases;
-use crate::regalloc::coloring::colour_order;
+use crate::regalloc::coloring::RegisterFile;
 use crate::regalloc::interference::{InterferenceGraph, resolve_precoloring_conflicts};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::Reg;
@@ -70,13 +70,13 @@ impl Pins {
         self,
         graph: &InterferenceGraph,
         phantoms: BTreeMap<usize, u32>,
-        uses_frame_pointer: bool,
+        registers: RegisterFile,
     ) -> (BTreeMap<usize, u32>, Vec<(VReg, Reg)>) {
         let mut colours: BTreeMap<usize, u32> = self
             .registers
             .iter()
             .filter_map(|(&vreg, reg)| {
-                let order = colour_order(reg.reg_class(), uses_frame_pointer);
+                let order = registers.colour_order(reg.reg_class());
                 Some((vreg, order.iter().position(|r| r == reg)? as u32))
             })
             .collect();

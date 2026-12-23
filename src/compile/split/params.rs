@@ -165,8 +165,9 @@ impl<'a> ParamRouter<'a> {
     /// Routes each XMM parameter live into a block with a call, or with machine code that
     /// overwrites XMM registers.
     ///
-    /// Every XMM register is caller-saved, so the parameter interferes with all of
-    /// them at the call and has no colour.
+    /// A SysV call takes every XMM register, so the parameter interferes with all of
+    /// them at the call and has no colour. A Win64 call leaves ten, and a parameter is
+    /// routed there too.
     fn route_xmm_live_at_calls(&mut self) {
         let req = self.round.req;
         let takes_xmm = |op: &Op| clobbered_registers(op).iter().any(|reg: Reg| reg.is_xmm());
