@@ -11,16 +11,15 @@ wrong.
 
 ## Where it stands
 
-- **`x0.88` against `gcc -O2` (14.2), `x1.17` against `clang -O2` (23.1)**: cycles, geomean over
+- **`x0.85` against `gcc -O2` (14.2), `x1.12` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
   By when they were added, against gcc and clang: the first 24 `x0.80` and `x1.00`; `matmul_arg`,
-  `global_random`, `clamp` and `min_max` `x0.59` and `x1.03`; the last 12 **`x1.25` and `x1.67`**. Those 12
-  were chosen for what the others lacked, before anything was timed, so they are the fairest guess at
-  code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `blend_pixels` (`x1.47`), `big_multiply` (`x1.37`),
-  `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.28`).
-  Worst against clang: `particles` (`x3.71`), `crc_bits` (`x3.0`), `blend_pixels` (`x1.96`),
-  `heat_grid` (`x1.93`), `tail_recursion` (`x1.83`), `nested_carried` (`x1.81`).
+  `global_random`, `clamp` and `min_max` `x0.59` and `x1.03`; the last 12 **`x1.11` and `x1.48`**. Those 12
+  were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
+  fairest guess at code nobody tuned for. Compare a new figure only with one over the same kernels.
+  Worst against gcc: `blend_pixels` (`x1.80`), `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.27`),
+  `read_numbers` (`x1.17`). Worst against clang: `particles` (`x3.67`), `crc_bits` (`x2.99`), `blend_pixels` (`x2.40`),
+  `nested_carried` (`x1.81`), `tail_recursion` (`x1.78`), `heat_grid` (`x1.61`).
   gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
   `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
@@ -84,12 +83,17 @@ where one target and one e-graph can do what gcc and clang do not.
 
 5. **What the last twelve kernels lose to gcc**, scalar code against scalar code. Seen in the hot
   loops, not yet timed by hand:
-  - `big_multiply`: `out[i + j]` and `b[j]` keep a 32-bit index, a pointer and `i + j` alive, with a
-    `mov r32, r32` a round to extend the index. gcc steps two pointers and tests one.
-  - `edit_distance`: a compare of two bytes becomes 0 or 1 through a `cmovne`, not `setne`.
-  - `tree_walk` (`x1.29`) has not been looked at.
-  *First*: `big_multiply`. By hand, removing every copy and stepping one index takes it from 37.3M
-  cycles to 27.6M, and gcc's is 27.6M; one repair at a time is worth 0% to 4%.
+  - `edit_distance`: the inner loop reloads its limit from the stack every round while the constants 0
+    and 1 hold registers, and its test stays at the top with a jump back. A compare of two bytes also
+    becomes 0 or 1 through a `cmovne`, not `setne`.
+  - `tree_walk`: `==` then `<` on the same two values is two `cmp`s in two blocks, though the flags
+    survive the fallthrough. gcc also loads both children and picks one with a `cmov`, which is safe
+    because they are fields of one struct already read.
+  *First*: `edit_distance`: read `BLITZ_DEBUG=split` for `distance` and find what chose the limit over the
+  constants to spill.
+  Where a hot loop is slower than its instructions explain, try another order before anything else
+  (`docs/MEASURED.md`, "The same instructions in another order"). `mixed_width` and `call_in_pressure` each
+  have an order worth 16%, not explained yet.
 
 6. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

@@ -46,6 +46,8 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [`imul` was missing from the operand tables](#imul-was-missing-from-the-operand-tables)
+- [The same instructions in another order: 3.73 or 2.08 cycles a round](#the-same-instructions-in-another-order-373-or-208-cycles-a-round)
 - [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
 - [Two flaws the new kernels showed](#two-flaws-the-new-kernels-showed)
 - [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
@@ -521,6 +523,41 @@ function and updates another under an `if`. While any array handed out counted f
 them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
 (`compile::escape`), where clang has 5.7M. No other program changed.
 
+
+## `imul` was missing from the operand tables
+
+The allocator lets a two-address result take the register of an operand that dies
+(`Op::two_address_src`, `Op::swapped_two_address_src`). `imul r, r` was in neither, so every product
+got a register of its own and a copy. `big_multiply -26.3%` (`x1.02` of gcc, from `x1.37`),
+`early_exit -3.1%`, 19 more kernels change and stay within 0.6%, and `blend_pixels +21.7%`, which is the
+next entry. `imul r, r, imm` stays out: `const_mul` turns `x * 7` into a shift and a subtraction
+that reads `x` afterwards.
+
+## The same instructions in another order: 3.73 or 2.08 cycles a round
+
+`blend_pixels`' loop is gcc's plus one `sar`, and takes 3.73 cycles against 2.08. On Zen 4, changing
+one thing at a time (`~/.cache/blitz-perf/unit-position/`):
+
+```
+no sar                                          2.07
+sar, shr, rol right after the two imuls         3.73
+add, xor, lea, neg or movzx in its place        3.06
+nop or an eliminated mov in its place           2.07
+two or three adds in its place                  2.1
+sar there, the counter's add moved before it    2.08   same instructions, legal order
+an unrelated sar at the top, after the loads
+  or between the imuls                          2.08
+loop moved by 8, 16 or 32 bytes                 no change
+```
+
+So it is neither alignment nor the number of operations. One unit multiplies, two shift, and what fits
+is that an operation is given its unit by its position in the group it arrives in, not by which
+queue is shortest. AMD does not document the rule.
+
+**What an order is worth over the 40 kernels**: the best of 24 (`BLITZ_ORDER`), timed again after it
+was chosen, is worth **1.2%** in geomean, under the 3% bar. The median order is the default's speed.
+Only `mixed_width` and `call_in_pressure` (16% each) gain more than 3.5%. `blend_pixels` gains nothing, since
+no order moves the counter's step across the store.
 
 ## A scalar float operation takes its load, an integer one does not
 

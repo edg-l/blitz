@@ -705,6 +705,10 @@ impl Op {
     /// before it writes its result, so the result may take the register of any
     /// operand that dies at it.
     ///
+    /// `imul dst, src, imm` is one such instruction and is not named here:
+    /// `emit::const_mul` may replace it by a shift and an addition that reads
+    /// `src` after `dst` is written.
+    ///
     /// `lea` is three-address: `lea rax, [rax + 128]` is one instruction that
     /// reads `rax` and then writes it. Without this the allocator gives the
     /// result an edge to every value live before it, operands included, and a
@@ -754,6 +758,7 @@ impl Op {
             Op::Mach(
                 MachOp::X86Add
                     | MachOp::X86Sub
+                    | MachOp::X86Imul3
                     | MachOp::X86And
                     | MachOp::X86Or
                     | MachOp::X86Xor
@@ -804,7 +809,9 @@ impl Op {
     pub fn swapped_two_address_src(&self) -> Option<usize> {
         let swaps = match self {
             Op::Mach(MachOp::X86Sse(sse)) => sse.commutes(),
-            Op::Mach(MachOp::X86Add | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor) => true,
+            Op::Mach(
+                MachOp::X86Add | MachOp::X86Imul3 | MachOp::X86And | MachOp::X86Or | MachOp::X86Xor,
+            ) => true,
             _ => self.is_cmov(),
         };
         swaps.then_some(1)

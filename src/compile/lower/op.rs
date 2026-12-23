@@ -288,19 +288,18 @@ impl PlacedOp<'_> {
     fn multiply(&self) -> Lowered {
         let (dst, a, b) = (self.dst()?, self.src(0)?, self.src(1)?);
         let size = without_byte_form(self.size);
-        let mut insts = Vec::new();
-        if dst != a {
-            if dst == b {
-                return Err(clobbers_operand_1(b));
-            }
-            insts.push(mov(size, dst, a));
-        }
-        insts.push(MachInst::Imul2RR {
+        let by = |src| MachInst::Imul2RR {
             size,
             dst: Operand::Reg(dst),
-            src: Operand::Reg(b),
-        });
-        Ok(insts)
+            src: Operand::Reg(src),
+        };
+        Ok(if dst == a {
+            vec![by(b)]
+        } else if dst == b {
+            vec![by(a)]
+        } else {
+            vec![mov(size, dst, a), by(b)]
+        })
     }
 
     /// Divides RDX:RAX, leaving the quotient in RAX and the remainder in RDX.
