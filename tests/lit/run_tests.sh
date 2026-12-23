@@ -63,7 +63,7 @@ run_exit_test() {
 
     if BLITZ_PASSES="$passes" "$TINYC" "$file" $extras -o "$tmpfile" 2>/dev/null; then
         actual=0
-        timeout 10 "$tmpfile" 2>/dev/null && actual=0 || actual=$?
+        limited 10 "$tmpfile" 2>/dev/null && actual=0 || actual=$?
         rm -f "$tmpfile"
         if [ "$actual" -eq 124 ]; then
             emit_fail "$name (timeout)"
@@ -95,7 +95,7 @@ run_output_test() {
     sed -n 's|.*// OUTPUT: \(.*\)|\1|p' "$file" > "$expectfile"
 
     if BLITZ_PASSES="$passes" "$TINYC" "$file" $extras -o "$tmpfile" 2>/dev/null; then
-        timeout 10 "$tmpfile" > "$outfile" 2>/dev/null
+        limited 10 "$tmpfile" > "$outfile" 2>/dev/null
         actual=$?
         if [ "$actual" -eq 124 ]; then
             rm -f "$tmpfile" "$outfile" "$expectfile"

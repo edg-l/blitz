@@ -22,7 +22,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/tests/lib.sh"
 
 lines_of() {
-    timeout 60 gdb -batch -nx -x "$ROOT/tests/lines_hit.py" "$1" 2>&1 \
+    limited 60 gdb -batch -nx -x "$ROOT/tests/lines_hit.py" "$1" 2>&1 \
         | grep -aE '^(LINES|CALLS|NO LINES)' | tail -2
 }
 

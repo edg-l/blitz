@@ -94,8 +94,8 @@ interpret_one() {
     vary "$seed"
     generate_program "$shape" "$seed" "$src" || return 0
     for level in -O1 -O0; do
-        if ! BLITZ_VERIFY=run BLITZ_VERIFY_SEED=$seed timeout 60 "$TINYC" "$src" "$level" -c \
-            -o "$src.o" > "$src.log" 2>&1; then
+        if ! limited 60 env BLITZ_VERIFY=run BLITZ_VERIFY_SEED=$seed \
+            "$TINYC" "$src" "$level" -c -o "$src.o" > "$src.log" 2>&1; then
             cp "$src" "$FOUND/passes-$shape$seed.c"
             { echo "FAIL passes seed $seed: $shape $level $(grep -m1 -oE \
                 "BLITZ_VERIFY: stage '[^']*'|panicked at.*|error.*" "$src.log" | cut -c1-120)"

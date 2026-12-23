@@ -22,6 +22,21 @@ need() {
     fi
 }
 
+# limited <seconds> <command...>: runs the command and gives its status, or 124 when it
+# was still running after that long. One that hangs while handling the first signal, as
+# QEMU can, is killed two seconds later. The harnesses use this in place of `timeout`,
+# which waits for such a program forever; the `limits` gate checks that they do.
+limited() {
+    _started=$(date +%s)
+    _limited=0
+    timeout -k 2 "$@" || _limited=$?
+    # 137 is also what a program that was killed for its own reasons gives.
+    if [ "$_limited" -eq 137 ] && [ $(($(date +%s) - _started)) -gt "$1" ]; then
+        _limited=124
+    fi
+    return "$_limited"
+}
+
 # run_per_file <script> <work dir>: runs `<script> --one <file>` for every line of
 # <work dir>/files, JOBS at a time, each writing to a numbered <work dir>/NNNN.out.
 # Reading those in order gives the same report whatever order the jobs finished in,

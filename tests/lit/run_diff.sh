@@ -72,9 +72,9 @@ RUNS="0 1"
 run_binary() {
     _bin="$1"
     _tag="$2"
-    timeout 10 "$_bin" > "$WORK/out.$_tag.0" 2>/dev/null
+    limited 10 "$_bin" > "$WORK/out.$_tag.0" 2>/dev/null
     echo $? > "$WORK/status.$_tag.0"
-    timeout 10 "$_bin" x y > "$WORK/out.$_tag.1" 2>/dev/null
+    limited 10 "$_bin" x y > "$WORK/out.$_tag.1" 2>/dev/null
     echo $? > "$WORK/status.$_tag.1"
 }
 

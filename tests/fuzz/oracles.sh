@@ -51,7 +51,7 @@ check_program() {
         # `|| refst=$?` rather than a bare assignment: `set -e` is on and the
         # program under test may legitimately exit nonzero.
         refst=0
-        refout="$(timeout 20 "$WORK/ref" 2>/dev/null)" || refst=$?
+        refout="$(limited 20 "$WORK/ref" 2>/dev/null)" || refst=$?
         if [ "$refst" -eq 124 ]; then
             printf "\nSKIP %s: does not terminate under %s either -- generator bug\n  %s\n" \
                 "$_label" "$CC" "$_src"
@@ -82,7 +82,7 @@ check_program() {
         # sequentializer ate a 40-program sweep before anyone noticed the harness
         # was not merely slow. A hang is a finding, and reported as one.
         st=0
-        BLITZ_DEBUG="$_debug" timeout "$COMPILE_TIMEOUT" "$TINYC" "$_src" "$level" \
+        limited "$COMPILE_TIMEOUT" env BLITZ_DEBUG="$_debug" "$TINYC" "$_src" "$level" \
             -o "$WORK/o" > "$WORK/log" 2>&1 || st=$?
         if [ -n "$FIRED" ] && [ "$level" = -O1 ]; then
             grep 'blitz::fired:' "$WORK/log" > "$FIRED" || true
@@ -104,7 +104,7 @@ check_program() {
         # nonzero -- that is a finding, not a reason to abandon the run. The
         # original code had the same shape and aborted the whole harness the
         # first time a compiled program returned nonzero.
-        if out="$(timeout 20 "$WORK/o" 2>/dev/null)"; then st=0; else st=$?; fi
+        if out="$(limited 20 "$WORK/o" 2>/dev/null)"; then st=0; else st=$?; fi
         if [ "$level" = "-O0" ]; then o0_out="$out"; o0_ok=1; else o1_out="$out"; o1_ok=1; fi
         if [ "$st" -ne 0 ]; then
             prog_failed=1

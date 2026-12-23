@@ -15,7 +15,8 @@
 # `build`: everything after it runs the binary it makes. Each gate's full
 # output is kept under $CACHE_DIR/blitz-gates/<time>/<gate>.log (default
 # ~/.cache), whose path is printed first -- read the log rather than re-running
-# a gate to see why it failed.
+# a gate to see why it failed. A gate still running after $GATE_LIMIT (default 20m) is
+# stopped and fails. What it had started under `limited` ends by that limit.
 #
 # `codesize` is a gate only in the sense that a change it reports must be one
 # you meant: `--check` exits non-zero on any increase, which is often the
@@ -46,8 +47,12 @@ gate() {
     verdict=PASS
     shift 3
     log="$OUT/$name.log"
-    "$@" > "$log" 2>&1
+    timeout -k 10 "${GATE_LIMIT:-20m}" "$@" > "$log" 2>&1
     status=$?
+    # Killed, when stopping it was not enough.
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        echo "stopped: still running after ${GATE_LIMIT:-20m}" >> "$log"
+    fi
     if [ "$status" -ne 0 ]; then
         verdict=FAIL
         echo "$name" >> "$OUT/failed"
@@ -57,6 +62,9 @@ gate() {
 
 # shellcheck disable=SC2086 -- CARGO is a command and its subcommand on purpose.
 gate fmt 'true' -- $CARGO fmt --check
+# Only lib.sh and this file may call `timeout`: `limited` also ends what ignores it.
+gate limits 'cut -c1-100' -- bash -c '! grep -rnE "^[^#]*\\btimeout +(-|\"?\\$|[0-9])" \
+    --include=*.sh --exclude=lib.sh --exclude=gates.sh tests'
 gate clippy "grep -cE '^(warning|error)' | sed 's/\$/ diagnostics/'" -- \
     $CARGO clippy --all-targets --workspace -- -D warnings
 gate build 'tail -1' -- $CARGO build --profile checked -p tinyc -p blitztest

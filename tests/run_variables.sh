@@ -20,7 +20,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/tests/lib.sh"
 
 seen() {
-    timeout 60 gdb -batch -nx -x "$ROOT/tests/variables_seen.py" "$1" 2>&1 \
+    limited 60 gdb -batch -nx -x "$ROOT/tests/variables_seen.py" "$1" 2>&1 \
         | grep -aE '^(\{"at"|END|FAILED)' > "$2" || true
 }
 
@@ -49,7 +49,7 @@ if [ "$1" = "--one" ]; then
     fi
     for prog in plain prog; do
         st=0
-        timeout 20 "$dir/$prog" > "$dir/$prog.out" 2> /dev/null || st=$?
+        limited 20 "$dir/$prog" > "$dir/$prog.out" 2> /dev/null || st=$?
         echo "exit $st" >> "$dir/$prog.out"
     done
     if ! cmp -s "$dir/plain.out" "$dir/prog.out"; then

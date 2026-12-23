@@ -24,7 +24,7 @@ if [ "$1" = "--one" ]; then
             echo "skip $name: does not compile"
             continue
         fi
-        said="$(timeout 60 gdb -batch -nx -x "$ROOT/tests/unwind_step.py" \
+        said="$(limited 60 gdb -batch -nx -x "$ROOT/tests/unwind_step.py" \
             --args "$dir/prog" 2>&1 | grep -aE '^(unwind ok|UNWIND WRONG)' || true)"
         case "$said" in
             "unwind ok"*) echo "ok $name: $said" ;;
