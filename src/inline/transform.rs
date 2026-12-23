@@ -58,27 +58,23 @@ fn collect_produced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
         .collect()
 }
 
-/// Inline a single call site in the caller function.
-///
-/// `block_idx` and `op_idx` identify the Call op within the caller's blocks.
-/// `callee` is a cloned copy of the function being inlined.
-pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, callee: &Function) {
-    // Extract the Call op details.
+/// Copies `callee` into the caller for the call at `ops[op_idx]` of `block_idx`: its stack
+/// slots, its machine code, its scopes and its values. Returns its blocks, which are not
+/// yet the caller's and still end in the callee's returns.
+fn import_body(
+    caller: &mut Function,
+    block_idx: usize,
+    op_idx: usize,
+    callee: &Function,
+) -> Vec<BasicBlock> {
     let call_op = &caller.blocks[block_idx].ops[op_idx];
     let call_line = call_op.line();
-    let (call_args, ret_tys, call_results) = match call_op {
-        EffectfulOp::Call {
-            args,
-            ret_tys,
-            results,
-            ..
-        } => (args.clone(), ret_tys.clone(), results.clone()),
-        _ => panic!("inline_call_site: op at [{block_idx}][{op_idx}] is not a Call"),
+    let EffectfulOp::Call { args, .. } = call_op else {
+        panic!("op at [{block_idx}][{op_idx}] is not a call");
     };
-
-    // Build remap context BEFORE appending callee stack slots, so that
-    // slot_offset = caller's original slot count (where callee slots will start).
-    let call_arg_classes: Vec<ClassId> = call_args.iter().map(EffOperand::class).collect();
+    // The callee's slots are numbered from the caller's count, so this comes before they
+    // are appended.
+    let call_arg_classes: Vec<ClassId> = args.iter().map(EffOperand::class).collect();
     let call = ScopeId(caller.source.scopes.len() as u32);
     caller.source.scopes.push(Scope {
         kind: ScopeKind::InlinedCall {
@@ -92,16 +88,49 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     let variables = remap.remap_variables(callee);
     caller.source.variables.extend(variables);
 
-    // Append callee stack slots to caller.
     caller.stack_slots.extend_from_slice(&callee.stack_slots);
     caller.machine_code.extend_from_slice(&callee.machine_code);
 
     let caller_egraph = caller.egraph.as_mut().expect("caller must have an egraph");
     let callee_egraph = callee.egraph.as_ref().expect("callee must have an egraph");
     remap.import_egraph(caller_egraph, callee_egraph);
+    remap.remap_blocks(callee)
+}
 
-    // Remap callee blocks.
-    let mut remapped_blocks = remap.remap_blocks(callee);
+/// Inlines the call `block_idx` ends with, right before a return of its result. The
+/// callee's returns are then the caller's, so a tail call in the callee is one here.
+pub fn inline_tail_call(caller: &mut Function, block_idx: usize, callee: &Function) {
+    let call = caller.blocks[block_idx].ops.len() - 2;
+    let body = import_body(caller, block_idx, call, callee);
+    let ops = &mut caller.blocks[block_idx].ops;
+    ops.truncate(call);
+    ops.push(EffectfulOp::Jump {
+        target: body[0].id,
+        args: TermArgs::default(),
+    });
+    let last = body.iter().map(|b| b.id).max().unwrap_or(0);
+    caller.next_block_id = caller.next_block_id.max(last + 1);
+    caller.blocks.extend(body);
+}
+
+/// Inline a single call site in the caller function.
+///
+/// `block_idx` and `op_idx` identify the Call op within the caller's blocks.
+/// `callee` is a cloned copy of the function being inlined.
+pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, callee: &Function) {
+    // Extract the Call op details.
+    let call_op = &caller.blocks[block_idx].ops[op_idx];
+    let (call_args, ret_tys, call_results) = match call_op {
+        EffectfulOp::Call {
+            args,
+            ret_tys,
+            results,
+            ..
+        } => (args.clone(), ret_tys.clone(), results.clone()),
+        _ => panic!("inline_call_site: op at [{block_idx}][{op_idx}] is not a Call"),
+    };
+
+    let mut remapped_blocks = import_body(caller, block_idx, op_idx, callee);
 
     // Determine the callee entry block (first block after remapping).
     let callee_entry_id = remapped_blocks[0].id;

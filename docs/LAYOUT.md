@@ -11,6 +11,8 @@ Source (C via tinyc)
   -> IR construction (CFG of BasicBlocks with effectful ops; pure ops in e-graph)
   -> Self tail calls to loops (-O1; before inlining, which refuses a recursive
      function)
+  -> Cycles of tail calls to loops (-O1; functions that call each other in tail
+     position, inlined into one of them)
   -> Function inlining (-O1; off at -O0)
   -> DCE pass 1 (both levels; unreachable block elimination after inlining)
   -> Store joining (-O1; stores to one address that end every way into a join
@@ -182,6 +184,7 @@ Source (C via tinyc)
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
+  - `tail_cycle.rs` -- Functions that call each other in tail position: one takes in the bodies of the rest, and `tail_loop.rs` makes the calls to itself that are left a loop. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-cycle`)
   - `escape.rs` -- Which stack slots other code can reach, each judged on its own. Asked by the tail-call passes and by the vectorizer before it adds a store
   - `tail_call.rs` -- Which calls leave the function by a jump, decided before the frame layout so that a function with no other call needs no stack alignment; a pointer to a local that escapes keeps every call a call
   - `rotate.rs` -- Loop rotation: the header's test copied onto the back edge,
@@ -224,7 +227,7 @@ Source (C via tinyc)
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
-  calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
+  calling themselves or each other in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
   linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
   NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_chain.py` (totals that are sums of several terms), `oracles.sh` (the

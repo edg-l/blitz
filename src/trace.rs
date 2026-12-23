@@ -71,9 +71,10 @@ const CATEGORIES: [&str; 26] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 70] = [
+pub const TRANSFORMS: [&str; 71] = [
     "const-mul",
     "tail-loop",
+    "tail-cycle",
     "inline",
     "store-forwarding",
     "dse",

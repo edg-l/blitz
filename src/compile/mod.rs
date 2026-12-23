@@ -71,6 +71,7 @@ pub(crate) mod split;
 mod state;
 mod store_join;
 mod tail_call;
+mod tail_cycle;
 mod tail_loop;
 mod terminator;
 mod unroll;

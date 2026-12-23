@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Generate functions that call themselves in tail position, with their answer.
+"""Generate functions that call themselves or each other in tail position, with their answer.
 
 `return f(n - 1, b, a + x)` is a jump back to the top with every parameter replaced
 at once. What can go wrong is a parameter read after its replacement, state of one
 invocation seen by the next, and a call taken for a tail call that is not one. So
 these vary: how many parameters, past the six that travel in registers, and their
 widths; arguments swapped, shifted along, and computed from each other; one to three
-tail calls and which arm holds them; loops before them; a local
+tail calls and which arm holds them; one to three functions, each calling any of them;
+loops before the calls; a local
 array, sometimes handed to the next invocation, which reads it after filling its own;
 stores through a pointer parameter; and a second call whose result is used.
 
@@ -35,6 +36,7 @@ class Gen:
         self.escapes = self.local and r.random() < 0.4
         self.memory = r.random() < 0.5
         self.twice = r.random() < 0.2
+        self.names = ["f", "g", "h"][:r.choice([1, 1, 2, 2, 3])]
 
     def value(self):
         """(C text of type int, function of env): 0 to 2^16."""
@@ -71,14 +73,15 @@ class Gen:
                 lambda e: (a[1](e) + b[1](e)) & top)
 
     def call(self):
-        """(C text, function of env giving the next invocation's n, parameters and q)."""
+        """(C text, function of env giving whom it calls, its n, parameters and q)."""
         r = self.r
+        to = r.choice(self.names)
         k = r.choice([1, 1, 1, 2, 3])
         args = [self.argument(i) for i in range(self.count)]
         q = r.choice(["a", "a", "q"]) if self.escapes else None
         text = ", ".join([f"n - {k}"] + (["m"] if self.memory else [])
                          + ([q] if q else []) + [a for a, _ in args])
-        return f"f({text})", lambda e: (e["n"] - k, [g(e) for _, g in args], e.get(q))
+        return f"{to}({text})", lambda e: (to, e["n"] - k, [g(e) for _, g in args], e.get(q))
 
     def condition(self):
         a, b = self.value(), self.r.choice([1, 2, 4])
@@ -122,26 +125,26 @@ class Gen:
             runs.append(run)
         return lines, runs
 
-    def program(self):
+    def function(self):
+        """(C lines of a body, function of an invocation's state giving either its answer
+        or the call it ends with). `call` runs a function to its end."""
         r = self.r
+        self.filled = False
         lines, runs = self.before()
         result = self.value()
         calls = [(self.condition(), self.call()) for _ in range(r.randrange(0, 3))]
         last = self.call()
         nested = self.call()
 
-        def f(n, p, q, m):
-            while True:
-                e = {"n": n, "p": p, "m": m, "s": 0, "q": q}
-                if n <= 0:
-                    return (e["p"][0] + (m[3] if self.memory else 0)) & 65535
-                for run in runs:
-                    run(e)
-                if self.twice and n < 5:
-                    n2, p2, q2 = nested[1](e)
-                    return (f(n2, p2, q2, m) + result[1](e)) & 65535
-                step = next((g for (_, c), (_, g) in calls if c(e)), last[1])
-                n, p, q = step(e)
+        def step(call, n, p, q, m):
+            e = {"n": n, "p": p, "m": m, "s": 0, "q": q}
+            if n <= 0:
+                return (e["p"][0] + (m[3] if self.memory else 0)) & 65535, None
+            for run in runs:
+                run(e)
+            if self.twice and n < 5:
+                return (call(*nested[1](e), m) + result[1](e)) & 65535, None
+            return None, next((g for (_, c), (_, g) in calls if c(e)), last[1])(e)
 
         body = ["if (n <= 0) {",
                 "    return ((int)p0" + (" + m[3]" if self.memory else "") + ") & 65535;",
@@ -151,6 +154,18 @@ class Gen:
         for (cond, _), (text, _) in calls:
             body += [f"if ({cond}) {{", f"    return {text};", "}"]
         body.append(f"return {last[0]};")
+        return body, step
+
+    def program(self):
+        r = self.r
+        functions = {name: self.function() for name in self.names}
+
+        def call(name, n, p, q, m):
+            while True:
+                answer, following = functions[name][1](call, n, p, q, m)
+                if following is None:
+                    return answer
+                name, n, p, q = following
 
         params = ", ".join(["int n"] + (["int* m"] if self.memory else [])
                            + (["int* q"] if self.escapes else [])
@@ -164,7 +179,7 @@ class Gen:
             args = ", ".join([str(n)] + (["m"] if self.memory else [])
                              + (["q"] if self.escapes else []) + [str(v) for v in p])
             main_body.append(f'printf("%d\\n", f({args}));')
-            answers.append(f(n, p, first, memory))
+            answers.append(call("f", n, p, first, memory))
         if self.memory:
             main_body.append('printf("%d %d\\n", m[0], m[5]);')
             answers.append(f"{memory[0]} {memory[5]}")
@@ -173,10 +188,13 @@ class Gen:
         if self.escapes:
             main_body = ["int q[4];"] + [f"q[{i}] = {v};" for i, v in enumerate(first)] + main_body
         expect = "".join(f"// OUTPUT: {a}\n" for a in answers)
-        attr = "__attribute__((noinline)) " if r.random() < 0.4 else ""
-        return (f"{expect}// EXIT: 0\n\nextern int printf(char* fmt, ...);\n\n"
-                f"{attr}int f({params}) {{\n" + "".join(f"    {x}\n" for x in body)
-                + "}\n\nint main(int argc, char** argv) {\n"
+        text = "".join(f"int {name}({params});\n" for name in self.names[1:])
+        for name, (body, _) in functions.items():
+            attr = "__attribute__((noinline)) " if r.random() < 0.3 else ""
+            text += (f"{attr}int {name}({params}) {{\n"
+                     + "".join(f"    {x}\n" for x in body) + "}\n\n")
+        return (f"{expect}// EXIT: 0\n\nextern int printf(char* fmt, ...);\n\n{text}"
+                + "int main(int argc, char** argv) {\n"
                 + "".join(f"    {x}\n" for x in main_body) + "    return 0;\n}\n")
 
 

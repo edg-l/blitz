@@ -45,6 +45,12 @@ wrong.
   as the function. `bash tests/profile.sh <src> [flags]` is the way in; it symbolizes with
   `--no-inline`, because the inlined frames perf otherwise reports credit the wrong pass.
 
+## Waiting for Edgar
+
+- **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
+  what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
+  which runs three rounds at a time.
+
 ## Roadmap
 
 A known bug comes before any item here. In order: the features a real program or kernel needs

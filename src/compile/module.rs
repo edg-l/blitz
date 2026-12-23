@@ -2,7 +2,7 @@ use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, compile, dce, tail_loop};
+use super::{CompileError, CompileOptions, compile, dce, tail_cycle, tail_loop};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -27,6 +27,10 @@ pub(super) fn run_module_passes(functions: &mut Vec<Function>, opts: &CompileOpt
             tail_loop::run_tail_loop(func);
         }
         verify_all("tail-loop", functions);
+    }
+    // Before inlining, which refuses every call of a cycle.
+    if opts.enable_tail_cycle && tail_cycle::run_tail_cycle(functions, opts) {
+        verify_all("tail-cycle", functions);
     }
 
     inline::inline_module(functions, opts);

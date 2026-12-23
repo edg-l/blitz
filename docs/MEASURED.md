@@ -135,6 +135,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
 - [Tail call optimization](#tail-call-optimization)
 - [A self tail call as a loop in the IR](#a-self-tail-call-as-a-loop-in-the-ir)
+- [Functions that tail-call each other, as one loop: 36% on `tail_recursion`](#functions-that-tail-call-each-other-as-one-loop-36-on-tail_recursion)
 - [A summing loop as a formula](#a-summing-loop-as-a-formula)
 - [LICM leaves integer constants alone](#licm-leaves-integer-constants-alone)
 - [Dead call elimination](#dead-call-elimination)
@@ -2203,13 +2204,36 @@ Ackermann, now, without LICM               8.4M     31.6M instructions
 gcc -O2                                   12.0M
 ```
 
-`step` is inlined into `main` and its mask leaves the loop. **Merging two functions that
-tail-call each other is closed**: 3.0% on the one kernel that has the shape.
+`step` is inlined into `main` and its mask leaves the loop. Merging two functions that
+tail-call each other was worth 3.0% then. Once `step` was a formula it was worth 36%, and
+`compile::tail_cycle` does it: see the next entry.
 
 Of the 1008 identity comparisons four changed, all recursive functions. A generator of
 the shape (`gen_tail.py`) had to pass one invocation's array to the next, read after the
 next filled its own: an array that is refilled and never handed on gives the right answer
 even when two invocations share a frame.
+
+## Functions that tail-call each other, as one loop: 36% on `tail_recursion`
+
+`even_step` ends by calling `odd_step`, which ends by calling `even_step`. `compile::tail_cycle` inlines
+the rest of the cycle into one of its functions, whose calls to itself are then a loop.
+
+```
+                                          cycles    instructions
+tail_recursion, before                    16.54M    67.1M
+the cycle one loop (by hand and now)      10.54M    37.2M
+  and the loop's `test` left out by hand   9.05M    37.2M
+clang -O2                                  9.32M    33.0M
+```
+
+Half the gain is the mask `& 65535` leaving the loop, which no pass could do across a call.
+What is left is one instruction. The loop ends in `lea r8d, [rcx-1]; ...; test r8d, r8d; jg`, where
+`sub r8d, 2; jg` has the flags already. The two differ where the subtraction wraps, so the compare
+needs a proof that it does not.
+
+Two patches of that `test` first said it was worth nothing. A `nop` in the bytes it freed stood between
+the `sub` and the `jg`, and the processor joins the two into one operation only when they touch: 11.4M
+with the `nop` there, 9.05M with it anywhere else. Pad a patched binary in front of the pair.
 
 ## A summing loop as a formula
 

@@ -15,6 +15,8 @@
 
 ### Changed
 
+- Functions that call each other in tail position, as `even` and `odd` do, become one loop: 36% fewer cycles on
+  the benchmark with that shape.
 - A loop's integer sum adds what the previous round left last, scalar or in vectors: 31% fewer cycles where a
   stored element is read back by the next round, 35% on a plain sum over an array of constant length.
 - A vector loop that does several vectors a round steps a pointer where the addressing mode does not hold the

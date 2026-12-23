@@ -164,6 +164,9 @@ pub struct CompileOptions {
     pub enable_tail_calls: bool,
     /// Turn a self tail call into a loop in the IR; see `compile::tail_loop`.
     pub enable_tail_loop: bool,
+    /// Make functions that call each other in tail position one loop; see
+    /// `compile::tail_cycle`.
+    pub enable_tail_cycle: bool,
     /// Drop instructions from the final stream whose result nothing reads.
     /// Off at `-O0`, where a value nobody reads is still one somebody may inspect.
     pub enable_dead_insts: bool,
@@ -218,6 +221,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("inlining", |o| &mut o.enable_inlining),
     ("tail-calls", |o| &mut o.enable_tail_calls),
     ("tail-loop", |o| &mut o.enable_tail_loop),
+    ("tail-cycle", |o| &mut o.enable_tail_cycle),
     ("dead-insts", |o| &mut o.enable_dead_insts),
     ("mem-fold", |o| &mut o.enable_mem_fold),
     ("peephole", |o| &mut o.enable_peephole),
@@ -327,6 +331,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: false,
             enable_tail_loop: false,
+            enable_tail_cycle: false,
             enable_dead_insts: false,
             enable_mem_fold: false,
             max_inline_depth: 3,
@@ -374,6 +379,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: true,
             enable_tail_loop: true,
+            enable_tail_cycle: true,
             enable_dead_insts: true,
             enable_mem_fold: true,
             max_inline_depth: 3,

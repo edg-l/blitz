@@ -42,8 +42,8 @@
 # step, read whole and in part inside the loop and after it. `compile::mask_sink`
 # decides from the readers whether a mask may move.
 #
-# `tail` comes from gen_tail.py: functions that call themselves in tail position,
-# which `compile::tail_loop` turns into loops, and near misses that must stay calls.
+# `tail` comes from gen_tail.py: functions that call themselves or each other in tail position,
+# which `compile::tail_loop` and `compile::tail_cycle` turn into loops, and near misses that must stay calls.
 #
 # `sum` comes from gen_sum.py: loops that only count and sum, up to the ends of the
 # counter's type, which `compile::closed_form` replaces by their result.
