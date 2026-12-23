@@ -151,6 +151,12 @@ where one target and one e-graph can do what gcc and clang do not.
   instructions with 10 on the stack for fifteen bit tests, where the same sum nested to the left takes 61 and none.
   *First*: order an operation's operands by how many registers each needs, the larger first, when the block is
   linearized, and see whether `compile::list_schedule` keeps it.
+- A loop that counts down, `while (n > 0) { ...; n = n - 1; }`, closes on `lea`, `test`, `jg` where `sub`, `jg` has
+  the flags. Worth 14% on `tail_recursion`, which then beats clang (9.05M cycles against 9.32M). It is sound
+  where the value counted down from is known not to be negative, as inside the loop's own test, since
+  `x - k` cannot wrap then. The test on the back edge appears only when `compile::rotate` copies it into finished machine code, where
+  that is no longer known. *First*: rotate in the IR, before the rewrite, then let `branch_cond::run_zero_tests` take
+  the signed conditions a dominating branch proves.
 - `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
   `test c, 1; jne` says it. Worth under 1% by hand on a CRC's bit loop, eight per byte
   (`docs/MEASURED.md`). *First*: find which use of `and` keeps its value alive beside the flags.
