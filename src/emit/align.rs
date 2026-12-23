@@ -53,10 +53,12 @@ pub const OC_BRANCHES_PER_LINE: usize = 8;
 pub struct LoopSpan {
     /// The label the loop's back edges jump to.
     pub header: LabelId,
-    /// Instruction-index ranges of the blocks that run on every iteration. A
-    /// loop's blocks need not be contiguous: the layout can place an arm after
-    /// the back edge, with a jump back into the body.
+    /// Instruction-index ranges of its blocks. They need not be contiguous: the
+    /// layout can place an arm after the back edge, with a jump back into the body.
     pub body: Vec<Range<usize>>,
+    /// The ranges among them of the blocks that run on every iteration, whichever
+    /// way its branches go.
+    pub every_round: Vec<Range<usize>>,
 }
 
 /// How many align/relax rounds to run before taking what the last one produced.
@@ -91,11 +93,12 @@ fn offsets(
 /// - the [`FETCH_LINE`]s its body touches hold as few branches past
 ///   [`OC_BRANCHES_PER_LINE`] as any placement allows. Every branch in a line
 ///   counts, the loop's own or not: the op cache serves lines, not loops;
-/// - a body small enough for one [`FETCH_LINE`] lands in one. Each line is an
-///   op-cache line delivered per iteration, so such a loop straddling two is
-///   fetch-bound at twice the cost: `array_stride`'s 21-byte loop, moved from
-///   `0x10` into a line to `0x30` across one, ran 13% slower with identical
-///   code. A larger body touches several lines wherever it goes, and moving it
+/// - where what runs every iteration is small enough for one [`FETCH_LINE`], it
+///   lands in one. Each line is an op-cache line delivered per iteration, so such a
+///   loop straddling two is fetch-bound at twice the cost: `array_stride`'s 21-byte
+///   loop, moved from `0x10` into a line to `0x30` across one, ran 13% slower with
+///   identical code, and `sieve`'s 22-byte scan 17%, whose loop also holds an arm it
+///   rarely takes. A larger body touches several lines wherever it goes, and moving it
 ///   for one line fewer shifts every loop nested in it: `call_hot`'s call loop
 ///   was pushed across a line that way and ran 14% slower.
 ///
@@ -135,7 +138,10 @@ pub fn loop_header_pads(
         if let Some(&pos) = label_positions.get(&l.header) {
             sites
                 .entry(pos)
-                .and_modify(|site| site.body.extend(l.body.iter().cloned()))
+                .and_modify(|site| {
+                    site.body.extend(l.body.iter().cloned());
+                    site.every_round.extend(l.every_round.iter().cloned());
+                })
                 .or_insert_with(|| l.clone());
         }
     }
@@ -241,15 +247,16 @@ impl Layout {
         // so its first instruction says whether the whole block moves. Its end
         // is where its last instruction ends, not where the next one starts: a
         // pad may sit between the two.
-        let body: Vec<(Bare, Bare)> = l
-            .body
-            .iter()
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                let (first, last) = (index[r.start], index[r.end - 1]);
-                (bare(first, offs[first]), bare(first, offs[last + 1]))
-            })
-            .collect();
+        let bytes = |ranges: &[Range<usize>]| -> Vec<(Bare, Bare)> {
+            ranges
+                .iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| {
+                    let (first, last) = (index[r.start], index[r.end - 1]);
+                    (bare(first, offs[first]), bare(first, offs[last + 1]))
+                })
+                .collect()
+        };
         // Each branch by the byte its last byte is at: the BTB and the op
         // cache place a branch by the line its last byte is in (AMD 56665,
         // section 2.8.1.2).
@@ -267,7 +274,12 @@ impl Layout {
             .iter()
             .map(|&i| bare(i, offs[i + 1] - 1))
             .collect();
-        choose_pad(bare(header, offs[header]).at, &body, &branch_ends)
+        choose_pad(
+            bare(header, offs[header]).at,
+            &bytes(&l.body),
+            &bytes(&l.every_round),
+            &branch_ends,
+        )
     }
 }
 
@@ -290,19 +302,27 @@ impl Bare {
 }
 
 /// The pad for a header at `header` bytes, whose body occupies the byte ranges
-/// `body`, in a stream whose branches end at `branch_ends`. See
-/// [`loop_header_pads`] for the two rules.
-fn choose_pad(header: usize, body: &[(Bare, Bare)], branch_ends: &[Bare]) -> usize {
+/// `body` and runs through `every_round` each iteration, in a stream whose branches end
+/// at `branch_ends`. See [`loop_header_pads`] for the rules.
+fn choose_pad(
+    header: usize,
+    body: &[(Bare, Bare)],
+    every_round: &[(Bare, Bare)],
+    branch_ends: &[Bare],
+) -> usize {
     let want = (LOOP_ALIGN - header % LOOP_ALIGN) % LOOP_ALIGN;
     let align = if want <= MAX_SKIP { want } else { 0 };
-    // Branches past the limit, summed over the lines the body touches.
-    let excess = |pad: usize| -> usize {
-        let lines: BTreeSet<usize> = body
+    let lines_of = |ranges: &[(Bare, Bare)], pad: usize| -> BTreeSet<usize> {
+        ranges
             .iter()
             .flat_map(|&(start, end)| {
                 start.with(pad) / FETCH_LINE..=(end.with(pad) - 1) / FETCH_LINE
             })
-            .collect();
+            .collect()
+    };
+    // Branches past the limit, summed over the lines the body touches.
+    let excess = |pad: usize| -> usize {
+        let lines = lines_of(body, pad);
         let mut per_line: BTreeMap<usize, usize> = BTreeMap::new();
         for end in branch_ends {
             let line = end.with(pad) / FETCH_LINE;
@@ -315,22 +335,8 @@ fn choose_pad(header: usize, body: &[(Bare, Bare)], branch_ends: &[Bare]) -> usi
             .map(|&n| (n + 1).saturating_sub(OC_BRANCHES_PER_LINE))
             .sum()
     };
-    let fits_a_line = body
-        .iter()
-        .map(|(start, end)| end.at - start.at)
-        .sum::<usize>()
-        <= FETCH_LINE;
-    let straddles = |pad: usize| -> bool {
-        fits_a_line
-            && body
-                .iter()
-                .flat_map(|&(start, end)| {
-                    start.with(pad) / FETCH_LINE..=(end.with(pad) - 1) / FETCH_LINE
-                })
-                .collect::<BTreeSet<usize>>()
-                .len()
-                > 1
-    };
+    let round_bytes: usize = every_round.iter().map(|(from, to)| to.at - from.at).sum();
+    let straddles = |pad: usize| round_bytes <= FETCH_LINE && lines_of(every_round, pad).len() > 1;
     (0..FETCH_LINE / LOOP_ALIGN)
         .map(|step| align + step * LOOP_ALIGN)
         .min_by_key(|&pad| (excess(pad), straddles(pad), pad))
@@ -423,7 +429,8 @@ mod tests {
     fn one_loop(header: LabelId, body: Range<usize>) -> Vec<LoopSpan> {
         vec![LoopSpan {
             header,
-            body: vec![body],
+            body: vec![body.clone()],
+            every_round: vec![body],
         }]
     }
 
@@ -652,6 +659,7 @@ mod tests {
         let with_arm = vec![LoopSpan {
             header: 1,
             body: vec![0..filler, arm..insts.len()],
+            every_round: vec![0..filler, arm..insts.len()],
         }];
         let pads = loop_header_pads(&insts, &pos, &with_arm, 0, &size);
         assert_eq!(pads.get(&1), Some(&32), "got {pads:?}");
@@ -665,7 +673,7 @@ mod tests {
         let moving = |at| Bare { at, moves: true };
         let body = [(moving(4), moving(26))];
         let ends: Vec<Bare> = (0..11).map(|k| moving(4 + 2 * k + 1)).collect();
-        assert_eq!(choose_pad(4, &body, &ends), 44);
+        assert_eq!(choose_pad(4, &body, &body, &ends), 44);
     }
 
     #[test]
@@ -676,11 +684,23 @@ mod tests {
         let moving = |at| Bare { at, moves: true };
         let body = [(moving(48), moving(69))];
         let ends = vec![moving(56), moving(68)];
-        assert_eq!(choose_pad(48, &body, &ends), 16);
+        assert_eq!(choose_pad(48, &body, &body, &ends), 16);
         // Already inside one line, it stays put.
         let body = [(moving(16), moving(37))];
         let ends = vec![moving(24), moving(36)];
-        assert_eq!(choose_pad(16, &body, &ends), 0);
+        assert_eq!(choose_pad(16, &body, &body, &ends), 0);
+    }
+
+    #[test]
+    fn a_rare_arm_does_not_hide_that_the_rest_fits_a_line() {
+        // 22 bytes run every iteration from a header at 48. With the arm behind them the
+        // loop is 72 bytes, more than any line holds.
+        let moving = |at| Bare { at, moves: true };
+        let every_round = [(moving(48), moving(70))];
+        let body = [every_round[0], (moving(74), moving(124))];
+        let ends = vec![moving(57), moving(69), moving(123)];
+        assert_eq!(choose_pad(48, &body, &every_round, &ends), 16);
+        assert_eq!(choose_pad(48, &body, &body, &ends), 0);
     }
 
     #[test]
@@ -693,9 +713,9 @@ mod tests {
         let body = [(moving(16), moving(40))];
         let mut ends: Vec<Bare> = (0..4).map(|k| fixed(2 + 2 * k)).collect();
         ends.extend((0..4).map(|k| moving(20 + 4 * k)));
-        let pad = choose_pad(16, &body, &ends);
+        let pad = choose_pad(16, &body, &body, &ends);
         assert!(pad > 0, "eight branches share line 0");
         // The body's four alone are under the limit wherever they land.
-        assert!(choose_pad(16, &body, &ends[4..]) == 0);
+        assert!(choose_pad(16, &body, &body, &ends[4..]) == 0);
     }
 }

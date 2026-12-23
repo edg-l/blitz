@@ -15,7 +15,8 @@ use crate::ir::vector::{Lanes, VecOp};
 
 use super::group::{Group, store_effects};
 use super::ranges::{RangeCheck, unless_ranges_meet};
-use super::reduce::{Reduction, ReductionKind, horizontal};
+use super::reduce::{Combine, Reduction, ReductionKind, horizontal};
+use super::repeat::Extreme;
 use super::translate::{Placed, Translator};
 use super::{Counter, End, Plan, VecBound};
 
@@ -66,8 +67,17 @@ pub(super) fn enter_instead(
     }
 }
 
-/// Put a vector loop between the preheader and the header. Returns the vector
-/// header's id and whether it carries an induction vector.
+/// The vector loop [`splice`] made.
+pub(super) struct Spliced {
+    pub(super) header: BlockId,
+    /// Whether it carries an induction vector.
+    pub(super) induction: bool,
+    pub(super) extremes: Vec<Extreme>,
+    /// The bound of a loop doing [`Plan::in_front`] vectors a round.
+    pub(super) wide_bound: Option<ClassId>,
+}
+
+/// Put a vector loop between the preheader and the header.
 ///
 /// The vector header takes the scalar header's parameters, so its exit can
 /// hand every one back, then one accumulator per sum, then the induction
@@ -81,7 +91,7 @@ pub(super) fn splice(
     loop_info: &LoopInfo,
     edges: &HeaderEdges,
     plan: &Plan,
-) -> Result<(BlockId, bool), String> {
+) -> Result<Spliced, String> {
     let Plan {
         counter,
         lanes,
@@ -143,10 +153,8 @@ pub(super) fn splice(
     let uniform = plan.uniform_loads.iter().map(|(at, load)| (*at, load));
     let uniform = place_uniform_loads(&mut tr, egraph, uniform)?;
     let vec_stores = store_effects(&mut tr, egraph, groups)?;
-    let mut next_accs = Vec::new();
-    for (r, &acc) in reductions.iter().zip(&vec_params[scalar_arity..]) {
-        next_accs.push(next_accumulator(&mut tr, egraph, r, acc)?);
-    }
+    let (next_accs, extremes) =
+        next_totals(&mut tr, egraph, reductions, &vec_params, scalar_arity)?;
     if tr.widened {
         crate::trace::fired("vec-widened");
     }
@@ -164,7 +172,14 @@ pub(super) fn splice(
         params: &entry_params,
         loop_defined: &plan.loop_defined,
     };
-    let bound = entry_bound(egraph, counter, &plan.vec_bound, &entry, &plan.checks, &[])?;
+    let bound_of = |egraph: &mut EGraph, bound: &VecBound| {
+        entry_bound(egraph, counter, bound, &entry, &plan.checks, &[])
+    };
+    let bound = bound_of(egraph, &plan.vec_bound)?;
+    let in_front = plan.in_front.as_ref();
+    let wide_bound = in_front
+        .map(|(_, wide)| bound_of(egraph, wide))
+        .transpose()?;
     // Leaving for the scalar loop when the test does not hold.
     let keep_going = counter.vector_test();
     let cond = egraph.add_op(PureOp::Icmp(keep_going), &[vec_i, bound]);
@@ -173,15 +188,7 @@ pub(super) fn splice(
     back_args[counter.param_idx] = egraph.add_op(PureOp::Add, &[vec_i, stride]);
     back_args.splice(scalar_arity.., next_accs);
 
-    // Every accumulator starts at its operation's identity.
-    let mut preheader_extra: Vec<ClassId> = reductions
-        .iter()
-        .map(|r| {
-            let lanes = r.acc_lanes();
-            let identity = r.combine.identity(&lanes.lane_type());
-            Translator::vec(egraph, VecOp::Const(lanes.splat_bits(identity)), &[])
-        })
-        .collect();
+    let mut preheader_extra = identities(egraph, reductions);
     if let Some(induction) = induction {
         param_types.push(Type::V128);
         preheader_extra.push(induction_start(egraph, counter, *lanes, per_vector));
@@ -240,7 +247,12 @@ pub(super) fn splice(
     func.blocks.push(vec_header);
     func.blocks.push(vec_body);
     func.blocks.extend(vec_exit);
-    Ok((vec_header_id, induction.is_some()))
+    Ok(Spliced {
+        header: vec_header_id,
+        induction: induction.is_some(),
+        extremes,
+        wide_bound,
+    })
 }
 
 /// Rebuilds the loads every lane makes from one address, each a scalar load in
@@ -279,13 +291,49 @@ pub(super) fn place_uniform_loads<'a>(
     Ok(placed)
 }
 
-/// Returns `acc` with one vector's worth of `r`'s addend combined in, lane by
-/// lane, or summed into wider lanes first.
-fn next_accumulator(
+/// The value every accumulator starts at, which is its operation's identity in each lane.
+fn identities(egraph: &mut EGraph, reductions: &[Reduction]) -> Vec<ClassId> {
+    let start = |r: &Reduction| {
+        let lanes = r.acc_lanes();
+        let identity = r.combine.identity(&lanes.lane_type());
+        Translator::vec(egraph, VecOp::Const(lanes.splat_bits(identity)), &[])
+    };
+    reductions.iter().map(start).collect()
+}
+
+/// Returns the accumulators after one vector, and those that hold a largest or smallest.
+/// They are the vector header's parameters `params` from `first` on.
+fn next_totals(
+    tr: &mut Translator,
+    egraph: &mut EGraph,
+    reductions: &[Reduction],
+    params: &[ClassId],
+    first: usize,
+) -> Result<(Vec<ClassId>, Vec<Extreme>), String> {
+    let mut next = Vec::new();
+    let mut extremes = Vec::new();
+    for (r, param) in reductions.iter().zip(first..) {
+        let (combine, lanes) = (r.combine, r.acc_lanes());
+        let addend = vector_addend(tr, egraph, r)?;
+        next.push(combine.in_lanes(egraph, lanes, params[param], addend));
+        if matches!(combine, Combine::Pick(_)) {
+            extremes.push(Extreme {
+                param,
+                combine,
+                lanes,
+                addend,
+            });
+        }
+    }
+    Ok((next, extremes))
+}
+
+/// Returns what one vector combines into the lanes of `r`'s accumulator: its addend lane
+/// by lane, or summed into wider lanes first.
+fn vector_addend(
     tr: &mut Translator,
     egraph: &mut EGraph,
     r: &Reduction,
-    acc: ClassId,
 ) -> Result<ClassId, String> {
     let acc_lanes = r.acc_lanes();
     let mut addend = None;
@@ -304,12 +352,11 @@ fn next_accumulator(
         });
     }
     let addend = addend.expect("a step combines at least one term");
-    let addend = match r.kind {
+    Ok(match r.kind {
         ReductionKind::Lanes(_) => addend,
         ReductionKind::Bytes => Translator::vec(egraph, VecOp::SumBytes, &[addend]),
         ReductionKind::Words => Translator::vec(egraph, VecOp::SumWordPairs, &[addend]),
-    };
-    Ok(r.combine.in_lanes(egraph, acc_lanes, acc, addend))
+    })
 }
 
 /// Where a loop is entered, and what its values are there.

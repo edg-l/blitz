@@ -6,22 +6,40 @@
 //!    jump H(v + 4)                          jump H(v + 16)
 //! ```
 //!
-//! A vector body is often shorter than the test and the jump around it are slow. Only a
-//! loop whose number of vectors is a constant the copies divide is taken: the test then
-//! skips no iteration it would have caught, and no loop is needed for a remainder.
+//! A vector body is often shorter than the test and the jump around it are slow. Where the
+//! number of vectors is a constant the copies divide, the loop's own body is repeated: the
+//! test then skips no round it would have caught. Where only the running program knows the
+//! number, a second loop that does several vectors a round goes in front, and the loop of
+//! one vector does what that leaves over.
+//!
+//! A largest or smallest is found among the copies' values first and combined into the total
+//! once a round, since the next round waits for the total alone. `compile::reassociate` does
+//! the same for a sum, where the wait is what limits the loop. It cannot see that a compare
+//! and a blend are one operation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::compile::copy_loop::{MAX_COPIED_OPS, definitions, name_results, rebuild_op};
 use crate::compile::indvar::rebuild_at_entry;
 use crate::egraph::EGraph;
-use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
-use crate::ir::function::Function;
-use crate::ir::op::ClassId;
+use crate::ir::condcode::CondCode;
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::function::{BasicBlock, Function};
+use crate::ir::op::{ClassId, PureOp};
+use crate::ir::types::Type;
+use crate::ir::vector::Lanes;
+
+use super::reduce::Combine;
+use super::splice::{block_params, enter_instead};
 
 /// The most vectors done per test. Eight gain another 1% to 4% on short bodies and cost 15%
 /// where a body's constants no longer fit in the registers.
 const MAX_COPIES: i64 = 4;
+
+/// The loads and stores a loop of unknown length may do per vector for another loop to go in
+/// front of it when it carries no total. The copies then save the test and the jump alone:
+/// 9% of a body of two, and nothing measurable of one of five.
+const MAX_SHORT_BODY: usize = 2;
 
 /// Returns how many copies a loop of `vectors` whole vectors takes, each of `ops`
 /// operations, or 1. The copies divide the loop, leave it at least two rounds and hold no
@@ -35,62 +53,193 @@ pub(super) fn copies(vectors: i64, ops: usize) -> i64 {
         .unwrap_or(1)
 }
 
-/// Makes the one body block of the vector loop at `header` do the work of `copies`, or
-/// returns `None` and leaves the loop as it is.
+/// Returns how many vectors a round a loop in front of one of unknown length does, or `None`
+/// where it is not worth its bytes. A vector takes `accesses` loads and stores and is
+/// combined into `totals` totals.
+pub(super) fn copies_in_front(accesses: usize, totals: usize) -> Option<i64> {
+    let fits = (accesses + totals) * MAX_COPIES as usize <= MAX_COPIED_OPS;
+    (fits && (totals > 0 || accesses <= MAX_SHORT_BODY)).then_some(MAX_COPIES)
+}
+
+/// A largest or smallest the vector loop carries.
+pub(super) struct Extreme {
+    /// Which parameter of the vector header it is.
+    pub(super) param: usize,
+    pub(super) combine: Combine,
+    pub(super) lanes: Lanes,
+    /// What one vector combines into it.
+    pub(super) addend: ClassId,
+}
+
+/// The test of the loop that goes in front.
+pub(super) struct WideTest {
+    /// Which header parameter is the counter.
+    pub(super) counter: usize,
+    pub(super) cc: CondCode,
+    pub(super) bound: ClassId,
+}
+
+/// A vector loop of a header that tests and one block of work.
+struct Round<'a> {
+    header: BlockId,
+    types: Vec<Type>,
+    body_idx: usize,
+    body: BasicBlock,
+    /// What the header and the body define.
+    defined: BTreeSet<ClassId>,
+    extremes: &'a [Extreme],
+}
+
+impl<'a> Round<'a> {
+    fn of(
+        func: &Function,
+        egraph: &EGraph,
+        header: BlockId,
+        extremes: &'a [Extreme],
+    ) -> Option<Self> {
+        let at = |id| func.blocks.iter().position(|b| b.id == id);
+        let header_idx = at(header)?;
+        let Some(EffectfulOp::Branch { bb_true, .. }) = func.blocks[header_idx].ops.last() else {
+            return None;
+        };
+        let body_idx = at(*bb_true)?;
+        Some(Self {
+            header,
+            types: func.blocks[header_idx].param_types.clone(),
+            body_idx,
+            body: func.blocks[body_idx].clone(),
+            defined: definitions(func, egraph, &BTreeSet::from([header_idx, body_idx]))?,
+            extremes,
+        })
+    }
+
+    /// The work of `copies` rounds that start from the header values `params`, and the
+    /// header values after them.
+    fn repeated(
+        &self,
+        egraph: &mut EGraph,
+        params: &[ClassId],
+        copies: i64,
+    ) -> Option<(Vec<EffectfulOp>, Vec<ClassId>)> {
+        let (last, work) = self.body.ops.split_last()?;
+        let mut ops = Vec::new();
+        let mut now = params.to_vec();
+        let mut addends: Vec<Option<ClassId>> = vec![None; self.extremes.len()];
+        let mut uid = egraph.fresh_effect_uid();
+        for _ in 0..copies {
+            let mut names: BTreeMap<ClassId, ClassId> = BTreeMap::new();
+            for (i, &value) in now.iter().enumerate() {
+                if let Some(param) = egraph.block_param_class(self.header, i as u32) {
+                    names.insert(param, egraph.find_immutable(value));
+                }
+            }
+            name_results(egraph, &self.body, &mut uid, &mut names);
+            let mut memo = HashMap::new();
+            let mut rebuild = |egraph: &mut EGraph, c| {
+                rebuild_at_entry(egraph, c, &names, &self.defined, &mut memo)
+            };
+            for op in work {
+                let mut op = op.clone();
+                rebuild_op(egraph, &mut op, &mut rebuild)?;
+                ops.push(op);
+            }
+            for (extreme, joined) in self.extremes.iter().zip(&mut addends) {
+                let addend = rebuild(egraph, extreme.addend)?;
+                *joined = Some(match *joined {
+                    Some(so_far) => extreme
+                        .combine
+                        .in_lanes(egraph, extreme.lanes, so_far, addend),
+                    None => addend,
+                });
+            }
+            let mut end = last.clone();
+            rebuild_op(egraph, &mut end, &mut rebuild)?;
+            let EffectfulOp::Jump { args, .. } = &end else {
+                return None;
+            };
+            now = args.class_ids().collect();
+        }
+        for (extreme, addend) in self.extremes.iter().zip(addends) {
+            let start = params[extreme.param];
+            now[extreme.param] = extreme
+                .combine
+                .in_lanes(egraph, extreme.lanes, start, addend?);
+        }
+        Some((ops, now))
+    }
+}
+
+/// Makes the vector loop at `header` do the work of `copies` a round, or returns `None` and
+/// leaves it as it is.
 pub(super) fn repeat(
     func: &mut Function,
     egraph: &mut EGraph,
     header: BlockId,
+    extremes: &[Extreme],
     copies: i64,
 ) -> Option<()> {
-    let at = |id| func.blocks.iter().position(|b| b.id == id);
-    let header_idx = at(header)?;
-    let Some(EffectfulOp::Branch { bb_true, .. }) = func.blocks[header_idx].ops.last() else {
-        return None;
-    };
-    let body_idx = at(*bb_true)?;
-    let defined = definitions(func, egraph, &BTreeSet::from([header_idx, body_idx]))?;
-    let source = func.blocks[body_idx].clone();
-    let (last, work) = source.ops.split_last()?;
-    let EffectfulOp::Jump { args, .. } = last else {
-        return None;
-    };
-    let mut ops = work.to_vec();
-    let mut next: Vec<ClassId> = args.class_ids().collect();
-    let mut uid = egraph.fresh_effect_uid();
-    for _ in 1..copies {
-        let mut names: BTreeMap<ClassId, ClassId> = BTreeMap::new();
-        for (i, &value) in next.iter().enumerate() {
-            if let Some(param) = egraph.block_param_class(header, i as u32) {
-                names.insert(param, egraph.find_immutable(value));
-            }
-        }
-        name_results(egraph, &source, &mut uid, &mut names);
-        let mut memo = HashMap::new();
-        let mut rebuild =
-            |egraph: &mut EGraph, c| rebuild_at_entry(egraph, c, &names, &defined, &mut memo);
-        for op in work {
-            let mut op = op.clone();
-            rebuild_op(egraph, &mut op, &mut rebuild)?;
-            ops.push(op);
-        }
-        let mut end = last.clone();
-        rebuild_op(egraph, &mut end, &mut rebuild)?;
-        if let EffectfulOp::Jump { args, .. } = &end {
-            next = args.class_ids().collect();
-        }
-    }
+    let round = Round::of(func, egraph, header, extremes)?;
+    let params: Option<Vec<ClassId>> = (0..round.types.len())
+        .map(|i| egraph.block_param_class(header, i as u32))
+        .collect();
+    let (mut ops, next) = round.repeated(egraph, &params?, copies)?;
     ops.push(EffectfulOp::Jump {
         target: header,
         args: TermArgs::Classes(next),
     });
-    func.blocks[body_idx].ops = ops;
+    func.blocks[round.body_idx].ops = ops;
     Some(())
+}
+
+/// Puts a loop that does `copies` vectors a round between the block `preheader_idx` and the
+/// vector loop at `header`. Returns its header, or `None` where nothing was changed.
+pub(super) fn in_front(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    (preheader_idx, header): (usize, BlockId),
+    extremes: &[Extreme],
+    test: &WideTest,
+    copies: i64,
+) -> Option<BlockId> {
+    let round = Round::of(func, egraph, header, extremes)?;
+    let wide = func.fresh_block_id();
+    let work = func.fresh_block_id();
+    let params = block_params(egraph, wide, &round.types);
+    let (mut ops, next) = round.repeated(egraph, &params, copies)?;
+    enter_instead(func, preheader_idx, header, wide, Vec::new()).ok()?;
+    ops.push(EffectfulOp::Jump {
+        target: wide,
+        args: TermArgs::Classes(next),
+    });
+    let cond = egraph.add_op(PureOp::Icmp(test.cc), &[params[test.counter], test.bound]);
+    let mut wide_header = BasicBlock::new(wide, round.types);
+    wide_header.ops.push(EffectfulOp::Branch {
+        cond: EffOperand::Class(cond),
+        cc: test.cc,
+        bb_true: work,
+        bb_false: header,
+        true_args: TermArgs::Classes(vec![]),
+        false_args: TermArgs::Classes(params),
+        line: round.body.end_line(),
+    });
+    let mut wide_body = BasicBlock::new(work, vec![]);
+    wide_body.ops = ops;
+    func.blocks.push(wide_header);
+    func.blocks.push(wide_body);
+    Some(wide)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loop_goes_in_front_for_a_total_or_a_short_body() {
+        assert_eq!(copies_in_front(2, 0), Some(4));
+        assert_eq!(copies_in_front(3, 0), None);
+        assert_eq!(copies_in_front(3, 1), Some(4));
+        assert_eq!(copies_in_front(16, 1), None);
+    }
 
     #[test]
     fn the_copies_divide_the_loop_and_leave_it_a_loop() {

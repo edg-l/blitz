@@ -124,10 +124,6 @@ where one target and one e-graph can do what gcc and clang do not.
   needs its lanes reversed with `pshufd`), a value that is not
   lane-wise (division, a load through an index array), recurrences that are not reductions,
   and two pointers that may overlap and move at different strides.
-  A second accumulator is worth 6% to 11% on a plain sum in clang's code and 32% on `min_max`
-  (11.4M to 7.8M cycles by hand), whose step waits three operations on the last one. Bodies are copied
-  for loops of constant length only: one with a length known at run time needs a loop for
-  the vectors left over.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load apart from every store, proved or
   compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: the position of the largest, whose choice reads another total, and a largest of 64-bit
@@ -137,13 +133,11 @@ where one target and one e-graph can do what gcc and clang do not.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
   Floats have lanes of their own (`FloatLanes`). One total over a loop of floats stays scalar, since adding
-  in another order changes the result. `heat_grid` is still `x1.21` against clang, which does two vectors
-  a round in a loop of runtime length, as in *First* below. Not there yet: conversions between floats and
+  in another order changes the result. Not there yet: conversions between floats and
   integers or of one width to the other, and choices by a float where an integer of another width is stored.
   A narrow store computed from a wider value goes through lanes twice as wide (`vectorize/widen.rs`). Not there yet:
   the loop's counter, a `Select` or a reduction in the wide lanes, and values needing four times the width.
-  *First*: a second accumulator for a loop of runtime length, which needs a loop for the
-  one vector left over.
+  *First*: the position of the largest, by hand.
 
 ### Small, each measured or seen once
 

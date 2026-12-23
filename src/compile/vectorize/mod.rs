@@ -145,7 +145,8 @@ mod widen;
 use flatten::{Body, Frame, Joins, body_of};
 use group::{Group, group_moves, groups_of};
 use reduce::{Reduction, ReductionKind, reductions_of};
-use splice::splice;
+use repeat::WideTest;
+use splice::{Spliced, splice};
 
 /// What came of a loop that has the shape.
 enum Outcome {
@@ -489,6 +490,8 @@ struct Plan {
     param_steps: BTreeMap<ClassId, i64>,
     loop_defined: BTreeSet<ClassId>,
     vec_bound: VecBound,
+    /// How many vectors a round of a loop in front does, and that loop's bound.
+    in_front: Option<(i64, VecBound)>,
     /// What must not hold on entry for the vector loop to run at all.
     checks: Vec<OverlapCheck>,
     joins: Joins,
@@ -608,33 +611,8 @@ fn vectorize_loop(
         branch_store,
     } = body_of(func, egraph, loop_info, frame)?;
     let reductions = reductions_of(func, egraph, loop_info, &joins)?;
-    let store_lanes: Vec<Lanes> = effects
-        .iter()
-        .filter_map(|op| match op {
-            EffectfulOp::Store { ty, .. } => Lanes::holding(ty),
-            _ => None,
-        })
-        .collect();
-    if store_lanes.is_empty() && reductions.is_empty() {
-        return Err("the body neither stores nor reduces".into());
-    }
-    // One vector iteration has to cover the same iterations for every store
-    // and every reduction, which fixes the lane width the whole body is said in.
-    let per_vectors: BTreeSet<u32> = store_lanes
-        .iter()
-        .map(|l| l.count())
-        .chain(reductions.iter().map(Reduction::per_vector))
-        .collect();
-    let [per_vector] = per_vectors.into_iter().collect::<Vec<_>>()[..] else {
-        return Err(
-            "stores or reductions of different widths, which no one vector step covers".into(),
-        );
-    };
-    let lanes = Lanes::ALL
-        .into_iter()
-        .find(|l| l.count() == per_vector)
-        .expect("a count some lane width has");
-    let per_vector = i64::from(per_vector);
+    let lanes = lanes_for(&effects, &reductions)?;
+    let per_vector = i64::from(lanes.count());
 
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
@@ -672,6 +650,17 @@ fn vectorize_loop(
     // scalar loop, whose own accesses then bound everything a vector read.
     let over_reads = groups.iter().any(Group::over_reads);
     let vec_bound = counter.vector_bound(per_vector, over_reads)?;
+    let lane_loads = gathers * lanes.count() as usize;
+    let accesses = effects.len() + lane_loads;
+    let ops = accesses + reductions.len();
+    let vectors = counter.vectors(per_vector, over_reads);
+    let in_front = match (vectors, repeat::copies_in_front(accesses, reductions.len())) {
+        (None, Some(copies)) => counter
+            .vector_bound(copies * per_vector, over_reads)
+            .ok()
+            .map(|bound| (copies, bound)),
+        _ => None,
+    };
     let stores = groups
         .iter()
         .filter(|g| g.is_store)
@@ -695,6 +684,7 @@ fn vectorize_loop(
         param_steps,
         loop_defined,
         vec_bound,
+        in_front,
         checks,
         joins,
         uniform_loads: (0..effects.len())
@@ -712,41 +702,103 @@ fn vectorize_loop(
             .find(|&(class, _)| class == plan.counter.class)
             .map(|(_, largest)| largest)
     };
-    let (vec_header, spliced) = splice(func, egraph, loop_info, &edges, &plan)?;
-    // Every value the vector counter takes is one the scalar counter would have
-    // taken. Its own test compares it with a bound computed from the limit, which
-    // shows less, and the scalar loop now starts from it.
-    if let Some(largest) = largest
-        && let Some(counter) = egraph.block_param_class(vec_header, plan.counter.param_idx as u32)
-    {
-        egraph.add_upper_bound(counter, largest);
-    }
-    count_shape(&plan, egraph, spliced);
+    let spliced = splice(func, egraph, loop_info, &edges, &plan)?;
+    count_shape(&plan, egraph, spliced.induction);
     if branch_store {
         crate::trace::fired("vec-branch-store");
     }
-    let copies = plan.counter.vectors(per_vector, over_reads).map_or(1, |n| {
-        let lane_loads = gathers * lanes.count() as usize;
-        repeat::copies(n, effects.len() + lane_loads + plan.reductions.len())
-    });
-    let copied = copies > 1 && repeat::repeat(func, egraph, vec_header, copies).is_some();
-    let copies = if copied { copies } else { 1 };
-    if copied {
-        crate::trace::fired("vec-repeat");
+    let in_place = vectors.map_or(1, |n| repeat::copies(n, ops));
+    let (vec_headers, copies) =
+        several_a_round(func, egraph, edges.preheader_idx, &plan, &spliced, in_place);
+    // Every value the vector counter takes is one the scalar counter would have
+    // taken. Its own test compares it with a bound computed from the limit, which
+    // shows less, and the scalar loop now starts from it.
+    for &header in &vec_headers {
+        if let Some(largest) = largest
+            && let Some(counter) = egraph.block_param_class(header, plan.counter.param_idx as u32)
+        {
+            egraph.add_upper_bound(counter, largest);
+        }
     }
     Ok(Outcome::Done(
-        vec![vec_header],
+        vec_headers,
         format!(
             "b{header_id}: {copies}x {stores} store(s) and {} reduction(s) in {lanes:?} lanes, \
              {interleaved} interleaved record(s), {gathers} gathered load(s), {elements} stepping {step}{}",
             plan.reductions.len(),
-            if spliced {
+            if spliced.induction {
                 ", with an induction vector"
             } else {
                 ""
             },
         ),
     ))
+}
+
+/// The lanes the body of a loop is said in: one vector has to cover the same rounds for
+/// every store and every reduction.
+fn lanes_for(effects: &[EffectfulOp], reductions: &[Reduction]) -> Result<Lanes, String> {
+    let store_lanes: Vec<Lanes> = effects
+        .iter()
+        .filter_map(|op| match op {
+            EffectfulOp::Store { ty, .. } => Lanes::holding(ty),
+            _ => None,
+        })
+        .collect();
+    if store_lanes.is_empty() && reductions.is_empty() {
+        return Err("the body neither stores nor reduces".into());
+    }
+    let per_vectors: BTreeSet<u32> = store_lanes
+        .iter()
+        .map(|l| l.count())
+        .chain(reductions.iter().map(Reduction::per_vector))
+        .collect();
+    let [per_vector] = per_vectors.into_iter().collect::<Vec<_>>()[..] else {
+        return Err(
+            "stores or reductions of different widths, which no one vector step covers".into(),
+        );
+    };
+    Ok(Lanes::ALL
+        .into_iter()
+        .find(|l| l.count() == per_vector)
+        .expect("a count some lane width has"))
+}
+
+/// Makes the vector loop do several vectors a round, in place or by one more loop in front.
+/// Returns the headers of the vector loops there are, and how many vectors the first of
+/// them to run does.
+fn several_a_round(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    preheader_idx: usize,
+    plan: &Plan,
+    spliced: &Spliced,
+    in_place: i64,
+) -> (Vec<BlockId>, i64) {
+    let mut vec_headers = vec![spliced.header];
+    let mut copies = in_place;
+    if copies > 1 {
+        if repeat::repeat(func, egraph, spliced.header, &spliced.extremes, copies).is_some() {
+            crate::trace::fired("vec-repeat");
+        } else {
+            copies = 1;
+        }
+    }
+    if let (Some((per_round, _)), Some(bound)) = (&plan.in_front, spliced.wide_bound) {
+        let test = WideTest {
+            counter: plan.counter.param_idx,
+            cc: plan.counter.vector_test(),
+            bound,
+        };
+        let between = (preheader_idx, spliced.header);
+        let wide = repeat::in_front(func, egraph, between, &spliced.extremes, &test, *per_round);
+        if let Some(wide) = wide {
+            crate::trace::fired("vec-repeat-runtime");
+            vec_headers.push(wide);
+            copies = *per_round;
+        }
+    }
+    (vec_headers, copies)
 }
 
 fn stores_floats(groups: &[Group], egraph: &EGraph) -> bool {

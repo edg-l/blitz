@@ -17,7 +17,7 @@ when a loop is slower than its instructions explain, and add to it.
 - A value just stored reaches a plain `mov` in about a cycle, and an `add` that reads memory in about 8: [A global's address inside its access, and what folding a load costs](#a-globals-address-inside-its-access-and-what-folding-a-load-costs)
 - Vector registers have no such shortcut, so a float operation loses nothing by reading memory: [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
 - Dropping one instruction can make a loop slower, through how the rest fall into groups: [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
-- A 21-byte loop that straddles two 64-byte lines runs 13% slower than in one, and more than 8 branches in a
+- A loop of about 20 bytes that straddles two 64-byte lines runs 13% to 17% slower than in one, and more than 8 branches in a
   line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
 - Four arithmetic operations leave in one cycle and a fifth waits for the next, so one redundant `movzx` took a
   byte-compare loop from 1 cycle a round to 2: [A step added in four parts hid the counter](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
@@ -102,6 +102,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Loop bodies were laid out where dominance put them](#loop-bodies-were-laid-out-where-dominance-put-them)
 - [Loop headers were aligned by accident](#loop-headers-were-aligned-by-accident)
 - [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
+- [Several vectors a round in a loop of unknown length: 45% on `min_max`](#several-vectors-a-round-in-a-loop-of-unknown-length-45-on-min_max)
 - [Return-tail duplication](#return-tail-duplication)
 
 **Registers, spills and copies**
@@ -2541,6 +2542,46 @@ at 32 (control)   branchy_filter 8.6M -> 34K switches, 199M -> 133M cycles
 `state_machine` is the limit of placement: its out-of-line arms (`mov eax, K;
 jmp back`) put 10 branches in one line by themselves, so no shift clears them.
 Fewer branches is the fix there, not a better place for them.
+
+**A loop holding a rare arm counted as too large to place.** A loop goes into one line when it fits one, and
+what was measured against the line was every block of the loop. `sieve`'s scan runs 22 bytes per byte looked at, beside an arm and an
+inner loop for each prime found, so it was left where it fell. By hand, the scan and the inner loop at every place in a
+line (Zen 4, millions of cycles):
+
+| scan starts at | inner loop at 0, 16 or 32 | at 48 |
+|---|---|---|
+| 0, 8, 16, 32 or 40 | 6.1 to 6.2 | 6.9 to 7.1 |
+| 48 or 56, across two lines | 7.3 to 7.5 | 7.5 to 7.7 |
+
+What counts now is the blocks that run every round, those that dominate each back edge. The 16-byte inner loop at 48 is
+inside one line and still costs 14%: it ends with the line, and the code run once per prime starts the next one. No rule
+is made of that. It turned up as a 20% loss from an unrelated change that moved `sieve` by 16 bytes.
+
+## Several vectors a round in a loop of unknown length: 45% on `min_max`
+
+`vectorize/repeat.rs` puts a loop of four vectors a round in front of the loop of one, with the same test against a bound
+four vectors short. A largest or smallest is found among the four before the total is looked at, so that the next round
+waits for one compare and blend in place of four.
+
+```
+cycles      min_max -44.8%  state_machine -13.4%  clamp -8.7%  sieve -1.8%  big_multiply -0.9%
+            the rest unchanged
+bytes       +12.8% over the changed codesize rows
+```
+
+Two vectors a round gave 39.5% on `min_max`, and four 8% more. Without a total to carry, what is saved is a test and a jump, so only a
+body of at most two loads and stores gets the loop. For all of them it cost `particles` and `heat_grid`, of five each,
+73% and 57% more bytes and changed no cycles. `heat_grid`'s gap to clang is not the number of vectors a round.
+
+Calls with few elements, in cycles for `a[i] = a[i] + b[i] * 4`:
+
+| elements | 4 | 7 | 8 | 12 | 15 | 16 | 23 | 32 | 48 | 100 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| one vector a round | 10.4 | 10.4 | 10.4 | 10.4 | 13.4 | 10.4 | 15.9 | 15.4 | 20.9 | 38.4 |
+| four | 10.4 | 12.4 | 10.4 | 10.9 | 14.9 | 10.9 | 16.4 | 15.1 | 19.4 | 33.4 |
+
+Combining every total that way, sums too, cost `accum_pair` 11 reloads and 0.8%. `compile::reassociate` does it for the sums that limit
+their loop.
 
 ## If-conversion of value-only branches
 

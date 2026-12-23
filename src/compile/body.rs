@@ -27,7 +27,9 @@ use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::{trace, verify};
 
 use super::blocks::LoweredBlocks;
-use super::cfg::{collect_externals, natural_loops};
+use super::cfg::{
+    DomOrder, collect_externals, compute_idom, compute_rpo, natural_loops, predecessor_indices,
+};
 use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::lower::slot_addr_in;
 use super::rotate::rotate_loops;
@@ -207,8 +209,8 @@ impl<'a> Body<'a> {
         self.insert_pads(&pads);
     }
 
-    /// Each natural loop as the stream holds it: the label its back edges jump to
-    /// and the instruction ranges of the blocks that run every iteration.
+    /// Each natural loop as the stream holds it: the label its back edges jump to, the
+    /// instruction ranges of its blocks, and which of them run every iteration.
     ///
     /// A rotated loop is entered at its body. Its header runs once as a guard, so
     /// it is neither the label to pad nor part of the iteration.
@@ -223,18 +225,28 @@ impl<'a> Body<'a> {
             };
             spans[block_idx] = start_of(layout_pos)..end;
         }
+        let preds = predecessor_indices(self.func);
+        let dom = DomOrder::new(&compute_idom(self.func, &compute_rpo(self.func)));
         natural_loops(self.func)
             .into_iter()
-            .map(|(header_idx, body)| {
+            .map(|(header_idx, mut body)| {
+                let latches: Vec<usize> = preds[header_idx]
+                    .iter()
+                    .copied()
+                    .filter(|p| body.contains(p))
+                    .collect();
                 let header: LabelId = self.func.blocks[header_idx].id;
                 let rotated = self.rotated_headers.get(&header).copied();
+                if rotated.is_some() {
+                    body.remove(&header_idx);
+                }
+                let every_round = body
+                    .iter()
+                    .filter(|&&idx| latches.iter().all(|&latch| dom.dominates(idx, latch)));
                 LoopSpan {
                     header: rotated.unwrap_or(header),
-                    body: body
-                        .into_iter()
-                        .filter(|&idx| rotated.is_none() || idx != header_idx)
-                        .map(|idx| spans[idx].clone())
-                        .collect(),
+                    every_round: every_round.map(|&idx| spans[idx].clone()).collect(),
+                    body: body.iter().map(|&idx| spans[idx].clone()).collect(),
                 }
             })
             .collect()
