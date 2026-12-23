@@ -46,6 +46,7 @@ measured still exists: names in older entries may be gone. Open work is in
 **Vectorizer**
 
 - [Loops whose length is known only at run time](#loops-whose-length-is-known-only-at-run-time)
+- [Two flaws the new kernels showed](#two-flaws-the-new-kernels-showed)
 - [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
@@ -519,6 +520,25 @@ function and updates another under an `if`. While any array handed out counted f
 them, that second loop stayed scalar: 14.7M cycles, 6.4M once judged on its own
 (`compile::escape`), where clang has 5.7M. No other program changed.
 
+
+## Two flaws the new kernels showed
+
+**A branch that steers only branches that go too.** If-conversion refuses to speculate on a value
+that steers a branch. In a bit-at-a-time CRC every `if (c & 1)` steers the next, so each was kept for
+the sake of another that could have gone. `ifconv::keep_unsteering` starts from every candidate
+converted and drops those that steer what is left.
+
+**A compare made twice.** The list scheduler knew nothing of EFLAGS. It put the loop counter's `inc`
+between two `cmov`s on one `cmp`, and `flags_remat` repaired that with a second `cmp`. An instruction
+that overwrites the flags now waits for their ready readers.
+
+```
+                 before    now   gcc -O2      Zen 4, millions of cycles at 100 arguments
+crc_bits           55.7   26.0      34.1
+best_position      31.3   21.2      21.2
+```
+
+One kernel's code changes with the first, three with the second; none is slower.
 
 ## Twelve kernels nobody tuned for: slower than gcc
 

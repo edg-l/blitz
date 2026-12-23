@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use crate::compile::flags_writer as writes_flags;
 use crate::egraph::extract::{VReg, VRegInst};
-use crate::ir::op::{Op, PureOp};
+use crate::ir::op::{MachOp, Op, PureOp};
 use crate::ir::source::Line;
 
 // ── DAG representation ──────────────────────────────────────────────────
@@ -336,11 +337,48 @@ fn vary_priorities(priorities: &mut [Priority], seed: u64) {
     }
 }
 
+/// The readers of the flags `writer` leaves that could be emitted now: a `cmov`
+/// or `setcc` takes them as its first operand, from the instruction or from the
+/// `Proj1` naming a pair's flags half. An `sbb` of a register with itself reads them
+/// too, but writes its own and so cannot go in front of another reader.
+fn ready_flag_readers(
+    dag: &ScheduleDag,
+    writer: usize,
+    emitted: &[bool],
+    remaining_preds: &[usize],
+) -> Vec<usize> {
+    let names = std::iter::once(writer).chain(
+        dag.succs[writer]
+            .iter()
+            .copied()
+            .filter(|&p| dag.nodes[p].op == Op::Pure(PureOp::Proj1)),
+    );
+    let mut readers: Vec<usize> = names
+        .flat_map(|name| {
+            let flags = dag.nodes[name].dst;
+            dag.succs[name].iter().copied().filter(move |&s| {
+                matches!(
+                    dag.nodes[s].op,
+                    Op::Mach(MachOp::X86Cmov(..) | MachOp::X86Setcc(..))
+                ) && dag.nodes[s].operands.first() == Some(&flags)
+            })
+        })
+        .filter(|&s| !emitted[s] && remaining_preds[s] == 0)
+        .collect();
+    readers.sort_unstable();
+    readers.dedup();
+    readers
+}
+
 /// Schedule a basic block DAG into a linear instruction sequence.
 ///
 /// Uses a list scheduler with priority:
 /// 1. Most operand VRegs freed (last_use_count) - reduces register pressure.
 /// 2. Longest critical path - avoids stalling the critical path.
+///
+/// An instruction that overwrites EFLAGS waits for the readers of the flags
+/// already there, as far as they are ready. Emitted before them, it costs a
+/// second copy of the comparison (`compile::flags_remat`).
 pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
     let n = dag.nodes.len();
     let mut priorities = compute_priorities(dag);
@@ -405,9 +443,31 @@ pub fn schedule(dag: &ScheduleDag) -> Vec<ScheduledInst> {
         }
     };
 
-    while let Some((_, node_idx)) = ready.pop() {
+    // The node whose flags EFLAGS holds.
+    let mut flags_writer: Option<usize> = None;
+    while let Some((key, node_idx)) = ready.pop() {
         if emitted[node_idx] {
             continue;
+        }
+        if writes_flags(&dag.nodes[node_idx].op)
+            && let Some(writer) = flags_writer.replace(node_idx)
+        {
+            let readers = ready_flag_readers(dag, writer, &emitted, &remaining_preds);
+            if !readers.is_empty() {
+                crate::trace::fired("order-flags");
+                flags_writer = Some(writer);
+                ready.push((key, node_idx));
+                for reader in readers {
+                    emit(
+                        reader,
+                        &mut result,
+                        &mut emitted,
+                        &mut remaining_preds,
+                        &mut ready,
+                    );
+                }
+                continue;
+            }
         }
         emit(
             node_idx,

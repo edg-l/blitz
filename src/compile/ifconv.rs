@@ -54,6 +54,11 @@
 //! `state_machine`'s next state is three of those, and refusing them cost it
 //! `4%`.
 //!
+//! Only a branch that stays can be steered. A bit-at-a-time CRC tests a bit of the
+//! value the previous test chose, so each of its branches steers the next and none
+//! is left once all convert. `keep_unsteering` therefore starts from every
+//! candidate converted and drops the ones that steer what remains, until none does.
+//!
 //! Nested `if`s convert innermost first and stop there: an outer arm passes
 //! the inner `Select`, which is a computation rather than a value that exists,
 //! and it sits behind the inner join, which is a block of its own.
@@ -74,25 +79,16 @@ use super::cfg::{block_id_to_idx, collect_block_roots, predecessor_indices};
 pub(super) fn run_ifconv(func: &mut Function, egraph: &mut EGraph) -> bool {
     let id_to_idx = block_id_to_idx(func);
     let preds = predecessor_indices(func);
-    let steering = steering_classes(func, egraph);
-
     // Arms belong to exactly one branching block (their only predecessor), and
     // a branching block is never an arm (an arm holds nothing but a jump), so
     // the conversions found here never overlap and can all be applied.
     let mut conversions: Vec<(usize, Conversion)> = Vec::new();
     for (a, block) in func.blocks.iter().enumerate() {
-        if let Some(c) = find_conversion(
-            func,
-            egraph,
-            &id_to_idx,
-            &preds,
-            &steering,
-            a,
-            block.ops.last(),
-        ) {
+        if let Some(c) = find_conversion(func, egraph, &id_to_idx, &preds, a, block.ops.last()) {
             conversions.push((a, c));
         }
     }
+    keep_unsteering(func, egraph, &mut conversions);
     if conversions.is_empty() {
         return false;
     }
@@ -130,6 +126,42 @@ struct Conversion {
     true_args: Vec<ClassId>,
     false_args: Vec<ClassId>,
     arms: Vec<BlockId>,
+    /// Whether it makes a computation unconditional that the branch could skip.
+    speculates: bool,
+}
+
+impl Conversion {
+    /// The join's parameters that become a `Select`: the two sides pass them
+    /// different values.
+    fn selected(&self, egraph: &EGraph) -> Vec<ClassId> {
+        let differs =
+            |t, f| egraph.unionfind.find_immutable(t) != egraph.unionfind.find_immutable(f);
+        self.true_args
+            .iter()
+            .zip(&self.false_args)
+            .enumerate()
+            .filter(|&(_, (&t, &f))| differs(t, f))
+            .filter_map(|(i, _)| egraph.block_param_class(self.join, i as u32))
+            .collect()
+    }
+}
+
+/// Drop every speculating conversion whose selected value steers a branch or an
+/// address that is left once the others convert.
+///
+/// Dropping one leaves its branch in place, which can only add to what steers, so
+/// this ends.
+fn keep_unsteering(func: &Function, egraph: &EGraph, conversions: &mut Vec<(usize, Conversion)>) {
+    loop {
+        let steering = steering_classes(func, egraph, conversions);
+        let before = conversions.len();
+        conversions.retain(|(_, c)| {
+            !c.speculates || !c.selected(egraph).iter().any(|p| steering.contains(p))
+        });
+        if conversions.len() == before {
+            return;
+        }
+    }
 }
 
 /// Where one side of a branch goes, seen through an arm that only forwards.
@@ -144,7 +176,6 @@ fn find_conversion(
     egraph: &mut EGraph,
     id_to_idx: &BTreeMap<BlockId, usize>,
     preds: &[super::cfg::BlockList],
-    steering: &BTreeSet<ClassId>,
     a: usize,
     terminator: Option<&EffectfulOp>,
 ) -> Option<Conversion> {
@@ -215,21 +246,6 @@ fn find_conversion(
     {
         return None;
     }
-    // A parameter the two sides pass different values becomes a `Select`.
-    let selects_steering = t
-        .args
-        .iter()
-        .zip(&f.args)
-        .enumerate()
-        .any(|(i, (&tv, &fv))| {
-            egraph.unionfind.find_immutable(tv) != egraph.unionfind.find_immutable(fv)
-                && egraph
-                    .block_param_class(t.join, i as u32)
-                    .is_some_and(|p| steering.contains(&p))
-        });
-    if speculated > 0 && selects_steering {
-        return None;
-    }
     let flags = flags_of(egraph, cond.class());
     Some(Conversion {
         cc: *cc,
@@ -238,6 +254,7 @@ fn find_conversion(
         true_args: t.args,
         false_args: f.args,
         arms: t.arm.into_iter().chain(f.arm).collect(),
+        speculates: speculated > 0,
     })
 }
 
@@ -296,17 +313,32 @@ fn speculable(egraph: &EGraph, node: &ENode) -> bool {
     })
 }
 
-/// Every class a branch condition or a memory address is computed from: the
-/// e-graph's children, and at a block parameter, what every incoming edge
+/// Every class a branch condition or a memory address is computed from, once the
+/// branches of `conversions` are gone: the e-graph's children, and at a block parameter, what every incoming edge
 /// passes it. A loop counter reaches its exit test only through the header's
-/// parameter, which the e-graph does not link to the values that feed it.
-fn steering_classes(func: &Function, egraph: &EGraph) -> BTreeSet<ClassId> {
+/// parameter, which the e-graph does not link to the values that feed it. A
+/// converted branch's condition is one more value its selected parameters are
+/// computed from.
+fn steering_classes(
+    func: &Function,
+    egraph: &EGraph,
+    conversions: &[(usize, Conversion)],
+) -> BTreeSet<ClassId> {
+    let converted: BTreeMap<usize, &Conversion> =
+        conversions.iter().map(|(a, c)| (*a, c)).collect();
     let mut incoming: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
     let mut roots: Vec<ClassId> = Vec::new();
-    for block in &func.blocks {
+    for (b, block) in func.blocks.iter().enumerate() {
         for op in &block.ops {
             match op {
-                EffectfulOp::Branch { cond, .. } => roots.push(cond.class()),
+                EffectfulOp::Branch { cond, .. } => match converted.get(&b) {
+                    Some(c) => {
+                        for p in c.selected(egraph) {
+                            incoming.entry(p).or_default().push(cond.class());
+                        }
+                    }
+                    None => roots.push(cond.class()),
+                },
                 EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
                     roots.push(addr.class());
                 }

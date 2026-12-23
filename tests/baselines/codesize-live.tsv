@@ -5,7 +5,7 @@ accum_pair.c	O1	318	1512	10	15	41	4
 array_stride.c	O0	343	2015	96	116	61	64
 array_stride.c	O1	247	1164	0	0	38	0
 best_position.c	O0	276	1472	78	90	44	47
-best_position.c	O1	60	264	0	0	14	3
+best_position.c	O1	59	261	0	0	14	2
 big_multiply.c	O0	507	2830	126	169	102	107
 big_multiply.c	O1	228	1077	2	2	44	3
 bitscan.c	O0	583	3629	179	213	91	95
@@ -25,7 +25,7 @@ call_in_pressure.c	O1	174	756	18	29	14	4
 clamp.c	O0	524	2929	137	176	94	98
 clamp.c	O1	167	797	0	0	30	3
 crc_bits.c	O0	333	1808	93	109	57	61
-crc_bits.c	O1	164	689	0	0	28	3
+crc_bits.c	O1	162	641	0	0	35	11
 early_exit.c	O0	427	2531	123	145	75	76
 early_exit.c	O1	136	600	2	3	18	1
 edit_distance.c	O0	569	3272	153	191	100	105
@@ -45,11 +45,11 @@ hash_table.c	O1	94	418	3	4	14	7
 heat_grid.c	O0	507	2852	121	169	102	103
 heat_grid.c	O1	124	546	2	2	18	1
 histogram.c	O0	705	4365	211	245	109	114
-histogram.c	O1	201	917	0	0	40	2
+histogram.c	O1	200	914	0	0	40	1
 int_divide.c	O0	357	2071	100	119	64	64
 int_divide.c	O1	120	548	0	0	25	0
 matmul_arg.c	O0	517	2899	133	173	101	106
-matmul_arg.c	O1	283	1257	9	31	32	14
+matmul_arg.c	O1	282	1257	9	31	32	13
 matmul_rt.c	O0	502	2967	137	171	90	96
 matmul_rt.c	O1	220	1049	2	3	23	10
 min_max.c	O0	424	2208	117	140	71	73

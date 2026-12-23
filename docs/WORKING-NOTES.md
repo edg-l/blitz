@@ -17,9 +17,9 @@ wrong.
   `global_random`, `clamp` and `min_max` `x0.59` and `x1.03`; the last 12 **`x1.25` and `x1.67`**. Those 12
   were chosen for what the others lacked, before anything was timed, so they are the fairest guess at
   code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `crc_bits` (`x1.65`), `best_position` (`x1.48`), `blend_pixels` (`x1.47`), `big_multiply` (`x1.37`),
+  Worst against gcc: `blend_pixels` (`x1.47`), `big_multiply` (`x1.37`),
   `tree_walk` (`x1.29`), `struct_fields` (`x1.28`), `edit_distance` (`x1.28`), `heat_grid` (`x1.26`).
-  Worst against clang: `crc_bits` (`x6.42`), `particles` (`x3.71`), `best_position` (`x2.19`), `blend_pixels` (`x1.96`),
+  Worst against clang: `particles` (`x3.71`), `crc_bits` (`x3.0`), `blend_pixels` (`x1.96`),
   `heat_grid` (`x1.93`), `tail_recursion` (`x1.83`), `nested_carried` (`x1.81`).
   gcc 16.2 averages the same `x0.80` over those 24 (`PERF_CC="gcc gcc-16 clang"`), but beats blitz where 14.2 did not:
   `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
@@ -84,16 +84,12 @@ where one target and one e-graph can do what gcc and clang do not.
 
 5. **What the last twelve kernels lose to gcc**, scalar code against scalar code. Seen in the hot
   loops, not yet timed by hand:
-  - `crc_bits`: `if (c & 1) c = (c >> 1) ^ K; else c = c >> 1;` stays a branch that is wrong half the
-    time (0.98 instructions a cycle). gcc masks `K` with `-(c & 1)`. clang is 6.4 times as fast.
-  - `best_position`: one condition picks two values. The first becomes a `cmov` and the second a branch
-    on the same `cmp`, done again. gcc has one `cmp` and two `cmov`.
   - `big_multiply`: `out[i + j]` and `b[j]` keep a 32-bit index, a pointer and `i + j` alive, with a
     `mov r32, r32` a round to extend the index. gcc steps two pointers and tests one.
   - `heat_grid`: a pointer for each row of loads, where gcc has one index over three bases.
   - `edit_distance`: a compare of two bytes becomes 0 or 1 through a `cmovne`, not `setne`.
   - `tree_walk` (`x1.29`) has not been looked at.
-  *First*: `crc_bits`. Write the `Select` in the C by hand (`c >> 1 ^ (c & 1 ? K : 0)`) and time it.
+  *First*: `big_multiply` and `heat_grid`: time the loop by hand with each of those removed.
 
 6. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

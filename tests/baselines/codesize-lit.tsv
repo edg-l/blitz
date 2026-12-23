@@ -303,7 +303,7 @@ csurface/float_compare_nan.c	O1	224	1042	2	16	31	10
 csurface/float_conversions.c	O0	304	1838	74	73	45	32
 csurface/float_conversions.c	O1	137	636	0	0	25	8
 csurface/float_edges.c	O0	407	2447	99	114	51	40
-csurface/float_edges.c	O1	200	926	5	5	23	12
+csurface/float_edges.c	O1	196	910	5	5	23	11
 csurface/globals.c	O0	159	791	38	47	24	22
 csurface/globals.c	O1	44	170	0	0	7	3
 csurface/increment_compound.c	O0	257	1300	53	61	65	40
@@ -718,6 +718,8 @@ optimization/distributive_sub.c	O0	165	815	38	53	27	20
 optimization/distributive_sub.c	O1	67	300	0	0	20	6
 optimization/folded_addr_lea_removed.c	O0	34	157	9	11	3	3
 optimization/folded_addr_lea_removed.c	O1	10	41	0	0	3	1
+optimization/ifconv_chain.c	O0	218	900	54	69	44	44
+optimization/ifconv_chain.c	O1	67	229	1	2	17	5
 optimization/ifconv_counter.c	O0	112	507	32	35	20	19
 optimization/ifconv_counter.c	O1	33	108	0	0	9	5
 optimization/ifconv_steering.c	O0	191	957	54	64	29	29
@@ -746,6 +748,8 @@ optimization/mask_sink.c	O0	618	2772	166	194	119	116
 optimization/mask_sink.c	O1	231	854	0	0	52	10
 optimization/memory_update.c	O0	362	1809	87	112	66	58
 optimization/memory_update.c	O1	87	327	0	0	25	11
+optimization/one_compare_two_values.c	O0	201	1017	58	65	30	31
+optimization/one_compare_two_values.c	O1	76	306	0	0	15	2
 optimization/refolded_address_over_its_base.c	O0	320	1858	85	107	53	55
 optimization/refolded_address_over_its_base.c	O1	100	441	0	0	24	5
 optimization/return_tail_duplicated.c	O0	118	503	28	34	28	25
@@ -785,13 +789,13 @@ optimization/vectorize_gather.c	O1	482	2086	5	20	71	11
 optimization/vectorize_lanes.c	O0	533	3050	131	167	106	110
 optimization/vectorize_lanes.c	O1	266	1190	0	0	54	4
 optimization/vectorize_min_max.c	O0	1063	5605	309	365	161	153
-optimization/vectorize_min_max.c	O1	560	2349	3	7	142	15
+optimization/vectorize_min_max.c	O1	559	2346	3	7	142	14
 optimization/vectorize_mul32.c	O0	348	1746	87	106	68	70
 optimization/vectorize_mul32.c	O1	199	890	0	0	42	5
 optimization/vectorize_outer.c	O0	850	4681	213	271	169	178
 optimization/vectorize_outer.c	O1	304	1349	0	0	39	1
 optimization/vectorize_outer_runtime.c	O0	1089	6222	283	358	210	207
-optimization/vectorize_outer_runtime.c	O1	478	2103	11	42	74	29
+optimization/vectorize_outer_runtime.c	O1	477	2103	11	42	74	28
 optimization/vectorize_overlap.c	O0	702	3438	160	212	164	150
 optimization/vectorize_overlap.c	O1	485	1871	0	0	120	12
 optimization/vectorize_records.c	O0	726	3608	177	222	146	146
