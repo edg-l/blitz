@@ -538,6 +538,11 @@ pub enum MachInst {
         size: OpSize,
         src: Operand,
     },
+    /// `mul` or `imul` of RAX by a 64-bit register, into RDX:RAX.
+    MulWide {
+        signed: bool,
+        src: Operand,
+    },
 
     // ── Unary ─────────────────────────────────────────────────────────────────
     Neg {
@@ -1004,6 +1009,7 @@ impl MachInst {
             MachInst::Pop { dst } => collect(&[dst]),
             MachInst::Idiv { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::Div { .. } => vec![Reg::RAX, Reg::RDX],
+            MachInst::MulWide { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::LeaRipRelative { dst, .. }
             | MachInst::LoadThreadPointer { dst }
             | MachInst::LeaThreadLocal { dst, .. }
@@ -1172,6 +1178,11 @@ impl MachInst {
             MachInst::Idiv { src, .. } => {
                 let mut v = collect(&[src]);
                 v.extend([Reg::RAX, Reg::RDX]);
+                v
+            }
+            MachInst::MulWide { src, .. } => {
+                let mut v = collect(&[src]);
+                v.push(Reg::RAX);
                 v
             }
             MachInst::Div { src, .. } => {

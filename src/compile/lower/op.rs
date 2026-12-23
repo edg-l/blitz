@@ -168,6 +168,7 @@ impl PlacedOp<'_> {
             }]),
             MachOp::X86Idiv(ty) => self.divide(OpSize::from_int_type(ty), true),
             MachOp::X86Div(ty) => self.divide(OpSize::from_int_type(ty), false),
+            MachOp::X86MulWide { signed } => self.multiply_wide(*signed),
 
             MachOp::X86CmpI { imm, ty } => self.compare_with(*imm, OpSize::from_int_type(ty)),
             MachOp::X86Cmov(cc) => self.cmov(*cc),
@@ -318,6 +319,23 @@ impl PlacedOp<'_> {
         } else {
             vec![mov(size, dst, a), by(b)]
         })
+    }
+
+    /// Leaves the 128-bit product in RDX:RAX.
+    fn multiply_wide(&self, signed: bool) -> Lowered {
+        let (a, b) = (self.src(0)?, self.src(1)?);
+        if b == Reg::RAX {
+            return Err("the second factor is in the register the first one takes".into());
+        }
+        let mut insts = Vec::new();
+        if a != Reg::RAX {
+            insts.push(mov(OpSize::S64, Reg::RAX, a));
+        }
+        insts.push(MachInst::MulWide {
+            signed,
+            src: Operand::Reg(b),
+        });
+        Ok(insts)
     }
 
     /// Divides RDX:RAX, leaving the quotient in RAX and the remainder in RDX.

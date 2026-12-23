@@ -131,7 +131,7 @@ fn latency(op: &Op) -> u32 {
     match op {
         Op::Mach(MachOp::X86Trunc { .. }) => 0,
         Op::Mach(MachOp::X86ImulI(_) | MachOp::X86Imul3) => 3,
-        Op::Mach(MachOp::X86Lookup(_)) => 4,
+        Op::Mach(MachOp::X86Lookup(_) | MachOp::X86MulWide { .. }) => 4,
         Op::Mach(MachOp::X86Idiv(_) | MachOp::X86Div(_)) => 20,
         Op::Mach(
             MachOp::X86Addsd

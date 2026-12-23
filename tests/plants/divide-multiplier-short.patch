@@ -1,0 +1,14 @@
+An unsigned multiplier is accepted when its excess can just reach the next integer.
+check: bash tests/fuzz/run_fuzz.sh 400 divide
+
+--- a/src/egraph/divide.rs
++++ b/src/egraph/divide.rs
+@@ -263,7 +263,7 @@
+         let multiplier = |d: u64, max: u64, shift: u32| {
+             let by = (1u128 << shift).div_ceil(wide(d));
+             let excess = by * wide(d) - (1 << shift);
+-            (excess * wide(max) < 1 << shift).then_some(by)
++            (excess * wide(max) < 1 << (shift + 1)).then_some(by)
+         };
+         let smallest = |d, max, shifts: std::ops::Range<u32>| {
+             let mut exact = shifts.filter_map(|s| Some((multiplier(d, max, s)?, s)));

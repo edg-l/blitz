@@ -302,6 +302,7 @@ fn fixes(inst: &MachInst, reg: Reg) -> bool {
         }
         MachInst::Idiv { .. }
         | MachInst::Div { .. }
+        | MachInst::MulWide { .. }
         | MachInst::Cdq
         | MachInst::Cqo
         | MachInst::Cwd => matches!(reg, Reg::RAX | Reg::RDX),

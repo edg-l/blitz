@@ -260,7 +260,9 @@ impl AliasInfo {
             // x86 multiply/divide
             Op::Mach(MachOp::X86Imul3)
             | Op::Mach(MachOp::X86Idiv(..))
-            | Op::Mach(MachOp::X86Div(..)) => AddrBase::Unknown,
+            | Op::Mach(MachOp::X86Div(..))
+            | Op::Mach(MachOp::X86MulWide { .. })
+            | Op::Pure(PureOp::MulHi { .. }) => AddrBase::Unknown,
 
             // x86 conditional move / setcc / carry mask
             Op::Mach(MachOp::X86Cmov(_))

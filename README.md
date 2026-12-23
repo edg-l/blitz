@@ -149,7 +149,7 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 | The last 12 | 0.71 | 0.95 |
 | The last 12 without the three blitz vectorizes and the CRC | 1.05 | 1.08 |
 | Best | 0.15 | 0.19 |
-| Worst | 1.27 | 1.81 |
+| Worst | 1.18 | 1.81 |
 
 <details>
 <summary>All 40 programs</summary>
@@ -189,13 +189,13 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 | `tree_walk` | 1.02 | 0.77 |
 | `big_multiply` | 1.04 | 1.11 |
 | `sieve` | 1.04 | 1.10 |
-| `funnel_mix` | 1.08 | 1.09 |
+| `funnel_mix` | 1.08 | 1.08 |
 | `hash_table` | 1.09 | 1.11 |
 | `edit_distance` | 1.10 | 1.11 |
 | `float_reduce` | 1.14 | 1.09 |
-| `sort_search` | 1.13 | 1.05 |
-| `read_numbers` | 1.17 | 1.10 |
-| `struct_fields` | 1.27 | 1.33 |
+| `sort_search` | 1.14 | 1.05 |
+| `read_numbers` | 1.18 | 1.11 |
+| `struct_fields` | 1.11 | 1.16 |
 
 </details>
 

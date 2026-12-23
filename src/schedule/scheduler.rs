@@ -32,7 +32,7 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
     let is_projection = |op: &Op| matches!(op, Op::Pure(PureOp::Proj0 | PureOp::Proj1));
     let divisions: BTreeSet<VReg> = insts
         .iter()
-        .filter(|inst| inst.op.is_division())
+        .filter(|inst| inst.op.uses_rax_rdx())
         .map(|inst| inst.dst)
         .collect();
     let projects_division = |inst: &VRegInst| {
@@ -51,7 +51,7 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
             continue;
         }
         out.push(to_scheduled(inst));
-        if inst.op.is_division() {
+        if inst.op.uses_rax_rdx() {
             out.extend(
                 insts
                     .iter()

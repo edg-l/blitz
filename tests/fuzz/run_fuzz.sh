@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -60,6 +60,9 @@
 #
 # `bits` comes from gen_bits.py: loops that shift and xor a value a bit at a time, as a CRC
 # does, which `compile::xor_tables` reads from tables.
+#
+# `divide` comes from gen_divide.py: divisions and remainders by constants, around the values
+# where `egraph::divide` would be off by one.
 #
 # The table at the end counts the programs of each shape whose -O1 compile used
 # each transform (`trace::TRANSFORMS`). A full sweep in which one is never used
@@ -154,7 +157,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits"
+    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide"
 else
     SHAPES="$SHAPE"
 fi

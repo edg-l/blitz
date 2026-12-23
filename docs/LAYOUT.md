@@ -102,7 +102,7 @@ Source (C via tinyc)
 - `src/egraph/` -- E-graph, union-find, rewrite rules, cost-based extraction
   - `rewrite.rs` -- `NodeRule` (one node in, the classes it equals out) and `on_create`, which runs every family on a node the moment `EGraph::add` makes its class
   - `build.rs` -- `rebuild_with_rules`: the pre-rule graph copied children first with rules on; post-order sweeps repeated until no node is added, so a cycle resolves through its acyclic way in
-  - Rule families, one file each: `algebraic.rs`, `strength.rs`, `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`, and `vector.rs` (lane algebra, a constant multiply as shifts and adds, and SSE2 selection); `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
+  - Rule families, one file each: `algebraic.rs`, `strength.rs` (multiplies), `divide.rs` (division and remainder by a constant), `distributive.rs`, `isel.rs`, `addr_mode.rs`, `known_bits.rs`, and `vector.rs` (lane algebra, a constant multiply as shifts and adds, and SSE2 selection); `cost.rs` and `extract.rs` price and pick; `dump.rs` is `BLITZ_DEBUG=egraph`
   - `rule_interactions.rs` -- tests of the families together, on graphs built with `EGraph::with_rules`
 - `src/schedule/` -- `ScheduledInst`, an instruction with its registers named, and a block of them as linearization left it
 - `src/compile/` -- End-to-end pipeline: barrier system, precoloring, lowering to x86
@@ -226,7 +226,7 @@ Source (C via tinyc)
   calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
   linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
-  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `oracles.sh` (the
+  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -254,7 +254,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

@@ -304,6 +304,7 @@ pub(crate) fn bound_over(
     // Only these have integer operands and all of them present.
     let operands = match op {
         PureOp::Add | PureOp::Mul | PureOp::And => children,
+        PureOp::MulHi { signed: false } => children,
         PureOp::Shl | PureOp::Shr | PureOp::Sar => children,
         PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem => children,
         PureOp::Zext(_) | PureOp::Sext(_) | PureOp::Trunc(_) => children,
@@ -323,6 +324,10 @@ pub(crate) fn bound_over(
     match op {
         PureOp::Add => fits(max(0).checked_add(max(1))),
         PureOp::Mul => fits(max(0).checked_mul(max(1))),
+        PureOp::MulHi { .. } => {
+            let product = u128::from(max(0)) * u128::from(max(1));
+            Some((product >> 64) as u64)
+        }
         PureOp::And => Some(max(0).min(max(1))),
         PureOp::Shl => fits(max(0).checked_mul(1 << shift()?)),
         PureOp::Shr => Some(max(0) >> shift()?),

@@ -1291,6 +1291,16 @@ fn float_flags(a: f64, b: f64) -> Value {
     }])
 }
 
+/// The low and the high half of a 128-bit product.
+fn wide_product(a: u64, b: u64, signed: bool) -> (u64, u64) {
+    let product = if signed {
+        (i128::from(a as i64) * i128::from(b as i64)) as u128
+    } else {
+        u128::from(a) * u128::from(b)
+    };
+    (product as u64, (product >> 64) as u64)
+}
+
 fn divide(a: u64, b: u64, w: u32, is_signed: bool) -> Option<(u64, u64)> {
     if b == 0 {
         return None;
@@ -1638,6 +1648,10 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         },
         PureOp::Addr { scale, disp } => address_sum(args, *scale, *disp, ty),
         PureOp::Vec(v) => lanewise(v, args),
+        PureOp::MulHi { signed } => {
+            let (_, high) = wide_product(int(args, 0)?, int(args, 1)?, *signed);
+            Some(Value::Int(high))
+        }
         PureOp::Lookup(table) => table.entry(int(args, 1)?).map(Value::Int),
         PureOp::Param(..) | PureOp::BlockParam(..) | PureOp::Select(_) => None,
     }
@@ -1805,6 +1819,10 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86Lea4 { scale, disp } => address_sum(args, *scale, *disp, ty),
         MachOp::X86Idiv(_) => quotient(true),
         MachOp::X86Div(_) => quotient(false),
+        MachOp::X86MulWide { signed } => two().map(|(a, b)| {
+            let (low, high) = wide_product(a, b, *signed);
+            Value::Pair(Box::new(Value::Int(low)), Box::new(Value::Int(high)))
+        }),
         MachOp::X86Addsd | MachOp::X86Addss => float_op(&PureOp::Fadd, args),
         MachOp::X86Subsd | MachOp::X86Subss => float_op(&PureOp::Fsub, args),
         MachOp::X86Mulsd | MachOp::X86Mulss => float_op(&PureOp::Fmul, args),

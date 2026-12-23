@@ -463,7 +463,7 @@ fn asm_constfold_chain() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // CHECK: mov    rax,0x10
+        // CHECK: mov    eax,0x10
         // CHECK-NEXT: ret
         ",
     );
@@ -481,7 +481,7 @@ fn asm_constfold_shift() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // CHECK: mov    rax,0x400
+        // CHECK: mov    eax,0x400
         // CHECK-NEXT: ret
         ",
     );
@@ -811,7 +811,7 @@ fn asm_constfold_complex() {
     check_asm(
         b.finalize().unwrap(),
         "
-        // CHECK: mov    rax,0x17
+        // CHECK: mov    eax,0x17
         // CHECK-NOT: imul
         // CHECK-NOT: div
         // CHECK-NOT: add

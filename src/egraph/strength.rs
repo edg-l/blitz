@@ -1,14 +1,11 @@
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, Op, PureOp};
-use crate::ir::types::Type;
 
 pub(crate) const RULES: &[(&str, NodeRule)] = &[("strength_reduce", strength_reduce)];
 
-/// Multiplication, division and remainder by a constant as shifts, masks and
-/// adds: `Mul(a, 2^n)`, `Mul(a, 3/5/9)` and [`decompose_const_mul`]'s forms,
-/// `UDiv(a, 2^n)`, `URem(a, 2^n)`, and an `I64` `SDiv(a, 2^n)` rounded toward
-/// zero.
+/// Multiplication by a constant as shifts and adds: `Mul(a, 2^n)`, `Mul(a, 3/5/9)`
+/// and [`decompose_const_mul`]'s forms. Division is `divide.rs`'s.
 fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let class_id = snap.class_id;
     let children = &snap.children;
@@ -62,69 +59,6 @@ fn strength_reduce(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                 let shl = egraph.add_op(PureOp::Shl, &[non_const, n_class]);
                 let sum = egraph.add_op(PureOp::Add, &[non_const, shl]);
                 equal.push(sum);
-            }
-        }
-
-        Op::Pure(PureOp::UDiv) if children.len() == 2 => {
-            let a = children[0];
-            let b = children[1];
-            let Some((val, _ty)) = egraph.get_constant(b) else {
-                return equal;
-            };
-            // UDiv(a, 2^n) = Shr(a, n)
-            if val > 0 && val.count_ones() == 1 {
-                let n = val.trailing_zeros() as i64;
-                let ty = egraph
-                    .class(egraph.unionfind.find_immutable(class_id))
-                    .ty
-                    .clone();
-                let n_class = egraph.add_op(PureOp::Iconst(n, ty), &[]);
-                let shr = egraph.add_op(PureOp::Shr, &[a, n_class]);
-                equal.push(shr);
-            }
-        }
-
-        Op::Pure(PureOp::URem) if children.len() == 2 => {
-            let a = children[0];
-            let b = children[1];
-            let Some((val, _ty)) = egraph.get_constant(b) else {
-                return equal;
-            };
-            // URem(a, 2^n) = And(a, 2^n - 1)
-            if val > 0 && val.count_ones() == 1 {
-                let mask = val.wrapping_sub(1);
-                let ty = egraph
-                    .class(egraph.unionfind.find_immutable(class_id))
-                    .ty
-                    .clone();
-                let mask_class = egraph.add_op(PureOp::Iconst(mask, ty), &[]);
-                let and = egraph.add_op(PureOp::And, &[a, mask_class]);
-                equal.push(and);
-            }
-        }
-
-        Op::Pure(PureOp::SDiv) if children.len() == 2 => {
-            let a = children[0];
-            let b = children[1];
-            let Some((val, ty)) = egraph.get_constant(b) else {
-                return equal;
-            };
-            // SDiv(a, 2^n) for I64: Sar(Add(a, Shr(Sar(a, 63), 64-n)), n)
-            // val == 1 would produce Shr(_, 64) which is UB on x86-64 (shift masked to 63).
-            if ty == Type::I64 && val > 1 && val.count_ones() == 1 {
-                let n = val.trailing_zeros() as i64;
-                let c63 = egraph.add_op(PureOp::Iconst(63, Type::I64), &[]);
-                let c64_minus_n = egraph.add_op(PureOp::Iconst(64 - n, Type::I64), &[]);
-                let cn = egraph.add_op(PureOp::Iconst(n, Type::I64), &[]);
-                // Sar(a, 63)
-                let sar63 = egraph.add_op(PureOp::Sar, &[a, c63]);
-                // Shr(Sar(a, 63), 64-n)
-                let shr_adj = egraph.add_op(PureOp::Shr, &[sar63, c64_minus_n]);
-                // Add(a, Shr(...))
-                let adj_add = egraph.add_op(PureOp::Add, &[a, shr_adj]);
-                // Sar(Add(...), n)
-                let result = egraph.add_op(PureOp::Sar, &[adj_add, cn]);
-                equal.push(result);
             }
         }
 
@@ -213,6 +147,7 @@ fn decompose_const_mul(
 mod tests {
 
     use super::*;
+    use crate::ir::types::Type;
 
     fn iconst(g: &mut EGraph, v: i64, ty: Type) -> ClassId {
         g.add_op(PureOp::Iconst(v, ty), &[])

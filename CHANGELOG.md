@@ -9,10 +9,14 @@
   field's address where only the front of it was allocated.
 - `x86::inst::FloatOp` is now `ir::vector::FloatOp`, and `VecOp` and `SseOp` have new variants for
   floats.
-- `PureOp::Lookup` and `MachOp::X86Lookup` are new variants: an entry of a constant table.
+- `PureOp::Lookup` and `MachOp::X86Lookup` are new variants: an entry of a constant table. So are
+  `PureOp::MulHi` and `MachOp::X86MulWide`: the high half of a 128-bit product. `Op::is_division` is now
+  `Op::uses_rax_rdx`.
 
 ### Changed
 
+- Division and remainder by a constant are multiplies and shifts, for every integer type: 36% to 51% fewer
+  cycles in a loop that waits for each quotient.
 - A chain of shifts and xors over one value, as in a CRC computed bit by bit, is read from one or two
   tables of 16 entries: 2.2 to 4 times as fast on CRCs of 32 and 16 bits. Each formula adds up to 128
   bytes of tables, 256 for a 64-bit one.

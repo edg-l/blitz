@@ -333,7 +333,7 @@ pub fn instruction_clobbers(op: &Op) -> RegSet {
         return asm.overwritten;
     }
     match op {
-        op if op.is_division() => DIVISION,
+        op if op.uses_rax_rdx() => DIVISION,
         // The expected value goes in RAX and the old one comes back there.
         Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => COMPARE_EXCHANGE,
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => SHIFT,
@@ -353,7 +353,7 @@ pub fn gathers_operands(op: &Op) -> bool {
 /// compare-exchange expects. Lowering moves the operand there from wherever it is.
 pub fn fixed_operand(op: &Op) -> Option<(usize, Reg)> {
     match op {
-        op if op.is_division() => Some((0, Reg::RAX)),
+        op if op.uses_rax_rdx() => Some((0, Reg::RAX)),
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
             Some((1, Reg::RCX))
         }
@@ -424,7 +424,7 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
     };
     match inst.op {
         ref op if gathers_operands(op) => dying(&inst.operands),
-        ref op if op.is_division() => {
+        ref op if op.uses_rax_rdx() => {
             // `x / x` names one VReg as both, and as the divisor it may not be
             // in RAX.
             match inst.operands[..] {
@@ -518,7 +518,7 @@ pub fn resolve_precoloring_conflicts(
 pub(crate) fn division_results(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
     insts
         .iter()
-        .filter(|i| i.op.is_division())
+        .filter(|i| i.op.uses_rax_rdx())
         .map(|i| i.dst)
         .collect()
 }

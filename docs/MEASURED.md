@@ -27,6 +27,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [Division by a constant: 12.8% on `struct_fields`](#division-by-a-constant-128-on-struct_fields)
 - [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
 - [Conversions of a constant, folded as the IR is built](#conversions-of-a-constant-folded-as-the-ir-is-built)
 - [A two-address cost model](#a-two-address-cost-model)
@@ -2770,6 +2771,34 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+
+## Division by a constant: 12.8% on `struct_fields`
+
+Nothing turned `x / 10` into a multiply: every division whose divisor was no power of two ran `idiv`, and so did
+`x / 8` and `x % 8` on a signed 32-bit value. No kernel but `int_divide`, whose divisor is a variable, had been
+looked at for it. `egraph::divide` gives the class the multiply, and cost picks. Cycles a round of a loop that
+waits for its own quotient:
+
+| divided | `idiv` | now | gcc -O2 |
+|---|---|---|---|
+| `int / 7` | 14.9 | 9.3 | 11.3 |
+| `int / 10` | 14.7 | 9.3 | 9.3 |
+| `unsigned / 7` | 15.3 | 7.5 | 11.6 |
+| `unsigned / 10` | 15.2 | 7.6 | 7.6 |
+| `long / 10` | 18.3 | 9.3 | 9.3 |
+| `unsigned long / 7` | 18.3 | 11.3 | 11.4 |
+
+The unsigned 7 is where a 32-bit multiplier needs 33 bits. gcc makes up for the lost bit with a subtraction, a
+shift and an addition. A 64-bit multiplier has room for it, so the high half of one `mul` is the quotient.
+
+```
+cycles      struct_fields -12.8%  particles -2.5%  read_numbers +0.9%; 35 of 40 kernels same code
+codesize    -O1 insts +0.5%  bytes +0.2%  spills -27.0%  reloads -28.3%
+```
+
+The spills go because `idiv` takes RAX and RDX and wants its divisor in a third register.
+
+A 64-bit constant below `2^32` is loaded by the 32-bit `mov`, 5 bytes against 7 or 10.
 
 ## A CRC's bit loop from two small tables: 2.2 times
 

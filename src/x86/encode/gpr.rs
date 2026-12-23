@@ -16,6 +16,8 @@ impl Encoder {
     pub fn encode_mov_ri(&mut self, size: OpSize, dst: Reg, imm: i64) {
         let d = dst.hw_enc();
         match size {
+            // The 32-bit form clears the upper half.
+            OpSize::S64 if u32::try_from(imm).is_ok() => self.encode_mov_ri(OpSize::S32, dst, imm),
             OpSize::S64 => {
                 if Self::fits_i32(imm) {
                     self.emit_rex(true, 0, 0, d);
@@ -422,6 +424,11 @@ impl Encoder {
 
     pub fn encode_div(&mut self, size: OpSize, src: Reg) {
         self.encode_unary_group(size, 6, src);
+    }
+
+    /// MUL r/m64 (F7 /4), IMUL r/m64 (F7 /5)
+    pub fn encode_mul_wide(&mut self, signed: bool, src: Reg) {
+        self.encode_unary_group(OpSize::S64, if signed { 5 } else { 4 }, src);
     }
 
     pub fn encode_neg(&mut self, size: OpSize, dst: Reg) {

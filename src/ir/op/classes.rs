@@ -72,6 +72,7 @@ impl MachOp {
             | MachOp::X86Imul3
             | MachOp::X86Idiv(_)
             | MachOp::X86Div(_)
+            | MachOp::X86MulWide { .. }
             | MachOp::X86Cmov(_)
             | MachOp::X86Setcc(_)
             | MachOp::X86SbbSelf(_)
@@ -151,6 +152,7 @@ impl PureOp {
             | PureOp::Proj0
             | PureOp::Proj1
             | PureOp::Lookup(_)
+            | PureOp::MulHi { .. }
             | PureOp::Addr { .. } => GPR,
         }
     }
@@ -195,6 +197,7 @@ impl PureOp {
             | PureOp::Proj0
             | PureOp::Proj1
             | PureOp::Lookup(_)
+            | PureOp::MulHi { .. }
             | PureOp::Addr { .. } => Some(GPR),
         }
     }

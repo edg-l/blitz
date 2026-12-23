@@ -326,7 +326,7 @@ pub(super) fn linearize(
     let div_classes: BTreeSet<ClassId> = extraction
         .choices
         .iter()
-        .filter(|(_, node)| node.op.is_division())
+        .filter(|(_, node)| node.op.uses_rax_rdx())
         .map(|(cid, _)| *cid)
         .collect();
 

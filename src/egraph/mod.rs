@@ -3,6 +3,7 @@ pub mod algebraic;
 pub mod build;
 pub mod cost;
 pub mod distributive;
+pub mod divide;
 pub mod dump;
 pub mod eclass;
 #[allow(clippy::module_inception)]

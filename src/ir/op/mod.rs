@@ -134,6 +134,11 @@ pub enum PureOp {
     /// must be below 16. The address says nothing the table does not. It is an operand so
     /// that a loop can keep it in a register.
     Lookup(XorTable),
+
+    /// The high 64 bits of the 128-bit product of two `I64`s.
+    MulHi {
+        signed: bool,
+    },
 }
 
 /// x86-64 machine operations: what instruction selection produces and what
@@ -390,6 +395,12 @@ pub enum MachOp {
     /// `mov dst, [table + index * width]`: a [`PureOp::Lookup`]. The memory never changes,
     /// so this is a value like any other.
     X86Lookup(XorTable),
+
+    /// `mul` or `imul` with one operand: the 128-bit product of two `I64`s, as
+    /// `Pair(I64, I64)` where Proj0 is the low half (RAX) and Proj1 the high one (RDX).
+    X86MulWide {
+        signed: bool,
+    },
 }
 
 /// Schedule-level pseudo operations.
@@ -704,7 +715,7 @@ impl Op {
     /// projections are recognised by, and a projection that is no longer read as
     /// a division's becomes an ordinary register copy out of the pair.
     pub fn result_in_fixed_regs(&self) -> bool {
-        self.is_division()
+        self.uses_rax_rdx()
     }
 
     /// Whether this is scalar float arithmetic, which can take its second operand from
@@ -725,8 +736,19 @@ impl Op {
         )
     }
 
-    pub fn is_division(&self) -> bool {
-        matches!(self, Op::Mach(MachOp::X86Idiv(_) | MachOp::X86Div(_)))
+    /// The type of each half this op leaves in RAX and RDX, where it is one that does: a
+    /// division its quotient and remainder, a wide multiply the halves of its product.
+    pub fn rax_rdx_halves(&self) -> Option<&Type> {
+        match self {
+            Op::Mach(MachOp::X86Idiv(ty) | MachOp::X86Div(ty)) => Some(ty),
+            Op::Mach(MachOp::X86MulWide { .. }) => Some(&Type::I64),
+            _ => None,
+        }
+    }
+
+    /// Whether this op takes its first operand in RAX and leaves results in RAX and RDX.
+    pub fn uses_rax_rdx(&self) -> bool {
+        self.rax_rdx_halves().is_some()
     }
 
     /// Whether this op lowers to one instruction that reads every operand

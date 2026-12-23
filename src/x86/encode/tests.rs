@@ -38,10 +38,17 @@ fn mov_rr_r8_r15() {
 
 #[test]
 fn mov_ri_small_imm() {
-    // mov rax, 42  →  REX.W(48) + C7 /0 + imm32(2A 00 00 00)
+    // mov eax, 42 clears the upper half of rax: B8 + imm32
     let mut e = enc();
     e.encode_mov_ri(OpSize::S64, Reg::RAX, 42);
-    check(&e.buf, &[0x48, 0xC7, 0xC0, 0x2A, 0x00, 0x00, 0x00]);
+    check(&e.buf, &[0xB8, 0x2A, 0x00, 0x00, 0x00]);
+    let mut e = enc();
+    e.encode_mov_ri(OpSize::S64, Reg::R9, 0xFFFF_FFFF);
+    check(&e.buf, &[0x41, 0xB9, 0xFF, 0xFF, 0xFF, 0xFF]);
+    // mov rax, -2  →  REX.W(48) + C7 /0 + imm32, sign-extended
+    let mut e = enc();
+    e.encode_mov_ri(OpSize::S64, Reg::RAX, -2);
+    check(&e.buf, &[0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF]);
 }
 
 #[test]

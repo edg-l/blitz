@@ -125,6 +125,10 @@ impl Op {
 fn pure(op: &PureOp, operands: &Operands) -> Type {
     match op {
         PureOp::Vec(v) => v.result_type(operands.types),
+        PureOp::MulHi { .. } => {
+            operands.all::<2>(&Type::I64);
+            Type::I64
+        }
         PureOp::Lookup(table) => {
             operands.all::<2>(&Type::I64);
             table.ty.clone()
@@ -250,6 +254,11 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
                 format_args!("divides 16, 32 or 64 bits, since a byte's remainder is in AH"),
             );
             Type::Pair(Box::new(ty.clone()), Box::new(ty.clone()))
+        }
+
+        MachOp::X86MulWide { .. } => {
+            operands.all::<2>(&Type::I64);
+            Type::Pair(Box::new(Type::I64), Box::new(Type::I64))
         }
 
         MachOp::X86Lea2 | MachOp::X86Lea3 { .. } => {

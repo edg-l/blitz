@@ -32,7 +32,7 @@ cycle through a block parameter resolves through its acyclic way in.
 
 1. `known_bits::transfer` computes the node's known bits and `known_bits::bound`
    its largest value.
-2. Every `NodeRule` family in order -- algebraic, strength, distributive, isel,
+2. Every `NodeRule` family in order -- algebraic, strength, divide, distributive, isel,
    addressing, known bits -- each taking one node and returning the classes it
    equals, merged older first.
 3. A class that has become a constant stops there.

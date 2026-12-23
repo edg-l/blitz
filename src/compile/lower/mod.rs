@@ -83,7 +83,7 @@ pub(super) fn lower_block_pure_ops(
             op if op.spill_slot().is_some() => result.push(spill_move(ctx, inst)?),
             op => {
                 result.extend(lower_value_op(ctx, inst, facts)?);
-                if let Op::Mach(MachOp::X86Idiv(ty) | MachOp::X86Div(ty)) = op {
+                if let Some(ty) = op.rax_rdx_halves() {
                     let size = OpSize::from_int_type(ty);
                     let projections = after
                         .iter()

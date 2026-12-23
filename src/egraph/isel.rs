@@ -25,8 +25,18 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("conv", conv),
     ("div", div),
     ("lookup", lookup),
+    ("multiply_high", multiply_high),
     ("vector", super::vector::isel),
 ];
+
+/// MulHi(a, b) -> Proj1(X86MulWide(a, b))
+fn multiply_high(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::MulHi { signed }) = snap.op else {
+        return smallvec![];
+    };
+    let product = egraph.add_op(MachOp::X86MulWide { signed }, &snap.children);
+    smallvec![egraph.add_op(PureOp::Proj1, &[product])]
+}
 
 /// Lookup(address, i) -> X86Lookup(address, i)
 fn lookup(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {

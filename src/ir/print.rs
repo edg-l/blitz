@@ -114,6 +114,10 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Mach(MachOp::X86Imul3) => "x86_imul3".into(),
         Op::Mach(MachOp::X86Idiv(..)) => "x86_idiv".into(),
         Op::Mach(MachOp::X86Div(..)) => "x86_div".into(),
+        Op::Mach(MachOp::X86MulWide { signed: true }) => "x86_imul_wide".into(),
+        Op::Mach(MachOp::X86MulWide { signed: false }) => "x86_mul_wide".into(),
+        Op::Pure(PureOp::MulHi { signed: true }) => "smulhi".into(),
+        Op::Pure(PureOp::MulHi { signed: false }) => "umulhi".into(),
 
         // x86 conditional ops
         Op::Mach(MachOp::X86Cmov(cc)) => format!("x86_cmov({cc:?})"),

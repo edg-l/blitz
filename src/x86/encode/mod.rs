@@ -495,6 +495,7 @@ impl Encoder {
             MachInst::Cwd => self.encode_cwd(),
             MachInst::Idiv { size, src } => self.encode_idiv(*size, reg(src)),
             MachInst::Div { size, src } => self.encode_div(*size, reg(src)),
+            MachInst::MulWide { signed, src } => self.encode_mul_wide(*signed, reg(src)),
             MachInst::Neg { size, dst } => self.encode_neg(*size, reg(dst)),
             MachInst::Not { size, dst } => self.encode_not(*size, reg(dst)),
             MachInst::Inc { size, dst } => self.encode_inc(*size, reg(dst)),

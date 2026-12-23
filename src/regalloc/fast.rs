@@ -732,7 +732,7 @@ fn expand_pair(
     ctx: &Ctx<'_>,
 ) -> Result<(), String> {
     let class = ctx.class_of(inst.dst);
-    let pair_reg = if inst.op.is_division() {
+    let pair_reg = if inst.op.uses_rax_rdx() {
         Reg::RAX
     } else {
         ctx.pick(class, &taken, &inst.op)?

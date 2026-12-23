@@ -19,7 +19,8 @@ wrong.
   and `gcc -O2` does not, **and `crc_bits`**, which it reads from tables. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `struct_fields` (`x1.27`), `read_numbers` (`x1.17`).
+  Worst against gcc: `read_numbers` (`x1.18`), `float_reduce` and `sort_search` (`x1.14`),
+  `struct_fields` (`x1.11`).
   Worst against clang: `nested_carried` (`x1.81`), `tail_recursion` (`x1.80`), `min_max` (`x1.53`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
@@ -86,8 +87,12 @@ where one target and one e-graph can do what gcc and clang do not.
   loops, not yet timed by hand:
   - `edit_distance`, about 12% behind: `docs/MEASURED.md`, "A counter is worth removing". A compare that becomes 0 or
     1 is a `cmovne` with both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
-  - `struct_fields` (`x1.27`) and `read_numbers` (`x1.16`): not looked into.
-  *First*: `struct_fields`: swap gcc's functions into its assembly one at a time to see which one holds the gap.
+  - `struct_fields` (`x1.11`): its update loop takes 1540 cycles a round against gcc's 1226. Two differences are
+    in sight: each of the four unrolled copies computes its address from the counter (`mov; shl 4; lea`) where gcc
+    steps one pointer, and a lane is stored through a register (`movd eax, xmm; mov [m], eax`) where
+    `movd [m], xmm` does it.
+  - `read_numbers` (`x1.18`): not looked into.
+  *First*: `struct_fields`: make those two changes by hand, one at a time, and time them.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
   has an order worth 10%, and lost it when blocks were joined.
@@ -226,6 +231,12 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 
 ### Later
 
+- **Kernel code as IR**, maybe. An interrupt convention beside `CallConv::Win64`: every register the function
+  touches is saved, its parameters are what the processor pushed, and it leaves with `iretq` (gcc's
+  `__attribute__((interrupt))`). And builder calls for single instructions such as `in`, `out`, `cli`, `lidt`,
+  `rdtsc` and `pause`, over the inline machine code there is, so that a frontend need not bring the bytes.
+  The switch to 64-bit mode, `syscall` entries and thread switches stay machine code. *First*: write
+  `tests/kernel`'s interrupt stubs that way.
 - **Windows programs**, once blitz has a use there. The convention is in (`CallConv::Win64`), and
   machine code needs nothing else. *First*: a COFF object writer beside `emit/elf.rs`, the
   convention as a default of the whole module, and a stack probe for frames over a page,

@@ -306,6 +306,14 @@ impl CostModel {
             }
             .weighted(),
 
+            // ── The high half of a wide multiply is ready a cycle after the low one ──
+            Op::Mach(MachOp::X86MulWide { .. }) => CostTuple {
+                latency: 4.0,
+                throughput: 1.0,
+                size: 3.0,
+            }
+            .weighted(),
+
             // ── X86Imul3: latency=3, throughput=1.0, size=4 ──────────────────────
             Op::Mach(MachOp::X86Imul3) => CostTuple {
                 latency: 3.0,
