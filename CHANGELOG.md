@@ -15,6 +15,8 @@
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.
+- Code for a kernel can leave the red zone and the SSE registers alone:
+  `CompileOptions::red_zone` and `CompileOptions::sse`, or `tinyc -mno-red-zone -mno-sse`.
 - Volatile and atomic accesses: `FunctionBuilder::sync` loads, stores, exchanges,
   compare-exchanges and adds, and `FunctionBuilder::fence` orders everything around it. Every
   atomic operation is sequentially consistent.

@@ -14,9 +14,11 @@ use crate::emit::object::ObjectFile;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::source::Line;
+use crate::ir::types::Type;
 use crate::trace;
-use crate::x86::abi::{check_signature, compute_frame_layout};
+use crate::x86::abi::{FrameRules, check_signature, compute_frame_layout};
 use crate::x86::inst::{LabelId, MachInst};
+use crate::x86::reg::RegClass;
 
 pub mod alias;
 mod allocate;
@@ -117,6 +119,11 @@ pub fn compile(
     if cfg!(debug_assertions) {
         order::assert_every_vreg_is_typed(&st);
     }
+    let in_sse = |ty: &Type| ty.reg_class() == RegClass::XMM;
+    if !opts.sse && st.vreg_types.values().any(in_sse) {
+        let why = "a value needs an SSE register, and the options rule those out";
+        return Err(CompileError::new("regalloc", &func.name, why));
+    }
     let mut groups = order::order_by_barriers(&mut st, &linear.lin.block_snapshots);
     order::hoist_param_markers(&mut st.schedules);
     order::rematerialize_flags(&mut st);
@@ -150,7 +157,10 @@ pub fn compile(
         &allocated.regs.callee_saved_used,
         0,
         returning_calls,
-        opts.force_frame_pointer,
+        FrameRules {
+            frame_pointer: opts.force_frame_pointer,
+            red_zone: opts.red_zone,
+        },
         func.stack_slots.iter().map(|s| s.size.div_ceil(8)).sum(),
     );
     let ctx = LowerCtx {

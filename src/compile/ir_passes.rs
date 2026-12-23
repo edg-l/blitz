@@ -319,7 +319,7 @@ pub(super) fn run_ir_passes(
     // before the rewrite for the same reason LICM is: the rules then choose the
     // SSE2 forms of every lane op, and fold what is left of the address
     // arithmetic into the addressing modes around it.
-    if opts.enable_vectorize {
+    if opts.enable_vectorize && opts.sse {
         vectorize::run_vectorize(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("vectorize", func, egraph);

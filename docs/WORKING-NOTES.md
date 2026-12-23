@@ -54,16 +54,19 @@ come first, then speed.
 
 2. **Debug info: what is left**, each only when someone needs it. `tinyc -g` has backtraces, lines
   and inlined calls at both levels, and variables with their types at `-O0`.
-  - **Variables at `-O1`.** A value moves between registers and slots or stops existing, so it
-    takes location lists and every pass keeping track.
+  - **Variables at `-O1`.** *First*: a mark in the CFG, "`x` is this class from here on", for
+    parameters and scalars. A class survives every rewrite, so the rules need nothing. The mark
+    must not keep a value alive, or `-g` changes the code. The inliner and the loop passes copy
+    or drop marks, and a dropped one ends the variable's range ("optimized out"). The allocator
+    reports where each value is over time, for location lists, and the machine-code passes must
+    keep that true. `run_variables.sh` can check it: "optimized out" passes, a wrong value fails.
   - Types tinyc has no use for: variants for tagged enums, unions, typedefs.
   - Columns in the line table, for stepping within a line.
 
-3. **Bare-metal code**, enough to compile a small kernel. The red zone is already a choice of
-  `x86::abi::compute_frame_layout`, so turning it off is an option. *First*: that and a mode
-  that uses no SSE register, which an interrupt handler needs. Then naked functions, inline
-  asm, a section and alignment per symbol, and the kernel code model. Done when a kernel boots
-  under QEMU and prints to the serial port.
+3. **Bare-metal code**, enough to compile a small kernel. `CompileOptions::red_zone` and `sse`
+  are there. *First*: naked functions, which need inline asm to have a body. Then a section and
+  alignment per symbol, and the kernel code model. Done when a kernel boots under QEMU and
+  prints to the serial port (QEMU is not installed here: `qemu-system-x86`).
 
 4. **The Windows calling convention.** *First*: per function, as `ms_abi`, which gcc has on
   Linux too, so `gen_abi.py` can check it here against gcc. It differs in the argument registers

@@ -151,11 +151,11 @@ run_one_file() {
                 mode="--emit-ir"
                 # Extract the opt level from the RUN line. Deviating from a
                 # level is `BLITZ_PASSES=` in the environment, picked up below.
-                check_flags="$(echo "$line" | sed 's|.*// RUN:||' | grep -oE '\-O[0-9]' | tr '\n' ' ')"
+                check_flags="$(echo "$line" | sed 's|.*// RUN:||' | grep -oE -- '-(O[0-9]|m[a-z-]+)' | tr '\n' ' ')"
                 ;;
             *"// RUN:"*"--emit-asm"*)
                 mode="--emit-asm"
-                check_flags="$(echo "$line" | sed 's|.*// RUN:||' | grep -oE '\-O[0-9]' | tr '\n' ' ')"
+                check_flags="$(echo "$line" | sed 's|.*// RUN:||' | grep -oE -- '-(O[0-9]|m[a-z-]+)' | tr '\n' ' ')"
                 ;;
             *"// PASSES:"*)
                 test_passes="$(echo "$line" | sed 's/.*\/\/ PASSES: *//')"

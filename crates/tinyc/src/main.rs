@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 use tinyc::error::TinyErr;
 
-use blitzgen::compile::OptLevel;
-
 enum Mode {
     Compile,
     CompileOnly,
@@ -25,7 +23,7 @@ fn usage() -> ! {
     eprintln!(
         "Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]"
     );
-    eprintln!("       [-O0] [-O1]");
+    eprintln!("       [-O0] [-O1] [-mno-red-zone] [-mno-sse]");
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");
     eprintln!("  BLITZ_PASSES=-licm  |  BLITZ_PASSES=+inlining,-dse   (signed deltas)");
@@ -33,68 +31,70 @@ fn usage() -> ! {
     exit(1);
 }
 
-fn main() {
-    blitzgen::trace::init_tracing();
-    let args: Vec<String> = std::env::args().collect();
+/// The command line. What it says of the target and the level is in `opts`.
+struct Args {
+    inputs: Vec<String>,
+    output: String,
+    mode: Mode,
+    debug: bool,
+    opts: CompileOptions,
+}
 
-    if args.len() < 2 {
-        usage();
-    }
-
-    let mut input_paths: Vec<String> = Vec::new();
-    let mut output_path = "a.out".to_string();
+fn parse_args() -> Args {
+    let mut inputs = Vec::new();
+    let mut output = "a.out".to_string();
     let mut mode = Mode::Compile;
     let mut compile_only = false;
     let mut debug = false;
-    let mut opt_level: Option<OptLevel> = None;
+    let mut opts = CompileOptions::o1();
+    let mut without: Vec<fn(&mut CompileOptions)> = Vec::new();
 
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--emit-ir" => {
-                mode = Mode::EmitIr;
-                i += 1;
-            }
-            "--emit-asm" => {
-                mode = Mode::EmitAsm;
-                i += 1;
-            }
-            "-O0" => {
-                opt_level = Some(OptLevel::O0);
-                i += 1;
-            }
-            "-O1" => {
-                opt_level = Some(OptLevel::O1);
-                i += 1;
-            }
-            "-g" => {
-                debug = true;
-                i += 1;
-            }
-            "-c" => {
-                compile_only = true;
-                i += 1;
-            }
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--emit-ir" => mode = Mode::EmitIr,
+            "--emit-asm" => mode = Mode::EmitAsm,
+            "-O0" => opts = CompileOptions::o0(),
+            "-O1" => opts = CompileOptions::o1(),
+            "-g" => debug = true,
+            "-mno-red-zone" => without.push(|opts| opts.red_zone = false),
+            "-mno-sse" => without.push(|opts| opts.sse = false),
+            "-c" => compile_only = true,
             "-o" => {
-                if i + 1 < args.len() {
-                    output_path = args[i + 1].clone();
-                    i += 2;
-                } else {
+                output = args.next().unwrap_or_else(|| {
                     eprintln!("tinyc: -o requires an argument");
                     exit(1);
-                }
+                });
             }
-            _ => {
-                input_paths.push(args[i].clone());
-                i += 1;
-            }
+            _ => inputs.push(arg),
         }
     }
+    // Behind the level, wherever that was on the command line.
+    for change in without {
+        change(&mut opts);
+    }
+    if compile_only {
+        mode = Mode::CompileOnly;
+    }
+    Args {
+        inputs,
+        output,
+        mode,
+        debug,
+        opts,
+    }
+}
 
-    let mut opts = match opt_level {
-        Some(OptLevel::O0) => CompileOptions::o0(),
-        Some(OptLevel::O1) | None => CompileOptions::o1(),
-    };
+fn main() {
+    blitzgen::trace::init_tracing();
+    let Args {
+        inputs: input_paths,
+        output: output_path,
+        mode,
+        debug,
+        mut opts,
+    } = parse_args();
+    let compile_only = matches!(mode, Mode::CompileOnly);
     if let Err(e) = opts.apply_pass_overrides() {
         eprintln!("tinyc: {e}");
         exit(1);
@@ -109,11 +109,6 @@ fn main() {
     // one and this run produces the executable. Under `-c`, or beside a second
     // input, an unreferenced definition here may be what another object needs.
     opts.whole_program = !compile_only && input_paths.len() == 1;
-
-    // Apply compile_only flag to mode
-    if compile_only {
-        mode = Mode::CompileOnly;
-    }
 
     // Validate flag combinations
     if matches!(mode, Mode::EmitIr | Mode::EmitAsm) && input_paths.len() > 1 {

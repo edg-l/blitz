@@ -386,6 +386,11 @@ will consider calls between them.
 store elimination, the loop passes and the vectorizer. `CompileOptions::o0()` turns
 them off.
 
+Two options are for kernels. `red_zone: false` keeps every frame above RSP, where an interrupt
+on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a floating-point
+value is then an error.
+
+
 ## When something is wrong
 
 `finalize` reports `NoTerminator`, `BlockAlreadyTerminated`, `TypeMismatch`,

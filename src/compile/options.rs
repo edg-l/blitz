@@ -40,6 +40,12 @@ pub struct CompileOptions {
     /// general-purpose register. Set to `true` for debuggability or when a frame pointer is
     /// required (e.g. kernel code).
     pub force_frame_pointer: bool,
+    /// Keep small frames of functions that call none in the 128 bytes below RSP. An
+    /// interrupt taken on the same stack overwrites those, so a kernel turns this off.
+    pub red_zone: bool,
+    /// Use SSE registers. Without them no loop is vectorized and a floating-point value
+    /// does not compile. A kernel turns this off to leave the program's registers alone.
+    pub sse: bool,
     /// Enable Loop-Invariant Code Motion (LICM) before e-graph optimization.
     pub enable_licm: bool,
     /// Turn an address recomputed from the induction variable into a pointer the
@@ -281,6 +287,8 @@ impl CompileOptions {
             enable_tail_dup: false,
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
+            red_zone: true,
+            sse: true,
             enable_licm: false,
             enable_lsr: false,
             enable_carry: false,
@@ -323,6 +331,8 @@ impl CompileOptions {
             enable_tail_dup: true,
             verbosity: Verbosity::Silent,
             force_frame_pointer: false,
+            red_zone: true,
+            sse: true,
             enable_licm: true,
             enable_lsr: true,
             enable_carry: true,
