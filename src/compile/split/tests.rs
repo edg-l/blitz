@@ -1,4 +1,5 @@
 use crate::ir::effectful::Line;
+use crate::test_utils::ret;
 use smallvec::smallvec;
 
 use super::victims::{SplitKind, choose_split_kind, split_across_blocks, split_in_block};
@@ -100,10 +101,7 @@ impl Fixture {
                         args: TermArgs::classes(args.collect::<Vec<_>>()),
                     }
                 }
-                None => EffectfulOp::Ret {
-                    val: None,
-                    line: Line::NONE,
-                },
+                None => ret(),
             });
             func.blocks.push(block);
         }

@@ -1210,6 +1210,7 @@ mod tests {
     use crate::egraph::enode::ENode;
     use crate::ir::effectful::Line;
     use crate::ir::{CondCode, Type};
+    use crate::test_utils::{function, inst, jump, ret, ret_value};
 
     /// An e-graph of `n` distinct I64 constants, class `i` holding `iconst(i)`,
     /// so a `ClassId` in a test is its own canonical representative.
@@ -1256,25 +1257,7 @@ mod tests {
                 ops: vec![t],
             })
             .collect::<Vec<_>>();
-        Function {
-            name: "f".to_string(),
-            param_types: vec![],
-            return_types: vec![],
-            next_block_id: blocks.len() as BlockId,
-            blocks,
-            param_class_ids: vec![],
-            egraph: None,
-            stack_slots: vec![],
-            noinline: false,
-            line: Line::NONE,
-        }
-    }
-
-    fn jump(target: BlockId) -> EffectfulOp {
-        EffectfulOp::Jump {
-            target,
-            args: TermArgs::classes([]),
-        }
+        function("f", blocks)
     }
 
     fn branch(bb_true: BlockId, bb_false: BlockId) -> EffectfulOp {
@@ -1285,13 +1268,6 @@ mod tests {
             bb_false,
             true_args: TermArgs::classes([]),
             false_args: TermArgs::classes([]),
-            line: Line::NONE,
-        }
-    }
-
-    fn ret() -> EffectfulOp {
-        EffectfulOp::Ret {
-            val: None,
             line: Line::NONE,
         }
     }
@@ -1531,12 +1507,11 @@ mod tests {
     }
 
     fn block_param_inst(target: BlockId, pidx: u32, dst: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::BlockParam(target, pidx, Type::I64)),
-            dst: VReg(dst),
-            operands: vec![],
-            line: Line::NONE,
-        }
+        inst(
+            Op::Pure(PureOp::BlockParam(target, pidx, Type::I64)),
+            dst,
+            &[],
+        )
     }
 
     /// The three sources answer in order, and each takes over exactly where the
@@ -1728,10 +1703,7 @@ mod tests {
     #[test]
     fn a_ret_value_is_committed_through_the_returning_blocks_snapshot() {
         let egraph = constants(1);
-        let mut func = func_with(vec![EffectfulOp::Ret {
-            val: Some(EffOperand::Class(ClassId(0))),
-            line: Line::NONE,
-        }]);
+        let mut func = func_with(vec![ret_value(ClassId(0))]);
         let rpo_pos = rpo_positions(&func);
         commit_terminator_arg_vregs(
             &mut func,

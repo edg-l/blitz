@@ -733,8 +733,9 @@ mod tests {
     use super::*;
     use crate::egraph::enode::ENode;
     use crate::egraph::extract::{ExtractedNode, VRegInst};
-    use crate::ir::CondCode;
-    use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
+    use crate::test_utils::{branch, function, jump, ret};
+
+    use crate::ir::effectful::{EffOperand, EffectfulOp};
     use crate::ir::function::BasicBlock;
 
     /// An e-graph of `n` distinct I64 constants, class `i` holding `iconst(i)`.
@@ -785,18 +786,10 @@ mod tests {
                 ops,
             })
             .collect::<Vec<_>>();
-        Function {
-            name: "f".to_string(),
-            param_types: vec![Type::I64; param_class_ids.len()],
-            return_types: vec![],
-            next_block_id: blocks.len() as BlockId,
-            blocks,
-            param_class_ids,
-            egraph: None,
-            stack_slots: vec![],
-            noinline: false,
-            line: Line::NONE,
-        }
+        let mut func = function("f", blocks);
+        func.param_types = vec![Type::I64; param_class_ids.len()];
+        func.param_class_ids = param_class_ids;
+        func
     }
 
     /// A store naming `class` as both its address and its value, so a block
@@ -806,32 +799,6 @@ mod tests {
             addr: EffOperand::Class(class),
             ty: Type::I64,
             val: EffOperand::Class(class),
-            line: Line::NONE,
-        }
-    }
-
-    fn branch(cond: ClassId, bb_true: BlockId, bb_false: BlockId) -> EffectfulOp {
-        EffectfulOp::Branch {
-            cond: EffOperand::Class(cond),
-            cc: CondCode::Ne,
-            bb_true,
-            bb_false,
-            true_args: TermArgs::classes([]),
-            false_args: TermArgs::classes([]),
-            line: Line::NONE,
-        }
-    }
-
-    fn jump(target: BlockId) -> EffectfulOp {
-        EffectfulOp::Jump {
-            target,
-            args: TermArgs::classes([]),
-        }
-    }
-
-    fn ret() -> EffectfulOp {
-        EffectfulOp::Ret {
-            val: None,
             line: Line::NONE,
         }
     }

@@ -222,37 +222,21 @@ fn binds_at_next_instruction(
 mod tests {
     use super::*;
     use crate::ir::condcode::CondCode;
+    use crate::ir::effectful::BlockId;
     use crate::ir::effectful::Line;
-    use crate::ir::effectful::{BlockId, EffectfulOp};
     use crate::ir::function::BasicBlock;
+    use crate::test_utils::{function, ret};
     use crate::x86::inst::{OpSize, Operand};
     use crate::x86::reg::Reg;
 
     /// Blocks 0..n with ids equal to indices, which is what lets `layout_order` be
     /// the identity below and a `LabelId` be a block index.
     fn func_of(n: usize) -> Function {
-        Function {
-            name: "f".to_string(),
-            param_types: vec![],
-            return_types: vec![],
-            next_block_id: n as BlockId,
-            blocks: (0..n)
-                .map(|i| BasicBlock {
-                    id: i as BlockId,
-                    param_types: vec![],
-                    param_vregs: vec![],
-                    ops: vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                })
-                .collect(),
-            param_class_ids: vec![],
-            egraph: None,
-            stack_slots: vec![],
-            noinline: false,
-            line: Line::NONE,
-        }
+        let block = |i| BasicBlock {
+            ops: vec![ret()],
+            ..BasicBlock::new(i as BlockId, vec![])
+        };
+        function("f", (0..n).map(block).collect())
     }
 
     fn jmp(target: LabelId) -> BlockItem {

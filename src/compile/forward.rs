@@ -224,6 +224,7 @@ mod tests {
     use crate::ir::op::Op;
     use crate::ir::op::PureOp;
     use crate::ir::types::Type;
+    use crate::test_utils::{jump, load, ret, store};
 
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {
         eg.add_op(PseudoOp::StackAddr(n), &[])
@@ -254,22 +255,9 @@ mod tests {
         let val42 = iconst_i64(&mut eg, 42);
         let load_res = load_result_class(&mut eg, 1, Type::I64);
 
-        let store_op = EffectfulOp::Store {
-            addr: EffOperand::Class(s0),
-            val: EffOperand::Class(val42),
-            ty: Type::I64,
-            line: Line::NONE,
-        };
-        let load_op = EffectfulOp::Load {
-            addr: EffOperand::Class(s0),
-            ty: Type::I64,
-            result: EffOperand::Class(load_res),
-            line: Line::NONE,
-        };
-        let ret_op = EffectfulOp::Ret {
-            val: None,
-            line: Line::NONE,
-        };
+        let store_op = store(s0, val42, Type::I64);
+        let load_op = load(s0, Type::I64, load_res);
+        let ret_op = ret();
 
         let mut func = make_func_with_block(vec![store_op, load_op, ret_op]);
         let ai = AliasInfo::new();
@@ -294,22 +282,9 @@ mod tests {
         let load_res = load_result_class(&mut eg, 2, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val42),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s1),
-                ty: Type::I64,
-                result: EffOperand::Class(load_res),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, val42, Type::I64),
+            load(s1, Type::I64, load_res),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -327,12 +302,7 @@ mod tests {
         let load_res = load_result_class(&mut eg, 3, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val42),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
+            store(s0, val42, Type::I64),
             EffectfulOp::Call {
                 func: "foo".to_string(),
                 args: vec![],
@@ -342,16 +312,8 @@ mod tests {
                 variadic: false,
                 line: Line::NONE,
             },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(load_res),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            load(s0, Type::I64, load_res),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -369,22 +331,9 @@ mod tests {
         let load_res = load_result_class(&mut eg, 4, Type::I32);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I32,
-                result: EffOperand::Class(load_res),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, val, Type::I64),
+            load(s0, Type::I32, load_res),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -406,22 +355,9 @@ mod tests {
         let load2 = load_result_class(&mut eg, 6, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(load1),
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(load2),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            load(s0, Type::I64, load1),
+            load(s0, Type::I64, load2),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -443,28 +379,10 @@ mod tests {
         let load_res = load_result_class(&mut eg, 7, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val_a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val_b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(load_res),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, val_a, Type::I64),
+            store(s0, val_b, Type::I64),
+            load(s0, Type::I64, load_res),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -488,22 +406,9 @@ mod tests {
         let load_res = load_result_class(&mut eg, 42, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(load_res),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, val, Type::I64),
+            load(s0, Type::I64, load_res),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -540,28 +445,10 @@ mod tests {
         let r3 = load_result_class(&mut eg, 3, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r1),
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r2),
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r3),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            load(s0, Type::I64, r1),
+            load(s0, Type::I64, r2),
+            load(s0, Type::I64, r3),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -587,28 +474,10 @@ mod tests {
         let r = load_result_class(&mut eg, 9, Type::I64);
 
         let mut func = make_func_with_block(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s1),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s1, b, Type::I64),
+            load(s0, Type::I64, r),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -634,37 +503,14 @@ mod tests {
 
         let mut func = make_func_with_block(vec![
             // store s0 <- 7
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(val),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
+            store(s0, val, Type::I64),
             // load s0 -> r1 (forwards to 7)
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r1),
-                line: Line::NONE,
-            },
+            load(s0, Type::I64, r1),
             // store s1 <- r1 (which is now forwarded to 7)
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s1),
-                val: EffOperand::Class(r1),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
+            store(s1, r1, Type::I64),
             // load s1 -> r2 (forwards to r1, which forwards to 7)
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s1),
-                ty: Type::I64,
-                result: EffOperand::Class(r2),
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            load(s1, Type::I64, r2),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
@@ -680,7 +526,7 @@ mod tests {
         edges: &[&[u32]],
         from: usize,
         to: usize,
-        store: Option<usize>,
+        store_in: Option<usize>,
     ) -> bool {
         let mut eg = EGraph::new();
         let slot = stack_addr(&mut eg, 0);
@@ -691,30 +537,14 @@ mod tests {
             let mut block = BasicBlock::new(b as u32, vec![]);
             if b == from || b == to {
                 let result = load_result_class(&mut eg, b as u32, Type::I64);
-                block.ops.push(EffectfulOp::Load {
-                    addr: EffOperand::Class(slot),
-                    ty: Type::I64,
-                    result: EffOperand::Class(result),
-                    line: Line::NONE,
-                });
+                block.ops.push(load(slot, Type::I64, result));
             }
-            if store == Some(b) {
-                block.ops.push(EffectfulOp::Store {
-                    addr: EffOperand::Class(slot),
-                    val: EffOperand::Class(other),
-                    ty: Type::I64,
-                    line: Line::NONE,
-                });
+            if store_in == Some(b) {
+                block.ops.push(store(slot, other, Type::I64));
             }
             block.ops.push(match **targets {
-                [] => EffectfulOp::Ret {
-                    val: None,
-                    line: Line::NONE,
-                },
-                [target] => EffectfulOp::Jump {
-                    target,
-                    args: TermArgs::default(),
-                },
+                [] => ret(),
+                [target] => jump(target),
                 [bb_true, bb_false, ..] => EffectfulOp::Branch {
                     cond: EffOperand::Class(flags),
                     cc: CondCode::Eq,

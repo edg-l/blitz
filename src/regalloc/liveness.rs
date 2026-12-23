@@ -90,37 +90,7 @@ pub fn compute_liveness_excluding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::egraph::extract::VReg;
-    use crate::ir::effectful::Line;
-    use crate::ir::op::{MachOp, Op, PureOp};
-    use crate::ir::types::Type;
-
-    fn iconst_inst(dst: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Iconst(dst as i64, Type::I64)),
-            dst: VReg(dst),
-            operands: vec![],
-            line: Line::NONE,
-        }
-    }
-
-    fn add_inst(dst: u32, a: u32, b: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Mach(MachOp::X86Add),
-            dst: VReg(dst),
-            operands: vec![VReg(a), VReg(b)],
-            line: Line::NONE,
-        }
-    }
-
-    fn use_inst(dst: u32, src: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Proj0),
-            dst: VReg(dst),
-            operands: vec![VReg(src)],
-            line: Line::NONE,
-        }
-    }
+    use crate::test_utils::{add_inst, iconst_inst, use_inst};
 
     // Straight-line: VReg live from def to last use.
     //
@@ -136,8 +106,8 @@ mod tests {
     #[test]
     fn straight_line_liveness() {
         let insts = vec![
-            iconst_inst(0),    // v0 = iconst
-            iconst_inst(1),    // v1 = iconst
+            iconst_inst(0, 0), // v0 = iconst
+            iconst_inst(1, 1), // v1 = iconst
             add_inst(2, 0, 1), // v2 = add(v0, v1)
             use_inst(3, 2),    // v3 = use(v2)
         ];
@@ -168,8 +138,8 @@ mod tests {
     #[test]
     fn cross_block_live_out() {
         let insts = vec![
-            iconst_inst(0), // v0 = iconst
-            iconst_inst(1), // v1 = iconst
+            iconst_inst(0, 0), // v0 = iconst
+            iconst_inst(1, 1), // v1 = iconst
         ];
         let mut live_out = VRegSet::new();
         live_out.insert(0); // v0 is used in a successor block

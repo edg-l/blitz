@@ -387,6 +387,7 @@ mod tests {
 
     use super::*;
     use crate::ir::effectful::Line;
+    use crate::test_utils::{jump, ret, ret_value};
 
     use crate::ir::builder::FunctionBuilder;
     use crate::ir::effectful::{EffOperand, EffectfulOp};
@@ -520,10 +521,7 @@ mod tests {
     #[test]
     fn detects_missing_jump_target() {
         let (mut func, egraph) = simple_function();
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Jump {
-            target: 99,
-            args: TermArgs::default(),
-        };
+        *func.blocks[0].ops.last_mut().unwrap() = jump(99);
         let errors = verify_function(&func, &egraph);
         assert!(
             errors
@@ -548,10 +546,7 @@ mod tests {
             line: Line::NONE,
         });
         func.blocks.push(target);
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Jump {
-            target: target_id,
-            args: TermArgs::default(),
-        };
+        *func.blocks[0].ops.last_mut().unwrap() = jump(target_id);
 
         let errors = verify_function(&func, &egraph);
         assert!(
@@ -565,10 +560,7 @@ mod tests {
     #[test]
     fn detects_out_of_range_class() {
         let (mut func, egraph) = simple_function();
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
-            val: Some(EffOperand::Class(ClassId(9999))),
-            line: Line::NONE,
-        };
+        *func.blocks[0].ops.last_mut().unwrap() = ret_value(ClassId(9999));
         let errors = verify_function(&func, &egraph);
         assert!(
             errors.iter().any(|e| e.contains("is out of range")),
@@ -579,10 +571,7 @@ mod tests {
     #[test]
     fn detects_ret_arity_mismatch() {
         let (mut func, egraph) = simple_function();
-        *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
-            val: None,
-            line: Line::NONE,
-        };
+        *func.blocks[0].ops.last_mut().unwrap() = ret();
         let errors = verify_function(&func, &egraph);
         assert!(
             errors

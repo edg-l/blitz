@@ -503,25 +503,10 @@ pub(super) fn run_dce2(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::effectful::Line;
-    use crate::ir::effectful::{EffectfulOp, TermArgs};
-    use crate::ir::function::{BasicBlock, Function};
+    use crate::test_utils::{branch, function, jump, ret};
 
-    fn make_function(name: &str, blocks: Vec<BasicBlock>) -> Function {
-        let max_id = blocks.iter().map(|b| b.id).max().unwrap_or(0);
-        Function {
-            name: name.to_string(),
-            param_types: vec![],
-            return_types: vec![],
-            blocks,
-            param_class_ids: vec![],
-            egraph: None,
-            stack_slots: vec![],
-            noinline: false,
-            next_block_id: max_id + 1,
-            line: Line::NONE,
-        }
-    }
+    use crate::ir::effectful::EffectfulOp;
+    use crate::ir::function::BasicBlock;
 
     fn make_block(id: BlockId, ops: Vec<EffectfulOp>) -> BasicBlock {
         BasicBlock {
@@ -534,30 +519,12 @@ mod tests {
 
     #[test]
     fn test_eliminate_unreachable_linear() {
-        let mut func = make_function(
+        let mut func = function(
             "test",
             vec![
-                make_block(
-                    0,
-                    vec![EffectfulOp::Jump {
-                        target: 1,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    1,
-                    vec![EffectfulOp::Jump {
-                        target: 2,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    2,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ),
+                make_block(0, vec![jump(1)]),
+                make_block(1, vec![jump(2)]),
+                make_block(2, vec![ret()]),
             ],
         );
         let removed = eliminate_unreachable_blocks(&mut func);
@@ -567,30 +534,12 @@ mod tests {
 
     #[test]
     fn test_eliminate_unreachable_one_dead() {
-        let mut func = make_function(
+        let mut func = function(
             "test",
             vec![
-                make_block(
-                    0,
-                    vec![EffectfulOp::Jump {
-                        target: 2,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    1,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ), // unreachable
-                make_block(
-                    2,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ),
+                make_block(0, vec![jump(2)]),
+                make_block(1, vec![ret()]), // unreachable
+                make_block(2, vec![ret()]),
             ],
         );
         let removed = eliminate_unreachable_blocks(&mut func);
@@ -602,23 +551,11 @@ mod tests {
 
     #[test]
     fn test_eliminate_unreachable_loop() {
-        let mut func = make_function(
+        let mut func = function(
             "test",
             vec![
-                make_block(
-                    0,
-                    vec![EffectfulOp::Jump {
-                        target: 1,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    1,
-                    vec![EffectfulOp::Jump {
-                        target: 1,
-                        args: TermArgs::default(),
-                    }],
-                ), // self-loop
+                make_block(0, vec![jump(1)]),
+                make_block(1, vec![jump(1)]), // self-loop
             ],
         );
         let removed = eliminate_unreachable_blocks(&mut func);
@@ -627,43 +564,13 @@ mod tests {
 
     #[test]
     fn test_eliminate_unreachable_diamond() {
-        use crate::ir::condcode::CondCode;
-        let mut func = make_function(
+        let mut func = function(
             "test",
             vec![
-                make_block(
-                    0,
-                    vec![EffectfulOp::Branch {
-                        cond: EffOperand::Class(ClassId(0)),
-                        cc: CondCode::Ne,
-                        bb_true: 1,
-                        bb_false: 2,
-                        true_args: TermArgs::default(),
-                        false_args: TermArgs::default(),
-                        line: Line::NONE,
-                    }],
-                ),
-                make_block(
-                    1,
-                    vec![EffectfulOp::Jump {
-                        target: 3,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    2,
-                    vec![EffectfulOp::Jump {
-                        target: 3,
-                        args: TermArgs::default(),
-                    }],
-                ),
-                make_block(
-                    3,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ),
+                make_block(0, vec![branch(ClassId(0), 1, 2)]),
+                make_block(1, vec![jump(3)]),
+                make_block(2, vec![jump(3)]),
+                make_block(3, vec![ret()]),
             ],
         );
         let removed = eliminate_unreachable_blocks(&mut func);
@@ -672,53 +579,20 @@ mod tests {
 
     #[test]
     fn test_eliminate_unreachable_single_block() {
-        let mut func = make_function(
-            "test",
-            vec![make_block(
-                0,
-                vec![EffectfulOp::Ret {
-                    val: None,
-                    line: Line::NONE,
-                }],
-            )],
-        );
+        let mut func = function("test", vec![make_block(0, vec![ret()])]);
         let removed = eliminate_unreachable_blocks(&mut func);
         assert_eq!(removed, 0);
     }
 
     #[test]
     fn test_eliminate_unreachable_chain() {
-        let mut func = make_function(
+        let mut func = function(
             "test",
             vec![
-                make_block(
-                    0,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ),
-                make_block(
-                    1,
-                    vec![EffectfulOp::Jump {
-                        target: 2,
-                        args: TermArgs::default(),
-                    }],
-                ), // unreachable
-                make_block(
-                    2,
-                    vec![EffectfulOp::Jump {
-                        target: 3,
-                        args: TermArgs::default(),
-                    }],
-                ), // unreachable
-                make_block(
-                    3,
-                    vec![EffectfulOp::Ret {
-                        val: None,
-                        line: Line::NONE,
-                    }],
-                ), // unreachable
+                make_block(0, vec![ret()]),
+                make_block(1, vec![jump(2)]), // unreachable
+                make_block(2, vec![jump(3)]), // unreachable
+                make_block(3, vec![ret()]),   // unreachable
             ],
         );
         let removed = eliminate_unreachable_blocks(&mut func);

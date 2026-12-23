@@ -100,8 +100,9 @@ mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
     use crate::ir::effectful::Line;
+    use crate::test_utils::{load, ret, store};
 
-    use crate::ir::effectful::{EffOperand, EffectfulOp};
+    use crate::ir::effectful::EffectfulOp;
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::{PseudoOp, PureOp};
     use crate::ir::types::Type;
@@ -136,22 +137,9 @@ mod tests {
         let b = iconst(&mut eg, 20);
 
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s0, b, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -167,22 +155,9 @@ mod tests {
         let a = iconst(&mut eg, 10);
         let b = iconst(&mut eg, 20);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I32,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I32),
+            store(s0, b, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -198,22 +173,9 @@ mod tests {
         let a = iconst(&mut eg, 10);
         let b = iconst(&mut eg, 20);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I32,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s0, b, Type::I32),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -230,28 +192,10 @@ mod tests {
         let b = iconst(&mut eg, 20);
         let r = load_result_class(&mut eg, 1, Type::I64);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s0),
-                ty: Type::I64,
-                result: EffOperand::Class(r),
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            load(s0, Type::I64, r),
+            store(s0, b, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -267,12 +211,7 @@ mod tests {
         let a = iconst(&mut eg, 10);
         let b = iconst(&mut eg, 20);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
             EffectfulOp::Call {
                 func: "foo".to_string(),
                 args: vec![],
@@ -282,16 +221,8 @@ mod tests {
                 variadic: false,
                 line: Line::NONE,
             },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, b, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -309,28 +240,10 @@ mod tests {
         let b = iconst(&mut eg, 20);
         let c = iconst(&mut eg, 30);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s1),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(c),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s1, b, Type::I64),
+            store(s0, c, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -356,22 +269,9 @@ mod tests {
         let a8 = eg.add_op(PureOp::Add, &[base, c8]);
         let val = iconst(&mut eg, 42);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(a0),
-                val: EffOperand::Class(val),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(a8),
-                val: EffOperand::Class(val),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(a0, val, Type::I64),
+            store(a8, val, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -388,28 +288,10 @@ mod tests {
         let b = iconst(&mut eg, 20);
         let c = iconst(&mut eg, 30);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(c),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s0, b, Type::I64),
+            store(s0, c, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -434,34 +316,11 @@ mod tests {
         let c = iconst(&mut eg, 3);
         let d = iconst(&mut eg, 4);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s1),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(c),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s1),
-                val: EffOperand::Class(d),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
+            store(s1, b, Type::I64),
+            store(s0, c, Type::I64),
+            store(s1, d, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
@@ -480,24 +339,7 @@ mod tests {
         let p = eg.add_op(PureOp::Param(0, Type::I64), &[]);
         let a = iconst(&mut eg, 10);
         let b = iconst(&mut eg, 20);
-        let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(p),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(p),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
-        ]);
+        let mut func = make_func(vec![store(p, a, Type::I64), store(p, b, Type::I64), ret()]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);
         assert_eq!(n, 1, "same canonical param addr -> must_alias -> kill");
@@ -515,29 +357,11 @@ mod tests {
         let b = iconst(&mut eg, 20);
         let r = load_result_class(&mut eg, 1, Type::I64);
         let mut func = make_func(vec![
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(a),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
+            store(s0, a, Type::I64),
             // Load from s1 must NOT save the pending store to s0.
-            EffectfulOp::Load {
-                addr: EffOperand::Class(s1),
-                ty: Type::I64,
-                result: EffOperand::Class(r),
-                line: Line::NONE,
-            },
-            EffectfulOp::Store {
-                addr: EffOperand::Class(s0),
-                val: EffOperand::Class(b),
-                ty: Type::I64,
-                line: Line::NONE,
-            },
-            EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE,
-            },
+            load(s1, Type::I64, r),
+            store(s0, b, Type::I64),
+            ret(),
         ]);
         let ai = AliasInfo::new();
         let n = run_dse(&mut func, &eg, &ai);

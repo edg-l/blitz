@@ -219,16 +219,7 @@ pub(super) fn remat_flags(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::effectful::Line;
-
-    fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
-        ScheduledInst {
-            op,
-            dst: VReg(dst),
-            operands: operands.iter().map(|&v| VReg(v)).collect(),
-            line: Line::NONE,
-        }
-    }
+    use crate::test_utils::inst;
 
     /// The scheduler may place the `Proj1` naming a pair's flags after an
     /// instruction that has since written EFLAGS. The flags were written where

@@ -221,10 +221,7 @@ pub fn collect_block_param_vregs_per_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::egraph::extract::VReg;
-    use crate::ir::effectful::Line;
-    use crate::ir::op::{MachOp, Op, PureOp};
-    use crate::ir::types::Type;
+    use crate::test_utils::{add_inst, iconst_inst, use_inst};
 
     #[test]
     fn a_block_comes_after_its_successors_whatever_its_number() {
@@ -232,33 +229,6 @@ mod tests {
         let edges: Vec<Vec<usize>> = vec![vec![3], vec![2], vec![], vec![1], vec![2]];
         let successors: Vec<_> = edges.into_iter().map(Into::into).collect();
         assert_eq!(post_order(&successors), vec![2, 1, 3, 0, 4]);
-    }
-
-    fn iconst_inst(dst: u32, val: i64) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Iconst(val, Type::I64)),
-            dst: VReg(dst),
-            operands: vec![],
-            line: Line::NONE,
-        }
-    }
-
-    fn use_inst(dst: u32, src: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Proj0),
-            dst: VReg(dst),
-            operands: vec![VReg(src)],
-            line: Line::NONE,
-        }
-    }
-
-    fn add_inst(dst: u32, a: u32, b: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Mach(MachOp::X86Add),
-            dst: VReg(dst),
-            operands: vec![VReg(a), VReg(b)],
-            line: Line::NONE,
-        }
     }
 
     fn empty_phi_uses(n: usize) -> Vec<VRegSet> {

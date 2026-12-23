@@ -179,6 +179,7 @@ mod tests {
     use crate::ir::function::BasicBlock;
     use crate::ir::op::ClassId;
     use crate::ir::types::Type;
+    use crate::test_utils::ret;
 
     fn operand(n: u32) -> EffOperand {
         EffOperand::Committed {
@@ -202,10 +203,7 @@ mod tests {
 
     fn block_of(ops: Vec<EffectfulOp>) -> BasicBlock {
         let mut ops = ops;
-        ops.push(EffectfulOp::Ret {
-            val: None,
-            line: Line::NONE,
-        });
+        ops.push(ret());
         BasicBlock {
             id: 0,
             param_types: vec![],

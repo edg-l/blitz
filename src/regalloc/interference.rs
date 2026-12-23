@@ -510,19 +510,10 @@ pub(crate) fn division_results(insts: &[ScheduledInst]) -> BTreeSet<VReg> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::effectful::Line;
+    use crate::test_utils::{add_inst, iconst_inst, inst};
 
     fn set(elems: &[usize]) -> VRegSet {
         elems.iter().copied().collect()
-    }
-
-    fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
-        ScheduledInst {
-            op,
-            dst: VReg(dst),
-            operands: operands.iter().copied().map(VReg).collect(),
-            line: Line::NONE,
-        }
     }
 
     #[test]
@@ -579,27 +570,9 @@ mod tests {
         assert_eq!(empty.iter().collect::<Vec<_>>(), vec![7]);
     }
     use crate::ir::op::{Op, PureOp};
-    use crate::ir::types::Type;
+
     use crate::regalloc::liveness::compute_liveness;
     use crate::schedule::scheduler::ScheduledInst;
-
-    fn iconst_inst(dst: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Iconst(dst as i64, Type::I64)),
-            dst: VReg(dst),
-            operands: vec![],
-            line: Line::NONE,
-        }
-    }
-
-    fn add_inst(dst: u32, a: u32, b: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Mach(MachOp::X86Add),
-            dst: VReg(dst),
-            operands: vec![VReg(a), VReg(b)],
-            line: Line::NONE,
-        }
-    }
 
     fn graph_with(
         insts: &[ScheduledInst],
@@ -621,14 +594,9 @@ mod tests {
     /// dies at it: whether `v2` interferes with `v1`.
     fn result_interferes_with_dying_second_operand(op: MachOp) -> bool {
         let insts = vec![
-            iconst_inst(0),
-            iconst_inst(1),
-            ScheduledInst {
-                op: Op::Mach(op),
-                dst: VReg(2),
-                operands: vec![VReg(0), VReg(1)],
-                line: Line::NONE,
-            },
+            iconst_inst(0, 0),
+            iconst_inst(1, 1),
+            inst(Op::Mach(op), 2, &[0, 1]),
             add_inst(3, 0, 2),
         ];
         let liveness = compute_liveness(&insts, &VRegSet::new());
@@ -653,7 +621,7 @@ mod tests {
         // v0 = iconst  (inst 0)
         // v1 = iconst  (inst 1)
         // v2 = add(v0, v1)  (inst 2) -- v0 and v1 live simultaneously
-        let insts = vec![iconst_inst(0), iconst_inst(1), add_inst(2, 0, 1)];
+        let insts = vec![iconst_inst(0, 0), iconst_inst(1, 1), add_inst(2, 0, 1)];
         let live_out = VRegSet::new();
         let liveness = compute_liveness(&insts, &live_out);
         let graph = graph_of(&insts, &liveness);
@@ -683,20 +651,10 @@ mod tests {
         // v2 = iconst  (inst 2) -- v1 not used after inst 3
         // v3 = proj0(v2)  (inst 3)
         let insts = vec![
-            iconst_inst(0),
-            ScheduledInst {
-                op: Op::Pure(PureOp::Proj0),
-                dst: VReg(1),
-                operands: vec![VReg(0)],
-                line: Line::NONE,
-            },
-            iconst_inst(2),
-            ScheduledInst {
-                op: Op::Pure(PureOp::Proj0),
-                dst: VReg(3),
-                operands: vec![VReg(2)],
-                line: Line::NONE,
-            },
+            iconst_inst(0, 0),
+            inst(Op::Pure(PureOp::Proj0), 1, &[0]),
+            iconst_inst(2, 2),
+            inst(Op::Pure(PureOp::Proj0), 3, &[2]),
         ];
         let live_out = VRegSet::new();
         let liveness = compute_liveness(&insts, &live_out);
@@ -714,8 +672,8 @@ mod tests {
     #[test]
     fn cross_class_no_interference() {
         let insts = vec![
-            iconst_inst(0), // v0 = GPR
-            iconst_inst(1), // v1 = XMM
+            iconst_inst(0, 0), // v0 = GPR
+            iconst_inst(1, 1), // v1 = XMM
             add_inst(2, 0, 1),
         ];
         let live_out = VRegSet::new();

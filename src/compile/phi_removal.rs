@@ -457,6 +457,7 @@ mod tests {
     use crate::ir::effectful::Line;
     use crate::ir::effectful::Symbol;
     use crate::ir::function::BasicBlock;
+    use crate::test_utils::{function, ret};
 
     /// Blocks 0..n, block `i` carrying `params[i]` parameters and the ops given.
     /// Ids equal indices, as everywhere else in this module's callers.
@@ -471,25 +472,7 @@ mod tests {
                 ops,
             })
             .collect::<Vec<_>>();
-        Function {
-            name: "f".to_string(),
-            param_types: vec![],
-            return_types: vec![],
-            next_block_id: blocks.len() as BlockId,
-            blocks,
-            param_class_ids: vec![],
-            egraph: None,
-            stack_slots: vec![],
-            noinline: false,
-            line: Line::NONE,
-        }
-    }
-
-    fn ret() -> EffectfulOp {
-        EffectfulOp::Ret {
-            val: None,
-            line: Line::NONE,
-        }
+        function("f", blocks)
     }
 
     fn load() -> EffectfulOp {

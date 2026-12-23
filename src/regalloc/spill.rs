@@ -474,24 +474,7 @@ mod tests {
     use super::*;
     use crate::ir::op::{MachOp, Op, PureOp};
     use crate::ir::types::Type;
-
-    fn iconst_inst(dst: u32, val: i64) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Iconst(val, Type::I64)),
-            dst: VReg(dst),
-            operands: vec![],
-            line: Line::NONE,
-        }
-    }
-
-    fn use_inst(dst: u32, src: u32) -> ScheduledInst {
-        ScheduledInst {
-            op: Op::Pure(PureOp::Proj0),
-            dst: VReg(dst),
-            operands: vec![VReg(src)],
-            line: Line::NONE,
-        }
-    }
+    use crate::test_utils::{iconst_inst, inst, use_inst};
 
     // A constant and the two-address add that updates it, coalesced into one
     // VReg: re-emitting the constant at the use after the add would lose the
@@ -501,15 +484,7 @@ mod tests {
         for constant_last in [false, true] {
             let mut blocks = vec![
                 vec![iconst_inst(0, -46)],
-                vec![
-                    ScheduledInst {
-                        op: Op::Pure(PureOp::Proj0),
-                        dst: VReg(0),
-                        operands: vec![VReg(0)],
-                        line: Line::NONE,
-                    },
-                    use_inst(1, 0),
-                ],
+                vec![inst(Op::Pure(PureOp::Proj0), 0, &[0]), use_inst(1, 0)],
             ];
             if constant_last {
                 blocks.reverse();
@@ -540,12 +515,7 @@ mod tests {
     /// The splitter gave the call `v1` in place of the `v0` the CFG names.
     #[test]
     fn routing_an_argument_no_call_reads_changes_nothing() {
-        let call = ScheduledInst {
-            op: Op::Pseudo(PseudoOp::VoidCallBarrier),
-            dst: VReg(2),
-            operands: vec![VReg(1)],
-            line: Line::NONE,
-        };
+        let call = inst(Op::Pseudo(PseudoOp::VoidCallBarrier), 2, &[1]);
         let before = vec![vec![iconst_inst(0, 5), iconst_inst(1, 5), call]];
         let route = |target: u32| {
             let (mut blocks, mut slots) = (before.clone(), SlotAllocator::new());
@@ -707,12 +677,7 @@ mod tests {
     #[test]
     fn a_gap_between_uses_reloads_again() {
         let mut insts = vec![
-            ScheduledInst {
-                op: Op::Pure(PureOp::Proj0),
-                dst: VReg(0),
-                operands: vec![VReg(99)],
-                line: Line::NONE,
-            },
+            inst(Op::Pure(PureOp::Proj0), 0, &[99]),
             use_inst(1, 0),
             // Names something else entirely, so the run ends here.
             use_inst(2, 99),
@@ -798,12 +763,7 @@ mod tests {
         // Simulate an XMM VReg: v0 = Proj0 (non-remat, will be spilled).
         // v1 = use(v0); v2 = use(v0)
         let mut insts = vec![
-            ScheduledInst {
-                op: Op::Pure(PureOp::Proj0),
-                dst: VReg(0),
-                operands: vec![VReg(99)],
-                line: Line::NONE,
-            },
+            inst(Op::Pure(PureOp::Proj0), 0, &[99]),
             use_inst(1, 0),
             use_inst(2, 0),
         ];

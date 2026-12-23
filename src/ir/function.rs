@@ -1,7 +1,5 @@
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
-#[cfg(test)]
-use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp, Line};
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -204,23 +202,10 @@ impl Function {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
+    use crate::test_utils::{branch, jump, load, ret, store};
+
     use crate::ir::op::ClassId;
     use crate::ir::types::Type;
-
-    fn ret_none() -> EffectfulOp {
-        EffectfulOp::Ret {
-            val: None,
-            line: Line::NONE,
-        }
-    }
-
-    fn jump_to(target: BlockId) -> EffectfulOp {
-        EffectfulOp::Jump {
-            target,
-            args: TermArgs::default(),
-        }
-    }
 
     // ── BasicBlock ────────────────────────────────────────────────────────────
 
@@ -233,20 +218,15 @@ mod tests {
     #[test]
     fn block_with_only_ret_is_well_formed() {
         let mut bb = BasicBlock::new(0, vec![]);
-        bb.ops.push(ret_none());
+        bb.ops.push(ret());
         assert!(bb.is_well_formed());
     }
 
     #[test]
     fn block_with_load_then_ret() {
         let mut bb = BasicBlock::new(0, vec![]);
-        bb.ops.push(EffectfulOp::Load {
-            addr: EffOperand::Class(ClassId(0)),
-            ty: Type::I64,
-            result: EffOperand::Class(ClassId::NONE),
-            line: Line::NONE,
-        });
-        bb.ops.push(ret_none());
+        bb.ops.push(load(ClassId(0), Type::I64, ClassId::NONE));
+        bb.ops.push(ret());
         assert!(bb.is_well_formed());
     }
 
@@ -254,12 +234,7 @@ mod tests {
     #[should_panic]
     fn block_missing_terminator_panics_on_validate() {
         let mut bb = BasicBlock::new(0, vec![]);
-        bb.ops.push(EffectfulOp::Load {
-            addr: EffOperand::Class(ClassId(0)),
-            ty: Type::I64,
-            result: EffOperand::Class(ClassId::NONE),
-            line: Line::NONE,
-        });
+        bb.ops.push(load(ClassId(0), Type::I64, ClassId::NONE));
         bb.validate();
     }
 
@@ -267,13 +242,8 @@ mod tests {
     #[should_panic]
     fn block_terminator_not_last_panics_on_validate() {
         let mut bb = BasicBlock::new(0, vec![]);
-        bb.ops.push(ret_none());
-        bb.ops.push(EffectfulOp::Load {
-            addr: EffOperand::Class(ClassId(0)),
-            ty: Type::I64,
-            result: EffOperand::Class(ClassId::NONE),
-            line: Line::NONE,
-        });
+        bb.ops.push(ret());
+        bb.ops.push(load(ClassId(0), Type::I64, ClassId::NONE));
         bb.validate();
     }
 
@@ -295,7 +265,7 @@ mod tests {
     fn function_single_block() {
         let mut f = Function::new("foo", vec![Type::I64], vec![Type::I64]);
         let mut bb0 = BasicBlock::new(0, vec![]);
-        bb0.ops.push(ret_none());
+        bb0.ops.push(ret());
         f.blocks.push(bb0);
         assert!(f.is_well_formed());
     }
@@ -305,12 +275,12 @@ mod tests {
         let mut f = Function::new("two", vec![], vec![]);
 
         let mut bb0 = BasicBlock::new(0, vec![]);
-        bb0.ops.push(jump_to(1));
+        bb0.ops.push(jump(1));
         f.blocks.push(bb0);
 
         // BB1 has a block parameter (phi-like value from BB0)
         let mut bb1 = BasicBlock::new(1, vec![Type::I64]);
-        bb1.ops.push(ret_none());
+        bb1.ops.push(ret());
         f.blocks.push(bb1);
 
         assert!(f.is_well_formed());
@@ -329,21 +299,8 @@ mod tests {
     #[test]
     fn branch_terminator_test() {
         let mut bb = BasicBlock::new(0, vec![]);
-        bb.ops.push(EffectfulOp::Store {
-            addr: EffOperand::Class(ClassId(1)),
-            val: EffOperand::Class(ClassId(2)),
-            ty: Type::I64,
-            line: Line::NONE,
-        });
-        bb.ops.push(EffectfulOp::Branch {
-            cond: EffOperand::Class(ClassId(3)),
-            cc: CondCode::Ne,
-            bb_true: 1,
-            bb_false: 2,
-            true_args: TermArgs::default(),
-            false_args: TermArgs::default(),
-            line: Line::NONE,
-        });
+        bb.ops.push(store(ClassId(1), ClassId(2), Type::I64));
+        bb.ops.push(branch(ClassId(3), 1, 2));
         assert!(bb.is_well_formed());
     }
 }

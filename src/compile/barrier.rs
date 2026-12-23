@@ -933,20 +933,12 @@ mod tests {
     use super::*;
     use crate::ir::effectful::Symbol;
     use crate::ir::types::Type;
+    use crate::test_utils::{inst, ret};
 
     fn committed(vreg: u32) -> EffOperand {
         EffOperand::Committed {
             class: ClassId(vreg),
             vreg: VReg(vreg),
-        }
-    }
-
-    fn inst(op: Op, dst: u32, operands: &[u32]) -> ScheduledInst {
-        ScheduledInst {
-            op,
-            dst: VReg(dst),
-            operands: operands.iter().map(|&v| VReg(v)).collect(),
-            line: Line::NONE,
         }
     }
 
@@ -1004,10 +996,7 @@ mod tests {
             3,
         );
         assert_eq!(
-            role_operand_count(&EffectfulOp::Ret {
-                val: None,
-                line: Line::NONE
-            }),
+            role_operand_count(&ret()),
             0,
             "a terminator has no role operands",
         );
