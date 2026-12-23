@@ -325,6 +325,16 @@ impl SyncOp {
     }
 }
 
+/// Where in an object an access lands: `offset` bytes into `size` of them.
+///
+/// It promises that whenever the access runs, all `size` bytes can be read. A pass
+/// may then read another part of the object where the program reads this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Within {
+    pub offset: u32,
+    pub size: u32,
+}
+
 /// Effectful operations that must appear in the CFG skeleton (not the e-graph).
 ///
 /// All operands that are pure computed values are referenced by `ClassId`,
@@ -338,6 +348,8 @@ pub enum EffectfulOp {
         addr: EffOperand,
         ty: Type,
         result: EffOperand,
+        /// The object it reads a part of, where the frontend says.
+        within: Option<Within>,
         /// The source line this was written on.
         line: Line,
     },

@@ -1,0 +1,13 @@
+A load is moved although the other one does not show its bytes can be read.
+unit: compile::ifconv
+
+--- a/src/compile/ifconv.rs
++++ b/src/compile/ifconv.rs
+@@ -306,7 +306,6 @@
+     };
+     x.base == y.base
+         && x.object.0 <= y.bytes.0
+-        && y.bytes.1 <= x.object.1
+         && y.object.0 <= x.bytes.0
+         && x.bytes.1 <= y.object.1
+         && x.bytes.1.max(y.bytes.1) - x.bytes.0.min(y.bytes.0) <= CACHE_LINE

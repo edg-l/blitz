@@ -3,14 +3,14 @@
 //! it, incrementing it and taking its address.
 
 use blitzgen::ir::builder::{Value, Variable};
-use blitzgen::ir::effectful::SyncOp;
+use blitzgen::ir::effectful::{SyncOp, Within};
 use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::structs::{emit_struct_copy, resolve_field};
+use super::structs::{emit_struct_copy, resolve_field, type_byte_size};
 use super::{FnCtx, err};
 
 /// An object an lvalue designates.
@@ -18,8 +18,8 @@ pub(super) enum Place {
     /// A scalar local whose address is never taken, held as an SSA variable.
     Local(Variable, CType),
     /// An object in memory: a stack slot, a global, or anything reached
-    /// through a pointer.
-    Memory(Value, CType),
+    /// through a pointer. For a member of a struct, where in the struct it is.
+    Memory(Value, CType, Option<Within>),
     /// A volatile scalar in memory, with its unqualified type.
     Volatile(Value, CType),
 }
@@ -27,18 +27,23 @@ pub(super) enum Place {
 impl Place {
     /// The object of type `ty` at `addr`.
     fn memory(addr: Value, ty: &CType) -> Self {
+        Self::part(addr, ty, None)
+    }
+
+    /// The object of type `ty` at `addr`, which is a member of a struct if `within` says.
+    fn part(addr: Value, ty: &CType, within: Option<Within>) -> Self {
         let value_ty = ty.unqualified().clone();
         if ty.is_volatile() {
             Place::Volatile(addr, value_ty)
         } else {
-            Place::Memory(addr, value_ty)
+            Place::Memory(addr, value_ty, within)
         }
     }
 
     /// The type of the value it holds.
     pub(super) fn ty(&self) -> &CType {
         match self {
-            Place::Local(_, ty) | Place::Memory(_, ty) | Place::Volatile(_, ty) => ty,
+            Place::Local(_, ty) | Place::Memory(_, ty, _) | Place::Volatile(_, ty) => ty,
         }
     }
 
@@ -98,9 +103,13 @@ impl<'b> FnCtx<'b> {
                 };
                 let (offset, field_ty) =
                     resolve_field(self.struct_registry, struct_name, field, span)?;
+                let within = Within {
+                    offset,
+                    size: type_byte_size(&struct_ty, self.struct_registry),
+                };
                 let offset_val = self.builder.iconst(offset as i64, Type::I64);
                 let field_addr = self.builder.add(struct_addr, offset_val);
-                Ok(Place::memory(field_addr, &field_ty))
+                Ok(Place::part(field_addr, &field_ty, Some(within)))
             }
             Expr::UnaryOp {
                 op: UnaryOp::Deref,
@@ -131,8 +140,8 @@ impl<'b> FnCtx<'b> {
     pub(super) fn load_place(&mut self, place: Place) -> (Value, CType) {
         match place {
             Place::Local(var, ty) => (self.builder.use_var(var), ty),
-            Place::Memory(addr, ty) if ty.is_array() => (addr, ty.decay()),
-            Place::Memory(addr, ty) if ty.is_struct() => (addr, ty),
+            Place::Memory(addr, ty, _) if ty.is_array() => (addr, ty.decay()),
+            Place::Memory(addr, ty, _) if ty.is_struct() => (addr, ty),
             place @ (Place::Memory(..) | Place::Volatile(..)) => {
                 let val = self.read_scalar(&place);
                 (val, place.ty().clone())
@@ -144,7 +153,10 @@ impl<'b> FnCtx<'b> {
     pub(super) fn read_scalar(&mut self, place: &Place) -> Value {
         match place {
             Place::Local(var, _) => self.builder.use_var(*var),
-            Place::Memory(addr, ty) => self.builder.load(*addr, scalar_type(ty)),
+            Place::Memory(addr, ty, None) => self.builder.load(*addr, scalar_type(ty)),
+            Place::Memory(addr, ty, Some(within)) => {
+                self.builder.load_within(*addr, scalar_type(ty), *within)
+            }
             Place::Volatile(addr, ty) => self
                 .builder
                 .sync(SyncOp::Load, *addr, &[], scalar_type(ty))
@@ -156,7 +168,7 @@ impl<'b> FnCtx<'b> {
     pub(super) fn store_place(&mut self, place: &Place, val: Value) {
         match place {
             Place::Local(var, _) => self.builder.def_var(*var, val),
-            Place::Memory(addr, _) => self.builder.store(*addr, val),
+            Place::Memory(addr, ..) => self.builder.store(*addr, val),
             Place::Volatile(addr, ty) => {
                 let ty = scalar_type(ty);
                 self.builder.sync(SyncOp::VolatileStore, *addr, &[val], ty);
@@ -181,7 +193,7 @@ impl<'b> FnCtx<'b> {
         inner: &SpannedExpr,
     ) -> Result<(Value, CType), TinyErr> {
         match self.compile_place(inner)? {
-            Place::Memory(addr, ty) => Ok((addr, CType::Ptr(Box::new(ty)))),
+            Place::Memory(addr, ty, _) => Ok((addr, CType::Ptr(Box::new(ty)))),
             Place::Volatile(addr, ty) => {
                 let object = CType::Volatile(Box::new(ty));
                 Ok((addr, CType::Ptr(Box::new(object))))
@@ -209,7 +221,7 @@ impl<'b> FnCtx<'b> {
             return Err(err(span, "array type is not assignable"));
         }
         if let CType::Struct(name) = &target_ty {
-            let Place::Memory(dst, _) = place else {
+            let Place::Memory(dst, ..) = place else {
                 unreachable!("a struct is always in memory");
             };
             if op.is_some() {

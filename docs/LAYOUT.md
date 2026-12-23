@@ -160,7 +160,7 @@ Source (C via tinyc)
   - `interp.rs` -- Runs a function's IR before and after every pass, for `BLITZ_VERIFY=run`
   - `branch_cond.rs` -- A branch on a condition read out as a value branches on the condition; the polarity rule is `egraph::algebraic::tested_condition`, shared with the rule that unwinds the same shape as a value
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
-  - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
+  - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s, arms that each load a field of one object included; which arms qualify and why is its module doc
   - `store_join.rs` -- Stores to one address that end every way into a join become one at the join, of a parameter that carries the value, so the arms are left only a choice. On at -O1 (`BLITZ_PASSES=-store-join`)
   - `block_join.rs` -- A block that is the only way into the next becomes one block with it, so that ordering and register placement see both. Last of the CFG passes before the rewrite. On at -O1 (`BLITZ_PASSES=-block-join`)
   - `late_reads.rs` -- Who still needs a value's register without naming it: the reader of a truncation, and the arithmetic a load folds into. `list_schedule.rs` steps a loop's values after them
@@ -223,7 +223,8 @@ Source (C via tinyc)
   state variable), `gen_index.py` (array loops with subscripts with and against
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
   calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
-  (totals and stored values chosen by `if`s, and stores in their arms), `oracles.sh` (the
+  (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
+  linked structs whose `if`s choose which field to read), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -251,7 +252,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py` | UB-free program generators that predict their own output (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

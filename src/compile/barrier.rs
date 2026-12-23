@@ -792,6 +792,7 @@ mod tests {
                 addr: committed(0),
                 ty: Type::I64,
                 result: committed(1),
+                within: None,
                 line: Line::NONE
             }),
             1,

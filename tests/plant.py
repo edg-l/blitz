@@ -9,6 +9,9 @@ what has to fail because of it. The patch is applied to a copy of the working tr
 TINYC and BLITZTEST naming the planted build. It also runs once on the build without a
 bug, where it has to pass.
 
+A line `unit: NAME` instead runs the library's unit tests whose path holds NAME, in the
+copy: a `cargo test` given as a `check` would test the working tree, which has no bug.
+
 The verdict per patch is one of
 
     caught          the command failed
@@ -27,7 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +91,14 @@ def check_passes(command, binaries):
     return ran.returncode == 0
 
 
+def unit_tests_pass(name, log):
+    """Runs the unit tests called `name` on the copy as it is now."""
+    cargo = os.environ.get("CARGO", "cargo").split()
+    with open(log, "a") as out:
+        ran = subprocess.run([*cargo, "test", "-p", "blitzgen", "--lib", name], cwd=TREE, stdout=out, stderr=out)
+    return ran.returncode == 0
+
+
 def plant(patch):
     """Builds the compiler with the bug. Returns its directory, or a verdict and why."""
     sync()
@@ -100,6 +111,13 @@ def plant(patch):
         return None, ("DID NOT APPLY", applied.stdout.strip().splitlines()[-1])
     binaries, error = build(patch.stem)
     return binaries, error and ("DID NOT BUILD", error)
+
+
+def settled(result):
+    """A future that already has its result, for a check that had to run in the copy."""
+    future = Future()
+    future.set_result(result)
+    return future
 
 
 def judge(command, passes_without, passes_with, log):
@@ -131,11 +149,19 @@ def main():
     with ThreadPoolExecutor(LANES) as lanes:
         without, planted = {}, []
         for patch in patches:
-            command = re.search(r"^check: (.+)", patch.read_text(), re.M)[1]
+            kind, command = re.search(r"^(check|unit): (.+)", patch.read_text(), re.M).groups()
+            if kind == "unit" and command not in without:
+                sync()
+                without[command] = settled(unit_tests_pass(command, sound / "check.log"))
             binaries, problem = plant(patch)
             if problem:
                 missed += 1
                 print(f"{problem[0]:14} {patch.stem}: {problem[1]}", flush=True)
+                continue
+            if kind == "unit":
+                passes = unit_tests_pass(command, binaries / "check.log")
+                planted.append((patch, f"unit tests {command}", binaries, settled(passes)))
+                without[f"unit tests {command}"] = without[command]
                 continue
             if command not in without:
                 without[command] = lanes.submit(check_passes, command, sound)

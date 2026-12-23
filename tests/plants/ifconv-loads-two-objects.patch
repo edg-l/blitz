@@ -1,0 +1,15 @@
+Two loads from different objects are taken to show each other safe.
+check: bash tests/fuzz/run_fuzz.sh 200 pick
+
+--- a/src/compile/ifconv.rs
++++ b/src/compile/ifconv.rs
+@@ -304,8 +304,7 @@
+     let (Some(x), Some(y)) = (ReadSpan::of(egraph, x), ReadSpan::of(egraph, y)) else {
+         return false;
+     };
+-    x.base == y.base
+-        && x.object.0 <= y.bytes.0
++    x.object.0 <= y.bytes.0
+         && y.bytes.1 <= x.object.1
+         && y.object.0 <= x.bytes.0
+         && x.bytes.1 <= y.object.1

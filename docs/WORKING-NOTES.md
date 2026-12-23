@@ -18,7 +18,7 @@ wrong.
   **`x1.05` and `x1.40` without `blend_pixels`**, which alone is `x0.15`. Those 12
   were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: that is the
   closest there is to code nobody tuned for. Compare a new figure only with one over the same kernels.
-  Worst against gcc: `tree_walk` (`x1.28`), `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
+  Worst against gcc: `struct_fields` (`x1.27`), `read_numbers` (`x1.16`).
   Worst against clang: `particles` (`x3.71`), `crc_bits` (`x2.93`), `nested_carried` (`x1.81`),
   `tail_recursion` (`x1.80`).
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
@@ -86,10 +86,8 @@ where one target and one e-graph can do what gcc and clang do not.
   loops, not yet timed by hand:
   - `edit_distance`, about 12% behind: `docs/MEASURED.md`, "A counter is worth removing". A compare that becomes 0 or
     1 is a `cmovne` with both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
-  - `tree_walk`: `==` then `<` on the same two values is two `cmp`s in two blocks, though the flags
-    survive the fallthrough. gcc also loads both children and picks one with a `cmov`, which is safe
-    because they are fields of one struct already read.
-  *First*: `tree_walk`: write both changes by hand in its assembly and time them apart and together.
+  - `struct_fields` (`x1.27`) and `read_numbers` (`x1.16`): not looked into.
+  *First*: `struct_fields`: swap gcc's functions into its assembly one at a time to see which one holds the gap.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
   has an order worth 10%, and lost it when blocks were joined.

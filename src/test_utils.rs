@@ -27,6 +27,7 @@ pub(crate) fn load(addr: ClassId, ty: Type, result: ClassId) -> EffectfulOp {
         addr: EffOperand::Class(addr),
         ty,
         result: EffOperand::Class(result),
+        within: None,
         line: Line::NONE,
     }
 }

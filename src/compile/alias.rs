@@ -395,7 +395,7 @@ fn ranges_disjoint(a: ClassId, a_ty: &Type, b: ClassId, b_ty: &Type, egraph: &EG
 /// rather than a missed optimization. A class with no constant terms at all
 /// splits as itself at offset 0, which is what lets two displacements off one
 /// base be compared.
-fn split_offset(class: ClassId, egraph: &EGraph, depth: u32) -> Option<(ClassId, i64)> {
+pub(super) fn split_offset(class: ClassId, egraph: &EGraph, depth: u32) -> Option<(ClassId, i64)> {
     if depth >= 16 {
         return None;
     }

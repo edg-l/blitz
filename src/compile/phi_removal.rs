@@ -481,6 +481,7 @@ mod tests {
             addr: EffOperand::Class(ClassId(0)),
             ty: Type::I64,
             result: EffOperand::Class(ClassId(1)),
+            within: None,
             line: Line::NONE,
         }
     }

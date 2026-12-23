@@ -271,6 +271,7 @@ pub(super) fn place_uniform_loads<'a>(
             addr: EffOperand::Class(addr),
             ty: ty.clone(),
             result: EffOperand::Class(new),
+            within: None,
             line: load.line(),
         };
         placed.push(((position, 0), load));

@@ -82,6 +82,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [If-conversion of value-only branches](#if-conversion-of-value-only-branches)
 - [A branch on a materialized condition](#a-branch-on-a-materialized-condition)
 - [`&&` and `||` in a condition are branches, not a value](#-and--in-a-condition-are-branches-not-a-value)
+- [Both children loaded and one picked: 14% to 62% on a search tree](#both-children-loaded-and-one-picked-14-to-62-on-a-search-tree)
 - [A speculation budget of 2, once `cmov` stopped costing copies](#a-speculation-budget-of-2-once-cmov-stopped-costing-copies)
 
 **Layout and alignment**
@@ -2767,6 +2768,45 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+
+## Both children loaded and one picked: 14% to 62% on a search tree
+
+A search tree's step loads the left or the right child behind a comparison no predictor
+learns. If-conversion now loads both and picks one (`ifconv::each_allows_the_other`):
+`tree_walk` 48.1M to 38.3M cycles, `x1.28` to `x1.02` against gcc, which does the same.
+clang keeps the branch and takes 49.4M.
+
+The differences from gcc's code, applied by hand to blitz's assembly one at a time:
+
+| change | cycles |
+|---|---|
+| gcc's `find` in place of blitz's | -20.5% |
+| the `cmov` in `find` alone | -21.1% |
+| gcc's `main`, or its `weigh` | -1.8%, +0.9% |
+| one `cmp` where `==` and then `<` test the same two values | -0.1% in `find`, +0.1% in `main` |
+| `placed` not tested again where its value is known | -1.2% |
+
+**The repeated `cmp` is worth nothing** and is left alone.
+
+The choice steers the walk, which is what the speculation guard refuses, so it was timed
+where a branch should win too. `find` alone over trees whose nodes lie in random order:
+
+| tree and keys | `cmov` against the branch |
+|---|---|
+| 15 to 65535 nodes, random keys | -50% to -62% |
+| 1M nodes, random keys | -21% |
+| 8M nodes, random keys | -14% |
+| 511 nodes, keys in order | -19% |
+| 511 nodes, the same key every time | +3.1% |
+| 1M nodes, the same key every time | +6.5% |
+| a list: 512 nodes, always to the right | +31% |
+
+A right guess runs ahead to the next node, and a tree far out of cache was expected to
+favour that. It does not: half the guesses are wrong. A tree that has become a list does lose.
+
+What makes the second load safe is the first. An access says which object it is a part of
+(`EffectfulOp::Load::within`), and whichever arm runs, its load shows the other field can be
+read at that moment. No fact has to outlive a call or a `free`.
 
 ## A speculation budget of 2, once `cmov` stopped costing copies
 

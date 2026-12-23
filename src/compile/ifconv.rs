@@ -59,6 +59,19 @@
 //! is left once all convert. `keep_unsteering` therefore starts from every
 //! candidate converted and drops the ones that steer what remains, until none does.
 //!
+//! # Arms that load
+//!
+//! Two arms may also each load one field of the same object, as a search tree's step
+//! to its left or its right child does. Both loads then run on every path, ahead of
+//! the `Select`. A load may fault where the program would not have run it, so each has
+//! to be shown safe by the other: whichever way the branch goes the program runs one of
+//! the two, and its [`Within`] says what else can be read at that moment. Both fields
+//! have to fit in one cache line, so the second load brings in no line of its own.
+//!
+//! Such a choice is taken even when it steers. The walk waits for the comparison it
+//! used to guess, but both children come with the key the comparison reads, so a guess
+//! that is right saves two cycles a step, and one that is wrong costs over ten.
+//!
 //! Nested `if`s convert innermost first and stop there: an outer arm passes
 //! the inner `Select`, which is a computation rather than a value that exists,
 //! and it sits behind the inner join, which is a block of its own.
@@ -68,11 +81,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::EGraph;
 use crate::egraph::enode::ENode;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs, Within};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
+use super::alias::split_offset;
 use super::cfg::{block_id_to_idx, collect_block_roots, predecessor_indices};
 
 /// Convert every qualifying branch. Returns whether anything changed.
@@ -107,10 +121,16 @@ pub(super) fn run_ifconv(func: &mut Function, egraph: &mut EGraph) -> bool {
                 }
             })
             .collect();
-        *func.blocks[a].ops.last_mut().expect("a branch") = EffectfulOp::Jump {
+        let ops = &mut func.blocks[a].ops;
+        ops.pop().expect("a branch");
+        if !c.loads.is_empty() {
+            crate::trace::fired("ifconv-loads");
+        }
+        ops.extend(c.loads);
+        ops.push(EffectfulOp::Jump {
             target: c.join,
             args: TermArgs::classes(args),
-        };
+        });
         dead.extend(c.arms);
     }
     func.blocks.retain(|b| !dead.contains(&b.id));
@@ -126,6 +146,8 @@ struct Conversion {
     true_args: Vec<ClassId>,
     false_args: Vec<ClassId>,
     arms: Vec<BlockId>,
+    /// The arms' loads, which run ahead of the choice.
+    loads: Vec<EffectfulOp>,
     /// Whether it makes a computation unconditional that the branch could skip.
     speculates: bool,
 }
@@ -164,11 +186,12 @@ fn keep_unsteering(func: &Function, egraph: &EGraph, conversions: &mut Vec<(usiz
     }
 }
 
-/// Where one side of a branch goes, seen through an arm that only forwards.
-struct Side {
+/// Where one side of a branch goes, seen through an arm that does no more than load.
+struct Side<'a> {
     join: BlockId,
     args: Vec<ClassId>,
     arm: Option<BlockId>,
+    load: Option<&'a EffectfulOp>,
 }
 
 fn find_conversion(
@@ -197,21 +220,29 @@ fn find_conversion(
     let side = |target: BlockId, args: &TermArgs| -> Side {
         let t = id_to_idx[&target];
         let block = &func.blocks[t];
-        match block.ops.as_slice() {
-            [
-                EffectfulOp::Jump {
-                    target: join,
-                    args: arm_args,
-                },
-            ] if preds[t][..] == [a] && block.param_types.is_empty() => Side {
+        let (load, last) = match block.ops.as_slice() {
+            [load @ EffectfulOp::Load { .. }, last] => (Some(load), last),
+            [last] => (None, last),
+            _ => (None, block.ops.last().expect("a block has a terminator")),
+        };
+        let only_forwards = block.ops.len() == 1 + usize::from(load.is_some())
+            && preds[t][..] == [a]
+            && block.param_types.is_empty();
+        match last {
+            EffectfulOp::Jump {
+                target: join,
+                args: arm_args,
+            } if only_forwards => Side {
                 join: *join,
                 args: arm_args.class_ids().collect(),
                 arm: Some(target),
+                load,
             },
             _ => Side {
                 join: target,
                 args: args.class_ids().collect(),
                 arm: None,
+                load: None,
             },
         }
     };
@@ -222,6 +253,11 @@ fn find_conversion(
     if t.join != f.join || t.join == func.blocks[a].id || (t.arm.is_none() && f.arm.is_none()) {
         return None;
     }
+    let loads = match (t.load, f.load) {
+        (None, None) => Vec::new(),
+        (Some(x), Some(y)) if each_allows_the_other(egraph, x, y) => vec![x.clone(), y.clone()],
+        _ => return None,
+    };
     // What runs on every path costs nothing to make unconditional: what the
     // branching block computes, and what both sides pass the join.
     let mut computed_anyway = reachable(egraph, &collect_block_roots(&func.blocks[a], egraph));
@@ -254,8 +290,55 @@ fn find_conversion(
         true_args: t.args,
         false_args: f.args,
         arms: t.arm.into_iter().chain(f.arm).collect(),
+        loads,
         speculates: speculated > 0,
     })
+}
+
+/// Bytes a processor brings in together.
+const CACHE_LINE: i64 = 64;
+
+/// Whether where either of two loads runs, the other can too: each reads a part of an
+/// object the other one lies in, and one cache line can hold both.
+fn each_allows_the_other(egraph: &EGraph, x: &EffectfulOp, y: &EffectfulOp) -> bool {
+    let (Some(x), Some(y)) = (ReadSpan::of(egraph, x), ReadSpan::of(egraph, y)) else {
+        return false;
+    };
+    x.base == y.base
+        && x.object.0 <= y.bytes.0
+        && y.bytes.1 <= x.object.1
+        && y.object.0 <= x.bytes.0
+        && x.bytes.1 <= y.object.1
+        && x.bytes.1.max(y.bytes.1) - x.bytes.0.min(y.bytes.0) <= CACHE_LINE
+}
+
+/// What a load reads and what it shows can be read, each as the first byte and the one
+/// past the last, counted from `base`.
+struct ReadSpan {
+    base: ClassId,
+    bytes: (i64, i64),
+    object: (i64, i64),
+}
+
+impl ReadSpan {
+    fn of(egraph: &EGraph, load: &EffectfulOp) -> Option<Self> {
+        let EffectfulOp::Load {
+            addr,
+            ty,
+            within: Some(Within { offset, size }),
+            ..
+        } = load
+        else {
+            return None;
+        };
+        let (base, at) = split_offset(addr.class(), egraph, 0)?;
+        let object = at.checked_sub(i64::from(*offset))?;
+        Some(ReadSpan {
+            base,
+            bytes: (at, at.checked_add(ty.byte_size()? as i64)?),
+            object: (object, object.checked_add(i64::from(*size))?),
+        })
+    }
 }
 
 /// The most pure operations an arm may make unconditional.
@@ -584,6 +667,61 @@ mod tests {
         let mut func = b.finalize().expect("shared arm");
         let mut egraph = func.egraph.take().expect("builder attaches an e-graph");
 
+        assert!(!run_ifconv(&mut func, &mut egraph));
+    }
+
+    /// A diamond whose arms each load eight bytes: the true one at `t` from the pointer
+    /// parameter and the false one at `f`, each saying what it is a part of.
+    fn loading_diamond(t: (i64, Option<Within>), f: (i64, Option<Within>)) -> (Function, EGraph) {
+        let arm = |(at, within): (i64, Option<Within>)| {
+            move |b: &mut FunctionBuilder, p: Value| {
+                let addr = b.offset(p, at);
+                match within {
+                    Some(within) => b.load_within(addr, Type::I64, within),
+                    None => b.load(addr, Type::I64),
+                }
+            }
+        };
+        diamond(arm(t), arm(f))
+    }
+
+    fn part(offset: u32, size: u32) -> Option<Within> {
+        Some(Within { offset, size })
+    }
+
+    #[test]
+    fn two_fields_of_one_object_are_both_loaded() {
+        let (mut func, mut egraph) = loading_diamond((8, part(8, 24)), (16, part(16, 24)));
+        assert!(run_ifconv(&mut func, &mut egraph));
+        assert_eq!(func.blocks.len(), 2);
+        let loads = func.blocks[0].ops.iter();
+        let loads = loads.filter(|op| matches!(op, EffectfulOp::Load { .. }));
+        assert_eq!(loads.count(), 2);
+    }
+
+    #[test]
+    fn a_load_nothing_shows_safe_stays_in_its_arm() {
+        for (t, f) in [
+            // Neither says what it is a part of, or only one does.
+            ((8, None), (16, None)),
+            ((8, part(8, 24)), (16, None)),
+            // The second lies outside the first's object, before it or after it.
+            ((8, part(8, 16)), (16, part(16, 24))),
+            ((8, part(0, 24)), (0, part(0, 32))),
+            // Both can be read, but no cache line holds the two.
+            ((0, part(0, 128)), (64, part(64, 128))),
+        ] {
+            let (mut func, mut egraph) = loading_diamond(t, f);
+            assert!(!run_ifconv(&mut func, &mut egraph), "{t:?} {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_load_against_a_value_stays_in_its_arm() {
+        let load = |b: &mut FunctionBuilder, p: Value| {
+            b.load_within(p, Type::I64, Within { offset: 0, size: 8 })
+        };
+        let (mut func, mut egraph) = diamond(load, |_, p| p);
         assert!(!run_ifconv(&mut func, &mut egraph));
     }
 }

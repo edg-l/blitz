@@ -7,7 +7,7 @@ use smallvec::smallvec;
 use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs, Within};
 use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
@@ -643,6 +643,9 @@ impl FunctionBuilder {
 
     /// Load field `i` of the aggregate at `base`, using the field's own type.
     ///
+    /// The whole aggregate must be readable wherever this runs: the compiler may read
+    /// another field along with this one.
+    ///
     /// # Panics
     ///
     /// If the field is a nested aggregate, which has no single access width.
@@ -652,7 +655,11 @@ impl FunctionBuilder {
             panic!("field {i} is a nested aggregate; use field_addr and load its fields")
         });
         let addr = self.field_addr(base, layout, i);
-        self.load(addr, ty)
+        let within = Within {
+            offset: layout.offset(i),
+            size: layout.size(),
+        };
+        self.load_within(addr, ty, within)
     }
 
     /// Store `val` into field `i` of the aggregate at `base`.
@@ -749,6 +756,25 @@ impl FunctionBuilder {
 
     /// Emit a load from `addr` of type `ty`. Returns the loaded value.
     pub fn load(&mut self, addr: Value, ty: Type) -> Value {
+        self.push_load(addr, ty, None)
+    }
+
+    /// Emit a load of a part of an object, all of which must be readable wherever the
+    /// load runs. Returns the loaded value.
+    ///
+    /// # Panics
+    ///
+    /// If the part does not lie in the object.
+    pub fn load_within(&mut self, addr: Value, ty: Type, within: Within) -> Value {
+        let width = ty.byte_size().expect("a loaded type has a size");
+        assert!(
+            within.offset as usize + width <= within.size as usize,
+            "{width} bytes at {within:?}"
+        );
+        self.push_load(addr, ty, Some(within))
+    }
+
+    fn push_load(&mut self, addr: Value, ty: Type, within: Option<Within>) -> Value {
         // Compute a unique ID so that two loads with the same type in the same
         // function get distinct e-classes (the egraph memo deduplicates by op+children).
         let uid = self.next_uid;
@@ -766,6 +792,7 @@ impl FunctionBuilder {
             addr: EffOperand::Class(addr.0),
             ty,
             result: EffOperand::Class(load_result.0),
+            within,
         });
         load_result
     }

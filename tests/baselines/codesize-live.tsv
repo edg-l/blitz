@@ -79,4 +79,4 @@ tail_recursion.c	O1	71	263	0	0	13	0
 transpose.c	O0	518	3091	146	179	89	96
 transpose.c	O1	229	1082	0	0	22	1
 tree_walk.c	O0	792	4656	233	283	116	119
-tree_walk.c	O1	161	635	5	18	26	9
+tree_walk.c	O1	157	638	5	18	25	10

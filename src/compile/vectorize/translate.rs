@@ -112,6 +112,7 @@ impl Translator<'_> {
                         addr: EffOperand::Class(addr),
                         ty: ty.clone(),
                         result: EffOperand::Class(result),
+                        within: None,
                         line,
                     },
                 ));

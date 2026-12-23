@@ -259,6 +259,7 @@ fn carry_loop(
                 addr: EffOperand::Class(seed_addr),
                 ty: load.ty.clone(),
                 result: EffOperand::Class(seed),
+                within: None,
                 line: load.line,
             },
         );

@@ -243,12 +243,21 @@ impl ValueNames<'_> {
 fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
     match op {
         EffectfulOp::Load {
-            addr, ty, result, ..
-        } => format!(
-            "load {ty:?} {} -> {}",
-            names.name(addr.class()),
-            names.name(result.class())
-        ),
+            addr,
+            ty,
+            result,
+            within,
+            ..
+        } => {
+            let object = within.map_or(String::new(), |w| {
+                format!(" (byte {} of {})", w.offset, w.size)
+            });
+            format!(
+                "load {ty:?} {} -> {}{object}",
+                names.name(addr.class()),
+                names.name(result.class())
+            )
+        }
         EffectfulOp::Store { addr, val, ty, .. } => format!(
             "store {ty:?} {}, {}",
             names.name(addr.class()),

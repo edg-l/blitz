@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `EffectfulOp::Load` has a new field, `within`: the object the load reads a part of.
+- `FunctionBuilder::load_field` promises that the whole aggregate can be read. Use `load` on the
+  field's address where only the front of it was allocated.
+
+### Changed
+
+- An `if` that picks one of two fields of a struct loads both and picks without a branch, as in a
+  search tree's step to its left or right child. Lookups with random keys take 14% to 62% fewer
+  cycles, and a tree that has become a list takes 31% more.
+
 ## 0.4.0 (2026-12-23)
 
 Blitz can now build code it had no way to express: atomics, thread-local variables, inline assembly,

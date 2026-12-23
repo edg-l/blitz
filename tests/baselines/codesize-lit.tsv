@@ -724,6 +724,8 @@ optimization/ifconv_chain.c	O0	218	900	54	69	44	44
 optimization/ifconv_chain.c	O1	63	234	0	0	14	3
 optimization/ifconv_counter.c	O0	112	507	32	35	20	19
 optimization/ifconv_counter.c	O1	31	107	0	0	9	4
+optimization/ifconv_loads.c	O0	424	2224	106	130	81	71
+optimization/ifconv_loads.c	O1	120	479	2	15	33	9
 optimization/ifconv_steering.c	O0	191	957	54	64	29	29
 optimization/ifconv_steering.c	O1	53	269	0	0	15	3
 optimization/ifconv_triangle.c	O0	67	280	17	17	15	11

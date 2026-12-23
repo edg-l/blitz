@@ -73,10 +73,9 @@ vary() {
 # generate_program <shape> <seed> <out.c>: writes a random program, or fails when the
 # seed gives none.
 generate_program() {
-    case "$1" in
-        state|index|mask|tail|sum|cond)
-            python3 "$ROOT/tests/fuzz/gen_$1.py" --seed "$2" --out "$3" ;;
-        *)
-            python3 "$ROOT/tests/fuzz/gen_c.py" --shape "$1" --seed "$2" --out "$3" ;;
-    esac 2>/dev/null
+    if [ -f "$ROOT/tests/fuzz/gen_$1.py" ]; then
+        python3 "$ROOT/tests/fuzz/gen_$1.py" --seed "$2" --out "$3"
+    else
+        python3 "$ROOT/tests/fuzz/gen_c.py" --shape "$1" --seed "$2" --out "$3"
+    fi 2>/dev/null
 }

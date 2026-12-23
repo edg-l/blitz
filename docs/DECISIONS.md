@@ -61,6 +61,9 @@ These do not expire.
 - **`must_alias` is e-class equality.** "Same base" reasoning belongs in `may_alias`.
 - **Extraction ignores shared substructure.** Paying once for a shared node is NP-hard
   (weighted set cover), and Cranelift made the same call.
+- **A load of a struct's field promises the whole struct can be read** (`Within`). C says so: `p->x`
+  needs a whole object at `p`, and gcc relies on it the same way. Code that allocates less than its
+  struct type and reads only the front of it is outside the promise. A plain `load` promises nothing.
 - **AL is set on every call**, by `mov` and not `xor`: a variadic callee reads it, blitz
   cannot tell which callees are variadic, and `xor` writes EFLAGS.
 
