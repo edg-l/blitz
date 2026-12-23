@@ -18,8 +18,8 @@ use super::cfg::{
 };
 use super::linearize::{Linearized, linearize};
 use super::{
-    CompileError, CompileOptions, DiagnosticSink, branch_cond, carry, closed_form, dce, dse,
-    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, store_join,
+    CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, carry, closed_form, dce,
+    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, store_join,
     unroll, vectorize,
 };
 
@@ -362,6 +362,13 @@ pub(super) fn run_ir_passes(
     if opts.enable_branch_cond && branch_cond::run_zero_tests(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("zero-tests", func, egraph);
+    }
+
+    // After every pass that reads a loop by the blocks the frontend gave it.
+    if opts.enable_block_join && block_join::run_block_join(func, egraph, &mut extra_roots) {
+        crate::trace::fired("block-join");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("block-join", func, egraph);
     }
 
     // Last before the rewrite, so it sees the loops every pass above has

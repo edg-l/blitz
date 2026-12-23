@@ -175,10 +175,10 @@ fn ir_counted_loop() {
         b.finalize().unwrap(),
         "
         // CHECK-LABEL: function loop_sum
-        // The preheader's two parameters both receive 0, so it names the
-        // constant itself and the edge into it carries nothing.
+        // The preheader has one way in, so the entry block passes the zeros itself.
         // CHECK: param(0, I64)
-        // CHECK: jump block3()
+        // CHECK: v1 = iconst(0, I64)
+        // CHECK: jump block1(v1, v1)
         // CHECK-LABEL: block1(p0: I64, p1: I64):
         // CHECK: v4 = addr(scale=1, disp=0)
         // CHECK: v5 = addr(scale=1, disp=1)
@@ -189,9 +189,6 @@ fn ir_counted_loop() {
         // sum and the exit returns it directly.
         // CHECK-LABEL: block2:
         // CHECK: ret v4
-        // CHECK-LABEL: block3:
-        // CHECK: v1 = iconst(0, I64)
-        // CHECK: jump block1(v1, v1)
         ",
     );
 }

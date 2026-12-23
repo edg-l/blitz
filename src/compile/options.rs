@@ -100,6 +100,9 @@ pub struct CompileOptions {
     /// Stores to one address that end every way into a join become one store at
     /// the join; see `compile::store_join`.
     pub enable_store_join: bool,
+    /// A block that is the only way into the next becomes one block with it; see
+    /// `compile::block_join`.
+    pub enable_block_join: bool,
     /// A branch whose arms only choose the value a join receives becomes a
     /// `Select`; see `compile::ifconv`.
     pub enable_ifconv: bool,
@@ -196,6 +199,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("store-forwarding", |o| &mut o.enable_store_forwarding),
     ("dse", |o| &mut o.enable_dse),
     ("store-join", |o| &mut o.enable_store_join),
+    ("block-join", |o| &mut o.enable_block_join),
     ("ifconv", |o| &mut o.enable_ifconv),
     ("specialize", |o| &mut o.enable_specialize),
     ("unroll", |o| &mut o.enable_unroll),
@@ -301,6 +305,7 @@ impl CompileOptions {
             enable_store_forwarding: false,
             enable_dse: false,
             enable_store_join: false,
+            enable_block_join: false,
             enable_ifconv: false,
             enable_specialize: false,
             enable_unroll: false,
@@ -345,6 +350,7 @@ impl CompileOptions {
             enable_store_forwarding: true,
             enable_dse: true,
             enable_store_join: true,
+            enable_block_join: true,
             enable_ifconv: true,
             enable_specialize: true,
             enable_unroll: true,

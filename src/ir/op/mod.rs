@@ -697,6 +697,24 @@ impl Op {
         self.is_division()
     }
 
+    /// Whether this is scalar float arithmetic, which can take its second operand from
+    /// memory (`emit::mem_fold`).
+    pub fn is_scalar_float_arithmetic(&self) -> bool {
+        matches!(
+            self,
+            Op::Mach(
+                MachOp::X86Addsd
+                    | MachOp::X86Subsd
+                    | MachOp::X86Mulsd
+                    | MachOp::X86Divsd
+                    | MachOp::X86Addss
+                    | MachOp::X86Subss
+                    | MachOp::X86Mulss
+                    | MachOp::X86Divss
+            )
+        )
+    }
+
     pub fn is_division(&self) -> bool {
         matches!(self, Op::Mach(MachOp::X86Idiv(_) | MachOp::X86Div(_)))
     }

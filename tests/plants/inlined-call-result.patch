@@ -1,0 +1,15 @@
+The result of a call that was inlined stays in the graph, and extraction can choose it.
+check: bash tests/lit/run_tests.sh
+
+diff --git a/src/inline/transform.rs b/src/inline/transform.rs
+--- a/src/inline/transform.rs
++++ b/src/inline/transform.rs
+@@ -229,7 +229,7 @@
+             .cloned()
+             .expect("the class of a call's result holds its `CallResult`");
+         caller_egraph.merge(result, block_param_class);
+-        caller_egraph.remove_result_placeholder(&placeholder);
++        let _ = placeholder;
+         caller_egraph.rebuild();
+     }
+ 

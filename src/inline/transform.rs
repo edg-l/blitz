@@ -5,7 +5,7 @@ use smallvec::smallvec;
 use crate::egraph::enode::ENode;
 use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, Op, PureOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
 use crate::ir::source::{Scope, ScopeId, ScopeKind};
 
@@ -210,7 +210,8 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
         }
     }
 
-    // Merge CallResult with continuation block param 0.
+    // The continuation's first parameter takes the place of the call's result. The
+    // `CallResult` names a call that is gone, and left in the class it could be extracted.
     if ret_tys.len() == 1 {
         let caller_egraph = caller.egraph.as_mut().expect("caller must have egraph");
         let block_param_enode = ENode {
@@ -218,8 +219,17 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
             children: smallvec![],
         };
         let block_param_class = caller_egraph.add(block_param_enode);
-        let call_result_class = call_results[0];
-        caller_egraph.merge(call_result_class.class(), block_param_class);
+        let result = caller_egraph.find(call_results[0].class());
+        let placeholder = caller_egraph
+            .class(result)
+            .nodes
+            .iter()
+            .map(|node| &node.op)
+            .find(|op| matches!(op, Op::Pseudo(PseudoOp::CallResult(..))))
+            .cloned()
+            .expect("the class of a call's result holds its `CallResult`");
+        caller_egraph.merge(result, block_param_class);
+        caller_egraph.remove_result_placeholder(&placeholder);
         caller_egraph.rebuild();
     }
 

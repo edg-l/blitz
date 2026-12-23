@@ -109,14 +109,15 @@ impl ScheduleDag {
         }
     }
 
-    /// Order every reader of `param` before the instruction that computes `next`,
-    /// the value an edge out of this block writes over `param`.
+    /// Order every reader of `param`, which `readers` lists by their results, before the
+    /// instruction that computes `next`, the value an edge out of this block writes over
+    /// `param`.
     ///
     /// Computed first, `next` is live together with `param`, the two cannot share
     /// a register, and the edge copies one to the other. On a loop's back edge
     /// that is a copy per iteration. A reader that itself depends on `next` is
     /// left alone.
-    pub fn read_before_overwritten(&mut self, param: VReg, next: VReg) {
+    pub fn read_before_overwritten(&mut self, readers: &[VReg], next: VReg) {
         let Some(def) = self.nodes.iter().position(|n| n.dst == next) else {
             return;
         };
@@ -138,7 +139,7 @@ impl ScheduleDag {
             work.extend(self.succs[node].iter().filter(|&&s| after.insert(s)));
         }
         for reader in 0..self.nodes.len() {
-            if self.nodes[reader].operands.contains(&param)
+            if readers.contains(&self.nodes[reader].dst)
                 && !after.contains(&reader)
                 && !self.succs[reader].contains(&def)
             {

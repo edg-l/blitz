@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::{ClassVRegMap, VReg, VRegInst};
 use crate::ir::effectful::EffectfulOp;
-use crate::ir::function::{BasicBlock, Function};
+use crate::ir::function::Function;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::regalloc::build_vreg_classes_from_all_blocks;
@@ -17,6 +17,7 @@ use super::barrier::{
     self, append_terminator_args, assign_barrier_groups, build_barrier_context,
     populate_effectful_operands,
 };
+use super::late_reads::LateReads;
 use super::state::FnState;
 use super::{CompileError, CompileOptions, cfg, flags_remat};
 
@@ -37,8 +38,13 @@ pub(super) fn schedule_blocks(
                 return schedule_in_order(insts);
             }
             let mut dag = ScheduleDag::build(insts);
+            let block = &func.blocks[block_idx];
+            let each = insts
+                .iter()
+                .map(|i| (&i.op, i.dst, i.operands.iter().flatten().copied().collect()));
+            let reads = LateReads::of(each, &block.ops[..block.non_term_count()]);
             for (param, next) in cfg::overwritten_params(func, block_idx) {
-                dag.read_before_overwritten(param, next);
+                dag.read_before_overwritten(reads.insts(param), next);
             }
             schedule(&dag)
         })
@@ -87,7 +93,7 @@ pub(super) fn order_by_barriers(st: &mut FnState, snapshots: &[ClassVRegMap]) ->
         let branch_cond = branch_cond.flatten();
 
         let sched = &st.schedules[block_idx];
-        let group = group_block(st, block, &snapshots[block_idx], sched, branch_cond);
+        let group = group_block(st, block_idx, &snapshots[block_idx], sched, branch_cond);
         let chain = branch_flags_chain(sched, branch_cond);
         let mut reordered = sort_by_group(sched, &group, &chain);
         if let Some(vreg) = branch_cond {
@@ -116,18 +122,20 @@ pub(super) fn order_by_barriers(st: &mut FnState, snapshots: &[ClassVRegMap]) ->
 /// Assigns every instruction of one block to a barrier group.
 fn group_block(
     st: &FnState,
-    block: &BasicBlock,
+    block_idx: usize,
     snapshot: &ClassVRegMap,
     sched: &[ScheduledInst],
     branch_cond: Option<VReg>,
 ) -> BlockGroups {
+    let block = &st.func.blocks[block_idx];
     let effectful = &block.ops[..block.non_term_count()];
     let (result_of, arg_of) = if effectful.is_empty() {
         (BTreeMap::new(), BTreeMap::new())
     } else {
         build_barrier_context(block, st.egraph, snapshot, sched)
     };
-    let mut group = assign_barrier_groups(sched, &result_of, &arg_of);
+    let overwritten = cfg::overwritten_params(st.func, block_idx);
+    let mut group = assign_barrier_groups(sched, &result_of, &arg_of, effectful, &overwritten);
     if st.opts.enable_list_scheduling {
         barrier::sink_terminator_values(
             sched,

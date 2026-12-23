@@ -92,23 +92,17 @@ where one target and one e-graph can do what gcc and clang do not.
   *First*: `edit_distance`: read `BLITZ_DEBUG=split` for `distance` and find what chose the limit over the
   constants to spill.
   Where a hot loop is slower than its instructions explain, try another order before anything else
-  (`docs/MEASURED.md`, "What the processor does that no manual says"). `mixed_width` and `call_in_pressure` each
-  have an order worth 16%, not explained yet.
+  (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
+  has an order worth 10%, and lost it when blocks were joined.
 
-6. **One ordering step, over a wider region.** The order is decided twice today. `schedule` orders the
-  pure instructions by data dependence and knows no loads, stores or calls (`is_effectful` always answers
-  `false`). `order_by_barriers` then sorts them into the groups between effectful ops, with
-  `sink_terminator_values` and `branch_flags_chain` undoing what the first step could not know. Instead,
-  loads, stores, calls and the branch are nodes of the one `ScheduleDag`, with edges for what must stay
-  in order, and the groups go. Then the region grows from a block to a loop body's straight run of
-  blocks, so the counter's step can pass the store before it, which is what `blend_pixels` needs (3.73
-  to 2.08 cycles a round). `run_identity.sh` checks the first half: the same priorities should give
-  nearly the same code, and every difference is explained.
-  *First*: the effectful ops as nodes, one block at a time, with nothing else changed.
-  Afterwards, one table of latencies and units in `src/x86/` for `egraph/cost.rs` and `compile/latency.rs`, which each
-  hold their own today. Ranking orders by a simulated processor is not worth it: a perfect choice gives 1.2% outside
-  `blend_pixels` (`docs/MEASURED.md`, "The same instructions in another order").
-  Documents: `~/dev/cpu-refs/README.md`.
+6. **One ordering step.** The order is decided twice today. `schedule` orders the pure instructions by data
+  dependence and knows no loads, stores or calls (`is_effectful` always answers `false`). `order_by_barriers` then
+  sorts them into the groups between effectful ops. Loads, stores, calls and the branch would be nodes of the
+  one `ScheduleDag` instead, with edges for what must stay in order, and the groups go. This is for the structure:
+  the speed it was wanted for came from `block_join`, which makes the region a whole loop body. A perfect order
+  is worth 1.2% outside `blend_pixels`, so expect no cycles from it, and check that none are lost.
+  *First*: write down what the groups decide that a list scheduler would not (values late, results of calls first,
+  the branch's compare last), since each has to become a priority or an edge.
 
 7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

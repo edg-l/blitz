@@ -37,6 +37,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [`movzx` for `x & 255` and `x & 65535`](#movzx-for-x--255-and-x--65535)
 - [A loop index proved non-negative, and a price near zero](#a-loop-index-proved-non-negative-and-a-price-near-zero)
 - [A multiply on the slow chain, shortened after allocation](#a-multiply-on-the-slow-chain-shortened-after-allocation)
+- [Joining a block with the only one it leads to: x0.977 over the 40 kernels](#joining-a-block-with-the-only-one-it-leads-to-x0977-over-the-40-kernels)
 - [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
 - [Distribution and reassociation rules](#distribution-and-reassociation-rules)
 - [Saturating the e-graph](#saturating-the-e-graph)
@@ -2872,6 +2873,32 @@ The kernels mask to stay clear of signed overflow, which is not how most C is
 written, and `gcc -O2` leaves the mask in the loop. Read the total against gcc with
 that in mind.
 
+
+## Joining a block with the only one it leads to: x0.977 over the 40 kernels
+
+tinyc puts a loop's step in a block of its own, and ordering works one block at a time, so the step could never
+run before the body's last store. `compile::block_join` makes such a pair one block.
+
+```text
+blend_pixels  -44%    mixed_width -12%    transpose -8%    call_in_pressure -3%    global_random -3%
+funnel_mix    +11%    big_multiply +3%    everything else within 3%
+size, over the tracked programs:  spills -13.5%   reloads -15.7%   instructions -1.2%
+```
+
+**On its own it was worth 0.9%**, with five kernels 5% to 14% slower. The boundary had been hiding three
+mistakes in the ordering, each now a rule:
+
+- A value is stepped after the last read of its register, and two reads did not count: through a truncation, and by
+  the arithmetic a load folds into (`compile::late_reads`). `heat_grid` +14% to 0, `big_multiply` +14% to +3%.
+- A value only later blocks read was computed before the block's call and kept in memory across it. It goes after
+  the call, unless that keeps more values alive than it frees. `clamp` +7% to 0, `queens` +2% to 0.
+- A constant only the end of the block needs is made at the end. `global_random` -3%.
+
+**`funnel_mix` is the position effect**: another order of its new loop takes x0.898, which is all it lost.
+
+**Critical paths in real latencies: nothing.** With 3 for a multiply or `shld`, 4 for a load or a float operation,
+and 1 for the rest, in place of 1 for all, the geomean is +0.02% and `early_exit` loses 3.5%. A table of latencies
+would not make this scheduler better.
 
 ## Better forms and better orders, searched: 2% together
 

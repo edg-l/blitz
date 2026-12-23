@@ -13,6 +13,7 @@ use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
 use super::flags_remat::writes_flags;
+use super::late_reads::LateReads;
 
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
 /// all non-terminator barriers. This ensures the flags-setting instruction
@@ -167,25 +168,6 @@ pub(super) fn group_by_position(sched: &[ScheduledInst], vreg_group: &mut BTreeM
     }
 }
 
-/// The last barrier that reads each VReg, over the block's effectful ops.
-fn last_barrier_reads(non_term_ops: &[EffectfulOp]) -> BTreeMap<VReg, usize> {
-    let mut last = BTreeMap::new();
-    for (barrier_k, op) in non_term_ops.iter().enumerate() {
-        let read: Vec<&EffOperand> = match op {
-            EffectfulOp::Load { addr, .. } => vec![addr],
-            EffectfulOp::Store { addr, val, .. } => vec![addr, val],
-            EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
-                args.iter().collect()
-            }
-            _ => Vec::new(),
-        };
-        for vreg in read.into_iter().flat_map(EffOperand::role_vregs) {
-            last.insert(vreg, barrier_k);
-        }
-    }
-    last
-}
-
 /// Move each value only the terminator reads to the group of the last reader of
 /// its operands.
 ///
@@ -204,18 +186,13 @@ pub(super) fn sink_terminator_values(
     branch_cond: Option<VReg>,
     vreg_group: &mut BTreeMap<VReg, usize>,
 ) {
-    let barrier_reads = last_barrier_reads(non_term_ops);
+    let insts = sched.iter().map(|i| (&i.op, i.dst, i.operands.clone()));
+    let reads = LateReads::of(insts, non_term_ops);
     let by_dst: BTreeMap<VReg, &ScheduledInst> = sched.iter().map(|i| (i.dst, i)).collect();
-    let mut readers: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
-    for inst in sched {
-        for &operand in &inst.operands {
-            readers.entry(operand).or_default().push(inst.dst);
-        }
-    }
     for root in sched {
         let v = root.dst;
-        if readers.contains_key(&v)
-            || barrier_reads.contains_key(&v)
+        if !reads.insts(v).is_empty()
+            || reads.last_barrier(v).is_some()
             || vreg_to_result.contains_key(&v)
             || vreg_to_arg.contains_key(&v)
             || branch_cond == Some(v)
@@ -225,7 +202,7 @@ pub(super) fn sink_terminator_values(
         // The value half of a pair moves with the instruction that writes it. A
         // pair whose flags are read too stays where they need it.
         let computed_by = match (&root.op, &root.operands[..]) {
-            (Op::Pure(PureOp::Proj0), &[pair]) if readers[&pair].len() == 1 => by_dst.get(&pair),
+            (Op::Pure(PureOp::Proj0), &[pair]) if reads.insts(pair).len() == 1 => by_dst.get(&pair),
             (Op::Mach(_) | Op::Pure(PureOp::Addr { .. }), _) => Some(&root),
             _ => None,
         };
@@ -235,12 +212,13 @@ pub(super) fn sink_terminator_values(
             continue;
         }
         let last_read = |operand: &VReg| {
-            let by_inst = readers[operand]
+            let by_inst = reads
+                .insts(*operand)
                 .iter()
                 .filter(|&&reader| reader != inst.dst)
                 .filter_map(|reader| vreg_group.get(reader).copied())
                 .max();
-            let by_barrier = barrier_reads.get(operand).map(|k| k + 1);
+            let by_barrier = reads.last_barrier(*operand).map(|k| k + 1);
             by_inst.max(by_barrier)
         };
         let Some(Some(group)) = inst.operands.iter().map(last_read).min() else {
@@ -256,11 +234,29 @@ pub(super) fn sink_terminator_values(
     }
 }
 
+/// The group after the last call of `effectful`, or the first group without one.
+fn group_after_calls(effectful: &[EffectfulOp]) -> usize {
+    let last = effectful
+        .iter()
+        .rposition(|op| matches!(op, EffectfulOp::Call { .. }));
+    last.map_or(0, |call| call + 1)
+}
+
 /// Assign each scheduled instruction to a barrier group and return the group mapping.
+///
+/// `effectful` is the block's effectful ops without the terminator. A value nothing in the
+/// block reads goes after its last call: computed before, it would have to be kept from the
+/// registers the call overwrites. It stays before the call where more than one operand would
+/// have to be kept instead. One that needs no register to compute goes last.
+///
+/// `overwritten` pairs each parameter an edge out of the block writes with the value written.
+/// Such a parameter is read by nothing after that value is computed.
 pub(super) fn assign_barrier_groups(
     sched: &[ScheduledInst],
     vreg_to_result_of_barrier: &BTreeMap<VReg, usize>,
     vreg_to_arg_of_barrier: &BTreeMap<VReg, usize>,
+    effectful: &[EffectfulOp],
+    overwritten: &[(VReg, VReg)],
 ) -> BTreeMap<VReg, usize> {
     // Propagate barrier arg constraints to transitive operands.
     // If v3 must be ready at barrier 0, then v3's operands must also be at
@@ -358,6 +354,7 @@ pub(super) fn assign_barrier_groups(
         }
     }
     let defined: BTreeSet<VReg> = sched.iter().map(|inst| inst.dst).collect();
+    let after_calls = group_after_calls(effectful);
     let mut changed = true;
     while changed {
         changed = false;
@@ -370,17 +367,17 @@ pub(super) fn assign_barrier_groups(
             // loaded value would wait there with it. A value from outside the block
             // is not counted, since it may be live across the block anyway. An
             // instruction with a flags half stays with whatever reads the flags.
+            let read_until = |operand: &VReg, reader: VReg| {
+                let read_by = consumers[operand].iter().filter(|&&c| c != reader);
+                let by_inst = read_by.filter_map(|c| vreg_group.get(c).copied()).max();
+                by_inst.max(vreg_to_arg_of_barrier.get(operand).copied())
+            };
             let outlives_its_operands = |inst: &ScheduledInst, target: usize| {
-                let read_until = |operand: &VReg| {
-                    let read_by = consumers[operand].iter().filter(|&&c| c != inst.dst);
-                    let by_inst = read_by.filter_map(|c| vreg_group.get(c).copied()).max();
-                    by_inst.max(vreg_to_arg_of_barrier.get(operand).copied())
-                };
                 let operands: BTreeSet<VReg> = inst.operands.iter().copied().collect();
                 !writes_flags(&inst.op)
                     && operands
                         .iter()
-                        .filter(|o| defined.contains(o) && read_until(o) < Some(target))
+                        .filter(|o| defined.contains(o) && read_until(o, inst.dst) < Some(target))
                         .count()
                         > 1
             };
@@ -405,11 +402,27 @@ pub(super) fn assign_barrier_groups(
                 .get(&v)
                 .and_then(|cs| cs.iter().filter_map(|c| vreg_group.get(c)).min().copied());
 
-            // If no scheduled consumers, this VReg is only used by barriers
-            // or terminators -- keep it at the forward-pass group.
-            let Some(latest) = max_from_consumers else {
-                continue;
-            };
+            // Without a consumer here, only barriers, the terminator or later blocks
+            // read it.
+            let latest = max_from_consumers.unwrap_or_else(|| {
+                if inst.op.is_rematerializable() {
+                    return effectful.len();
+                }
+                // The value half of a pair moves with the instruction that writes it.
+                let source = match (&inst.op, &inst.operands[..]) {
+                    (Op::Pure(PureOp::Proj0), [pair]) => sched.iter().find(|i| i.dst == *pair),
+                    _ => None,
+                };
+                let source = source.unwrap_or(inst);
+                let kept: BTreeSet<VReg> = source
+                    .operands
+                    .iter()
+                    .copied()
+                    .filter(|&o| defined.contains(&o) || overwritten.contains(&(o, v)))
+                    .filter(|o| read_until(o, source.dst) < Some(after_calls))
+                    .collect();
+                if kept.len() > 1 { current } else { after_calls }
+            });
 
             // Cap: never move past a barrier that consumes this VReg.
             let cap = vreg_to_arg_of_barrier

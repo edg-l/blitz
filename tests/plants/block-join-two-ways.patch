@@ -1,0 +1,15 @@
+A block two ways lead to is joined to one of them, and the other loses it.
+check: bash tests/lit/run_diff.sh
+
+diff --git a/src/compile/block_join.rs b/src/compile/block_join.rs
+--- a/src/compile/block_join.rs
++++ b/src/compile/block_join.rs
+@@ -41,7 +41,7 @@
+         }
+         while let Some(EffectfulOp::Jump { target, .. }) = func.blocks[block].ops.last() {
+             let next = index[target];
+-            if next == 0 || next == block || preds[next].len() != 1 {
++            if next == 0 || next == block || preds[next].is_empty() {
+                 break;
+             }
+             join(func, egraph, block, next);
