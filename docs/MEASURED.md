@@ -87,6 +87,7 @@ when a loop is slower than its instructions explain, and add to it.
 **Layout and alignment**
 
 - [Loop pads decided one loop at a time](#loop-pads-decided-one-loop-at-a-time)
+- [A counter is worth removing when only encodable addresses keep it](#a-counter-is-worth-removing-when-only-encodable-addresses-keep-it)
 - [Where the trace goes when it runs out](#where-the-trace-goes-when-it-runs-out)
 - [The layout trace ranked a loop's exit above its body](#the-layout-trace-ranked-a-loops-exit-above-its-body)
 - [Loop rotation](#loop-rotation)
@@ -1217,6 +1218,38 @@ store's encoding**, so the textbook win is much narrower here than on a
 load/store architecture: `a[i]` costs one `movsxd` and reducing it trades a free
 expression for a live register. What is left is the subscript the addressing
 mode cannot hold.
+
+## A counter is worth removing when only encodable addresses keep it
+
+`edit_distance` was 27% behind gcc with no single cause. Its loop was edited by hand into gcc's, one difference at a
+time (`~/.cache/blitz-perf/edit/variants.py`, percent of the loop as it was):
+
+| changed | alone | with the first five |
+|---|---|---|
+| loop limit in a register | +1.0% | |
+| test at the bottom | +0.9% | |
+| `row[j]` through a pointer | -0.2% | |
+| byte load folded into its compare | +0.7% | |
+| `a[i - 1]` read once per row | +1.2% | -8.4% all five |
+| zero made by `xor` ahead of the compare | -1.9% | -12.9% |
+| no counter beside the pointers | | -15.3% |
+| all, with two register copies gone | | -20.9%, gcc's own time |
+
+**No flaw shows up alone.** The loop is bound by how many instructions it has, so a test of one change at a time says
+that nothing matters.
+
+Most of them had one cause. `lsr` skipped `row[j]` because `[base + j*4]` is free to encode, which is right for
+the address and wrong for the loop: it was the last reader of the counter. The counter then cost its step, a sign
+extension and a register, the register pushed the loop limit into a slot, and the reload kept `rotate` from closing the
+loop on its test. `lsr::retire_counter` now decides for the whole loop and takes every address when the new pointers are
+fewer than the instructions the counter costs.
+
+```text
+edit_distance -13.4%   the other 39 within noise, 2 of 40 change code   O1 rows changed: 8, insts +1.15% (set-up)
+```
+
+Left in that loop: `!=` as 0 or 1 through `cmovne` with both constants loaded (`setne` over an `xor` zero is worth about
+3%), the byte load beside its compare, and `a[i - 1]` read every round.
 
 ## Where the trace goes when it runs out
 

@@ -79,9 +79,11 @@ class Gen:
                 lowest = {"long": "(0 - 9223372036854775807) - 1"}.get(
                     ty, "(0 - 2147483647) - 1")
                 hi, limit = lo, r.choice([f"{lo}", "0 - 5", lowest, f"{lowest} + 2"]) + " + zero0"
-            elif r.random() < 0.25:
-                return (f"for ({ty} i = {end(lo)}; i <= {end(hi - 1)}; i = i + {step})",
-                        range(lo, hi, step))
+            elif r.random() < 0.4:
+                # Often the last value itself, which a test one short would miss.
+                values = range(lo, hi, step)
+                last = r.choice([hi - 1, values[-1]])
+                return (f"for ({ty} i = {end(lo)}; i <= {end(last)}; i = i + {step})", values)
             else:
                 limit = end(hi)
             test = f"i < {limit}" if r.random() < 0.7 else f"{limit} > i"

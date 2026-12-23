@@ -515,7 +515,7 @@ globals/thread_local.c	O1	158	764	0	0	43	12
 idiom/byte_copy.c	O0	179	963	46	57	30	33
 idiom/byte_copy.c	O1	117	563	0	0	14	2
 idiom/byte_copy_tail.c	O0	413	2439	106	136	63	71
-idiom/byte_copy_tail.c	O1	222	1139	1	18	32	3
+idiom/byte_copy_tail.c	O1	226	1139	1	18	33	5
 idiom/byte_fill.c	O0	160	860	43	50	24	27
 idiom/byte_fill.c	O1	88	399	0	0	12	2
 idiom/negated_equality_beside_below.c	O0	198	864	43	68	35	25
@@ -699,7 +699,7 @@ optimization/block_join.c	O1	101	463	2	2	18	6
 optimization/branch_on_materialized_condition.c	O0	81	338	20	21	17	13
 optimization/branch_on_materialized_condition.c	O1	29	109	0	0	11	4
 optimization/carry_stored_value.c	O0	788	4478	182	263	160	169
-optimization/carry_stored_value.c	O1	277	1232	3	15	27	0
+optimization/carry_stored_value.c	O1	276	1232	3	15	27	0
 optimization/closed_form.c	O0	349	1590	89	103	75	65
 optimization/closed_form.c	O1	137	481	0	0	38	12
 optimization/closed_form_long_count.c	O0	247	1089	63	72	54	51
@@ -742,6 +742,8 @@ optimization/loop_update_order.c	O0	381	1709	99	112	79	73
 optimization/loop_update_order.c	O1	129	484	0	0	38	13
 optimization/lsr_exit_test.c	O0	834	4787	199	269	162	172
 optimization/lsr_exit_test.c	O1	479	1913	3	13	48	0
+optimization/lsr_retire_counter.c	O0	564	2746	137	178	118	112
+optimization/lsr_retire_counter.c	O1	260	1141	1	7	43	2
 optimization/lsr_running_sum.c	O0	470	1984	118	139	100	93
 optimization/lsr_running_sum.c	O1	179	617	0	0	46	10
 optimization/lsr_runtime_step.c	O0	1065	5066	263	326	236	226
@@ -779,17 +781,17 @@ optimization/unroll_strides.c	O1	306	1325	0	0	43	2
 optimization/value_range.c	O0	576	2475	138	162	133	120
 optimization/value_range.c	O1	183	668	0	0	58	11
 optimization/vectorize_against_counter.c	O0	529	3040	127	166	100	98
-optimization/vectorize_against_counter.c	O1	213	965	3	9	35	3
+optimization/vectorize_against_counter.c	O1	213	955	3	9	36	3
 optimization/vectorize_branches.c	O0	874	4579	246	295	142	140
 optimization/vectorize_branches.c	O1	342	1356	0	0	68	2
 optimization/vectorize_copies.c	O0	505	2440	126	157	99	96
 optimization/vectorize_copies.c	O1	292	1222	0	0	44	2
 optimization/vectorize_dependence.c	O0	432	1832	99	131	93	92
-optimization/vectorize_dependence.c	O1	318	1411	7	30	34	1
+optimization/vectorize_dependence.c	O1	321	1434	7	30	34	3
 optimization/vectorize_descending.c	O0	441	2541	111	137	82	86
 optimization/vectorize_descending.c	O1	251	1070	0	0	29	4
 optimization/vectorize_gather.c	O0	1066	5593	265	326	210	208
-optimization/vectorize_gather.c	O1	461	1942	0	0	79	9
+optimization/vectorize_gather.c	O1	467	1971	0	0	79	9
 optimization/vectorize_lanes.c	O0	533	3050	131	167	106	110
 optimization/vectorize_lanes.c	O1	262	1188	0	0	50	3
 optimization/vectorize_min_max.c	O0	1063	5605	309	365	161	153

@@ -27,6 +27,9 @@
 - Instructions are ordered from the end of a block, together with its loads, stores and calls.
   Fewer values go to the stack, and the benchmark programs take 2.5% fewer cycles.
 
+- A loop that reads its counter only in addresses, some of them `a[i]` and some `b[i - 1]`,
+  steps pointers and has no counter. An edit distance takes 13% fewer cycles.
+
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.

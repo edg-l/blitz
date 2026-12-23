@@ -84,14 +84,12 @@ where one target and one e-graph can do what gcc and clang do not.
 
 5. **What the last twelve kernels lose to gcc**, scalar code against scalar code. Seen in the hot
   loops, not yet timed by hand:
-  - `edit_distance`: the inner loop reloads its limit from the stack every round while the constants 0
-    and 1 hold registers, and its test stays at the top with a jump back. A compare of two bytes also
-    becomes 0 or 1 through a `cmovne`, not `setne`.
+  - `edit_distance`, about 12% behind: `docs/MEASURED.md`, "A counter is worth removing". A compare that becomes 0 or
+    1 is a `cmovne` with both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
   - `tree_walk`: `==` then `<` on the same two values is two `cmp`s in two blocks, though the flags
     survive the fallthrough. gcc also loads both children and picks one with a `cmov`, which is safe
     because they are fields of one struct already read.
-  *First*: `edit_distance`: read `BLITZ_DEBUG=split` for `distance` and find what chose the limit over the
-  constants to spill.
+  *First*: `tree_walk`: write both changes by hand in its assembly and time them apart and together.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says"). `funnel_mix`
   has an order worth 10%, and lost it when blocks were joined.
