@@ -1,0 +1,14 @@
+An address stepping by a runtime value is carried although only some rounds access it.
+check: bash tests/fuzz/run_fuzz.sh 300 index
+
+--- a/src/compile/lsr.rs
++++ b/src/compile/lsr.rs
+@@ -926,7 +926,7 @@
+         let candidate = stepping()
+             .find_map(|iv| constant_step(egraph, addr, iv, invariants))
+             .or_else(|| {
+-                if !every_round[&addr] {
++                if every_round.is_empty() {
+                     return None;
+                 }
+                 stepping().find_map(|iv| runtime_step(egraph, addr, iv, invariants))

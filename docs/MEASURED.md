@@ -101,6 +101,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [A load repeated under a branch, forwarded](#a-load-repeated-under-a-branch-forwarded)
 - [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
 - [A global's address inside its access, and what folding a load costs](#a-globals-address-inside-its-access-and-what-folding-a-load-costs)
+- [A pointer stepped by a value, not a constant](#a-pointer-stepped-by-a-value-not-a-constant)
 - [A scalar SSE result merged into its register's old contents](#a-scalar-sse-result-merged-into-its-registers-old-contents)
 - [Folding a stack slot into the addressing mode that reads it](#folding-a-stack-slot-into-the-addressing-mode-that-reads-it)
 - [Tail call optimization](#tail-call-optimization)
@@ -267,6 +268,26 @@ be 16-byte aligned.
 A label no branch targets does not start a block in `verify::block_leaders`.
 Every IR block binds one, and splitting there hid loads from the arithmetic
 right after them.
+
+## A pointer stepped by a value, not a constant
+
+`b[k * n + j]` recomputed `k * n`, the sum and its sign extension every round, because
+`compile::lsr` took constant steps only. It now carries a pointer stepped by `n * 4`.
+Zen 4, millions of cycles:
+
+| loop | before | after | gcc -O2 | clang -O2 |
+|---|---|---|---|---|
+| 24x24 matrix product, size an argument, vectorized | 51.1 | 41.5 | 68.1 | 47.4 |
+| one column, scalar | 212.2 | 163.0 | 155.6 | 187.9 |
+| `s ^ (k * m)`, the product as a value | 181.0 | 152.3 | 157.3 | 123.0 |
+
+Products of size 2 to 8 gained between nothing and 7%. No `live` kernel changed: their
+sizes are constants once inlined. The step is hoisted without its scale, since the `lea` that
+advances the pointer reads the unscaled index; hoisting `n * 4` left a `movsxd` in the loop.
+
+A 32-bit `k * n` may wrap, so the pointer is right only if neighbouring rounds both touch the
+object. An access under an `if` keeps its multiply, as a running sum of the 32-bit product,
+which is exact: 77.8 to 76.0, where gcc has 55.7.
 
 ## A global's address inside its access, and what folding a load costs
 

@@ -11,7 +11,8 @@ previous iteration stored (`compile::carry`), and a loop around a loop with a to
 of its own (`compile::vectorize::outer`), both lengths constants or known only when the
 program runs, over arrays or over pointers into one array a few elements apart
 (`compile::vectorize::ranges`), and a few rounds of a loop whose stride is
-the round's number (`compile::unroll`). A whole loop may sit under a condition
+the round's number (`compile::unroll`), and a walk down a column whose width is read
+from memory (`compile::lsr`). A whole loop may sit under a condition
 that was stored in a variable first (`compile::branch_cond`). Some loops are in a
 function of their own that is handed two or three pointers, often into one array a few
 elements apart, where running a vector at a time is right for some distances and wrong
@@ -401,6 +402,66 @@ class Gen:
             at_g = past
         env["s"] = (env["s"] + (at_g & 63) * 5 + last) & 65535
 
+    def columns(self, ty, arrays, env, out):
+        """`for k { s = s + a[k * w + j]; }`: a stride the loop does not change.
+
+        The width is read from memory, so no pass knows it. The counter runs either way,
+        by one or two; an access may run in some rounds only, a second one may sit a
+        constant away, and the product or its diagonal may be read as a value. With a
+        width near a quarter of the index's range the product wraps back into the array
+        every fourth round, and only those rounds access it.
+        """
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        a, d = r.choice(arrays), r.choice(arrays)
+        v, w = f"w{len(out)}", r.choice([1, 2, 3, 5, 6, 7, 0, -1, -3, -5])
+        far = r.random() < 0.2
+        rounds = r.choice([0, 1, 2, 4, 5, 6, 7])
+        by = r.choice([1, 1, 1, 2])
+        down = r.random() < 0.25
+        diagonal = 0 if far else r.choice([0, 0, 0, 1])
+        ks = list(range(0, rounds, by))
+        reach = [0] if far else [k * (w + diagonal) for k in ks] or [0]
+        lo, hi = -min(reach + [0]), N - 1 - max(reach + [0])
+        if lo > hi:
+            w, reach = 1, [k * (1 + diagonal) for k in ks] or [0]
+            lo, hi = 0, N - 1 - max(reach)
+        j = r.randrange(lo, hi + 1)
+        near = min(max(j + r.choice([-2, -1, 1, 2]), lo), hi)
+        ty_k = "unsigned int" if far else r.choice(["int", "int", "long"])
+        text = f"{1 << 30} + zero0" if far else f"{w} + zero0"
+        product = f"(int)(k * {v})" if far else f"k * {v}"
+        at = f"{product}{' + k' if diagonal else ''}"
+        header = (f"for ({ty_k} k = {ks[-1] if ks else -1}; k >= 0; k = k - {by})" if down and not far
+                  else f"for ({ty_k} k = 0; k < {rounds}{'' if far else ' + zero0'}; k = k + {by})")
+        some = "(k & 3) == 0" if far else r.choice([None, None, "(k & 1) == 0", "(s & 1) == 0"])
+        value, store, pair = r.random() < 0.3, r.random() < 0.35, r.random() < 0.35
+        lines = [f"s = (s + {a}[{at} + {j}] * 3) & 65535;"]
+        if pair:
+            lines.append(f"s = (s ^ {a}[{at} + {near}]) & 65535;")
+        if store:
+            lines.append(f"{d}[{at} + {j}] = (s + 7) & {mask};")
+        out.append(f"    {ty_k} {v} = {text};")
+        out.append(f"    {header} {{")
+        if some:
+            out += [f"        if ({some}) {{"] + [f"            {x}" for x in lines] + ["        }"]
+        else:
+            out += [f"        {x}" for x in lines]
+        if value:
+            out.append(f"        s = (s + ((k * {v}) & 255)) & 65535;")
+        out.append("    }")
+        width = 1 << 30 if far else w
+        for k in reversed(ks) if down and not far else ks:
+            index = 0 if far else k * (w + diagonal)
+            if some is None or (k & 3 if far else k & 1 if "k" in some else env["s"] & 1) == 0:
+                env["s"] = (env["s"] + env[a][index + j] * 3) & 65535
+                if pair:
+                    env["s"] = (env["s"] ^ env[a][index + near]) & 65535
+                if store:
+                    env[d][index + j] = (env["s"] + 7) & mask
+            if value:
+                env["s"] = (env["s"] + ((k * width) & 255)) & 65535
+
     def through_pointers(self, ty, arrays, env, out):
         """`h(a + 3, a, n, x)`: a loop over pointers that may overlap."""
         r = self.r
@@ -489,7 +550,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2)
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2)
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return

@@ -21,9 +21,9 @@
 //! induction variable with step `c`. An address is *affine* in it when it is
 //! linear in the counter over loop-invariant leaves -- [`loop_linear_form`],
 //! the analysis every loop pass shares -- so its per-iteration change is the
-//! counter's coefficient times the step. A runtime-invariant step (`b[k*n + j]`, which advances by `n*4`) is
-//! not reduced: the increment would be a register the loop does not otherwise
-//! need.
+//! counter's coefficient times the step. The step may also be a value
+//! the loop does not change (`b[k*n + j]` advances by `n*4`, [`step::step_of`]): it
+//! takes a second register, for the increment, and saves a multiply.
 //!
 //! # What it needs from the rest of the backend
 //!
@@ -58,6 +58,14 @@
 //! tell the two apart has already read or written out of bounds. This is the
 //! only assumption the pass makes, and it is about the *address*, not about the
 //! index arithmetic in general.
+//!
+//! A runtime step can be anything, so `k*n` can wrap and land back inside the object
+//! some rounds later. There the access has to run every round
+//! ([`runs_every_round`]): two neighbouring rounds then both address the object, and
+//! indices less than `2^31` apart differ by exactly the sign-extended 32-bit step. No
+//! object is taken to be larger than that.
+
+mod step;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -68,11 +76,12 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
-use super::cfg::{keep_block_params, predecessor_indices};
+use self::step::{Invariants, Step, step_of};
+use super::cfg::{DomOrder, compute_idom, compute_rpo, keep_block_params, predecessor_indices};
 use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, entry_values, header_edges, induction_vars, is_invariant,
-    largest_value, loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
+    largest_value, linear_form, loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
 };
 use super::licm::{ExtraRoots, LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -89,12 +98,22 @@ pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mu
 
     let trace = crate::trace::enabled_for("lsr", &func.name);
     let headers: BTreeSet<usize> = loops.iter().map(|l| l.header_idx).collect();
+    // The pass adds parameters and no blocks, so one order serves every loop.
+    let order = DomOrder::new(&compute_idom(func, &compute_rpo(func)));
     let mut reduced = 0usize;
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
     // nested loop's header follows the one that contains it.
     for loop_info in loops.iter().rev() {
-        reduced += reduce_loop(func, egraph, loop_info, &headers, extra_roots, trace);
+        reduced += reduce_loop(
+            func,
+            egraph,
+            loop_info,
+            &headers,
+            &order,
+            extra_roots,
+            trace,
+        );
     }
     egraph.rebuild();
 
@@ -110,6 +129,7 @@ fn reduce_loop(
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     headers: &BTreeSet<usize>,
+    order: &DomOrder,
     extra_roots: &mut ExtraRoots,
     trace: bool,
 ) -> usize {
@@ -128,20 +148,18 @@ fn reduce_loop(
     }
 
     let param_steps: BTreeMap<ClassId, i64> = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
-    let candidates = affine_addresses(
-        func,
-        egraph,
-        loop_info,
-        &ivs,
-        &param_steps,
-        &loop_defined,
-        &mut invariant_cache,
-    );
+    let mut invariants = Invariants {
+        param_steps: &param_steps,
+        loop_defined: &loop_defined,
+        cache: &mut invariant_cache,
+    };
+    let candidates = affine_addresses(func, egraph, loop_info, &ivs, order, &mut invariants);
     let innermost = loop_info
         .body
         .iter()
         .all(|b| *b == loop_info.header_idx || !headers.contains(b));
-    let has_multiples = innermost && !costly_multiples(func, egraph, loop_info, &ivs).is_empty();
+    let has_multiples =
+        innermost && !costly_multiples(func, egraph, loop_info, &ivs, &mut invariants).is_empty();
     if candidates.is_empty() && !has_multiples {
         return 0;
     }
@@ -177,8 +195,8 @@ fn reduce_loop(
     let mut reduced = 0usize;
     let mut pointers: Vec<Pointer> = Vec::new();
     for group in group_by_base(&candidates) {
-        if room == 0 {
-            break;
+        if room < registers_for(group.step) {
+            continue;
         }
         let (addr, step) = (group.base, group.step);
         let saved = recomputed_classes(
@@ -203,23 +221,45 @@ fn reduce_loop(
             continue;
         };
 
-        let (pointer, param_idx) =
-            step_pointer(func, egraph, loop_info, &edges, &group, entry_value);
+        let Some(per_round) = step_at_entry(
+            egraph,
+            step,
+            &Type::I64,
+            &entry,
+            &loop_defined,
+            extra_roots.entry(edges.preheader_idx).or_default(),
+        ) else {
+            continue;
+        };
+        let (pointer, param_idx) = step_pointer(
+            func,
+            egraph,
+            loop_info,
+            &edges,
+            &group,
+            entry_value,
+            per_round,
+        );
         if trace {
             eprintln!(
-                "[lsr]     {addr:?} -> param {param_idx} stepping by {step}, saves {saved}, \
+                "[lsr]     {addr:?} -> param {param_idx} stepping by {step:?}, saves {saved}, \
                  serves {} address(es)",
                 group.members.len()
             );
         }
-        room = room.saturating_sub(1);
+        room -= registers_for(step);
         reduced += 1;
-        crate::trace::fired("lsr-pointer");
-        pointers.push(Pointer {
-            class: pointer,
-            addr,
-            step,
-        });
+        match step {
+            Step::Const(step) => {
+                crate::trace::fired("lsr-pointer");
+                pointers.push(Pointer {
+                    class: pointer,
+                    addr,
+                    step,
+                });
+            }
+            Step::Value(_) => crate::trace::fired("lsr-pointer-runtime-step"),
+        }
     }
 
     if let Some(pointer) = pointers.first() {
@@ -233,30 +273,74 @@ fn reduce_loop(
             pointer,
             extra_roots,
         );
-        match replaced {
-            Ok(()) => crate::trace::fired("lsr-exit-test"),
-            Err(TOO_FAR) => crate::trace::fired("lsr-wrap-refused"),
-            Err(_) => {}
-        }
-        if trace {
-            match replaced {
-                Ok(()) => eprintln!(
-                    "[lsr]     exit test moved onto {:?}; the index is gone",
-                    pointer.class
-                ),
-                Err(why) => eprintln!("[lsr]     exit test kept: {why}"),
-            }
-        }
+        report_exit_test(replaced, pointer, trace);
     }
 
     if has_multiples {
-        reduced += reduce_multiples(func, egraph, loop_info, &edges, &loop_defined, room, trace);
+        reduced += reduce_multiples(
+            func,
+            egraph,
+            loop_info,
+            &edges,
+            &loop_defined,
+            room,
+            extra_roots,
+            trace,
+        );
     }
     reduced
 }
 
-/// Adds a header parameter that enters as `entry_value` and advances by the
-/// group's step, and makes each address of the group an offset from it. Returns
+/// Records what became of the loop's exit test, and prints it under `trace`.
+fn report_exit_test(replaced: Result<(), &'static str>, pointer: &Pointer, trace: bool) {
+    match replaced {
+        Ok(()) => crate::trace::fired("lsr-exit-test"),
+        Err(TOO_FAR) => crate::trace::fired("lsr-wrap-refused"),
+        Err(_) => {}
+    }
+    if !trace {
+        return;
+    }
+    match replaced {
+        Ok(()) => eprintln!(
+            "[lsr]     exit test moved onto {:?}; the index is gone",
+            pointer.class
+        ),
+        Err(why) => eprintln!("[lsr]     exit test kept: {why}"),
+    }
+}
+
+/// Registers a carried value stepping by `step` holds across the body: itself, and
+/// a step no immediate can encode.
+fn registers_for(step: Step) -> usize {
+    match step {
+        Step::Const(_) => 1,
+        Step::Value(_) => 2,
+    }
+}
+
+/// `step` as a class the loop can add each round. A runtime one is computed where
+/// the loop is entered, by way of `hoisted`.
+fn step_at_entry(
+    egraph: &mut EGraph,
+    step: Step,
+    ty: &Type,
+    entry: &BTreeMap<ClassId, ClassId>,
+    loop_defined: &BTreeSet<ClassId>,
+    hoisted: &mut Vec<ClassId>,
+) -> Option<ClassId> {
+    let class = step.class(egraph, ty);
+    if matches!(step, Step::Const(_)) {
+        return Some(class);
+    }
+    let class = rebuild_at_entry(egraph, class, entry, loop_defined, &mut HashMap::new())?;
+    // The `lea` that steps the value scales the index it reads.
+    hoisted.push(without_scale(egraph, class));
+    Some(class)
+}
+
+/// Adds a header parameter that enters as `entry_value` and advances by
+/// `per_round`, and makes each address of the group an offset from it. Returns
 /// the parameter and its index.
 fn step_pointer(
     func: &mut Function,
@@ -265,6 +349,7 @@ fn step_pointer(
     edges: &HeaderEdges,
     group: &Group,
     entry_value: ClassId,
+    per_round: ClassId,
 ) -> (ClassId, u32) {
     let header_id = func.blocks[loop_info.header_idx].id;
     let param_idx = func.blocks[loop_info.header_idx].param_types.len() as u32;
@@ -273,8 +358,7 @@ fn step_pointer(
         .push(Type::I64);
     let pointer = egraph.add_op(PureOp::BlockParam(header_id, param_idx, Type::I64), &[]);
 
-    let stepped = egraph.add_op(PureOp::Iconst(group.step, Type::I64), &[]);
-    let next = egraph.add_op(PureOp::Add, &[pointer, stepped]);
+    let next = egraph.add_op(PureOp::Add, &[pointer, per_round]);
 
     push_header_arg(func, edges.preheader_idx, header_id, entry_value);
     for &latch_idx in &edges.latch_indices {
@@ -312,21 +396,24 @@ fn step_pointer(
     (pointer, param_idx)
 }
 
-/// Carry each `iv * k` the body reads as a header parameter stepping by
-/// `step * k`, for at most `room` of them. Returns how many it carried.
+/// Carry each `iv * k` the body reads, `k` a constant or any value the loop does not
+/// change, as a header parameter stepping by `step * k`, as many as `room` registers hold.
+/// Returns how many it carried.
 ///
 /// The parameter joins the multiple's e-class instead of replacing its uses:
 /// both are functions of the header's parameters, equal on entry and equal
 /// after every back edge, so they are equal wherever the counter is defined.
 /// That is exact in wrapping arithmetic, unlike a step taken through a sign
 /// extension, so a multiple that feeds no address may be reduced too.
+#[allow(clippy::too_many_arguments)] // One loop's facts, each computed once by the caller.
 fn reduce_multiples(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     edges: &HeaderEdges,
     loop_defined: &BTreeSet<ClassId>,
-    room: usize,
+    mut room: usize,
+    extra_roots: &mut ExtraRoots,
     trace: bool,
 ) -> usize {
     let header_idx = loop_info.header_idx;
@@ -334,23 +421,46 @@ fn reduce_multiples(
     // Read again after the address reduction: it can take the last use of a
     // multiple, and the exit test's replacement can remove a parameter.
     let ivs = induction_vars(func, egraph, loop_info);
-    let multiples = costly_multiples(func, egraph, loop_info, &ivs);
+    let param_steps: BTreeMap<ClassId, i64> = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
+    let mut invariants = Invariants {
+        param_steps: &param_steps,
+        loop_defined,
+        cache: &mut HashMap::new(),
+    };
+    let multiples = costly_multiples(func, egraph, loop_info, &ivs, &mut invariants);
 
     let mut carried = 0;
-    for (multiple, step) in multiples.into_iter().take(room) {
-        let Some(entry_value) = entry_values(func, egraph, loop_info, edges).and_then(|entry| {
+    for (multiple, iv) in multiples {
+        let Some(step) = step_of(egraph, multiple, iv, &mut invariants) else {
+            continue;
+        };
+        if room < registers_for(step) {
+            continue;
+        }
+        let Some(entry) = entry_values(func, egraph, loop_info, edges) else {
+            continue;
+        };
+        let Some(entry_value) =
             rebuild_at_entry(egraph, multiple, &entry, loop_defined, &mut HashMap::new())
-        }) else {
+        else {
             continue;
         };
         let ty = egraph.class(multiple).ty.clone();
+        let Some(per_round) = step_at_entry(
+            egraph,
+            step,
+            &ty,
+            &entry,
+            loop_defined,
+            extra_roots.entry(edges.preheader_idx).or_default(),
+        ) else {
+            continue;
+        };
+        room -= registers_for(step);
         let param_idx = func.blocks[header_idx].param_types.len() as u32;
         func.blocks[header_idx].param_types.push(ty.clone());
-        let sum = egraph.add_op(PureOp::BlockParam(header_id, param_idx, ty.clone()), &[]);
-        // An `Iconst` holds its value sign-extended from the type's width.
-        let unused = 64 - ty.bit_width();
-        let stepped = egraph.add_op(PureOp::Iconst((step << unused) >> unused, ty), &[]);
-        let next = egraph.add_op(PureOp::Add, &[sum, stepped]);
+        let sum = egraph.add_op(PureOp::BlockParam(header_id, param_idx, ty), &[]);
+        let next = egraph.add_op(PureOp::Add, &[sum, per_round]);
         push_header_arg(func, edges.preheader_idx, header_id, entry_value);
         for &latch_idx in &edges.latch_indices {
             push_header_arg(func, latch_idx, header_id, next);
@@ -359,51 +469,53 @@ fn reduce_multiples(
         carried += 1;
         crate::trace::fired("lsr-running-sum");
         if trace {
-            eprintln!("[lsr]     {multiple:?} -> param {param_idx}, a running sum of {step}");
+            eprintln!("[lsr]     {multiple:?} -> param {param_idx}, a running sum of {step:?}");
         }
     }
     carried
 }
 
-/// Every `iv * k` the loop body reads that costs more than an `add`, with how
-/// far it moves each iteration.
-fn costly_multiples(
+/// Every `iv * k` the loop body reads that costs more than an `add`, with the
+/// counter it multiplies.
+fn costly_multiples<'a>(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
-    ivs: &[InductionVar],
-) -> Vec<(ClassId, i64)> {
+    ivs: &'a [InductionVar],
+    invariants: &mut Invariants,
+) -> Vec<(ClassId, &'a InductionVar)> {
     let mut roots = Vec::new();
     for &block_idx in &loop_info.body {
         for op in &func.blocks[block_idx].ops {
             op.for_each_class_id(|c| roots.push(c));
         }
     }
-    reachable(egraph, &roots)
-        .into_iter()
-        .filter_map(|c| {
-            ivs.iter().filter(|iv| iv.step != 0).find_map(|iv| {
-                let k = multiplier_of(egraph, c, iv.class)?;
-                is_costly_multiplier(k).then(|| (c, iv.step.wrapping_mul(k)))
+    let mut multiples = Vec::new();
+    for c in reachable(egraph, &roots) {
+        let counter = ivs.iter().filter(|iv| iv.step != 0).find(|iv| {
+            multiplier_of(egraph, c, iv.class).is_some_and(|k| match egraph.get_constant(k) {
+                Some((k, _)) => is_costly_multiplier(k),
+                None => invariants.holds(egraph, k),
             })
-        })
-        .collect()
+        });
+        multiples.extend(counter.map(|iv| (c, iv)));
+    }
+    multiples
 }
 
-/// The constant `k` when `c` is `counter * k`.
-fn multiplier_of(egraph: &EGraph, c: ClassId, counter: ClassId) -> Option<i64> {
+/// The other factor when `c` is a product of `counter`.
+fn multiplier_of(egraph: &EGraph, c: ClassId, counter: ClassId) -> Option<ClassId> {
     let node = single_node(egraph, c)?;
     let (Op::Pure(PureOp::Mul), [a, b]) = (&node.op, node.children.as_slice()) else {
         return None;
     };
-    let other = if egraph.unionfind.find_immutable(*a) == counter {
-        *b
+    if egraph.unionfind.find_immutable(*a) == counter {
+        Some(*b)
     } else if egraph.unionfind.find_immutable(*b) == counter {
-        *a
+        Some(*a)
     } else {
-        return None;
-    };
-    egraph.get_constant(other).map(|(k, _)| k)
+        None
+    }
 }
 
 /// Whether multiplying by `k` takes more than the one `add` a running sum
@@ -416,7 +528,7 @@ fn is_costly_multiplier(k: i64) -> bool {
 struct Group {
     /// The address the pointer carries: the group's first member.
     base: ClassId,
-    step: i64,
+    step: Step,
     /// Every address the pointer serves, with its offset from `base`.
     members: Vec<(ClassId, i64)>,
 }
@@ -774,24 +886,20 @@ fn index_is_read_elsewhere(
     false
 }
 
-/// The addresses of loads and stores in the loop body that advance by a
-/// constant, largest step first so the widest stride is reduced when the budget
-/// is short.
-///
-/// Returns each address with its per-iteration step in bytes and its linear
-/// form, which is what groups addresses a constant apart.
+/// The addresses of loads and stores in the loop body that advance by the same amount
+/// every round. Runtime steps come first, since each saves a multiply, then the
+/// largest constant, so the widest stride is reduced when the budget is short.
 fn affine_addresses(
     func: &Function,
-    egraph: &EGraph,
+    egraph: &mut EGraph,
     loop_info: &LoopInfo,
     ivs: &[InductionVar],
-    param_steps: &BTreeMap<ClassId, i64>,
-    loop_defined: &BTreeSet<ClassId>,
-    invariant_cache: &mut HashMap<ClassId, bool>,
+    order: &DomOrder,
+    invariants: &mut Invariants,
 ) -> Vec<Candidate> {
     let mut seen: BTreeSet<ClassId> = BTreeSet::new();
-    let mut out: Vec<Candidate> = Vec::new();
-
+    let mut every_round: BTreeMap<ClassId, bool> = BTreeMap::new();
+    let mut addresses: Vec<ClassId> = Vec::new();
     for &block_idx in &loop_info.body {
         for op in &func.blocks[block_idx].ops {
             let addr = match op {
@@ -799,49 +907,102 @@ fn affine_addresses(
                 _ => continue,
             };
             let addr = egraph.unionfind.find_immutable(addr);
-            if !seen.insert(addr) {
-                continue;
+            if seen.insert(addr) {
+                addresses.push(addr);
             }
-            // An address x86-64 already encodes costs nothing to recompute, so
-            // reducing it trades a free expression for a live register.
-            if is_addressing_mode(
-                egraph,
-                addr,
-                ivs,
-                param_steps,
-                loop_defined,
-                invariant_cache,
-            ) {
-                continue;
-            }
-            for iv in ivs {
-                if iv.step == 0 {
-                    continue;
-                }
-                let Some(form) =
-                    loop_linear_form(egraph, addr, iv, param_steps, loop_defined, invariant_cache)
-                else {
-                    continue;
-                };
-                if let Some(step) = form.coefficient(iv.class).checked_mul(iv.step)
-                    && step != 0
-                {
-                    out.push(Candidate { addr, step, form });
-                    break;
-                }
-            }
+            *every_round.entry(addr).or_default() |= runs_every_round(loop_info, order, block_idx);
         }
     }
 
-    out.sort_by_key(|c| (std::cmp::Reverse(c.step.abs()), c.addr.0));
+    let mut out: Vec<Candidate> = Vec::new();
+    for addr in addresses {
+        // An address x86-64 already encodes costs nothing to recompute, so
+        // reducing it trades a free expression for a live register.
+        if is_addressing_mode(
+            egraph,
+            addr,
+            ivs,
+            invariants.param_steps,
+            invariants.loop_defined,
+            invariants.cache,
+        ) {
+            continue;
+        }
+        let stepping = || ivs.iter().filter(|iv| iv.step != 0);
+        let candidate = stepping()
+            .find_map(|iv| constant_step(egraph, addr, iv, invariants))
+            .or_else(|| {
+                if !every_round[&addr] {
+                    return None;
+                }
+                stepping().find_map(|iv| runtime_step(egraph, addr, iv, invariants))
+            });
+        out.extend(candidate);
+    }
+
+    out.sort_by_key(|c| {
+        let bytes = match c.step {
+            Step::Const(k) => k.unsigned_abs(),
+            Step::Value(_) => u64::MAX,
+        };
+        (std::cmp::Reverse(bytes), c.addr.0)
+    });
     out
+}
+
+/// Whether every round that goes on to another one runs `block_idx`.
+fn runs_every_round(loop_info: &LoopInfo, order: &DomOrder, block_idx: usize) -> bool {
+    loop_info
+        .latches
+        .iter()
+        .all(|&latch| order.dominates(block_idx, latch))
+}
+
+/// `addr` as linear in `iv` with a constant step.
+fn constant_step(
+    egraph: &EGraph,
+    addr: ClassId,
+    iv: &InductionVar,
+    invariants: &mut Invariants,
+) -> Option<Candidate> {
+    let form = loop_linear_form(
+        egraph,
+        addr,
+        iv,
+        invariants.param_steps,
+        invariants.loop_defined,
+        invariants.cache,
+    )?;
+    let step = form.coefficient(iv.class).checked_mul(iv.step)?;
+    (step != 0).then_some(Candidate {
+        addr,
+        step: Step::Const(step),
+        form,
+    })
+}
+
+/// `addr` advancing by a value the loop does not change. Its products of the counter
+/// are terms of the form like any other, which is enough to group addresses a
+/// constant apart.
+fn runtime_step(
+    egraph: &mut EGraph,
+    addr: ClassId,
+    iv: &InductionVar,
+    invariants: &mut Invariants,
+) -> Option<Candidate> {
+    let step = step_of(egraph, addr, iv, invariants)?;
+    if matches!(step, Step::Const(_)) {
+        return None;
+    }
+    let form = linear_form(egraph, addr, &mut |leaf| Some(Linear::leaf(leaf)))?;
+    Some(Candidate { addr, step, form })
 }
 
 /// An address the loop recomputes, how far it moves each iteration, and its
 /// linear form in the counter.
 struct Candidate {
     addr: ClassId,
-    step: i64,
+    step: Step,
     form: Linear,
 }
 
@@ -919,31 +1080,7 @@ fn is_addressing_mode(
 
     // Peel the scale, which the encoding holds, then the sign extension, which
     // is the one instruction this shape costs.
-    let mut index = index;
-    if let Some(node) = single_node(egraph, index) {
-        let scaled = match node.op {
-            Op::Pure(PureOp::Mul) => {
-                let k = egraph
-                    .get_constant(node.children[0])
-                    .or_else(|| egraph.get_constant(node.children[1]));
-                k.filter(|&(k, _)| matches!(k, 1 | 2 | 4 | 8)).map(|_| {
-                    if egraph.get_constant(node.children[0]).is_some() {
-                        node.children[1]
-                    } else {
-                        node.children[0]
-                    }
-                })
-            }
-            Op::Pure(PureOp::Shl) => egraph
-                .get_constant(node.children[1])
-                .filter(|&(n, _)| (0..=3).contains(&n))
-                .map(|_| node.children[0]),
-            _ => None,
-        };
-        if let Some(inner) = scaled {
-            index = egraph.unionfind.find_immutable(inner);
-        }
-    }
+    let mut index = without_scale(egraph, index);
     if let Some(node) = single_node(egraph, index)
         && matches!(node.op, Op::Pure(PureOp::Sext(_)))
     {
@@ -951,4 +1088,21 @@ fn is_addressing_mode(
     }
 
     ivs.iter().any(|iv| iv.step != 0 && iv.class == index)
+}
+
+/// `c` without the scale of 1, 2, 4 or 8 that an addressing mode applies itself.
+fn without_scale(egraph: &EGraph, c: ClassId) -> ClassId {
+    let c = egraph.unionfind.find_immutable(c);
+    let Some(node) = single_node(egraph, c) else {
+        return c;
+    };
+    let constant = |i: usize| egraph.get_constant(node.children[i]).map(|(k, _)| k);
+    let is_scale = |k: Option<i64>| matches!(k, Some(1 | 2 | 4 | 8));
+    let index = match node.op {
+        Op::Pure(PureOp::Mul) if is_scale(constant(0)) => node.children[1],
+        Op::Pure(PureOp::Mul) if is_scale(constant(1)) => node.children[0],
+        Op::Pure(PureOp::Shl) if matches!(constant(1), Some(0..=3)) => node.children[0],
+        _ => c,
+    };
+    egraph.unionfind.find_immutable(index)
 }

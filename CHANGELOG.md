@@ -12,6 +12,9 @@
   when its arrays are pointers, and takes less than half the time from 8 by 8 up. Products
   smaller than 4 by 4 with a variable size get about a third slower.
 
+- A loop that walks down a column, `b[k * n + j]`, adds to a pointer where it multiplied and
+  is about a quarter faster. A matrix product of variable size gains a fifth.
+
 ### Added
 
 - `CompileOptions` has a new field, `enable_store_join`.

@@ -70,7 +70,7 @@ const CATEGORIES: [&str; 25] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 62] = [
+pub const TRANSFORMS: [&str; 63] = [
     "const-mul",
     "tail-loop",
     "inline",
@@ -115,6 +115,7 @@ pub const TRANSFORMS: [&str; 62] = [
     "vec-outer-runtime",
     "vec-outer-ranges",
     "lsr-pointer",
+    "lsr-pointer-runtime-step",
     "lsr-running-sum",
     "lsr-exit-test",
     "lsr-bound-clamped",

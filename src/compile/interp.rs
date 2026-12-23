@@ -24,8 +24,8 @@
 //!
 //! [`Value::Poison`] is a result the IR does not define: a shift by the width or
 //! more, a division by zero, a conversion out of range. An input whose first run
-//! reads one where it matters, accesses memory that is nobody's, or does not
-//! finish, is discarded. A later stage doing so on an input the first run
+//! reads one where it matters, accesses memory that is nobody's, strides across more
+//! than an `i32` can index, or does not finish, is discarded. A later stage doing so on an input the first run
 //! accepted is an error.
 
 use std::cell::RefCell;
@@ -554,6 +554,8 @@ struct Run<'a> {
     /// Written bytes that differ from what was there.
     memory: HashMap<u64, u8>,
     calls: Vec<Event>,
+    /// Where each address pointed when it was last accessed.
+    accessed: HashMap<ClassId, u64>,
 
     // One evaluation's state: valid until something is defined.
     known: HashMap<ClassId, Value>,
@@ -578,6 +580,7 @@ impl<'a> Run<'a> {
             params: HashMap::default(),
             memory: HashMap::default(),
             calls: Vec::new(),
+            accessed: HashMap::default(),
             known: HashMap::default(),
             hopeless: HashSet::default(),
             open: HashSet::default(),
@@ -854,16 +857,22 @@ impl<'a> Run<'a> {
         let Value::Int(at) = self.need(class, "an address")? else {
             return Err(Stop::Wrong("an address is not an integer".into()));
         };
-        let last = at.wrapping_add(ty.byte_size().expect("an accessed type has a size") as u64 - 1);
+        let size = ty.byte_size().expect("an accessed type has a size") as u64;
+        let last = at.wrapping_add(size - 1);
         let ours = match self.shape.slot_holding(at) {
             Some((base, size)) => last < base + size,
             None => (PARAM_REGION..REGION_END).contains(&at) && last < REGION_END,
         };
-        if ours {
-            Ok(at)
-        } else {
-            Err(unjudged(&format!("it accesses {at:#x}, which is nobody's")))
+        if !ours {
+            return Err(unjudged(&format!("it accesses {at:#x}, which is nobody's")));
         }
+        // `compile::lsr` takes an object to hold fewer elements than that.
+        let class = self.shape.egraph.find_immutable(class);
+        let before = self.accessed.insert(class, at).unwrap_or(at);
+        if self.first && at.abs_diff(before) >= size << 31 {
+            return Err(unjudged("two accesses in a row no index can span"));
+        }
+        Ok(at)
     }
 
     fn need(&mut self, class: ClassId, what: &str) -> Result<Value, Stop> {
