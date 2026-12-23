@@ -59,7 +59,7 @@ run_exit_test() {
     extras="$*"
     name="$(echo "$file" | sed "s|^$SCRIPT_DIR/||")"
 
-    tmpfile="$(mktemp /tmp/blitztest_XXXXXX)"
+    tmpfile="$(mktemp "$TMPDIR/blitztest_XXXXXX")"
 
     if BLITZ_PASSES="$passes" "$TINYC" "$file" $extras -o "$tmpfile" 2>/dev/null; then
         actual=0
@@ -87,9 +87,9 @@ run_output_test() {
     extras="$*"
     name="$(echo "$file" | sed "s|^$SCRIPT_DIR/||")"
 
-    tmpfile="$(mktemp /tmp/blitztest_XXXXXX)"
-    outfile="$(mktemp /tmp/blitztest_out_XXXXXX)"
-    expectfile="$(mktemp /tmp/blitztest_exp_XXXXXX)"
+    tmpfile="$(mktemp "$TMPDIR/blitztest_XXXXXX")"
+    outfile="$(mktemp "$TMPDIR/blitztest_out_XXXXXX")"
+    expectfile="$(mktemp "$TMPDIR/blitztest_exp_XXXXXX")"
 
     # Extract expected output lines from // OUTPUT: directives
     sed -n 's|.*// OUTPUT: \(.*\)|\1|p' "$file" > "$expectfile"
@@ -197,7 +197,7 @@ if [ "$1" = "--one" ]; then
     exit 0
 fi
 
-WORK="$(mktemp -d /tmp/blitzlit_XXXXXX)"
+WORK="$(mktemp -d "$TMPDIR/blitzlit_XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 # `find | sort` fixes the order verdicts are read back in; the jobs themselves

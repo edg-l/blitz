@@ -38,6 +38,9 @@
 # differences.
 set -e
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/tests/lib.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"

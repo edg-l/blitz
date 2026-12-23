@@ -32,6 +32,8 @@ pub enum SseBinary {
     /// `shufps dst, src, imm`: lanes 0 and 1 from `dst`, 2 and 3 from `src`,
     /// each picked by two bits of `imm`.
     Shufps(u8),
+    /// `packuswb` for 16-bit lanes, `packssdw` for 32-bit ones.
+    Pack(Lanes),
     Pmuludq,
     Pcmpeq(Lanes),
     /// `pcmpgt{b,w,d}`: all ones where `dst` is greater, signed.
@@ -82,6 +84,11 @@ impl SseBinary {
             SseBinary::Punpckh(Lanes::I32x4) => 0x6A,
             SseBinary::Punpckh(Lanes::I64x2) => 0x6D,
             SseBinary::Shufps(_) => 0xC6,
+            SseBinary::Pack(Lanes::I16x8) => 0x67,
+            SseBinary::Pack(Lanes::I32x4) => 0x6B,
+            SseBinary::Pack(Lanes::I8x16 | Lanes::I64x2) => {
+                unreachable!("SSE2 packs lanes of 16 and 32 bits")
+            }
             SseBinary::Pmuludq => 0xF4,
             SseBinary::Pandn => 0xDF,
             SseBinary::Pcmpeq(Lanes::I8x16) => 0x74,

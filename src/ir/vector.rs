@@ -135,6 +135,10 @@ pub enum VecOp {
     InterleaveLow(Lanes),
     /// The high halves, alternately: `{a(n/2), b(n/2), ...}`.
     InterleaveHigh(Lanes),
+    /// The lanes of the first operand, then those of the second, at half the width: 16-bit
+    /// lanes, signed, clamped to an unsigned byte, or 32-bit lanes clamped to a signed
+    /// 16-bit one. SSE2 has these two.
+    Pack(Lanes),
     /// The unsigned 64-bit products of the two operands' 32-bit lanes 0 and
     /// 2, as two 64-bit lanes: `pmuludq`.
     MulEvenU32,
@@ -187,6 +191,7 @@ impl VecOp {
             | VecOp::Odds(_)
             | VecOp::InterleaveLow(_)
             | VecOp::InterleaveHigh(_)
+            | VecOp::Pack(_)
             | VecOp::MulEvenU32
             | VecOp::Eq(_)
             | VecOp::Gt(_)
@@ -255,6 +260,8 @@ pub enum SseOp {
     Shufps(u8),
     /// `pmuludq`: unsigned products of 32-bit lanes 0 and 2, 64 bits each.
     Pmuludq,
+    /// `packuswb` for 16-bit lanes, `packssdw` for 32-bit ones.
+    Pack(Lanes),
     /// `pcmpeq{b,w,d}`: a mask of the equal lanes.
     Pcmpeq(Lanes),
     /// `pcmpgt{b,w,d}`: a mask of the lanes where the first operand is greater,
@@ -280,6 +287,7 @@ impl SseOp {
             | SseOp::Punpckl(_)
             | SseOp::Punpckh(_)
             | SseOp::Shufps(_)
+            | SseOp::Pack(_)
             | SseOp::Pmuludq
             | SseOp::Pcmpeq(_)
             | SseOp::Pcmpgt(_)
@@ -350,7 +358,9 @@ impl SseOp {
             SseOp::Pmullw => (3.0, 0.5, 4.0),
             SseOp::Psadbw => (3.0, 1.0, 4.0),
             SseOp::Pmaddwd | SseOp::Pmuludq => (3.0, 0.5, 4.0),
-            SseOp::Punpckl(_) | SseOp::Punpckh(_) | SseOp::Shufps(_) => (1.0, 0.5, 4.0),
+            SseOp::Punpckl(_) | SseOp::Punpckh(_) | SseOp::Shufps(_) | SseOp::Pack(_) => {
+                (1.0, 0.5, 4.0)
+            }
             SseOp::PsllI(..) | SseOp::PsrlI(..) | SseOp::PsraI(..) => (1.0, 0.5, 5.0),
             SseOp::Pshufd(_) => (1.0, 0.5, 5.0),
             SseOp::FromGpr(_) | SseOp::ToGpr(_) => (3.0, 1.0, 4.0),
@@ -372,6 +382,7 @@ impl SseOp {
             SseOp::Punpckl(l) => format!("x86_punpckl{}", unpack_suffix(*l)),
             SseOp::Punpckh(l) => format!("x86_punpckh{}", unpack_suffix(*l)),
             SseOp::Shufps(imm) => format!("x86_shufps(0x{imm:02x})"),
+            SseOp::Pack(l) => format!("x86_pack{}", l.suffix()),
             SseOp::Pmuludq => "x86_pmuludq".into(),
             SseOp::Pcmpeq(l) => format!("x86_pcmpeq{}", l.suffix()),
             SseOp::Pcmpgt(l) => format!("x86_pcmpgt{}", l.suffix()),
@@ -418,6 +429,7 @@ impl std::fmt::Display for VecOp {
             VecOp::Odds(l) => write!(f, "vodds{}", l.suffix()),
             VecOp::InterleaveLow(l) => write!(f, "vinterleavelo{}", l.suffix()),
             VecOp::InterleaveHigh(l) => write!(f, "vinterleavehi{}", l.suffix()),
+            VecOp::Pack(l) => write!(f, "vpack.{l:?}"),
             VecOp::MulEvenU32 => write!(f, "vmulevenu32"),
             VecOp::Eq(l) => write!(f, "veq.{l:?}"),
             VecOp::Gt(l) => write!(f, "vgt.{l:?}"),

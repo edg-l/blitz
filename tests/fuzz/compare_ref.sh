@@ -46,6 +46,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$ROOT/tests/lib.sh"
 
 REF="$1"
 COUNT="${2:-400}"

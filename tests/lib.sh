@@ -8,6 +8,11 @@
 #
 # TINYC, BLITZTEST, PROFILE, CC and JOBS override what is set here.
 
+# Scratch files go on the main disk. `/tmp` is memory on some machines, and shared: a full
+# one fails every harness at once.
+export TMPDIR="${TMPDIR:-$HOME/.cache/blitz-tmp}"
+mkdir -p "$TMPDIR"
+
 PROFILE="${PROFILE:-checked}"
 TINYC="${TINYC:-$ROOT/target/$PROFILE/tinyc}"
 BLITZTEST="${BLITZTEST:-$ROOT/target/$PROFILE/blitztest}"

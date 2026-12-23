@@ -43,8 +43,8 @@
 //! operands' low bits. So `bytes[i] = (i * 17 + seed) & 255` is computed in
 //! byte lanes from the start, sixteen per instruction, and no lane is ever
 //! widened or narrowed. A right shift lets high bits reach low ones, so it takes a
-//! value exactly a lane wide, or extended from one that is. A division refuses the
-//! loop.
+//! value exactly a lane wide, or extended from one that is. Any other is computed in
+//! lanes twice as wide and packed ([`widen`]). A division refuses the loop.
 //!
 //! A load from an address the loop does not move is read once and splatted.
 //!
@@ -136,6 +136,7 @@ mod reduce;
 mod repeat;
 mod splice;
 mod translate;
+mod widen;
 
 use flatten::{Body, Frame, Joins, body_of};
 use group::{Group, group_moves, groups_of};

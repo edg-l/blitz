@@ -15,6 +15,7 @@ use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
 use super::flatten::Joins;
 use super::group::{Group, deinterleave, join_lanes};
+use super::widen::WidePair;
 
 /// An effect of a vector body, keyed by the position of the scalar effect it
 /// stands for and its place among that one's vector effects; sorting by the
@@ -57,6 +58,10 @@ pub(super) struct Translator<'a> {
     pub(super) invariant_cache: HashMap<ClassId, bool>,
     pub(super) rebuild_memo: HashMap<ClassId, Option<ClassId>>,
     pub(super) memo: HashMap<ClassId, Option<ClassId>>,
+    /// The same for values said over lanes twice as wide.
+    pub(super) wide_memo: HashMap<ClassId, Option<WidePair>>,
+    /// Whether some lane was computed at twice its width and packed.
+    pub(super) widened: bool,
     /// The vector loads, each keyed by its group's position in the body and
     /// its place among the group's vectors.
     pub(super) effects: Vec<Placed>,
@@ -207,23 +212,13 @@ impl Translator<'_> {
             }
             Op::Pure(PureOp::Shr | PureOp::Sar) => {
                 let (n, _) = egraph.get_constant(child(1))?;
-                let n = u8::try_from(n)
-                    .ok()
-                    .filter(|&n| u32::from(n) < lanes.lane_bits())?;
-                let (v, fills_with_sign) =
-                    self.shifted_right(egraph, child(0), node.op == Op::Pure(PureOp::Sar))?;
-                let op = if fills_with_sign {
-                    VecOp::Sar(lanes, n)
-                } else {
-                    VecOp::Shr(lanes, n)
-                };
-                let v = self.of(egraph, v)?;
-                Some(if n == 0 {
-                    v
-                } else {
-                    Self::vec(egraph, op, &[v])
-                })
+                let n = u32::try_from(n).ok()?;
+                let signed = node.op == Op::Pure(PureOp::Sar);
+                self.shift_right(egraph, child(0), n, signed)
+                    .or_else(|| self.narrowed(egraph, child(0), n))
             }
+            // The low byte of a product, which no instruction computes in byte lanes.
+            Op::Pure(PureOp::Mul) => self.narrowed(egraph, c, 0),
             // The lane is the low bits of the result, which a truncation or
             // an extension from at least the lane's width leaves alone. A
             // narrower operand fails the width check on the recursion.
@@ -238,6 +233,32 @@ impl Translator<'_> {
             }
             _ => None,
         }
+    }
+
+    /// `c >> n` shifted lane by lane, where the lanes hold all of `c`.
+    fn shift_right(
+        &mut self,
+        egraph: &mut EGraph,
+        c: ClassId,
+        n: u32,
+        signed: bool,
+    ) -> Option<ClassId> {
+        let lanes = self.lanes;
+        if n >= lanes.lane_bits() {
+            return None;
+        }
+        let (v, fills_with_sign) = self.shifted_right(egraph, c, signed)?;
+        let v = self.of(egraph, v)?;
+        let op = if fills_with_sign {
+            VecOp::Sar(lanes, n as u8)
+        } else {
+            VecOp::Shr(lanes, n as u8)
+        };
+        Some(if n == 0 {
+            v
+        } else {
+            Self::vec(egraph, op, &[v])
+        })
     }
 
     /// The value whose lanes a right shift of `c` shifts, and whether it fills with

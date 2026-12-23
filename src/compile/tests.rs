@@ -3939,6 +3939,20 @@ fn e2e_vector_ops_match_scalar_reference() {
         c_type: "uint16_t",
         c_lane: "x * y".into(),
     });
+    for (from, wide, narrow, low, high) in [
+        (Lanes::I16x8, "int16_t", "uint8_t", "0", "255"),
+        (Lanes::I32x4, "int32_t", "int16_t", "-32768", "32767"),
+    ] {
+        let n = from.count();
+        let v = format!("(i < {n} ? (({wide}*)a)[i] : (({wide}*)b)[i - {n}])");
+        cases.push(Case {
+            name: format!("pack_{}", from.lane_bits()),
+            op: VecOp::Pack(from),
+            shape: Shape::Binary,
+            c_type: narrow,
+            c_lane: format!("{v} < {low} ? {low} : {v} > {high} ? {high} : {v}"),
+        });
+    }
     // Lane i of the result is lane 3 - i of the operand.
     cases.push(Case {
         name: "shuffle".into(),

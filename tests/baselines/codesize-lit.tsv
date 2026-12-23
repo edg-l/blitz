@@ -773,7 +773,7 @@ optimization/string_dedup.c	O1	9	36	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	28	125	7	5	8	4
 optimization/string_dedup_edge_cases.c	O1	12	51	0	0	4	0
 optimization/unroll_inner.c	O0	979	5108	247	305	190	196
-optimization/unroll_inner.c	O1	637	2701	2	2	110	17
+optimization/unroll_inner.c	O1	675	2877	2	2	114	17
 optimization/unroll_strides.c	O0	404	1964	111	131	68	68
 optimization/unroll_strides.c	O1	309	1323	0	0	46	2
 optimization/value_range.c	O0	576	2475	138	162	133	120
@@ -814,6 +814,8 @@ optimization/vectorize_stride2.c	O0	195	1061	50	59	37	38
 optimization/vectorize_stride2.c	O1	131	608	0	0	15	0
 optimization/vectorize_unsigned.c	O0	771	3630	193	237	156	162
 optimization/vectorize_unsigned.c	O1	389	1633	6	15	52	17
+optimization/vectorize_widen.c	O0	1070	5819	269	340	206	208
+optimization/vectorize_widen.c	O1	456	2036	6	20	74	27
 optimization/volatile.c	O0	675	3533	167	212	108	96
 optimization/volatile.c	O1	228	920	0	0	50	16
 pointers/cast_and_deref.c	O0	24	102	6	7	1	1

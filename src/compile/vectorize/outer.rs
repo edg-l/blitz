@@ -584,6 +584,8 @@ fn splice_outer(
         invariant_cache: HashMap::new(),
         rebuild_memo: HashMap::new(),
         memo,
+        wide_memo: HashMap::new(),
+        widened: false,
         effects: Vec::new(),
     };
 

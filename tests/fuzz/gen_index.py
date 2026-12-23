@@ -550,7 +550,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2)
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3)
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return
@@ -569,6 +569,59 @@ class Gen:
         scratch = {k: list(v) if isinstance(v, list) else v for k, v in env.items()}
         kind(ty, arrays, env if runs else scratch, out)
         out.append("    }")
+
+    def narrowed(self, ty, arrays, env, out):
+        """`a[i] = (p[i + 1] * x + a[i] * 77 - 900) >> 8`: bits of a wide value a narrow store keeps.
+
+        The shift goes from none to one past an element's width, and the value it shifts
+        is negative or passes twice that width often enough to tell a wrong extension, a
+        wrong half and a clamped lane from the right ones.
+        """
+        if ty not in ("short", "unsigned char"):
+            self.statement(ty, arrays, env, out)
+            return
+        r = self.r
+        bits = 8 if ty == "unsigned char" else 16
+        width = 128 // bits
+        count = r.choice([width, width, width + 1, 24, 28, N - 4])
+        end = r.choice([f"{count}", f"{count} + zero0"])
+        d, a, b = (r.choice(arrays) for _ in range(3))
+        od, oa, ob = (r.randrange(0, N - count + 1) for _ in range(3))
+        by_x, k = r.random() < 0.5, r.choice([-255, -77, 1, 77, 255, 256])
+        op, c = r.choice(["+", "+", "-", "^", "*"]), r.choice([0, 128, -900, 40000])
+        n = r.choice([0, 1, bits // 2, bits - 1, bits, bits, bits + 1])
+        x, m = env["x"], abs(k)
+        left, right = f"{a}[i + {oa}]", f"{b}[i + {ob}]"
+        if ty == "short":
+            # The other statements keep elements in 0..4095. These take the whole type.
+            out.append(f"    for (int i = 0; i < {N}; i = i + 1) {{")
+            out.append(f"        {a}[i] = {a}[i] * 16 - 32768;")
+            out.append("    }")
+            env[a] = [v * 16 - 32768 for v in env[a]]
+        text = (f"{left} * {right}" if op == "*" else
+                f"({left} * {'x' if by_x else k} {op} {right} * {m})")
+        out.append(f"    for (int i = 0; i < {end}; i = i + 1) {{")
+        out.append(f"        {d}[i + {od}] = ({text} + {c}) >> {n};")
+        out.append("    }")
+        for i in range(count):
+            u, v = env[a][i + oa], env[b][i + ob]
+            if op == "*":
+                t = u * v
+            else:
+                u, v = u * (x if by_x else k), v * m
+                t = u + v if op == "+" else u - v if op == "-" else u ^ v
+            t = (t + c) >> n
+            env[d][i + od] = t & 255 if ty == "unsigned char" else (t + 32768) % 65536 - 32768
+        if ty == "short":
+            # Read whole, then back in the range the other statements multiply without overflow.
+            for name in sorted({a, d}):
+                out.append(f"    for (int i = 0; i < {N}; i = i + 1) {{")
+                out.append(f"        s = s ^ ({name}[i] & 65535);")
+                out.append(f"        {name}[i] = {name}[i] & {WIDTH_MASK[ty]};")
+                out.append("    }")
+                for i in range(N):
+                    env["s"] ^= env[name][i] & 65535
+                    env[name][i] &= WIDTH_MASK[ty]
 
     def statement(self, ty, arrays, env, out):
         r = self.r

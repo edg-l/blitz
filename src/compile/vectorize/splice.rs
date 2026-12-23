@@ -136,6 +136,8 @@ pub(super) fn splice(
         invariant_cache: HashMap::new(),
         rebuild_memo: HashMap::new(),
         memo: HashMap::new(),
+        wide_memo: HashMap::new(),
+        widened: false,
         effects: Vec::new(),
     };
     let uniform = plan.uniform_loads.iter().map(|(at, load)| (*at, load));
@@ -144,6 +146,9 @@ pub(super) fn splice(
     let mut next_accs = Vec::new();
     for (r, &acc) in reductions.iter().zip(&vec_params[scalar_arity..]) {
         next_accs.push(next_accumulator(&mut tr, egraph, r, acc)?);
+    }
+    if tr.widened {
+        crate::trace::fired("vec-widened");
     }
     let induction = tr.induction;
     if induction.is_some() && counter.step.abs() != 1 {

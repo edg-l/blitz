@@ -1209,6 +1209,14 @@ fn sse2_integer_encodings_match_the_assembler() {
         &[0x66, 0x0F, 0x6D, 0xD3],
     );
     check(
+        &bin(SseBinary::Pack(Lanes::I16x8), Reg::XMM1, Reg::XMM9),
+        &[0x66, 0x41, 0x0F, 0x67, 0xC9],
+    );
+    check(
+        &bin(SseBinary::Pack(Lanes::I32x4), Reg::XMM2, Reg::XMM3),
+        &[0x66, 0x0F, 0x6B, 0xD3],
+    );
+    check(
         &bin(SseBinary::Shufps(0x88), Reg::XMM8, Reg::XMM1),
         &[0x44, 0x0F, 0xC6, 0xC1, 0x88],
     );

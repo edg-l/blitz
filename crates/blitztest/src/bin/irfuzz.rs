@@ -571,8 +571,15 @@ impl Gen {
                 return self.keep(&to, v);
             }
             16 => (
-                [VecOp::SumBytes, VecOp::SumWordPairs, VecOp::MulEvenU32][(t % 3) as usize].clone(),
-                [1, 1, 2][(t % 3) as usize],
+                [
+                    VecOp::SumBytes,
+                    VecOp::SumWordPairs,
+                    VecOp::MulEvenU32,
+                    VecOp::Pack(Lanes::I16x8),
+                    VecOp::Pack(Lanes::I32x4),
+                ][(t % 5) as usize]
+                    .clone(),
+                [1, 1, 2, 2, 2][(t % 5) as usize],
             ),
             18 if lanes != Lanes::I64x2 => (
                 [VecOp::Eq(lanes), VecOp::Gt(lanes), VecOp::AndNot][(t % 3) as usize].clone(),

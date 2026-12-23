@@ -132,6 +132,7 @@ Source (C via tinyc)
     one; `repeat.rs` up to four copies of its body per test of the counter;
     `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
+    `widen.rs` a narrow store computed in lanes twice as wide and packed;
     `flatten.rs` a body's `if`s said as `Select`s, which become masks, and a store in
     an arm as one every lane makes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying

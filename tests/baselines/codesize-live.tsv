@@ -11,7 +11,7 @@ big_multiply.c	O1	226	1108	2	2	41	2
 bitscan.c	O0	583	3629	179	213	91	95
 bitscan.c	O1	519	2195	0	0	115	0
 blend_pixels.c	O0	405	2167	100	125	83	86
-blend_pixels.c	O1	148	768	2	2	25	6
+blend_pixels.c	O1	197	959	2	2	31	8
 branchy_filter.c	O0	473	2936	147	173	72	73
 branchy_filter.c	O1	264	1213	2	13	44	0
 byte_copy.c	O0	638	3873	178	221	105	109

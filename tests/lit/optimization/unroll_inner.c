@@ -60,10 +60,12 @@ __attribute__((noinline)) void signed_halves(short* to, short* from) {
     }
 }
 
-// Zeros shifted in above a widened sign are bits the lane does not have.
+// The bit shifted in from above is the widened sign's, which a 16-bit lane does not have:
+// the shift is done in 32-bit lanes.
 // CHECK-LABEL: # wide_shift
-// CHECK-NOT: psr
-// CHECK: ret
+// CHECK-NOT: psraw
+// CHECK: psrad
+// CHECK: packssdw
 __attribute__((noinline)) void wide_shift(short* to, short* from) {
     for (int i = 0; i < 32; i = i + 1) {
         to[i] = (unsigned int)from[i] >> 1;

@@ -533,6 +533,7 @@ impl PlacedOp<'_> {
             SseOp::Pcmpgt(l) => return self.sse_binary(SseBinary::Pcmpgt(l)),
             SseOp::Punpckl(l) => return self.sse_binary(SseBinary::Punpckl(l)),
             SseOp::Punpckh(l) => return self.sse_binary(SseBinary::Punpckh(l)),
+            SseOp::Pack(l) => return self.sse_binary(SseBinary::Pack(l)),
             SseOp::Shufps(imm) => return self.sse_binary(SseBinary::Shufps(imm)),
             SseOp::PsllI(lanes, imm) => return shift(SseShift::Left, lanes, imm),
             SseOp::PsrlI(lanes, imm) => return shift(SseShift::RightLogical, lanes, imm),

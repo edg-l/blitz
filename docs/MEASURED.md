@@ -38,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [A loop index proved non-negative, and a price near zero](#a-loop-index-proved-non-negative-and-a-price-near-zero)
 - [A multiply on the slow chain, shortened after allocation](#a-multiply-on-the-slow-chain-shortened-after-allocation)
 - [Joining a block with the only one it leads to: x0.977 over the 40 kernels](#joining-a-block-with-the-only-one-it-leads-to-x0977-over-the-40-kernels)
+- [A byte out of a wider value, in 16-bit lanes: `blend_pixels` 7 times faster](#a-byte-out-of-a-wider-value-in-16-bit-lanes-blend_pixels-7-times-faster)
 - [Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck](#ordering-a-block-from-its-end-29-fewer-spills-and-blend_pixels-loses-its-luck)
 - [Better forms and better orders, searched: 2% together](#better-forms-and-better-orders-searched-2-together)
 - [Distribution and reassociation rules](#distribution-and-reassociation-rules)
@@ -2900,6 +2901,19 @@ mistakes in the ordering, each now a rule:
 **Critical paths in real latencies: nothing.** With 3 for a multiply or `shld`, 4 for a load or a float operation,
 and 1 for the rest, in place of 1 for all, the geomean is +0.02% and `early_exit` loses 3.5%. A table of latencies
 would not make this scheduler better.
+
+## A byte out of a wider value, in 16-bit lanes: `blend_pixels` 7 times faster
+
+`out[i] = (a[i] * w + b[i] * (256 - w)) >> 8` is `int` arithmetic in C, and clang does it in 32-bit lanes. Only bits 8
+to 15 of the sum are stored, and they depend on nothing above them, so 16-bit lanes hold all that matters
+(`compile::vectorize::widen`).
+
+```text
+cycles, blend_pixels:   scalar 19.7M   16-bit lanes 3.1M   by hand 3.0M   gcc -O2 19.6M   gcc -O3 3.3M   clang -O2 14.8M
+```
+
+SSE2 packs only with saturation, unsigned to bytes and signed to 16 bits. So the bits wanted are moved to the top of the
+wide lane and shifted down again, filling with zeros or with the sign, and every lane fits before it is packed.
 
 ## Ordering a block from its end: 29% fewer spills, and `blend_pixels` loses its luck
 

@@ -1543,11 +1543,25 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
         VecOp::Odds(l) => deal(*l, 1),
         VecOp::InterleaveLow(l) => two().map(|(a, b)| interleave(a, b, *l, false)),
         VecOp::InterleaveHigh(l) => two().map(|(a, b)| interleave(a, b, *l, true)),
+        VecOp::Pack(l) => two().and_then(|(a, b)| pack(a, b, *l)),
         VecOp::MulEvenU32 => two().map(|(a, b)| multiply_even_dwords(a, b)),
         VecOp::AndNot => two().map(|(a, b)| Value::Vec(!a & b)),
         VecOp::Eq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
         VecOp::Gt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
     }
+}
+
+/// Every lane of `a` and then of `b`, read as signed and clamped to half its width: to an
+/// unsigned byte, or to a signed 16-bit value.
+fn pack(a: u128, b: u128, l: Lanes) -> Option<Value> {
+    let (low, high, half) = match l {
+        Lanes::I16x8 => (0, 0xFF, Lanes::I8x16),
+        Lanes::I32x4 => (i64::from(i16::MIN), i64::from(i16::MAX), Lanes::I16x8),
+        Lanes::I8x16 | Lanes::I64x2 => return None,
+    };
+    let lanes = lanes_of(a, l).into_iter().chain(lanes_of(b, l));
+    let clamped = lanes.map(|v| signed(v, l.lane_bits()).clamp(low, high) as u64);
+    Some(from_lanes(clamped, half))
 }
 
 fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value> {
@@ -1690,6 +1704,7 @@ fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
         SseOp::Pcmpgt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
         SseOp::Punpckl(l) => two().map(|(a, b)| interleave(a, b, *l, false)),
         SseOp::Punpckh(l) => two().map(|(a, b)| interleave(a, b, *l, true)),
+        SseOp::Pack(l) => two().and_then(|(a, b)| pack(a, b, *l)),
         SseOp::Shufps(imm) => two().map(|(a, b)| pick_dwords(a, b, *imm)),
         SseOp::PsllI(l, by) => Some(shift_lanes(vector(args, 0)?, *l, *by, &PureOp::Shl)),
         SseOp::PsrlI(l, by) => Some(shift_lanes(vector(args, 0)?, *l, *by, &PureOp::Shr)),

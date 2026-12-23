@@ -311,6 +311,7 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::Odds(Lanes::I64x2) => two(SseOp::Punpckh(Lanes::I64x2)),
         VecOp::InterleaveLow(l) => two(SseOp::Punpckl(l)),
         VecOp::InterleaveHigh(l) => two(SseOp::Punpckh(l)),
+        VecOp::Pack(l @ (Lanes::I16x8 | Lanes::I32x4)) => two(SseOp::Pack(l)),
         VecOp::MulEvenU32 => two(SseOp::Pmuludq),
         VecOp::AndNot => two(SseOp::Pandn),
         VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
