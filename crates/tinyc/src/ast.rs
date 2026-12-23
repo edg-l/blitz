@@ -306,12 +306,14 @@ pub struct GlobalVar {
     pub ty: CType,
     pub init: Option<i64>,
     pub placement: Placement,
+    pub thread_local: bool,
     pub span: Span,
 }
 
 pub struct ExternGlobalVar {
     pub name: String,
     pub ty: CType,
+    pub thread_local: bool,
     pub span: Span,
 }
 

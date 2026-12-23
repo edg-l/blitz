@@ -634,6 +634,7 @@ fn is_free_remat(op: &Op) -> bool {
             | Op::Pure(PureOp::Fconst(..))
             | Op::Pseudo(PseudoOp::StackAddr(..))
             | Op::Pseudo(PseudoOp::GlobalAddr(..))
+            | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))
             | Op::Pure(PureOp::Param(..))
             | Op::Pure(PureOp::BlockParam(..))
     )

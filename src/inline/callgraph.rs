@@ -91,6 +91,7 @@ fn op_cost(op: &Op) -> u32 {
         | Op::Pseudo(PseudoOp::VoidCallBarrier)
         | Op::Pseudo(PseudoOp::StackAddr(..))
         | Op::Pseudo(PseudoOp::GlobalAddr(..))
+        | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))
         | Op::Pure(PureOp::Proj0)
         | Op::Pure(PureOp::Proj1) => 0,
 

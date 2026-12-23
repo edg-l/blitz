@@ -10,7 +10,7 @@ use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotData};
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp, TlsModel};
 use crate::ir::source::{
     FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
 };
@@ -687,6 +687,12 @@ impl FunctionBuilder {
     /// Return the address of a global variable as an I64 value.
     pub fn global_addr(&mut self, name: &str) -> Value {
         self.add_op(PseudoOp::GlobalAddr(name.to_string()), &[])
+    }
+
+    /// Return the address of the running thread's copy of a thread-local variable as an I64
+    /// value. One the module defines has to say so in its `GlobalInfo`.
+    pub fn thread_local_addr(&mut self, name: &str, model: TlsModel) -> Value {
+        self.add_op(PseudoOp::ThreadLocalAddr(name.to_string(), model), &[])
     }
 
     // ── Effectful op builders ─────────────────────────────────────────────────

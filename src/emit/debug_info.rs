@@ -2,7 +2,7 @@
 //! variables and its functions with their scopes and variables (DWARF 5, chapters 3 to
 //! 5), and the sections it needs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::lines::SourceMap;
 use super::object::FunctionInfo;
@@ -22,6 +22,8 @@ pub enum DebugTarget {
     Ranges,
     /// The global variable of that name.
     Global(String),
+    /// The thread-local variable of that name, from the start of its module's.
+    ThreadLocal(String),
 }
 
 /// The fields the linker fills in: where each is, what it points into and how far.
@@ -115,7 +117,9 @@ const DW_TAG_VOLATILE_TYPE: u8 = 0x35;
 
 // Operations of a location (DWARF 5, table 7.9).
 const DW_OP_ADDR: u8 = 0x03;
+const DW_OP_CONST8U: u8 = 0x0e;
 const DW_OP_FBREG: u8 = 0x91;
+const DW_OP_FORM_TLS_ADDRESS: u8 = 0x9b;
 const DW_OP_CALL_FRAME_CFA: u8 = 0x9c;
 
 /// The module's only file, in the numbering of the line table.
@@ -137,6 +141,8 @@ enum Value<'a> {
     Expression(Vec<u8>),
     /// A location that is a global variable's address.
     GlobalAddress(&'a str),
+    /// The same of a thread-local one.
+    ThreadLocalAddress(&'a str),
 }
 
 impl Value<'_> {
@@ -148,7 +154,9 @@ impl Value<'_> {
             Value::Code(..) => DW_FORM_ADDR,
             Value::SectionOffset(..) => DW_FORM_SEC_OFFSET,
             Value::Entry(_) | Value::Type(_) => DW_FORM_REF4,
-            Value::Expression(_) | Value::GlobalAddress(_) => DW_FORM_EXPRLOC,
+            Value::Expression(_) | Value::GlobalAddress(_) | Value::ThreadLocalAddress(_) => {
+                DW_FORM_EXPRLOC
+            }
         }
     }
 }
@@ -224,6 +232,11 @@ impl Entries {
             Value::GlobalAddress(name) => {
                 info.bytes.extend([1 + ADDRESS_SIZE, DW_OP_ADDR]);
                 info.address(DebugTarget::Global(name.to_string()), 0);
+            }
+            Value::ThreadLocalAddress(name) => {
+                info.bytes.extend([1 + ADDRESS_SIZE + 1, DW_OP_CONST8U]);
+                info.address(DebugTarget::ThreadLocal(name.to_string()), 0);
+                info.bytes.push(DW_OP_FORM_TLS_ADDRESS);
             }
         }
     }
@@ -309,7 +322,7 @@ pub(super) fn debug_info(source: &ModuleSource, layout: &Layout) -> DebugInfo {
             ],
         );
         write_types(&mut entries, &source.types);
-        write_globals(&mut entries, source);
+        write_globals(&mut entries, source, layout);
         write_functions(&mut entries, &mut lists, &layout.functions);
         entries.close();
         entries.fill_in_types();
@@ -392,15 +405,25 @@ fn encoding_code(encoding: Encoding) -> u32 {
     }
 }
 
-fn write_globals(entries: &mut Entries, source: &ModuleSource) {
+fn write_globals(entries: &mut Entries, source: &ModuleSource, layout: &Layout) {
+    let globals = layout.globals.iter().map(|placed| placed.item);
+    let thread_local: HashSet<&str> = globals
+        .filter(|global| global.thread_local)
+        .map(|global| global.name.as_str())
+        .collect();
     for global in &source.globals {
+        let location = if thread_local.contains(global.name.as_str()) {
+            Value::ThreadLocalAddress(&global.name)
+        } else {
+            Value::GlobalAddress(&global.name)
+        };
         let attributes = vec![
             (DW_AT_NAME, Value::Text(&global.name)),
             (DW_AT_DECL_FILE, Value::Number(FILE)),
             (DW_AT_DECL_LINE, Value::Number(global.line)),
             (DW_AT_TYPE, Value::Type(global.ty)),
             (DW_AT_EXTERNAL, Value::Flag),
-            (DW_AT_LOCATION, Value::GlobalAddress(&global.name)),
+            (DW_AT_LOCATION, location),
         ];
         entries.leaf(DW_TAG_VARIABLE, attributes);
     }

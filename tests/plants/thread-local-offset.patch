@@ -1,0 +1,14 @@
+A thread-local variable's address is that of what is four bytes below it.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/x86/encode/control.rs
++++ b/src/x86/encode/control.rs
+@@ -54,7 +54,7 @@ impl Encoder {
+             offset: self.buf.len(),
+             kind: RelocKind::TpOff32,
+             symbol: symbol.to_string(),
+-            addend: 0,
++            addend: -4,
+         });
+         self.emit_le32(0);
+     }

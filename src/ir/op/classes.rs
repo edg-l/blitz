@@ -206,6 +206,7 @@ impl PseudoOp {
             PseudoOp::XmmSpillLoad(_) => XMM,
             PseudoOp::StackAddr(_)
             | PseudoOp::GlobalAddr(_)
+            | PseudoOp::ThreadLocalAddr(..)
             | PseudoOp::SpillLoad(_)
             | PseudoOp::SpillStore(_)
             | PseudoOp::XmmSpillStore(_)
@@ -224,6 +225,7 @@ impl PseudoOp {
             PseudoOp::XmmSpillStore(_) => Some(XMM),
             PseudoOp::StackAddr(_)
             | PseudoOp::GlobalAddr(_)
+            | PseudoOp::ThreadLocalAddr(..)
             | PseudoOp::SpillLoad(_)
             | PseudoOp::XmmSpillLoad(_)
             | PseudoOp::CallResult(..)

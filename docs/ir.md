@@ -420,6 +420,10 @@ A `Placement` says where a function or a global goes: `Function::placement` and
 linker script can then put the section where it has to be. `whole_program` keeps a function
 that has a section of its own.
 
+A global with `thread_local` set exists once per thread. Its address is `thread_local_addr`, not
+`global_addr`: with `TlsModel::LocalExec` when the program defines it, and with `InitialExec`
+when a shared library may. Neither works in code that is itself for a shared library.
+
 ## When something is wrong
 
 `finalize` reports `NoTerminator`, `BlockAlreadyTerminated`, `TypeMismatch`,

@@ -76,6 +76,7 @@ impl Parser {
             } else {
                 let mut attributes = Attributes::default();
                 p.parse_attributes(&mut attributes)?;
+                let thread_local = p.take_thread_local();
 
                 // Save position to disambiguate function vs global variable.
                 let save_pos = p.pos;
@@ -84,7 +85,7 @@ impl Parser {
                 let name_span = *p.span();
                 let name = p.expect_ident("identifier")?;
 
-                if p.at(Token::LParen) {
+                if p.at(Token::LParen) && !thread_local {
                     // Function definition or forward declaration: restore and re-parse.
                     p.pos = save_pos;
                     match p.parse_function_or_forward_decl(attributes)? {
@@ -134,6 +135,7 @@ impl Parser {
                         ty,
                         init,
                         placement: attributes.placement,
+                        thread_local,
                         span: name_span,
                     });
                 }
@@ -462,10 +464,11 @@ impl Parser {
     fn parse_extern(&mut self) -> Result<ExternItem, TinyErr> {
         let extern_span = *self.span();
         self.expect(Token::Extern)?;
+        let thread_local = self.take_thread_local();
         let ty = self.parse_type()?;
         let name = self.expect_ident("identifier")?;
 
-        if self.at(Token::LParen) {
+        if self.at(Token::LParen) && !thread_local {
             // Extern function declaration: extern <type> <name>(<params>);
             let (params, variadic) = self.parse_param_list()?;
             let params = params.into_iter().map(|p| p.ty).collect();
@@ -485,6 +488,7 @@ impl Parser {
             Ok(ExternItem::Global(ExternGlobalVar {
                 name,
                 ty,
+                thread_local,
                 span: extern_span,
             }))
         }
@@ -552,6 +556,16 @@ impl Parser {
         }
         self.expect(Token::RParen)?;
         Ok((params, variadic))
+    }
+
+    /// Whether a `_Thread_local` is next (C11, section 6.7.1), or gcc's name for it, which
+    /// is then taken.
+    fn take_thread_local(&mut self) -> bool {
+        let found = matches!(self.peek(), Token::Ident(s) if matches!(s.as_str(), "_Thread_local" | "__thread"));
+        if found {
+            self.advance();
+        }
+        found
     }
 
     /// Reads any number of `__attribute__((...))` into `attributes`.

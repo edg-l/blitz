@@ -65,9 +65,12 @@ impl<'b> FnCtx<'b> {
                     Ok(Place::memory(self.builder.stack_addr(slot), &ty))
                 } else if let Some(&var) = self.locals.get(name) {
                     Ok(Place::Local(var, self.local_types[name].clone()))
-                } else if let Some(ty) = self.global_types.get(name) {
-                    let ty = ty.clone();
-                    Ok(Place::memory(self.builder.global_addr(name), &ty))
+                } else if let Some(global) = self.global_types.get(name) {
+                    let address = match global.thread_local {
+                        Some(model) => self.builder.thread_local_addr(name, model),
+                        None => self.builder.global_addr(name),
+                    };
+                    Ok(Place::memory(address, &global.ty))
                 } else {
                     Err(err(span, format!("undefined variable '{name}'")))
                 }

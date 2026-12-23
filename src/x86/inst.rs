@@ -766,6 +766,22 @@ pub enum MachInst {
         dst: Operand,
         symbol: String,
     },
+
+    // ── Thread-local variables ───────────────────────────────────────────────
+    /// MOV dst, FS:[0] -- the thread pointer, which is stored where it points to.
+    LoadThreadPointer {
+        dst: Operand,
+    },
+    /// LEA dst, [dst + symbol@tpoff] -- from the thread pointer to a variable.
+    LeaThreadLocal {
+        dst: Operand,
+        symbol: String,
+    },
+    /// MOV dst, [RIP + symbol@gottpoff] -- a variable's distance from the thread pointer.
+    LoadThreadOffset {
+        dst: Operand,
+        symbol: String,
+    },
 }
 
 // ── Register effects ─────────────────────────────────────────────────────────
@@ -950,7 +966,10 @@ impl MachInst {
             MachInst::Pop { dst } => collect(&[dst]),
             MachInst::Idiv { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::Div { .. } => vec![Reg::RAX, Reg::RDX],
-            MachInst::LeaRipRelative { dst, .. } => collect(&[dst]),
+            MachInst::LeaRipRelative { dst, .. }
+            | MachInst::LoadThreadPointer { dst }
+            | MachInst::LeaThreadLocal { dst, .. }
+            | MachInst::LoadThreadOffset { dst, .. } => collect(&[dst]),
             MachInst::CallDirect { .. } | MachInst::CallIndirect { .. } => {
                 let mut v: Vec<Reg> = CALLER_SAVED_GPR.to_vec();
                 v.extend(CALLER_SAVED_XMM);
@@ -1119,7 +1138,10 @@ impl MachInst {
                 v.extend([Reg::RAX, Reg::RDX]);
                 v
             }
-            MachInst::LeaRipRelative { .. } => Vec::new(),
+            MachInst::LeaRipRelative { .. }
+            | MachInst::LoadThreadPointer { .. }
+            | MachInst::LoadThreadOffset { .. } => Vec::new(),
+            MachInst::LeaThreadLocal { dst, .. } => collect(&[dst]),
             MachInst::CallDirect { reads, .. } | MachInst::TailCallDirect { reads, .. } => {
                 reads.clone()
             }

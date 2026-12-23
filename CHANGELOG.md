@@ -20,6 +20,9 @@
 - A function or a global can go to a section of its own and have a larger alignment:
   `Function::placement` and `GlobalInfo::placement`, which replaces `GlobalInfo::align`.
   tinyc has `__attribute__((section("name"), aligned(4096)))`.
+- Thread-local variables: `GlobalInfo::thread_local` for one the module defines, and
+  `FunctionBuilder::thread_local_addr` for its address. tinyc has `_Thread_local` and
+  `__thread`.
 - `ObjectFile::append_code` adds a function that is machine code already. tinyc has
   `__attribute__((naked))` functions with it, whose body is `asm` statements.
 - Assembly inside a function. `FunctionBuilder::machine_code` runs a `MachineCode`: bytes, the

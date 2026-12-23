@@ -27,6 +27,48 @@ impl Encoder {
         self.emit_symbol(RelocKind::PC32, symbol);
     }
 
+    // ── Thread-local variables ─────────────────────────────────────────────
+
+    /// MOV dst, FS:[0]. Encoding: 64 REX.W 8B /r with a SIB byte that has neither a base nor
+    /// an index, since the short form of an absolute address is relative to RIP.
+    pub fn encode_load_thread_pointer(&mut self, dst: Reg) {
+        let d = dst.hw_enc();
+        self.emit_byte(0x64);
+        self.emit_rex(true, d, 0, 0);
+        self.emit_byte(0x8B);
+        self.emit_modrm(0b00, d, 4);
+        self.emit_byte(0x25);
+        self.emit_le32(0);
+    }
+
+    /// LEA dst, [dst + disp32] with a TPOFF32 relocation for `symbol`.
+    pub fn encode_lea_thread_local(&mut self, dst: Reg, symbol: &str) {
+        let d = dst.hw_enc();
+        self.emit_rex(true, d, 0, d);
+        self.emit_byte(0x8D);
+        self.emit_modrm(0b10, d, d);
+        if d & 7 == Reg::RSP.hw_enc() {
+            self.emit_byte(0x24); // SIB: that base alone.
+        }
+        self.relocations.push(Reloc {
+            offset: self.buf.len(),
+            kind: RelocKind::TpOff32,
+            symbol: symbol.to_string(),
+            addend: 0,
+        });
+        self.emit_le32(0);
+    }
+
+    /// MOV dst, [RIP + disp32] with a GOTTPOFF relocation for `symbol`. The linker makes it
+    /// `mov dst, imm32` when the program defines the variable.
+    pub fn encode_load_thread_offset(&mut self, dst: Reg, symbol: &str) {
+        let d = dst.hw_enc();
+        self.emit_rex(true, d, 0, 0);
+        self.emit_byte(0x8B);
+        self.emit_modrm(0b00, d, 5);
+        self.emit_symbol(RelocKind::GotTpOff, symbol);
+    }
+
     // ── PUSH / POP ────────────────────────────────────────────────────────
 
     pub fn encode_push(&mut self, src: Reg) {

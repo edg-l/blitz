@@ -21,6 +21,8 @@ pub(super) enum Contents {
     Code,
     ReadOnly,
     Writable,
+    /// What each thread's copy of the thread-local variables starts out as.
+    ThreadLocal,
 }
 
 /// A section, filled.
@@ -93,12 +95,17 @@ impl<'a> Layout<'a> {
             layout.rodata.push(placed);
         }
         // `.data` comes before `.bss`, which takes no room in a program's file when it is last.
-        let (initialized, zeroed): (Vec<_>, Vec<_>) =
-            globals.iter().partition(|global| global.init.is_some());
-        for (globals, usual) in [(initialized, ".data"), (zeroed, ".bss")] {
+        for (contents, usual, thread_local, initialized) in [
+            (Contents::ThreadLocal, ".tdata", true, true),
+            (Contents::ThreadLocal, ".tbss", true, false),
+            (Contents::Writable, ".data", false, true),
+            (Contents::Writable, ".bss", false, false),
+        ] {
             for global in globals {
-                let placed = layout.global(global, Contents::Writable, usual);
-                layout.globals.push(placed);
+                if (global.thread_local, global.init.is_some()) == (thread_local, initialized) {
+                    let placed = layout.global(global, contents, usual);
+                    layout.globals.push(placed);
+                }
             }
         }
         for section in &mut layout.sections {
@@ -191,6 +198,7 @@ mod tests {
             name: name.into(),
             size,
             placement: Placement::aligned(align),
+            thread_local: false,
             init: init.map(<[u8]>::to_vec),
         }
     }

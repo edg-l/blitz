@@ -88,6 +88,7 @@ pub(crate) fn c_string(name: &str, text: &str) -> GlobalInfo {
         name: name.into(),
         size: bytes.len(),
         placement: Placement::default(),
+        thread_local: false,
         init: Some(bytes),
     }
 }

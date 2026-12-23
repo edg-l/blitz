@@ -28,6 +28,10 @@ pub enum RelocKind {
     Abs32S,
     /// 32-bit absolute, zero-extended
     Abs32,
+    /// A thread-local variable's distance from the thread pointer, 32-bit signed
+    TpOff32,
+    /// 32-bit PC-relative, to where that distance is stored
+    GotTpOff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,6 +556,13 @@ impl Encoder {
             MachInst::MovqFromXmm { dst, src } => self.encode_movq_from_xmm(reg(dst), reg(src)),
             MachInst::LeaRipRelative { dst, symbol } => {
                 self.encode_lea_rip_relative(reg(dst), symbol)
+            }
+            MachInst::LoadThreadPointer { dst } => self.encode_load_thread_pointer(reg(dst)),
+            MachInst::LeaThreadLocal { dst, symbol } => {
+                self.encode_lea_thread_local(reg(dst), symbol)
+            }
+            MachInst::LoadThreadOffset { dst, symbol } => {
+                self.encode_load_thread_offset(reg(dst), symbol)
             }
         }
     }

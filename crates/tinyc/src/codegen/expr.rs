@@ -278,6 +278,7 @@ impl<'b> FnCtx<'b> {
                             name: label.clone(),
                             size: data.len(),
                             placement: Placement::default(),
+                            thread_local: false,
                             init: Some(data.clone()),
                         });
 

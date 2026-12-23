@@ -1271,6 +1271,38 @@ fn sse2_integer_encodings_match_the_assembler() {
     assert_eq!(e.relocations[0].addend, -4);
 }
 
+/// The bytes are the assembler's.
+#[test]
+fn thread_local_addresses() {
+    let mut e = enc();
+    e.encode_load_thread_pointer(Reg::RAX);
+    check(&e.buf, &[0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]);
+    let mut e = enc();
+    e.encode_load_thread_pointer(Reg::R12);
+    check(&e.buf, &[0x64, 0x4C, 0x8B, 0x24, 0x25, 0, 0, 0, 0]);
+
+    // R12 as a base takes a SIB byte, and R13 does not.
+    for (reg, code) in [
+        (Reg::RAX, &[0x48, 0x8D, 0x80][..]),
+        (Reg::R12, &[0x4D, 0x8D, 0xA4, 0x24]),
+        (Reg::R13, &[0x4D, 0x8D, 0xAD]),
+    ] {
+        let mut e = enc();
+        e.encode_lea_thread_local(reg, "x");
+        check(&e.buf, &[code, &[0; 4]].concat());
+        let reloc = &e.relocations[0];
+        let found = (reloc.kind.clone(), reloc.offset, reloc.addend);
+        assert_eq!(found, (RelocKind::TpOff32, code.len(), 0));
+    }
+
+    let mut e = enc();
+    e.encode_load_thread_offset(Reg::R11, "x");
+    check(&e.buf, &[0x4C, 0x8B, 0x1D, 0, 0, 0, 0]);
+    let reloc = &e.relocations[0];
+    let found = (reloc.kind.clone(), reloc.offset, reloc.addend);
+    assert_eq!(found, (RelocKind::GotTpOff, 3, -4));
+}
+
 // ALU with a memory operand ───────────────────────────────────────────────
 
 /// Checked against `as`, which writes the 16-bit form with its two legacy prefixes

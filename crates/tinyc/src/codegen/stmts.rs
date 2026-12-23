@@ -10,13 +10,13 @@ use crate::error::TinyErr;
 
 use super::describe::SourceTypes;
 use super::structs::{StructRegistry, emit_struct_copy, type_alignment, type_byte_size};
-use super::{FnCtx, LoopContext, err};
+use super::{FnCtx, Global, LoopContext, err};
 
 pub(super) fn compile_fn(
     fn_def: &FnDef,
     fn_sigs: &HashMap<String, super::FnSig>,
     struct_registry: &StructRegistry,
-    global_types: &HashMap<String, CType>,
+    global_types: &HashMap<String, Global>,
     strings: &mut super::StringPool,
     source_types: Option<&mut SourceTypes>,
 ) -> Result<Function, TinyErr> {

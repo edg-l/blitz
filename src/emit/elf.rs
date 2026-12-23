@@ -22,6 +22,7 @@ pub const SHF_WRITE: u64 = 0x1;
 pub const SHF_ALLOC: u64 = 0x2;
 pub const SHF_EXECINSTR: u64 = 0x4;
 pub const SHF_INFO_LINK: u64 = 0x40;
+pub const SHF_TLS: u64 = 0x400;
 
 // Symbol binding
 pub const STB_LOCAL: u8 = 0;
@@ -32,6 +33,7 @@ pub const STT_NOTYPE: u8 = 0;
 pub const STT_OBJECT: u8 = 1;
 pub const STT_FUNC: u8 = 2;
 pub const STT_SECTION: u8 = 3;
+pub const STT_TLS: u8 = 6;
 
 // Relocation types
 pub const R_X86_64_64: u32 = 1;
@@ -39,6 +41,9 @@ pub const R_X86_64_PC32: u32 = 2;
 pub const R_X86_64_PLT32: u32 = 4;
 pub const R_X86_64_32: u32 = 10;
 pub const R_X86_64_32S: u32 = 11;
+pub const R_X86_64_DTPOFF64: u32 = 17;
+pub const R_X86_64_GOTTPOFF: u32 = 22;
+pub const R_X86_64_TPOFF32: u32 = 23;
 
 pub const SHN_UNDEF: u16 = 0;
 
@@ -267,10 +272,11 @@ impl SymbolTable {
         self.symbols.push(sym);
     }
 
-    pub fn add_object(&mut self, name_idx: u32, section: u16, offset: u64, size: u64) {
+    /// Adds a global variable, whose `kind` is `STT_OBJECT` or `STT_TLS`.
+    pub fn add_object(&mut self, name_idx: u32, kind: u8, section: u16, offset: u64, size: u64) {
         let sym = Elf64Sym {
             st_name: name_idx,
-            st_info: (STB_GLOBAL << 4) | STT_OBJECT,
+            st_info: (STB_GLOBAL << 4) | kind,
             st_other: 0,
             st_shndx: section,
             st_value: offset,
@@ -279,10 +285,11 @@ impl SymbolTable {
         self.symbols.push(sym);
     }
 
-    pub fn add_external(&mut self, name_idx: u32) {
+    /// Adds a symbol defined elsewhere, whose `kind` is `STT_NOTYPE` or `STT_TLS`.
+    pub fn add_external(&mut self, name_idx: u32, kind: u8) {
         let sym = Elf64Sym {
             st_name: name_idx,
-            st_info: (STB_GLOBAL << 4) | STT_NOTYPE,
+            st_info: (STB_GLOBAL << 4) | kind,
             st_other: 0,
             st_shndx: SHN_UNDEF,
             st_value: 0,

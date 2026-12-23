@@ -353,7 +353,7 @@ fn pseudo(op: &PseudoOp, operands: &Operands) -> Type {
             operands.count(0);
             ty.clone()
         }
-        PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_) => {
+        PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_) | PseudoOp::ThreadLocalAddr(..) => {
             operands.count(0);
             Type::I64
         }

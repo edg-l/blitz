@@ -4,6 +4,7 @@ use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::function::{Function, Placement, StackSlot};
+use blitzgen::ir::op::TlsModel;
 use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
@@ -29,6 +30,13 @@ mod stmts;
 use stmts::compile_fn;
 mod expr;
 mod place;
+
+/// A global variable, as the code that uses it has to know it.
+pub(super) struct Global {
+    pub(super) ty: CType,
+    /// How to find it, when every thread has its own.
+    pub(super) thread_local: Option<TlsModel>,
+}
 
 pub struct Codegen {
     pub functions: Vec<Function>,
@@ -129,7 +137,7 @@ impl Codegen {
         let mut functions = Vec::new();
         let mut globals = Vec::new();
         let mut strings = StringPool::default();
-        let mut global_types: HashMap<String, CType> = HashMap::new();
+        let mut global_types: HashMap<String, Global> = HashMap::new();
 
         // Process global variable declarations.
         for gvar in &program.global_vars {
@@ -166,9 +174,14 @@ impl Codegen {
                     align: align.max(gvar.placement.align),
                     ..gvar.placement.clone()
                 },
+                thread_local: gvar.thread_local,
                 init,
             });
-            global_types.insert(gvar.name.clone(), gvar.ty.clone());
+            let global = Global {
+                ty: gvar.ty.clone(),
+                thread_local: gvar.thread_local.then_some(TlsModel::LocalExec),
+            };
+            global_types.insert(gvar.name.clone(), global);
             if let Some(types) = &mut source_types {
                 source_globals.push(GlobalVariable {
                     name: gvar.name.clone(),
@@ -189,7 +202,11 @@ impl Codegen {
                     format!("duplicate global variable '{}'", ext_gvar.name),
                 ));
             }
-            global_types.insert(ext_gvar.name.clone(), ext_gvar.ty.clone());
+            let global = Global {
+                ty: ext_gvar.ty.clone(),
+                thread_local: ext_gvar.thread_local.then_some(TlsModel::InitialExec),
+            };
+            global_types.insert(ext_gvar.name.clone(), global);
             extern_global_names.push(ext_gvar.name.clone());
         }
 
@@ -229,7 +246,7 @@ pub(super) struct FnCtx<'b> {
     pub(super) fn_return_type: CType,
     pub(super) fn_signatures: &'b HashMap<String, FnSig>,
     pub(super) struct_registry: &'b StructRegistry,
-    pub(super) global_types: &'b HashMap<String, CType>,
+    pub(super) global_types: &'b HashMap<String, Global>,
     pub(super) loop_stack: Vec<LoopContext>,
     pub(super) strings: &'b mut StringPool,
     /// The types described to debuggers, when variables are.
@@ -243,7 +260,7 @@ impl<'b> FnCtx<'b> {
         fn_signatures: &'b HashMap<String, FnSig>,
         addressed_vars: HashSet<String>,
         struct_registry: &'b StructRegistry,
-        global_types: &'b HashMap<String, CType>,
+        global_types: &'b HashMap<String, Global>,
         strings: &'b mut StringPool,
     ) -> Self {
         FnCtx {

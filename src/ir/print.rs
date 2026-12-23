@@ -161,6 +161,7 @@ pub fn fmt_op(op: &Op) -> String {
 
         // Global address
         Op::Pseudo(PseudoOp::GlobalAddr(name)) => format!("global_addr(\"{}\")", name),
+        Op::Pseudo(PseudoOp::ThreadLocalAddr(name, _)) => format!("thread_local_addr(\"{name}\")"),
 
         // x86 conversion ops
         Op::Mach(MachOp::X86Movsx { from, to }) => format!("x86_movsx({from:?} -> {to:?})"),

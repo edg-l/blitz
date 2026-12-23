@@ -387,6 +387,17 @@ pub enum MachOp {
 /// barrier liveness and terminator arguments through scheduling and allocation.
 /// Several define no value at all (`Op::has_no_result`), and a structure that
 /// assumes an op defines one is where every bug in this area has come from.
+/// How a function finds a thread-local variable's distance from the thread pointer (ELF
+/// Handling for Thread-Local Storage, chapter 4). Both are for a program's own code and not
+/// for a shared library's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TlsModel {
+    /// The program itself defines the variable, and the linker knows the distance.
+    LocalExec,
+    /// A shared library may define it, and the distance is read from a table.
+    InitialExec,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PseudoOp {
     // ── Stack slot address ─────────────────────────────────────────────────────
@@ -398,6 +409,10 @@ pub enum PseudoOp {
     /// Address of a global variable by name. Zero children, returns I64.
     /// Lowered to LEA [RIP + symbol].
     GlobalAddr(String),
+
+    /// Address of the running thread's copy of a thread-local variable. Zero children,
+    /// returns I64. A function runs on one thread, so it is the same throughout.
+    ThreadLocalAddr(String, TlsModel),
 
     // ── Load result placeholder ───────────────────────────────────────────────
     /// Placeholder node representing the result of a Load effectful op.
@@ -829,6 +844,7 @@ impl Op {
                 | Op::Pure(PureOp::Fconst(_, _))
                 | Op::Pseudo(PseudoOp::StackAddr(_))
                 | Op::Pseudo(PseudoOp::GlobalAddr(_))
+                | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))
         )
     }
 }

@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::x86::encode::{Reloc, RelocKind};
 
 use super::debug_info::{DebugFields, DebugInfo, DebugSection, DebugTarget, debug_info};
 use super::elf::{
     ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
-    R_X86_64_32S, R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, RelocationTable, SHF_ALLOC,
-    SHF_EXECINSTR, SHF_INFO_LINK, SHF_WRITE, SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS,
-    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, StringTable, SymbolTable,
+    R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF64, R_X86_64_GOTTPOFF, R_X86_64_PC32, R_X86_64_PLT32,
+    R_X86_64_TPOFF32, RelocationTable, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_TLS, SHF_WRITE,
+    SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STT_NOTYPE,
+    STT_OBJECT, STT_TLS, StringTable, SymbolTable,
 };
 use super::lines::{SourceMap, debug_line};
 use super::placement::{Contents, Layout, PlacedSection};
@@ -22,6 +23,8 @@ fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
         RelocKind::Abs64 => R_X86_64_64,
         RelocKind::Abs32S => R_X86_64_32S,
         RelocKind::Abs32 => R_X86_64_32,
+        RelocKind::TpOff32 => R_X86_64_TPOFF32,
+        RelocKind::GotTpOff => R_X86_64_GOTTPOFF,
     }
 }
 
@@ -44,6 +47,9 @@ pub struct GlobalInfo {
     pub name: String,
     pub size: usize,
     pub placement: Placement,
+    /// Whether every thread has its own, which code finds with
+    /// [`thread_local_addr`](crate::ir::builder::FunctionBuilder::thread_local_addr).
+    pub thread_local: bool,
     /// Its initial bytes. None when they are all zero.
     pub init: Option<Vec<u8>>,
 }
@@ -133,6 +139,7 @@ impl Sections {
             Contents::Code => SHF_EXECINSTR,
             Contents::ReadOnly => 0,
             Contents::Writable => SHF_WRITE,
+            Contents::ThreadLocal => SHF_WRITE | SHF_TLS,
         };
         let kind = match &placed.bytes {
             None if placed.contents != Contents::Code => SHT_NOBITS,
@@ -246,6 +253,7 @@ impl DebugSections {
                 DebugTarget::Line => (self.first_symbol + 1, R_X86_64_32),
                 DebugTarget::Ranges => (self.first_symbol + 2, R_X86_64_32),
                 DebugTarget::Global(name) => (indices[name.as_str()], R_X86_64_64),
+                DebugTarget::ThreadLocal(name) => (indices[name.as_str()], R_X86_64_DTPOFF64),
             };
             table.add(*at as u64, symbol, kind, *offset as i64);
         }
@@ -403,12 +411,30 @@ impl ObjectFile {
             let (section, offset) = (placed[global.section], global.offset as u64);
             let GlobalInfo { name, size, .. } = global.item;
             indices.insert(name, symtab.len() as u32);
-            symtab.add_object(names.add(name), section, offset, *size as u64);
+            let kind = if global.item.thread_local {
+                STT_TLS
+            } else {
+                STT_OBJECT
+            };
+            symtab.add_object(names.add(name), kind, section, offset, *size as u64);
         }
+        let is_thread_local =
+            |reloc: &&Reloc| matches!(reloc.kind, RelocKind::TpOff32 | RelocKind::GotTpOff);
+        let thread_local: HashSet<&str> = self
+            .relocations
+            .iter()
+            .filter(is_thread_local)
+            .map(|reloc| reloc.symbol.as_str())
+            .collect();
         for name in &self.externals {
             if !indices.contains_key(name.as_str()) {
                 indices.insert(name, symtab.len() as u32);
-                symtab.add_external(names.add(name));
+                let kind = if thread_local.contains(name.as_str()) {
+                    STT_TLS
+                } else {
+                    STT_NOTYPE
+                };
+                symtab.add_external(names.add(name), kind);
             }
         }
         (symtab, indices)

@@ -54,6 +54,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
         ) | Op::Pseudo(
             PseudoOp::StackAddr(..)
                 | PseudoOp::GlobalAddr(..)
+                | PseudoOp::ThreadLocalAddr(..)
                 | PseudoOp::SpillStore(..)
                 | PseudoOp::SpillLoad(..)
                 | PseudoOp::XmmSpillStore(..)

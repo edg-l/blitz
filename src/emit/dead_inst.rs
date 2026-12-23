@@ -66,6 +66,17 @@ fn is_pure_value_move(inst: &MachInst, frame_pointer: bool) -> bool {
             dst: Operand::Reg(d),
             ..
         }
+        | MachInst::LoadThreadPointer {
+            dst: Operand::Reg(d),
+        }
+        | MachInst::LeaThreadLocal {
+            dst: Operand::Reg(d),
+            ..
+        }
+        | MachInst::LoadThreadOffset {
+            dst: Operand::Reg(d),
+            ..
+        }
         | MachInst::MovsdRR {
             dst: Operand::Reg(d),
             src: Operand::Reg(_),

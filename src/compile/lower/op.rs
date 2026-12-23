@@ -1,7 +1,7 @@
 //! The instructions of one pure op, given the registers the allocator chose.
 
 use crate::ir::condcode::CondCode;
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{MachOp, Op, PseudoOp, PureOp, TlsModel};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, SseOp};
 use crate::x86::abi::SCRATCH_GPR;
@@ -72,6 +72,9 @@ impl PlacedOp<'_> {
                 dst: Operand::Reg(self.dst()?),
                 symbol: symbol.clone(),
             }]),
+            Op::Pseudo(PseudoOp::ThreadLocalAddr(symbol, model)) => {
+                Ok(thread_local_addr(self.dst()?, symbol, *model))
+            }
             Op::Pseudo(_) => Err("a pseudo-op has no instruction of its own".into()),
         }
     }
@@ -573,6 +576,36 @@ impl PlacedOp<'_> {
     }
 }
 
+/// The address of a thread-local variable. None of this writes a flag, since the address can
+/// be computed again at any point.
+fn thread_local_addr(dst: Reg, symbol: &str, model: TlsModel) -> Vec<MachInst> {
+    let pointer = MachInst::LoadThreadPointer {
+        dst: Operand::Reg(dst),
+    };
+    let symbol = symbol.to_string();
+    match model {
+        TlsModel::LocalExec => vec![
+            pointer,
+            MachInst::LeaThreadLocal {
+                dst: Operand::Reg(dst),
+                symbol,
+            },
+        ],
+        TlsModel::InitialExec => vec![
+            MachInst::LoadThreadOffset {
+                dst: Operand::Reg(SCRATCH_GPR),
+                symbol,
+            },
+            pointer,
+            MachInst::Lea {
+                size: OpSize::S64,
+                dst: Operand::Reg(dst),
+                addr: Addr::new(Some(dst), Some(SCRATCH_GPR), 1, 0),
+            },
+        ],
+    }
+}
+
 fn clobbers_operand_1(reg: Reg) -> String {
     format!(
         "the result shares operand 1's register {reg:?}, which the copy of operand 0 \
@@ -618,6 +651,39 @@ mod tests {
                     size: OpSize::S32,
                     dst: Operand::Reg(Reg::RCX),
                     src: Operand::Reg(SCRATCH_GPR),
+                },
+            ]
+        );
+    }
+
+    /// An `add` would do for the last step but writes the flags, which something may be
+    /// waiting for where the address is computed again.
+    #[test]
+    fn a_thread_local_address_is_made_of_moves_and_lea() {
+        let dst = || Operand::Reg(Reg::RCX);
+        let symbol = || "x".to_string();
+        assert_eq!(
+            thread_local_addr(Reg::RCX, "x", TlsModel::LocalExec),
+            [
+                MachInst::LoadThreadPointer { dst: dst() },
+                MachInst::LeaThreadLocal {
+                    dst: dst(),
+                    symbol: symbol(),
+                },
+            ]
+        );
+        assert_eq!(
+            thread_local_addr(Reg::RCX, "x", TlsModel::InitialExec),
+            [
+                MachInst::LoadThreadOffset {
+                    dst: Operand::Reg(SCRATCH_GPR),
+                    symbol: symbol(),
+                },
+                MachInst::LoadThreadPointer { dst: dst() },
+                MachInst::Lea {
+                    size: OpSize::S64,
+                    dst: dst(),
+                    addr: Addr::new(Some(Reg::RCX), Some(SCRATCH_GPR), 1, 0),
                 },
             ]
         );

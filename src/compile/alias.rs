@@ -15,7 +15,8 @@ use crate::ir::types::Type;
 pub enum AddrBase {
     /// Address derived from stack slot N (`Op::Pseudo(PseudoOp::StackAddr(n))`).
     StackSlot(u32),
-    /// Address derived from a global symbol (`Op::Pseudo(PseudoOp::GlobalAddr(sym))`).
+    /// Address derived from a global symbol (`PseudoOp::GlobalAddr`), or from the running
+    /// thread's copy of a thread-local one (`PseudoOp::ThreadLocalAddr`).
     Global(String),
     /// Unknown or un-categorizable base (conservative).
     Unknown,
@@ -90,7 +91,9 @@ impl AliasInfo {
         match op {
             // ── Address-producing ops: propagate base ─────────────────────────
             Op::Pseudo(PseudoOp::StackAddr(n)) => AddrBase::StackSlot(*n),
-            Op::Pseudo(PseudoOp::GlobalAddr(sym)) => AddrBase::Global(sym.clone()),
+            Op::Pseudo(PseudoOp::GlobalAddr(sym) | PseudoOp::ThreadLocalAddr(sym, _)) => {
+                AddrBase::Global(sym.clone())
+            }
 
             Op::Pure(PureOp::Add) => {
                 // Propagate if exactly one side has a known base.

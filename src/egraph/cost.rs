@@ -117,7 +117,7 @@ impl CostModel {
             Op::Pseudo(PseudoOp::StackAddr(..)) => 0.0,
 
             // ── Global variable address: free (LEA [RIP+disp32] emitted during lowering) ──
-            Op::Pseudo(PseudoOp::GlobalAddr(_)) => 0.0,
+            Op::Pseudo(PseudoOp::GlobalAddr(_) | PseudoOp::ThreadLocalAddr(..)) => 0.0,
 
             // ── Block parameters: free (value comes from predecessor block) ──────────
             Op::Pure(PureOp::BlockParam(..)) => 0.0,

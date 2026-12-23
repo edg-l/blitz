@@ -995,9 +995,9 @@ impl<'a> Run<'a> {
             // Defined where the instruction runs.
             Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..)) => None,
             Op::Pseudo(PseudoOp::StackAddr(slot)) => Some(Value::Int(self.shape.slot_base(*slot))),
-            Op::Pseudo(PseudoOp::GlobalAddr(name)) => Some(Value::Int(
-                GLOBAL_REGION + ((digest(name) % (1 << 14)) << 30),
-            )),
+            Op::Pseudo(PseudoOp::GlobalAddr(name) | PseudoOp::ThreadLocalAddr(name, _)) => Some(
+                Value::Int(GLOBAL_REGION + ((digest(name) % (1 << 14)) << 30)),
+            ),
             op => {
                 let mut vals = Vec::with_capacity(node.children.len());
                 let mut widths = Vec::with_capacity(node.children.len());
