@@ -1,7 +1,7 @@
 //! Counted loops done a vector at a time.
 //!
 //! One shape, which the byte copy and the byte fill are both cases of: a loop
-//! whose body is a straight line, or branches around values alone ([`flatten`]), whose only effects are loads
+//! whose body is a straight line, or has branches [`flatten`] can take, whose only effects are loads
 //! and stores `a[i] = f(...)` stepping a whole number of elements, and where
 //! every `f` is built from the counter, values the loop does not change,
 //! constants and those loads. Each store becomes a store of sixteen bytes, its value the same
@@ -53,7 +53,8 @@
 //! An `if` whose arms only compute is a choice every lane makes for itself: both
 //! arms run and a compare mask picks. [`flatten`] says such a body as one
 //! straight line with a `Select` for each choice, and a reduction one arm steps
-//! and the other leaves alone combines the identity there. A comparison reads
+//! and the other leaves alone combines the identity there. A store one arm makes puts
+//! back what the element held in the other lanes. A comparison reads
 //! whole values rather than low bits, so the values compared must be a lane
 //! wide, or extended from one that is.
 //!
@@ -119,7 +120,6 @@ use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::Lanes;
 
-use super::alias::AliasInfo;
 use super::cfg::predecessor_indices;
 use super::dependence::{Access, OverlapCheck, overlap_checks};
 use super::indvar::{
@@ -136,7 +136,7 @@ mod repeat;
 mod splice;
 mod translate;
 
-use flatten::{Body, Joins, body_of};
+use flatten::{Body, Frame, Joins, body_of};
 use group::{Group, group_moves, groups_of};
 use reduce::{Reduction, ReductionKind, reductions_of};
 use splice::splice;
@@ -153,7 +153,7 @@ enum Outcome {
 /// Vectorize every loop that has the shape. Returns how many were.
 pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     let trace = crate::trace::enabled_for("vectorize", &func.name);
-    let alias = AliasInfo::new();
+    let frame = Frame::default();
     let mut count = 0usize;
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
@@ -188,10 +188,10 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
             l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
         });
         let done_how = if holds_a_loop {
-            outer::vectorize_outer(func, egraph, &loop_info, &loops, &alias)
+            outer::vectorize_outer(func, egraph, &loop_info, &loops, &frame.alias)
                 .map(|(headers, how)| Outcome::Done(headers, how))
         } else {
-            vectorize_loop(func, egraph, &loop_info, &alias, may_gather)
+            vectorize_loop(func, egraph, &loop_info, &frame, may_gather)
         };
         if matches!(done_how, Ok(Outcome::NeedsGather)) {
             waiting.insert(header_id);
@@ -582,7 +582,7 @@ fn vectorize_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
-    alias: &AliasInfo,
+    frame: &Frame,
     may_gather: bool,
 ) -> Result<Outcome, String> {
     // The entry block has no predecessor outside the loop, so there is nowhere
@@ -592,11 +592,15 @@ fn vectorize_loop(
     }
     // Shape first: `header_edges` can insert a preheader, and that is wasted
     // on a loop refused for its body.
-    body_of(func, egraph, loop_info)?;
+    body_of(func, egraph, loop_info, frame)?;
     let edges = header_edges(func, egraph, loop_info).ok_or("no single preheader")?;
     let counter = counter_of(func, egraph, loop_info, edges.preheader_idx)
         .ok_or("no counter stepped by one to a limit the loop does not change")?;
-    let Body { effects, joins } = body_of(func, egraph, loop_info)?;
+    let Body {
+        effects,
+        joins,
+        branch_store,
+    } = body_of(func, egraph, loop_info, frame)?;
     let reductions = reductions_of(func, egraph, loop_info, &joins)?;
     let store_lanes: Vec<Lanes> = effects
         .iter()
@@ -654,7 +658,7 @@ fn vectorize_loop(
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
-    let checks = overlap_checks(&accesses, &iv, per_vector, alias, egraph)
+    let checks = overlap_checks(&accesses, &iv, per_vector, &frame.alias, egraph)
         .map_err(|conflict| conflict.to_string())?;
 
     // A group that reads past its last member reads into the record after the
@@ -712,6 +716,9 @@ fn vectorize_loop(
         egraph.add_upper_bound(counter, largest);
     }
     count_shape(&plan, spliced);
+    if branch_store {
+        crate::trace::fired("vec-branch-store");
+    }
     let copies = plan.counter.vectors(per_vector, over_reads).map_or(1, |n| {
         let lane_loads = gathers * lanes.count() as usize;
         repeat::copies(n, effects.len() + lane_loads + plan.reductions.len())

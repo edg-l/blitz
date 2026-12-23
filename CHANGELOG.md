@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A loop whose `if` and `else` both store to one element is vectorized, and runs about 4 times
+  faster. So is one where only the `if` stores, if the element is in a local array no other
+  code can reach or was stored to earlier in the same round.
+
+### Added
+
+- `CompileOptions` has a new field, `enable_store_join`.
+
 ## 0.3.0 (2026-12-23)
 
 Faster code: 21% fewer cycles than `gcc -O2` over the 24 benchmark loops, where 0.2.2 was

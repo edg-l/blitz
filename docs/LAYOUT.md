@@ -13,6 +13,9 @@ Source (C via tinyc)
      function)
   -> Function inlining (-O1; off at -O0)
   -> DCE pass 1 (both levels; unreachable block elimination after inlining)
+  -> Store joining (-O1; stores to one address that end every way into a join
+     become one store at the join; before forwarding, which hands its value on,
+     and again after SCCP)
   -> Store-to-load / load-to-load forwarding (-O1; intra-block)
   -> Dead store elimination (-O1; intra-block)
   -> Branch on a materialized condition (-O1; a branch testing `select(c, 1,
@@ -129,10 +132,11 @@ Source (C via tinyc)
     one; `repeat.rs` up to four copies of its body per test of the counter;
     `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
-    `flatten.rs` a body's `if`s said as `Select`s, which become masks;
+    `flatten.rs` a body's `if`s said as `Select`s, which become masks, and a store in
+    an arm as one every lane makes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying
     across lanes): a loop whose body is a
-    straight line, or branches around values alone, storing `a[i] = f(...)` and reducing `p = p op g`,
+    straight line, or branches around values and stores, storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shifts, truncation,
     extension and a choice by a compare), with accesses grouped into records (fields of one stride,
@@ -155,6 +159,7 @@ Source (C via tinyc)
   - `branch_cond.rs` -- A branch on a condition read out as a value branches on the condition; the polarity rule is `egraph::algebraic::tested_condition`, shared with the rule that unwinds the same shape as a value
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s; which arms qualify and why is its module doc
+  - `store_join.rs` -- Stores to one address that end every way into a join become one at the join, of a parameter that carries the value, so the arms are left only a choice. On at -O1 (`BLITZ_PASSES=-store-join`)
   - `mask_sink.rs` -- A running total masked every iteration is masked where it is read, and only as far as the reader needs its high bits: which parameters form one total (a web), who reads it whole, and the rebuild of every value over it. After if-conversion, before the vectorizer. On at -O1 (`BLITZ_PASSES=-mask-sink`)
   - `unroll.rs` -- A short loop with constant ends becomes one copy of its body per iteration: an innermost one where that leaves the loop around it flat, and one around a loop that steps by its counter or multiplies by it, so that each copy has a constant stride; the header stays and receives the final values. On at -O1 (`BLITZ_PASSES=-unroll`)
   - `copy_loop.rs` -- What `specialize` and `unroll` share: a new name for everything a copied block defines, and operations rebuilt to read them
@@ -209,7 +214,7 @@ Source (C via tinyc)
   state variable), `gen_index.py` (array loops with subscripts with and against
   the counter, recurrences and two-level nests), `gen_mask.py` (masked running totals), `gen_tail.py` (functions
   calling themselves in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
-  (totals and stored values chosen by `if`s), `oracles.sh` (the
+  (totals and stored values chosen by `if`s, and stores in their arms), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 

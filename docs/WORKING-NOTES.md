@@ -44,25 +44,17 @@ wrong.
 A known bug comes before any item here. In order. Two threads run through it: close the gaps where the cause is known, and find
 where one target and one e-graph can do what gcc and clang do not.
 
-1. **A store in both arms.** `if (a[i] > 40) { b[i] = 40; } else { b[i] = a[i]; }` stays
-  scalar, and clang is 5.8 times faster on it (gcc 4.5). A store under a branch is refused, though one
-  of the two always runs. With a store in one arm only, clang is 1.6 times faster.
-  *First*: before if-conversion, replace stores of one address and type that end both arms
-  with one store at the join, of a parameter that carries the value. One arm alone needs
-  proof that the address is writable, such as an earlier store to it in the same round.
-  Time it with `bash ~/.cache/blitz-perf/compare_shapes.sh ~/.cache/blitz-perf/shapes <ref> <new>`:
-  `sat.c` is the case with both arms, `store_arm.c` the one with one.
-
-2. **Programs that are not ours.** Every number above is from 24 kernels written for this
+1. **Programs that are not ours.** Every number above is from 24 kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
   add them to the ranking as a separate corpus.
 
-3. **Vectorizer: what is left.** Legality is one rule
+2. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::window_conflict`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
   add/and/or/xor reduction chain is recognized and 32-bit lanes multiply.
-  An `if` whose arms only compute becomes a mask (`vectorize/flatten.rs`). Still refused:
-  a store under an `if`, a load there that nothing outside it repeats, a way out of the loop, a compare of 64-bit values (SSE2 has
+  An `if` becomes a mask (`vectorize/flatten.rs`), and a store in one arm puts back what was there. Still refused:
+  a store under an `if` with no `else` through a pointer (the memory may be read-only, or another
+  thread's; a masked store needs AVX), a load there that nothing outside it repeats, a way out of the loop, a compare of 64-bit values (SSE2 has
   none), a store at a stride no interleave
   covers (`transpose`'s column walk, 128 bytes, which `gcc -O2` and `clang -O2`
   leave scalar too), an access running against the counter (`a[n - i]`, which

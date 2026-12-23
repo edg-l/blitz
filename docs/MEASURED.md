@@ -51,6 +51,7 @@ measured still exists: names in older entries may be gone. Open work is in
 - [Outer-loop vectorization](#outer-loop-vectorization)
 - [A 32-bit lane multiply from `pmuludq`](#a-32-bit-lane-multiply-from-pmuludq)
 - [Branches in a vectorized body, as masks: 7.6%](#branches-in-a-vectorized-body-as-masks-76)
+- [Stores in the arms of a branch: 4 times](#stores-in-the-arms-of-a-branch-4-times)
 - [Records: interleaved loads and stores](#records-interleaved-loads-and-stores)
 - [Reductions over add, and, or, xor, and masked steps](#reductions-over-add-and-or-xor-and-masked-steps)
 - [Vectorizer legality as one dependence rule](#vectorizer-legality-as-one-dependence-rule)
@@ -410,6 +411,38 @@ this is where to use them.
 Control is kept as a tree of the branches taken, whose two sides merge once they are at
 one block. The first version matched nested diamonds, and refused every `a && b`, whose two
 tests share the arm that does nothing: 120 of 400 generated programs.
+
+
+## Stores in the arms of a branch: 4 times
+
+A store under a branch refused the loop. There are two answers, by whether every way through
+stores. `compile::store_join` moves stores that end every way into a join to the join, and the
+branch is left a choice of value. For a store in one arm, `vectorize::flatten` stores in every
+lane, putting back what the element held where the branch was not taken. Millions of cycles
+on the Zen 4 laptop, 1024 `int`s, 15 runs:
+
+```
+                                       before   after   gcc -O2   clang -O2
+if (a > 40) b = 40; else b = a;          95.3    21.9      26.6        20.3
+if (a > b) b = a - 1;                   103.3    28.3     104.7        71.3
+```
+
+No kernel and no older lit program holds either shape: all of them compile to the same code
+as before.
+
+**The one-arm form stays out of the scalar loop**, where it would trade a branch the predictor
+runs ahead of for a store that every later load of the element waits on.
+
+**A load does not make a store legal.** The memory may be read-only, or another thread's to
+write. So a store is added only where the round already stored to the element, or where the
+element is in a local whose address does not escape. A loop over pointer parameters with one
+arm stays scalar for that reason. SSE2's only masked store, `maskmovdqu`, writes around the
+cache and was not timed.
+
+What the round knows of an element has to be dropped at a store that may be to the same one.
+Two pointers cannot show a mistake there, since the loop compares them on entry; only one
+array indexed two ways can (`b[i]` and `b[i + 2 - 2]`), and `gen_cond.py` missed it until it
+spelled indices both ways.
 
 
 ## Unsigned counters and `!=` tests

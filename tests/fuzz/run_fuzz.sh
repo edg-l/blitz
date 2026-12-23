@@ -49,7 +49,8 @@
 # counter's type, which `compile::closed_form` replaces by their result.
 #
 # `cond` comes from gen_cond.py: loops whose totals and stored values depend on `if`s,
-# which `vectorize::flatten` turns into masks.
+# which `vectorize::flatten` turns into masks, with stores in the arms, which
+# `compile::store_join` moves to the join.
 #
 # The table at the end counts the programs of each shape whose -O1 compile used
 # each transform (`trace::TRANSFORMS`). A full sweep in which one is never used

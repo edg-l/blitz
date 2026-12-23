@@ -60,6 +60,7 @@ mod sccp;
 mod specialize;
 pub(crate) mod split;
 mod state;
+mod store_join;
 mod tail_call;
 mod tail_loop;
 mod terminator;

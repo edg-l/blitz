@@ -11,7 +11,9 @@ one to three totals under add, subtract, and, or, xor; right
 shifts, and short loops over an element's bits inside the loop; a condition or an arm that
 reads a value an earlier `if` chose; elements stored from a choice; lengths around a
 vector's; elements read once into a variable or again at each use, in the arms too; a
-cell read, stored to under a branch or in a short loop, and read again; and near misses, which are a total used as a condition, one reset in an
+cell read, stored to under a branch or in a short loop, and read again; elements stored
+in one arm, in both, along a chain or two to an arm, in an array the caller sees and in a
+local one, where a store the program does not make may be added; and near misses, which are a total used as a condition, one reset in an
 arm, a store in an arm, a way out, and a division in an arm.
 
 Free of undefined behavior by construction. Signed values stay under 2^20 wherever
@@ -239,6 +241,79 @@ class Gen:
         }[shape]
         return [read] + middle + [read], run
 
+    def arm_stores(self):
+        """Stores in the arms of a branch, to this round's element or the next one's, after
+        a read of the element, a store to it, both or neither. An index is now and then
+        spelled another way, which the compiler has to see may be the same element."""
+        r = self.r
+
+        respelled = r.choice([0, 0.2, 0.8])
+
+        def index(at):
+            by = r.choice([1, 2, 3])
+            return f"i + {by + at} - {by}" if r.random() < respelled else "i + 1" if at else "i"
+
+        def put(cells):
+            """Stores to the given cells, as text and effect."""
+            stores = [(at, *r.choice([self.element(), self.constant(False)])) for at in cells]
+
+            def run(e):
+                for at, _, f in stores:
+                    e["b"][e["i"] + at] = fit(self.ty, f(e))
+            return [f"b[{index(at)}] = {text};" for at, text, _ in stores], run
+
+        shape = r.choice(["one", "one", "both", "both", "chain", "pairs", "apart"])
+        cells = {"pairs": r.choice([[0, 1], [1, 0], [0, 0]])}.get(shape, [0])
+        yes = put(cells)
+        no = {"one": lambda: None, "apart": lambda: put([1]), "chain": lambda: put([0]),
+              "both": lambda: put([0]), "pairs": lambda: put(cells)}[shape]()
+        middle = put([0]) if shape == "chain" and r.random() < 0.7 else None
+        first, second = self.condition(), self.condition()
+        if r.random() < 0.6:
+            op, x = r.choice(list(COMPARE)), self.element()
+            first = f"{x[0]} {op} b[i]", lambda e: COMPARE[op](x[1](e), e["b"][e["i"]])
+        # What the early read found is out of date after the store that follows it.
+        early = self.kind and r.random() < 0.5
+        before = put([0]) if r.random() < (0.6 if early else 0.3) else None
+        flip = shape == "one" and r.random() < 0.3
+        after = self.kind and r.random() < 0.6
+
+        def total(e):
+            e["t0"] = fit(self.sum, COMBINE[self.kind[0]](e["t0"], e["b"][e["i"]] & 1023))
+        read = f"t0 = t0 {self.kind[0]} ({self.sum})(b[i] & 1023);" if self.kind else ""
+
+        def run(e):
+            if early:
+                total(e)
+            if before:
+                before[1](e)
+            taken = first[1](e)
+            if shape == "one":
+                if taken != flip:
+                    yes[1](e)
+            elif taken:
+                yes[1](e)
+            elif shape == "chain" and second[1](e):
+                if middle:
+                    middle[1](e)
+            else:
+                no[1](e)
+            if after:
+                total(e)
+        indent = lambda lines: ["    " + x for x in lines]
+        lines = ([read] if early else []) + (before[0] if before else [])
+        lines.append(f"if ({first[0]}) {{")
+        # An arm the frontend is given empty is still an arm.
+        lines += (["} else {"] + indent(yes[0])) if flip else indent(yes[0])
+        if shape == "chain":
+            lines += [f"}} else if ({second[0]}) {{"] + indent(middle[0] if middle else [])
+        if no:
+            lines += ["} else {"] + indent(no[0])
+        lines.append("}")
+        if after:
+            lines.append(read)
+        return lines, run
+
     def near_miss(self):
         r = self.r
         k = r.randrange(0, 60)
@@ -295,6 +370,9 @@ class Gen:
             if r.random() < 0.25:
                 # After the choice of `c`, which its condition may read.
                 parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.reread(r.randrange(totals)))
+        if r.random() < 0.4:
+            parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.arm_stores())
+            stores = stores and r.random() < 0.3
         if stores:
             (cond, yes, no), stored = self.pick()
             value = f"{cond} ? {yes} : {no}"
@@ -322,7 +400,7 @@ class Gen:
             end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i / 8 & 1))"
             return [f"    {name}[i] = (i * {k} + {k3}) % 120 {low};",
                     f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }"]
-        a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], [5] * 70
+        a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], list(range(70))
         starts = [r.choice([0, 1, 1000, -1 if self.sum == "int" else 77]) for _ in range(totals)]
         e = {"s": s, "b": b, **{f"t{t}": v for t, v in enumerate(starts)}}
         try:
@@ -340,7 +418,11 @@ class Gen:
         out = [f'    printf("{fmt}\\n", t{t});' for t in range(totals)]
         limit = str(n) if r.random() < 0.5 else "n"
         ty = self.ty
-        lines = [f"__attribute__((noinline)) void f({ty}* a, {ty}* w0, {ty}* b, int n, int s) {{"]
+        local = r.random() < 0.5
+        lines = [f"__attribute__((noinline)) void f({ty}* a, {ty}* w0, {ty}* {'out' if local else 'b'}, int n, int s) {{"]
+        if local:
+            lines += [f"    {ty} b[70];", "    for (int i = 0; i < 70; i = i + 1) {", "        b[i] = out[i];", "    }"]
+            out += ["    for (int i = 0; i < 70; i = i + 1) {", "        out[i] = b[i];", "    }"]
         lines += [f"    {self.sum} t{t} = {v};" for t, v in enumerate(starts)]
         lines.append(f"    for (int i = 0; i < {limit}; i = i + 1) {{")
         text = body[0]
@@ -354,7 +436,7 @@ class Gen:
         lines += ["        " + x for x in text] + ["    }"] + out + ["}", ""]
         lines += ["int main(int argc, char** argv) {", f"    {ty} a[70];", f"    {ty} w[70];", f"    {ty} b[70];",
                   "    for (int i = 0; i < 70; i = i + 1) {"]
-        lines += ["    " + x for x in fill("a", k1) + fill("w", k2)] + ["        b[i] = 5;", "    }"]
+        lines += ["    " + x for x in fill("a", k1) + fill("w", k2)] + ["        b[i] = i;", "    }"]
         lines += [f"    f(a, w, b, {n}, {s});", "    unsigned int check = 0;",
                   "    for (int i = 0; i < 70; i = i + 1) {",
                   "        check = check * 31 + (unsigned int)b[i];", "    }",

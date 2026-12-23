@@ -19,8 +19,8 @@ use super::cfg::{
 use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, branch_cond, carry, closed_form, dce, dse,
-    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, unroll,
-    vectorize,
+    forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, sccp, specialize, store_join,
+    unroll, vectorize,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -207,6 +207,14 @@ fn forward_loads(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions
     crate::verify::verify_stage(stage, func, egraph);
 }
 
+/// Moves stores that end every way into a join to the join.
+fn join_stores(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions, stage: &str) {
+    if opts.enable_store_join && store_join::run_store_join(func, egraph) {
+        crate::trace::fired("store-join");
+        crate::verify::verify_stage(stage, func, egraph);
+    }
+}
+
 /// Run every IR-level pass: forwarding, DSE, LICM, rewriting and extraction, DCE2.
 ///
 /// Each merging pass is followed by [`canonicalize_class_refs`], and each pass
@@ -218,6 +226,10 @@ pub(super) fn run_ir_passes(
     sink: &mut Option<&mut dyn DiagnosticSink>,
 ) -> Result<IrPasses, CompileError> {
     crate::verify::verify_stage("ir-entry", func, egraph);
+
+    // Before forwarding, which then hands the stored value to a load after the join, and
+    // before if-conversion, which takes an arm only once it has no store.
+    join_stores(func, egraph, opts, "store-join");
 
     // Store-to-load / load-to-load forwarding: pre-LICM so
     // hoisting and the rewrite both benefit from fewer memory ops.
@@ -268,6 +280,7 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("sccp", func, egraph);
         // Again: an index threaded through a join as a parameter of its own was a different
         // address on each side of it until now.
+        join_stores(func, egraph, opts, "store-join-sccp");
         forward_loads(func, egraph, opts, "forwarding-sccp");
     }
 

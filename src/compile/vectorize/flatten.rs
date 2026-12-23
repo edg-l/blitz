@@ -7,21 +7,40 @@
 //! ```
 //!
 //! A vector body has no branches: every lane computes both arms and a mask
-//! picks. So an arm may hold values and no effect. The function itself is not
-//! changed: the scalar loop keeps its branches, which `ifconv` judged worth
-//! keeping, and the vector body reads each join parameter's value from
-//! [`Body::joins`].
+//! picks. The function itself is not changed: the scalar loop keeps its
+//! branches, which `ifconv` judged worth keeping, and the vector body reads each
+//! join parameter's value from [`Body::joins`].
+//!
+//! # Effects in an arm
+//!
+//! A load in an arm is taken where the round already knows what is there. A store
+//! in an arm runs in every lane, and puts back what the element held where the
+//! branch was not taken:
+//!
+//! ```text
+//! T: store [p], x        store [p], select(cc, cond, x, old)
+//! ```
+//!
+//! `old` has to be known already, from a load or store of `[p]` that every round
+//! runs. A store the program does not make must also be one nobody can tell from
+//! none, which a load does not show: the memory may be read-only, or another
+//! thread's to write. So either every round stores to `[p]` before, or `[p]` is in
+//! a local array no other code has the address of ([`Memory::may_store`]).
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::compile::alias::{AddrBase, AliasInfo};
 use crate::compile::cfg::successor_ids;
 use crate::compile::ifconv::{flags_of, is_integer_cc};
 use crate::compile::licm::LoopInfo;
+use crate::compile::tail_call::frame_escapes;
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, PureOp};
+use crate::ir::types::Type;
 use crate::ir::vector::Lanes;
 
 use super::header_test;
@@ -33,9 +52,12 @@ pub(super) struct Body {
     /// What each parameter of a block inside the body holds. A value may name
     /// another such parameter in turn.
     pub(super) joins: Joins,
+    /// Whether a store in `effects` is one the scalar loop makes under a branch.
+    pub(super) branch_store: bool,
 }
 
-/// Parameters of blocks inside a loop body, and the value each one holds.
+/// Parameters of blocks inside a loop body and loads of what the round already
+/// knows, and the value each one holds.
 #[derive(Default)]
 pub(super) struct Joins(BTreeMap<ClassId, ClassId>);
 
@@ -54,12 +76,13 @@ impl Joins {
     }
 }
 
-/// Returns the body of a loop whose effects all run on every iteration, or why it is
-/// not one.
+/// Returns the body of a loop whose effects can all run on every iteration, or why it
+/// is not one.
 pub(super) fn body_of(
     func: &Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
+    frame: &Frame,
 ) -> Result<Body, String> {
     let (inside, _) = header_test(func, loop_info)?;
     let header = func.blocks[loop_info.header_idx].id;
@@ -67,6 +90,11 @@ pub(super) fn body_of(
     let mut body = Body {
         effects: Vec::new(),
         joins: Joins::default(),
+        branch_store: false,
+    };
+    let mut memory = Memory {
+        frame,
+        known: Vec::new(),
     };
     let mut entered = BTreeSet::from([loop_info.header_idx]);
     let mut control = Control::At(inside, Vec::new());
@@ -103,8 +131,9 @@ pub(super) fn body_of(
             .ops
             .split_last()
             .ok_or("a block with no end")?;
-        check_effects(effects, matches!(control, Control::At(..)))?;
-        body.effects.extend_from_slice(effects);
+        for op in effects {
+            memory.run(func, egraph, op, (&control, id), &mut body)?;
+        }
         let next = after(egraph, last)?;
         control = control.moved(egraph, id, &next)?;
     }
@@ -136,20 +165,114 @@ fn blocks_of(
     (index, preds)
 }
 
-/// Checks that a block's effects are loads and stores of integers, and that
-/// there are none unless the block runs on every iteration.
-fn check_effects(effects: &[EffectfulOp], always_runs: bool) -> Result<(), String> {
-    for op in effects {
+/// What a function's memory accesses can be told apart by, asked for by every loop.
+#[derive(Default)]
+pub(super) struct Frame {
+    pub(super) alias: AliasInfo,
+    /// Whether other code has the address of a local, found when first asked for.
+    escapes: OnceCell<bool>,
+}
+
+/// What one address is known to hold.
+struct Known {
+    addr: ClassId,
+    ty: Type,
+    value: ClassId,
+    /// Whether the round has stored to it.
+    stored: bool,
+}
+
+/// What memory is known to hold at one point of a round.
+struct Memory<'a> {
+    frame: &'a Frame,
+    known: Vec<Known>,
+}
+
+impl Memory<'_> {
+    /// Adds a load or store of the block `at` to `body`, as one that every round runs.
+    fn run(
+        &mut self,
+        func: &Function,
+        egraph: &mut EGraph,
+        op: &EffectfulOp,
+        (control, at): (&Control, BlockId),
+        body: &mut Body,
+    ) -> Result<(), String> {
+        let always_runs = matches!(control, Control::At(..));
         match op {
-            _ if !always_runs => return Err("an effect under a branch".into()),
+            EffectfulOp::Load { addr, ty, result } => {
+                if let Some(known) = self.at(egraph, addr.class(), ty) {
+                    let result = egraph.unionfind.find_immutable(result.class());
+                    body.joins.0.insert(result, known.value);
+                    return Ok(());
+                }
+                if !always_runs {
+                    return Err("a load under a branch".into());
+                }
+                self.known.push(Known {
+                    addr: egraph.unionfind.find_immutable(addr.class()),
+                    ty: ty.clone(),
+                    value: result.class(),
+                    stored: false,
+                });
+                body.effects.push(op.clone());
+            }
             EffectfulOp::Store { ty, .. } if Lanes::of(ty).is_none() => {
                 return Err(format!("a {ty:?} store"));
             }
-            EffectfulOp::Store { .. } | EffectfulOp::Load { .. } => {}
+            EffectfulOp::Store { addr, val, ty } => {
+                let mut value = val.class();
+                if !always_runs {
+                    let old = self
+                        .at(egraph, addr.class(), ty)
+                        .ok_or("a store under a branch over a value the round has not read")?;
+                    if !old.stored && !self.may_store(func, egraph, addr.class()) {
+                        return Err("a store under a branch to memory others may see".into());
+                    }
+                    value = control.value_after(egraph, at, value, old.value)?;
+                    body.branch_store = true;
+                }
+                self.store(egraph, addr.class(), ty, value);
+                body.effects.push(EffectfulOp::Store {
+                    addr: *addr,
+                    val: EffOperand::Class(value),
+                    ty: ty.clone(),
+                });
+            }
             other => return Err(format!("the body has a {other:?}")),
         }
+        Ok(())
     }
-    Ok(())
+
+    /// Returns what a `ty` at `addr` is known to hold.
+    fn at(&self, egraph: &EGraph, addr: ClassId, ty: &Type) -> Option<&Known> {
+        let addr = egraph.unionfind.find_immutable(addr);
+        self.known.iter().find(|k| k.addr == addr && k.ty == *ty)
+    }
+
+    /// Whether a store to `addr`, which every round reads, can be added without anyone
+    /// seeing it: an element of a local whose address no other code has.
+    fn may_store(&self, func: &Function, egraph: &EGraph, addr: ClassId) -> bool {
+        let Frame { alias, escapes } = self.frame;
+        matches!(alias.classify(addr, egraph), AddrBase::StackSlot(_))
+            && !*escapes.get_or_init(|| frame_escapes(func, egraph))
+    }
+
+    /// Records a store, and forgets what it may have changed.
+    fn store(&mut self, egraph: &EGraph, addr: ClassId, ty: &Type, value: ClassId) {
+        let addr = egraph.unionfind.find_immutable(addr);
+        let alias = &self.frame.alias;
+        self.known.retain(|k| {
+            k.addr != addr
+                && !alias.store_clobbers_load(addr, ty.clone(), k.addr, k.ty.clone(), egraph)
+        });
+        self.known.push(Known {
+            addr,
+            ty: ty.clone(),
+            value,
+            stored: true,
+        });
+    }
 }
 
 /// The most paths kept apart at once. `a && b` keeps three until its sides meet.
@@ -241,6 +364,24 @@ impl Control {
         }
     }
 
+    /// Returns what a place holds after `block` stores `new` over `old` there.
+    fn value_after(
+        &self,
+        egraph: &mut EGraph,
+        block: BlockId,
+        new: ClassId,
+        old: ClassId,
+    ) -> Result<ClassId, String> {
+        match self {
+            Control::At(at, _) => Ok(if *at == block { new } else { old }),
+            Control::Choice { cc, flags, yes, no } => {
+                let yes = yes.value_after(egraph, block, new, old)?;
+                let no = no.value_after(egraph, block, new, old)?;
+                Ok(select_each(egraph, *cc, *flags, &[yes], &[no])?[0])
+            }
+        }
+    }
+
     /// Returns this with every path at `block` moved on to `next`.
     fn moved(self, egraph: &mut EGraph, block: BlockId, next: &Control) -> Result<Control, String> {
         match self {
@@ -328,7 +469,7 @@ mod tests {
         let mut egraph = func.egraph.take().expect("a graph");
 
         let loops = detect_loops(&func);
-        let body = body_of(&func, &mut egraph, &loops[0]).expect("a body");
+        let body = body_of(&func, &mut egraph, &loops[0], &Frame::default()).expect("a body");
         let joined = egraph
             .block_param_class(join, 0)
             .expect("the join's parameter");
