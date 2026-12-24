@@ -129,6 +129,7 @@ fn pure(op: &PureOp, operands: &Operands) -> Type {
             operands.all::<2>(&Type::I64);
             Type::I64
         }
+        PureOp::BitScan(_) => operands.integer().clone(),
         PureOp::Lookup(table) => {
             operands.all::<2>(&Type::I64);
             table.ty.clone()
@@ -231,6 +232,7 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         MachOp::X86AddI(_)
         | MachOp::X86SubI(_)
         | MachOp::X86ImulI(_)
+        | MachOp::X86BitScan(_)
         | MachOp::X86AndI(_)
         | MachOp::X86OrI(_)
         | MachOp::X86XorI(_)

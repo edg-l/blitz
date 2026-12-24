@@ -183,7 +183,7 @@ pub(super) fn parts_of(ty: &CType, conv: CallConv, structs: &StructRegistry) -> 
             }]
         });
     }
-    if size > 16 {
+    if size > 16 || !structs.is_aligned(ty, 0) {
         return None;
     }
     let mut holds_integer = [false; 2];

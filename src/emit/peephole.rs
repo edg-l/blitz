@@ -47,6 +47,7 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::SarRCL { .. }
             | MachInst::Imul2RR { .. }
             | MachInst::Imul3RRI { .. }
+            | MachInst::BitScan { .. }
             | MachInst::CmpRR { .. }
             | MachInst::CmpRI { .. }
             | MachInst::UcomisdRR { .. }

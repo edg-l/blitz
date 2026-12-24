@@ -159,6 +159,12 @@ impl PlacedOp<'_> {
             MachOp::X86Sar => self.shift_by_cl(|dst| MachInst::SarRCL { size, dst }),
 
             MachOp::X86Imul3 => self.multiply(),
+            &MachOp::X86BitScan(end) => Ok(vec![MachInst::BitScan {
+                end,
+                size: without_byte_form(size),
+                dst: Operand::Reg(self.dst()?),
+                src: Operand::Reg(self.src(0)?),
+            }]),
             // Three-address, so there is no copy of the operand to make first.
             MachOp::X86ImulI(imm) => Ok(vec![MachInst::Imul3RRI {
                 size: without_byte_form(size),

@@ -38,7 +38,7 @@ use crate::egraph::egraph::NodeHasher;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, SseOp, VecOp};
 use crate::x86::inst::AluOp;
@@ -1547,6 +1547,14 @@ fn address_sum(args: &[Value], scale: u8, disp: i32, ty: &Type) -> Option<Value>
     Some(Value::Int(mask(sum, width_of(ty))))
 }
 
+/// [`PureOp::BitScan`], which is 0 where it can be anything.
+fn bit_scan(end: BitEnd, x: u64) -> u64 {
+    match end {
+        BitEnd::Low => u64::from(x.trailing_zeros()) % 64,
+        BitEnd::High => u64::from(x.checked_ilog2().unwrap_or(0)),
+    }
+}
+
 fn float_op(op: &PureOp, args: &[Value]) -> Option<Value> {
     fn run<T: Copy>(
         op: &PureOp,
@@ -1696,6 +1704,7 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         },
         PureOp::Addr { scale, disp } => address_sum(args, *scale, *disp, ty),
         PureOp::Vec(v) => lanewise(v, args),
+        PureOp::BitScan(end) => Some(Value::Int(bit_scan(*end, int(args, 0)?))),
         PureOp::MulHi { signed } => {
             let (_, high) = wide_product(int(args, 0)?, int(args, 1)?, *signed);
             Some(Value::Int(high))
@@ -1837,6 +1846,10 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86OrI(i) => logic(int(args, 0)? | imm(*i)),
         MachOp::X86XorI(i) => logic(int(args, 0)? ^ imm(*i)),
         MachOp::X86Neg => with_flags(sub_flags(0, int(args, 0)?, w)),
+        MachOp::X86BitScan(end) => {
+            let x = int(args, 0)?;
+            with_flags((bit_scan(*end, x), sub_flags(x, 0, w).1))
+        }
         MachOp::X86ImulI(i) => multiply(int(args, 0)?, imm(*i)),
         MachOp::X86Imul3 => two().and_then(|(a, b)| multiply(a, b)),
         MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar => shifted(int(args, 1)?, op),

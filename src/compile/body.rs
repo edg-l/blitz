@@ -7,8 +7,8 @@ use std::ops::Range;
 use std::slice;
 
 use crate::disasm::objdump_disasm;
-use crate::emit::address_copies::forward_address_copies;
 use crate::emit::align::LoopSpan;
+use crate::emit::copies::forward_copies;
 use crate::emit::dead_inst::{Exit, dead_value_moves, extends_in_place, extensions_of_clear_bits};
 use crate::emit::lines::{Place, SourceMap, places, push_row, start_row};
 use crate::emit::loop_header_pads;
@@ -168,9 +168,9 @@ impl<'a> Body<'a> {
                 trace::fired("repeated-extension");
             }
             let before = dead.len();
-            forward_address_copies(&mut flat.insts, &flat.labels, exit, &extensions, &mut dead);
+            forward_copies(&mut flat.insts, &flat.labels, exit, &extensions, &mut dead);
             if dead.len() > before {
-                trace::fired("address-copy");
+                trace::fired("forward-copy");
             }
         }
         if self.opts.enable_mem_fold {

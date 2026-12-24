@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::extract::VReg;
 use crate::emit::const_mul::has_short_form;
 use crate::ir::effectful::{EffectfulOp, SyncOp, TermArgs};
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{BitEnd, MachOp, Op, PseudoOp, PureOp};
 
 use super::cfg;
 use super::state::FnState;
@@ -131,6 +131,8 @@ fn latency(op: &Op) -> u32 {
     match op {
         Op::Mach(MachOp::X86Trunc { .. }) => 0,
         Op::Mach(MachOp::X86ImulI(_) | MachOp::X86Imul3) => 3,
+        Op::Mach(MachOp::X86BitScan(BitEnd::Low)) => 2,
+        Op::Mach(MachOp::X86BitScan(BitEnd::High)) => 4,
         Op::Mach(MachOp::X86Lookup(_) | MachOp::X86MulWide { .. }) => 4,
         Op::Mach(MachOp::X86Idiv(_) | MachOp::X86Div(_)) => 20,
         Op::Mach(

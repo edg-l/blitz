@@ -1,25 +1,27 @@
-//! A copy that only addresses read is not made: they read the register it copies.
+//! A copy is not made where all that reads it can read the register it copies.
 //!
 //! `mov ecx, edx; mov eax, [rsp + rcx*4]` is `mov eax, [rsp + rdx*4]` where the upper half of
 //! `rdx` is clear. An index is widened to 64 bits before it is scaled, and which registers hold
 //! a 32-bit value with nothing above it is known only once every instruction is chosen, so the
 //! allocator sees a new value there and not a copy.
 //!
-//! **What must hold**, all within the block: each reader has the copy in its address and
-//! nowhere else, and the register copied is not written while the copy is still read.
+//! The same goes for a byte extended again after a `movzx` loaded it. That one costs an
+//! arithmetic operation, where a processor removes a plain copy as it renames registers.
+//!
+//! **What must hold**, all within the block: no reader writes the copy or needs it in that
+//! very register, and the register copied is not written while the copy is still read.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::emit::dead_inst::{Exit, live_out_sets};
-use crate::x86::addr::Addr;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
-/// Points addresses past the copies they read and adds those copies to `removed`. Indices
+/// Points instructions past the copies they read and adds those copies to `removed`. Indices
 /// already in `removed` are treated as absent.
 ///
 /// `extensions` are the zero extensions that clear only bits already clear, which are copies.
-pub fn forward_address_copies(
+pub fn forward_copies(
     insts: &mut [MachInst],
     labels: &BTreeMap<LabelId, usize>,
     exit: Exit,
@@ -37,13 +39,59 @@ pub fn forward_address_copies(
             let Some((copy, source)) = copied(&insts[at], extensions.contains(&at)) else {
                 continue;
             };
+            let reach = match insts[at] {
+                MachInst::MovRR { .. } => Reach::Addresses,
+                _ => Reach::Everywhere,
+            };
             let rest = (at + 1..block.end).filter(|i| !removed.contains(i));
-            if let Some(readers) = readers(insts, rest, copy, source, live_out.contains(copy)) {
+            let renaming = Renaming {
+                copy,
+                source,
+                reach,
+            };
+            if let Some(readers) = readers(insts, rest, renaming, live_out.contains(copy)) {
                 for i in readers {
-                    let addr = insts[i].addr_mut().expect("the reader has an address");
-                    rename(addr, copy, source);
+                    renaming.apply(&mut insts[i]);
                 }
                 removed.insert(at);
+            }
+        }
+    }
+}
+
+/// Where a reader of a copy may be pointed past it.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    /// For a plain copy, which costs nothing where it is: over the kernels, taking more of
+    /// them out only moved what is behind them, for a loss as often as a gain.
+    Addresses,
+    Everywhere,
+}
+
+/// Reading `source` in place of `copy`.
+#[derive(Clone, Copy)]
+struct Renaming {
+    copy: Reg,
+    source: Reg,
+    reach: Reach,
+}
+
+impl Renaming {
+    /// Has `inst` read the source wherever it can.
+    fn apply(self, inst: &mut MachInst) {
+        if let Some(addr) = inst.addr_mut() {
+            for reg in [&mut addr.base, &mut addr.index] {
+                if *reg == Some(self.copy) {
+                    *reg = Some(self.source);
+                }
+            }
+        }
+        if self.reach == Reach::Addresses {
+            return;
+        }
+        for operand in inst.sources_mut() {
+            if *operand == Operand::Reg(self.copy) {
+                *operand = Operand::Reg(self.source);
             }
         }
     }
@@ -67,20 +115,20 @@ fn copied(inst: &MachInst, extends_clear: bool) -> Option<(Reg, Reg)> {
     }
 }
 
-/// The instructions among `rest` that read `copy`, if each could read `source` in its place.
+/// The instructions among `rest` that read the copy, if each could read the source in its place.
 fn readers(
     insts: &[MachInst],
     rest: impl Iterator<Item = usize>,
-    copy: Reg,
-    source: Reg,
+    renaming: Renaming,
     live_out: bool,
 ) -> Option<Vec<usize>> {
+    let Renaming { copy, source, .. } = renaming;
     let mut found = Vec::new();
     let mut source_written = false;
     for i in rest {
         if insts[i].uses().contains(&copy) {
             let mut renamed = insts[i].clone();
-            rename(renamed.addr_mut()?, copy, source);
+            renaming.apply(&mut renamed);
             if source_written || renamed.uses().contains(&copy) {
                 return None;
             }
@@ -95,17 +143,10 @@ fn readers(
     (!live_out).then_some(found)
 }
 
-fn rename(addr: &mut Addr, from: Reg, to: Reg) {
-    for reg in [&mut addr.base, &mut addr.index] {
-        if *reg == Some(from) {
-            *reg = Some(to);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x86::addr::Addr;
     use Reg::{RAX, RCX, RDI, RDX};
 
     fn copy() -> MachInst {
@@ -137,7 +178,7 @@ mod tests {
         insts.push(MachInst::Ret);
         let extensions = extends_clear.then_some(0).into_iter().collect();
         let mut removed = BTreeSet::new();
-        forward_address_copies(
+        forward_copies(
             &mut insts,
             &BTreeMap::new(),
             Exit::returning(Reg::RAX),
@@ -164,8 +205,34 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_stays_where_something_else_reads_it() {
+    fn the_copy_stays_where_a_reader_writes_it() {
         let insts = [copy(), load(RAX, RCX), step(RCX)];
+        assert_eq!(forward(&insts, true), insts);
+    }
+
+    #[test]
+    fn a_byte_extended_twice_is_compared_where_it_was_loaded() {
+        let extend = MachInst::MovzxBR {
+            dst: Operand::Reg(RCX),
+            src: Operand::Reg(RDX),
+        };
+        let compare = |with| MachInst::CmpRR {
+            size: OpSize::S32,
+            dst: Operand::Reg(with),
+            src: Operand::Reg(RAX),
+        };
+        let insts = [extend, compare(RCX)];
+        assert_eq!(forward(&insts, true), [compare(RDX)]);
+        assert_eq!(forward(&insts, false), insts);
+    }
+
+    #[test]
+    fn a_shift_count_stays_in_its_register() {
+        let shift = MachInst::ShlRCL {
+            size: OpSize::S32,
+            dst: Operand::Reg(RAX),
+        };
+        let insts = [copy(), shift];
         assert_eq!(forward(&insts, true), insts);
     }
 

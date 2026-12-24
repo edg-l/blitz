@@ -97,7 +97,8 @@ def dbl_value(i):
 
 
 # Every way the conventions class a struct: whole and broken eightbytes, one or two of them,
-# integers, floats and both, in one eightbyte and apart, nested, a union, and too large.
+# integers, floats and both, in one eightbyte and apart, nested, a union, too large, and
+# without padding, whose members are out of line in one and in line in the other.
 STRUCTS = {
     "tiny": ("char a, b, c;", ["a", "b", "c"]),
     "both": ("long a; double b;", ["a", "b"]),
@@ -113,7 +114,10 @@ STRUCTS = {
     "shared": ("union { double a; int b; };", ["b"]),
     "bits": ("int a : 9, b : 11; unsigned c : 12; double d;", ["a", "b", "c", "d"]),
     "word": ("short a; char b[5];", ["a"] + [f"b[{i}]" for i in range(5)]),
+    "unaligned": ("char a; int b; short c;", ["a", "b", "c"]),
+    "trimmed": ("long a; int b;", ["a", "b"]),
 }
+WITHOUT_PADDING = ("unaligned", "trimmed")
 
 # A kind of structs is where in the row of types its parameters start.
 STRUCT_KINDS = {"structs0": 0, "structs1": 5, "structs2": 10}
@@ -179,7 +183,8 @@ def differs(ty, name, i):
 def definitions(kind):
     if kind not in STRUCT_KINDS:
         return []
-    return [f"struct {name} {{ {body} }};" for name, body in order_structs()]
+    marks = {name: " __attribute__((packed))" for name in WITHOUT_PADDING}
+    return [f"struct {name} {{ {body} }}{marks.get(name, '')};" for name, body in order_structs()]
 
 
 def order_structs():

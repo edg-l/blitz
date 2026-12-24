@@ -236,6 +236,8 @@ impl AliasInfo {
             Op::Mach(MachOp::X86AddI(_))
             | Op::Mach(MachOp::X86SubI(_))
             | Op::Mach(MachOp::X86ImulI(_))
+            | Op::Pure(PureOp::BitScan(_))
+            | Op::Mach(MachOp::X86BitScan(_))
             | Op::Mach(MachOp::X86AndI(_))
             | Op::Mach(MachOp::X86OrI(_))
             | Op::Mach(MachOp::X86XorI(_)) => AddrBase::Unknown,

@@ -11,7 +11,7 @@ use crate::ast::{
 };
 use crate::codegen::VA_LIST_TAG;
 use crate::error::TinyErr;
-use crate::layout::{MemberDecl, StructRegistry};
+use crate::layout::{MemberDecl, RecordKind, StructRegistry};
 use crate::lexer::{Span, SpannedToken, Token};
 use crate::typing::Typing;
 
@@ -25,6 +25,8 @@ mod statements;
 struct Attributes {
     noinline: bool,
     naked: bool,
+    /// Goes on a struct or a union and not on what is declared with it.
+    packed: bool,
     conv: Option<CallConv>,
     placement: Placement,
 }
@@ -113,7 +115,7 @@ impl Parser {
         ];
         let span = *self.span();
         let structs = &mut self.program.structs;
-        structs.define(VA_LIST_TAG, members, false, span)?;
+        structs.define(VA_LIST_TAG, members, RecordKind::default(), span)?;
         let list = CType::Array(Box::new(CType::Struct(VA_LIST_TAG.to_string())), 1);
         self.declare("__builtin_va_list", Meaning::Type(list));
         Ok(())
@@ -266,7 +268,10 @@ impl Parser {
         let name = self.expect_ident("attribute")?;
         match name.as_str() {
             "noinline" => attributes.noinline = true,
+            // Changes nothing a program can see.
+            "always_inline" | "unused" => {}
             "naked" => attributes.naked = true,
+            "packed" | "__packed__" => attributes.packed = true,
             "ms_abi" => attributes.conv = Some(CallConv::Win64),
             "sysv_abi" => attributes.conv = Some(CallConv::SysV),
             "interrupt" => attributes.conv = Some(CallConv::Interrupt { error_code: false }),

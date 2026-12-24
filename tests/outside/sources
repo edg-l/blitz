@@ -4,6 +4,8 @@ crypto-algorithms https://github.com/B-Con/crypto-algorithms cfbde48414baacf51fc
 fastlz https://github.com/ariya/FastLZ b1342dabcf5257ab303743c9332fe75e9147a011
 heatshrink https://github.com/atomicobject/heatshrink 7d419e1fa4830d0b919b9b6a91fe2fb786cf3280
 jsmn https://github.com/zserge/jsmn 25647e692c7906b96ffd2b05ca54c097948e879c
+lz4 https://github.com/lz4/lz4 313fa631df84151dc66eea9f6be56c2191739033
+minimp3 https://github.com/lieff/minimp3 0dd168c43a4168a5954a8931d0c60f41ddf25322
 monocypher https://github.com/LoupVaillant/Monocypher 00264d3760640524f3a542d5f14d514169ac4471
 qoi https://github.com/phoboslab/qoi ffb2d2cb74a1de60819b21b939f7209aa53e91c1
 siphash https://github.com/veorq/SipHash 32d067603b93b47828700880649198e0bfbbcffa

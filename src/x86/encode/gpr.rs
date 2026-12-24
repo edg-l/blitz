@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::op::BitEnd;
 use crate::x86::abi::SCRATCH_GPR;
 
 impl Encoder {
@@ -380,6 +381,26 @@ impl Encoder {
         self.emit_prefix_and_rex(size, d, 0, s);
         self.emit_byte(0x0F);
         self.emit_byte(0xAF);
+        self.emit_modrm(0b11, d, s);
+    }
+
+    /// `tzcnt dst, src`, which is `bsf` with a prefix, or `bsr dst, src`.
+    pub fn encode_bit_scan(&mut self, end: BitEnd, size: OpSize, dst: Reg, src: Reg) {
+        assert!(
+            matches!(size, OpSize::S32 | OpSize::S64),
+            "a bit scan of {size:?}"
+        );
+        let (d, s) = (dst.hw_enc(), src.hw_enc());
+        let opcode = match end {
+            BitEnd::Low => {
+                self.emit_byte(0xF3);
+                0xBC
+            }
+            BitEnd::High => 0xBD,
+        };
+        self.emit_rex_for_size(size, d, 0, s);
+        self.emit_byte(0x0F);
+        self.emit_byte(opcode);
         self.emit_modrm(0b11, d, s);
     }
 

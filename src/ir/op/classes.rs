@@ -51,6 +51,7 @@ impl MachOp {
             | MachOp::X86AddI(_)
             | MachOp::X86SubI(_)
             | MachOp::X86ImulI(_)
+            | MachOp::X86BitScan(_)
             | MachOp::X86AndI(_)
             | MachOp::X86OrI(_)
             | MachOp::X86XorI(_)
@@ -153,6 +154,7 @@ impl PureOp {
             | PureOp::Proj1
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
+            | PureOp::BitScan(_)
             | PureOp::Addr { .. } => GPR,
         }
     }
@@ -198,6 +200,7 @@ impl PureOp {
             | PureOp::Proj1
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
+            | PureOp::BitScan(_)
             | PureOp::Addr { .. } => Some(GPR),
         }
     }

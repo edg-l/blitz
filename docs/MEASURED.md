@@ -38,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Integers to floats takes both halves of the vector](#integers-to-floats-takes-both-halves-of-the-vector)
 - [An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs](#an-address-the-counter-indexes-4-on-big_multiply-and-what-inc-before-shr-costs)
 - [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
+- [A copy taken out of every reader, and why only extensions are](#a-copy-taken-out-of-every-reader-and-why-only-extensions-are)
 - [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - [Division by a constant: 12.8% on `struct_fields`](#division-by-a-constant-128-on-struct_fields)
 - [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
@@ -3759,7 +3760,7 @@ Three things were missing, none of them about this loop:
   e-graph: if a rule later finds the merged value equal to one computed above the branch, its bound would be wrong there.
 - **Which registers have a clear upper half, over every way into a block** (`emit::dead_inst`). It was known along
   fallthroughs only, and nothing was known at the top of a loop.
-- **A copy that only addresses read** (`emit::address_copies`). An index is widened before it is scaled. With the upper
+- **A copy that only addresses read** (`emit::copies`). An index is widened before it is scaled. With the upper
   half clear that is a copy, and the address can read the register copied.
 
 Over the 40 kernels, against the commit before:
@@ -3938,3 +3939,23 @@ the 9 fuzz programs it changes is 11.8% fewer reloads.
 **Doubling a block does not show the flaw.** 250 to 500 statements cost x3.36 before and x3.08 after, because both sizes
 had reached the limit on rounds. One block against the same statements in ten functions gives x12.6 and x4.6, which is what
 `tests/run_scaling.sh` checks.
+
+## A copy taken out of every reader, and why only extensions are
+
+`movzx r15,bpl` after a `movzx` load of `bpl` changes nothing, but it is an arithmetic operation. A byte-compare loop
+(`byte_copy`) got one from an unrelated change in register choice and went from 7.14M to 11.79M cycles. By editing the binary:
+
+| the loop | M cycles |
+|---|---|
+| without the `movzx` | 7.15 |
+| as built | 11.79 |
+| extended in place | 11.76 |
+| `mov` instead of `movzx` | 8.87 |
+
+It is the fifth arithmetic operation of a round, and four leave in a cycle. The slots lost to a full back end went from
+3M to 27M.
+
+`emit::copies` now has every reader of such an extension read the register it extends, and the extension goes. Doing the
+same for plain `mov` copies removes instructions everywhere and is slower: `read_numbers` +12%, `struct_fields` +12%. A
+plain copy takes no unit, only a place among the instructions, and those loops are sensitive to places. So plain copies
+are still forwarded into addresses alone.

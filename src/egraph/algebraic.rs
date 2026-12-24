@@ -155,10 +155,10 @@ fn select_of_zero_test(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 
 // ── Identity rules ────────────────────────────────────────────────────────────
 
-/// `Add/Or(a, 0) = a`, `Mul(a, 1) = a`, `And(a, -1) = a`, in either operand order.
+/// `Add/Or/Xor(a, 0) = a`, `Mul(a, 1) = a`, `And(a, -1) = a`, in either operand order.
 fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let neutral = match &snap.op {
-        Op::Pure(PureOp::Add | PureOp::Or) => 0,
+        Op::Pure(PureOp::Add | PureOp::Or | PureOp::Xor) => 0,
         Op::Pure(PureOp::Mul) => 1,
         Op::Pure(PureOp::And) => -1,
         _ => return smallvec![],
@@ -353,15 +353,19 @@ fn commutativity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 
 // ── Reassociation rules ───────────────────────────────────────────────────────
 
-/// `Add(Add(a, b), c) = Add(a, Add(b, c))`, and the same for `Mul`, when `b` and
-/// `c` are constants and `a` is not.
+/// `Add(Add(a, b), c) = Add(a, Add(b, c))`, and the same for `Mul`, `And`, `Or` and `Xor`,
+/// when `b` and `c` are constants and `a` is not.
 ///
 /// That targets `(a + 3) + 5 -> a + 8` where `a` is a non-constant expression.
 /// If all three are constants, constant folding already handles it, and
 /// allowing reassociation on all-constant chains (e.g., 20 chained adds of
 /// constants) causes combinatorial blowup via interaction with commutativity.
 fn reassociation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    if !matches!(snap.op, Op::Pure(PureOp::Add | PureOp::Mul)) || snap.children.len() != 2 {
+    let associates = matches!(
+        snap.op,
+        Op::Pure(PureOp::Add | PureOp::Mul | PureOp::And | PureOp::Or | PureOp::Xor)
+    );
+    if !associates || snap.children.len() != 2 {
         return smallvec![];
     }
     let outer_lhs = snap.children[0];
@@ -948,6 +952,24 @@ mod tests {
         let c8 = iconst(&mut g, 8, Type::I64);
         let expected = add(&mut g, a, c8);
         assert_eq!(g.find(outer), g.find(expected));
+    }
+
+    #[test]
+    fn reassociate_bitwise_constants() {
+        let mut g = EGraph::with_rules();
+        let a = g.add_op(PureOp::Param(0, Type::I64), &[]);
+        let c6 = iconst(&mut g, 6, Type::I64);
+        let c3 = iconst(&mut g, 3, Type::I64);
+        for (op, folded) in [(PureOp::And, 2), (PureOp::Or, 7), (PureOp::Xor, 5)] {
+            let inner = g.add_op(op.clone(), &[a, c6]);
+            let outer = g.add_op(op.clone(), &[inner, c3]);
+            let folded = iconst(&mut g, folded, Type::I64);
+            let expected = g.add_op(op.clone(), &[a, folded]);
+            assert_eq!(g.find(outer), g.find(expected), "{op:?}");
+        }
+        let flipped = g.add_op(PureOp::Xor, &[a, c6]);
+        let back = g.add_op(PureOp::Xor, &[flipped, c6]);
+        assert_eq!(g.find(back), g.find(a));
     }
 
     // Shift combining: Shl(Shl(a, 2), 3) = Shl(a, 5)

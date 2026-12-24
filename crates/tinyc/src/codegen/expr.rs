@@ -8,6 +8,7 @@ use crate::error::TinyErr;
 use crate::lexer::Span;
 
 use super::convention::{Convention, Passing, Returning};
+use super::instructions::library_builtin;
 use super::{FnCtx, err};
 
 impl<'b> FnCtx<'b> {
@@ -549,9 +550,10 @@ impl<'b> FnCtx<'b> {
         call_span: Span,
     ) -> Result<(Value, CType), TinyErr> {
         let name = match &callee.expr {
-            Expr::Var(name) if !self.names_variable(name) => Some(name),
+            Expr::Var(name) if !self.names_variable(name) => Some(name.as_str()),
             _ => None,
         };
+        // The address of the callee, or else its name.
         let (address, function) = if let Some(name) = name {
             if let Some(result) = self.compile_atomic(name, args, call_span)? {
                 return Ok(result);
@@ -562,16 +564,23 @@ impl<'b> FnCtx<'b> {
             if let Some(result) = self.compile_instruction(name, args, call_span)? {
                 return Ok(result);
             }
-            let function = self.fn_signatures.get(name).cloned();
-            let msg = || err(call_span, format!("undefined function '{name}'"));
-            (None, function.ok_or_else(msg)?)
+            if let Some(result) = self.compile_builtin(name, args, call_span)? {
+                return Ok(result);
+            }
+            if let Some((library, function)) = library_builtin(name) {
+                (Err(library), function)
+            } else {
+                let function = self.fn_signatures.get(name).cloned();
+                let msg = || err(call_span, format!("undefined function '{name}'"));
+                (Err(name), function.ok_or_else(msg)?)
+            }
         } else {
             let (address, ty) = self.compile_expr(callee)?;
             let pointee = if ty.is_pointer() { ty.pointee() } else { &ty };
             let CType::Function(function) = pointee else {
                 return Err(err(call_span, format!("{ty:?} is not a function")));
             };
-            (Some(address), (**function).clone())
+            (Ok(address), (**function).clone())
         };
         let (values, types) = self.compile_args(&function, args, call_span)?;
         let convention = Convention::new(&function, &types, self.struct_registry, call_span)?;
@@ -592,14 +601,13 @@ impl<'b> FnCtx<'b> {
             ..
         } = function;
         let ret_types = convention.returning.types();
-        let results = match (address, name) {
-            (None, Some(name)) => self
+        let results = match address {
+            Err(name) => self
                 .builder
                 .call_with(name, &passed, &ret_types, conv, variadic),
-            (Some(address), _) => self
+            Ok(address) => self
                 .builder
                 .call_value(address, &passed, &ret_types, conv, variadic),
-            (None, None) => unreachable!("a callee has a name or an address"),
         };
         Ok(match convention.returning {
             Returning::Nothing => (self.builder.iconst(0, Type::I32), CType::Int),

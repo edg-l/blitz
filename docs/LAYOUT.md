@@ -215,7 +215,7 @@ Source (C via tinyc)
   - `peephole.rs` -- Per-block peephole over the lowered instructions
   - `const_mul.rs` -- `imul` by a constant as `lea`, or as `mov; shl; sub` in a latency-bound loop (`BLITZ_PASSES=-const-mul`)
   - `dead_inst.rs` -- Register writes nothing reads, left behind by address folding, and zero extensions of what is already zero-extended
-  - `address_copies.rs` -- A copy that only addresses read is not made: they read the register it copies, zero extensions of a clear upper half included
+  - `copies.rs` -- A copy is not made where all that reads it can read the register it copies, zero extensions of a clear upper half included
   - `mem_fold.rs` -- A load, one operation and a store back to the same address become one instruction, as do a load moved on into a vector register and a constant with its store (`BLITZ_PASSES=-mem-fold`)
   - `align.rs` -- Loop placement: `LoopSpan` (a loop as the stream holds it) and the pad rule, header alignment plus branches per op-cache line
   - `relax.rs` -- Branch relaxation (rel8 vs rel32)

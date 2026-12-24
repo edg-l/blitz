@@ -9,6 +9,7 @@
   to call, if it has to be moved out of the way of the arguments.
 - `ir::source::Member` has a new field, `bits`, for a bit-field.
 - `EffectfulOp::Ret` has `vals`, a list, instead of `val`. `PseudoOp` has a new variant, `SecondResult`.
+- `PureOp`, `MachOp` and `MachInst` have a new variant each for a bit scan: `BitScan`, `X86BitScan` and `BitScan`.
 - `Function::param_types` and `EffectfulOp::Call::arg_tys` are lists of `ArgType`, a value's type or a copy of memory.
   `FunctionBuilder::call_with` and `call_value` take `Arg`s.
 
@@ -26,6 +27,9 @@
 - tinyc: bit-fields, laid out as gcc has them and described to debuggers.
 - Variadic functions can be defined, for the System V ABI: a last parameter that is an `ArgType::Copy` of no bytes is the
   address of the stack arguments that have no name.
+- The number of the lowest or highest bit set in an integer: `FunctionBuilder::lowest_bit` and `highest_bit`.
+- tinyc: `__attribute__((packed))` structs, and gcc's builtins for counting zeros, copying memory and unreachable code. It
+  compiles lz4 and minimp3.
 - tinyc: functions with `...`, whose `va_list` is gcc's and libc's, and functions and `extern` variables declared in
   functions.
 

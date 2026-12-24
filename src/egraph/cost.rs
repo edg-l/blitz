@@ -1,6 +1,6 @@
 use crate::egraph::egraph::EGraph;
 use crate::egraph::enode::ENode;
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::stress::{self, Part};
 
@@ -331,6 +331,20 @@ impl CostModel {
             // the one immediate form that is *not* two-address -- the register
             // form needs a `mov dst, a` before the multiply as well as the
             // `mov r, imm32` that `operand_needs_register` charges it.
+            // Zen runs `bsr` as eight micro-operations.
+            Op::Mach(MachOp::X86BitScan(end)) => {
+                let (latency, throughput) = match end {
+                    BitEnd::Low => (2.0, 0.5),
+                    BitEnd::High => (4.0, 4.0),
+                };
+                CostTuple {
+                    latency,
+                    throughput,
+                    size: 0.0,
+                }
+                .weighted()
+            }
+
             Op::Mach(MachOp::X86ImulI(imm)) => CostTuple {
                 latency: 3.0,
                 throughput: 1.0,

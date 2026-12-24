@@ -4,7 +4,7 @@ use super::*;
 use crate::ast::{Expr, SpannedExpr, Stmt};
 use crate::constant::{Constant, evaluate};
 use crate::initializer::{Designator, Initializer, Item, Member, flatten};
-use crate::layout::MemberDecl;
+use crate::layout::{MemberDecl, RecordKind};
 
 /// One entry of a parameter list.
 #[derive(Clone)]
@@ -173,7 +173,7 @@ impl Parser {
                 Token::Extern => storage = Storage::Extern,
                 Token::Static => storage = Storage::Static,
                 Token::Struct | Token::Union if is_first => {
-                    named = Some(self.parse_record()?);
+                    named = Some(self.parse_record(&mut attributes)?);
                     continue;
                 }
                 Token::Enum if is_first => {
@@ -288,6 +288,10 @@ impl Parser {
             return Err(TinyErr::at(*self.span(), msg));
         }
         self.parse_attributes(attributes)?;
+        if attributes.packed {
+            let msg = "'packed' goes on a struct or a union, next to its members";
+            return Err(TinyErr::at(declarator.span, msg));
+        }
         attributes.apply_conv(&mut declarator.ty, declarator.span)?;
         Ok(declarator)
     }
@@ -386,9 +390,11 @@ impl Parser {
     }
 
     /// `struct` or `union`, a tag, members, or both of the last two (6.7.2.1).
-    fn parse_record(&mut self) -> Result<CType, TinyErr> {
+    /// Attributes for what is declared with it go to `attributes`.
+    fn parse_record(&mut self, attributes: &mut Attributes) -> Result<CType, TinyErr> {
         let span = *self.span();
         let is_union = self.advance().token == Token::Union;
+        self.parse_attributes(attributes)?;
         let name = if self.at(Token::LBrace) {
             format!("<unnamed {}>", self.unique())
         } else {
@@ -399,9 +405,12 @@ impl Parser {
             while !self.eat(Token::RBrace) {
                 self.parse_members(&mut members)?;
             }
-            self.program
-                .structs
-                .define(&name, members, is_union, span)?;
+            self.parse_attributes(attributes)?;
+            let kind = RecordKind {
+                is_union,
+                packed: std::mem::take(&mut attributes.packed),
+            };
+            self.program.structs.define(&name, members, kind, span)?;
         }
         Ok(CType::Struct(name))
     }

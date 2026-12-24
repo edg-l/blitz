@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::condcode::CondCode;
+use crate::ir::op::BitEnd;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 use crate::x86::inst::{SseBinary, SseShift};
 
@@ -201,6 +202,22 @@ fn imul3_rri_small() {
     let mut e = enc();
     e.encode_imul3_rri(OpSize::S64, Reg::RAX, Reg::RCX, 5);
     check(&e.buf, &[0x48, 0x6B, 0xC1, 0x05]);
+}
+
+#[test]
+fn bit_scans() {
+    // tzcnt eax, edi  →  F3 + 0F BC + ModRM(C7)
+    let mut e = enc();
+    e.encode_bit_scan(BitEnd::Low, OpSize::S32, Reg::RAX, Reg::RDI);
+    check(&e.buf, &[0xF3, 0x0F, 0xBC, 0xC7]);
+    // tzcnt r9, rcx  →  F3 + REX.WR(4C) + 0F BC + ModRM(C9): the prefix goes before REX.
+    let mut e = enc();
+    e.encode_bit_scan(BitEnd::Low, OpSize::S64, Reg::R9, Reg::RCX);
+    check(&e.buf, &[0xF3, 0x4C, 0x0F, 0xBC, 0xC9]);
+    // bsr rax, r8  →  REX.WB(49) + 0F BD + ModRM(C0)
+    let mut e = enc();
+    e.encode_bit_scan(BitEnd::High, OpSize::S64, Reg::RAX, Reg::R8);
+    check(&e.buf, &[0x49, 0x0F, 0xBD, 0xC0]);
 }
 
 // 7.13 PUSH/POP ──────────────────────────────────────────────────────────

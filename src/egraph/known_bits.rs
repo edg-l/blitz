@@ -210,6 +210,15 @@ pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
                 }
             })
         }
+        Op::Pure(PureOp::BitScan(_)) => {
+            let ty = &egraph
+                .class(egraph.unionfind.find_immutable(snap.children[0]))
+                .ty;
+            Some(KnownBits {
+                known_ones: 0,
+                known_zeros: type_mask(ty) & !u64::from(ty.bit_width() - 1),
+            })
+        }
         // Zero-extend: upper bits are known-zero
         Op::Pure(PureOp::Zext(target_ty)) if snap.children.len() == 1 => {
             let a = egraph.get_known_bits(snap.children[0]);
@@ -308,6 +317,7 @@ pub(crate) fn bound_over(
         PureOp::Shl | PureOp::Shr | PureOp::Sar => children,
         PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem => children,
         PureOp::Zext(_) | PureOp::Sext(_) | PureOp::Trunc(_) => children,
+        PureOp::BitScan(_) => children,
         PureOp::Select(_) => &children[1..],
         _ => return None,
     };
@@ -338,6 +348,7 @@ pub(crate) fn bound_over(
         PureOp::SRem if nonnegative(0) && nonnegative(1) => {
             Some(max(0).min(max(1).checked_sub(1)?))
         }
+        PureOp::BitScan(_) => Some(u64::from(ty.bit_width() - 1)),
         PureOp::Zext(_) => Some(max(0)),
         PureOp::Sext(_) => {
             let from = &egraph
@@ -355,7 +366,24 @@ pub(crate) fn bound_over(
 pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("known_bits", known_bits_rewrite),
     ("known_constant", known_constant),
+    ("subtract_from_mask", subtract_from_mask),
 ];
+
+/// `Sub(m, x) = Xor(x, m)` for a constant `m` that has every bit set that `x` can have: no bit
+/// borrows. That needs no register for `m`, and two of them cancel, as in `31 - clz(x)`.
+fn subtract_from_mask(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let (&Op::Pure(PureOp::Sub), &[from, x]) = (&snap.op, snap.children.as_slice()) else {
+        return smallvec![];
+    };
+    let Some((mask, ty)) = egraph.get_constant(from) else {
+        return smallvec![];
+    };
+    let can_be_set = !egraph.get_known_bits(x).known_zeros & type_mask(&ty);
+    if can_be_set & !(mask as u64) != 0 {
+        return smallvec![];
+    }
+    smallvec![egraph.add_op(PureOp::Xor, &[x, from])]
+}
 
 /// - `And(x, mask) = x` when every bit the mask clears is already known zero
 ///   in `x`, with the mask on either side.
@@ -421,6 +449,7 @@ fn known_constant(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::op::BitEnd;
     use crate::ir::types::Type;
 
     #[test]
@@ -429,6 +458,26 @@ mod tests {
         assert_eq!(kb.known_ones, 42);
         assert_eq!(kb.known_zeros, !42u64);
         assert!(kb.has_info());
+    }
+
+    /// `mask - scan` is an `xor`, and taking that from the mask again gives the scan.
+    #[test]
+    fn a_bit_number_is_below_the_width() {
+        let mut g = EGraph::with_rules();
+        let x = g.add_op(PureOp::Param(0, Type::I64), &[]);
+        let bit = g.add_op(PureOp::BitScan(BitEnd::High), &[x]);
+        assert_eq!(g.get_known_bits(bit).known_zeros, !63);
+        let last = g.add_op(PureOp::Iconst(63, Type::I64), &[]);
+        let zeros = g.add_op(PureOp::Sub, &[last, bit]);
+        let flipped = g.add_op(PureOp::Xor, &[bit, last]);
+        assert_eq!(g.find(zeros), g.find(flipped));
+        let back = g.add_op(PureOp::Sub, &[last, zeros]);
+        assert_eq!(g.find(back), g.find(bit));
+        // 31 does not have every bit the scan can have, so this one borrows.
+        let short = g.add_op(PureOp::Iconst(31, Type::I64), &[]);
+        let difference = g.add_op(PureOp::Sub, &[short, bit]);
+        let other = g.add_op(PureOp::Xor, &[bit, short]);
+        assert_ne!(g.find(difference), g.find(other));
     }
 
     #[test]

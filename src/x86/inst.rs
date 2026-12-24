@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
 use crate::ir::machine_code::MachineCode;
+use crate::ir::op::BitEnd;
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 
@@ -600,6 +601,15 @@ pub enum MachInst {
         dst: Operand,
     },
 
+    /// `tzcnt dst, src` for the low end and `bsr dst, src` for the high one. A processor
+    /// without BMI1 runs the first as `bsf`, which gives the same where a bit is set.
+    BitScan {
+        end: BitEnd,
+        size: OpSize,
+        dst: Operand,
+        src: Operand,
+    },
+
     // ── NOP ───────────────────────────────────────────────────────────────────
     Nop {
         size: u8,
@@ -976,6 +986,37 @@ impl MachInst {
         }
     }
 
+    /// The operands this instruction reads and does not write, where any general register of
+    /// the same width does as well. A register an address reads is in [`Self::addr_mut`].
+    pub fn sources_mut(&mut self) -> Vec<&mut Operand> {
+        match self {
+            MachInst::CmpRR { dst, src, .. } | MachInst::TestRR { dst, src, .. } => vec![dst, src],
+            MachInst::CmpRI { dst, .. } | MachInst::TestRI { dst, .. } => vec![dst],
+            MachInst::MovRR { src, .. }
+            | MachInst::MovzxBR { src, .. }
+            | MachInst::MovzxWR { src, .. }
+            | MachInst::MovsxBR { src, .. }
+            | MachInst::MovsxWR { src, .. }
+            | MachInst::MovsxDR { src, .. }
+            | MachInst::AddRR { src, .. }
+            | MachInst::SubRR { src, .. }
+            | MachInst::AndRR { src, .. }
+            | MachInst::OrRR { src, .. }
+            | MachInst::XorRR { src, .. }
+            | MachInst::Imul2RR { src, .. }
+            | MachInst::Imul3RRI { src, .. }
+            | MachInst::BitScan { src, .. }
+            | MachInst::Cmov { src, .. }
+            | MachInst::MovMR { src, .. }
+            | MachInst::AluMR { src, .. }
+            | MachInst::MovdToXmm { src, .. }
+            | MachInst::MovqToXmm { src, .. }
+            | MachInst::Cvtsi2sdRR { src, .. }
+            | MachInst::Cvtsi2ssRR { src, .. } => vec![src],
+            _ => Vec::new(),
+        }
+    }
+
     /// How many bytes this instruction moves RSP down by, or `None` when it writes
     /// RSP in a way that does not say. A call is none, since RSP is back once it
     /// returns.
@@ -1044,6 +1085,7 @@ impl MachInst {
             MachInst::Cvtsi2sdRR { dst, .. } => collect(&[dst]),
             MachInst::Cvtsi2ssRR { dst, .. } => collect(&[dst]),
             MachInst::Imul3RRI { dst, .. } => collect(&[dst]),
+            MachInst::BitScan { dst, .. } => collect(&[dst]),
             MachInst::Cmov { dst, .. } => collect(&[dst]),
             MachInst::CmpRR { .. } => Vec::new(),
             MachInst::TestRR { .. } => Vec::new(),
@@ -1185,6 +1227,7 @@ impl MachInst {
             MachInst::Cvtsi2sdRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Cvtsi2ssRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Imul3RRI { dst: _, src, .. } => collect(&[src]),
+            MachInst::BitScan { src, .. } => collect(&[src]),
             MachInst::Cmov { dst, src, .. } => collect(&[dst, src]),
             MachInst::CmpRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::TestRR { dst, src, .. } => collect(&[dst, src]),

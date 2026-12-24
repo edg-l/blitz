@@ -21,6 +21,13 @@ impl ClassId {
     pub const NONE: ClassId = ClassId(u32::MAX);
 }
 
+/// An end of an integer, for [`PureOp::BitScan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BitEnd {
+    Low,
+    High,
+}
+
 /// Generic, target-independent IR operations.
 ///
 /// Every one of these **must be lowered by the e-graph's isel phases before
@@ -62,6 +69,11 @@ pub enum PureOp {
     Trunc(Type),
     /// Reinterpret bits as target type.
     Bitcast(Type),
+
+    /// The number of the lowest or the highest bit that is set, counted from bit 0, in an
+    /// integer of 32 or 64 bits. The result has the operand's type, and is any value when no
+    /// bit is set.
+    BitScan(BitEnd),
 
     // ── Constants ────────────────────────────────────────────────────────────
     /// Typed integer constant; the `Type` determines the e-class type.
@@ -192,6 +204,9 @@ pub enum MachOp {
     /// a `mov` of its own before either. This reads its operand and writes a
     /// different register in one instruction.
     X86ImulI(i32),
+    /// `tzcnt dst, src` or `bsr dst, src`: [`PureOp::BitScan`] of 1 child; produces
+    /// `Pair(childtype, Flags)`, whose flags mean nothing.
+    X86BitScan(BitEnd),
     X86AndI(i32),
     X86OrI(i32),
     X86XorI(i32),

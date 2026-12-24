@@ -1,12 +1,12 @@
-An address reads the register it was copied from after that one changed.
+An instruction reads the register a value was copied from after that one changed.
 check: bash tests/fuzz/run_fuzz.sh 900 index
 
---- a/src/emit/address_copies.rs
-+++ b/src/emit/address_copies.rs
-@@ -81,7 +81,7 @@
+--- a/src/emit/copies.rs
++++ b/src/emit/copies.rs
+@@ -129,7 +129,7 @@ fn readers(
          if insts[i].uses().contains(&copy) {
              let mut renamed = insts[i].clone();
-             rename(renamed.addr_mut()?, copy, source);
+             renaming.apply(&mut renamed);
 -            if source_written || renamed.uses().contains(&copy) {
 +            if renamed.uses().contains(&copy) {
                  return None;

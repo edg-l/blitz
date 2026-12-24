@@ -155,7 +155,7 @@ pub const TRANSFORMS: [&str; 85] = [
     "mem-fold",
     "dead-inst",
     "repeated-extension",
-    "address-copy",
+    "forward-copy",
     "atomic-update",
 ];
 

@@ -15,6 +15,14 @@ pub struct MemberDecl {
     pub width: Option<u32>,
 }
 
+/// What there is to say of a struct or a union beside its members.
+#[derive(Clone, Copy, Default)]
+pub struct RecordKind {
+    pub is_union: bool,
+    /// Whether no member is aligned, as `__attribute__((packed))` asks for.
+    pub packed: bool,
+}
+
 /// A member of a struct or a union, and where it is.
 #[derive(Clone)]
 pub struct Field {
@@ -85,9 +93,10 @@ impl StructRegistry {
         &mut self,
         name: &str,
         members: Vec<MemberDecl>,
-        is_union: bool,
+        kind: RecordKind,
         span: Span,
     ) -> Result<(), TinyErr> {
+        let RecordKind { is_union, packed } = kind;
         let error = |msg| Err(TinyErr::at(span, msg));
         if self.layouts.contains_key(name) {
             return error(format!("duplicate struct definition '{name}'"));
@@ -121,7 +130,10 @@ impl StructRegistry {
             {
                 return error(format!("unknown struct '{inner}'"));
             }
-            let align = self.alignment_of(&ty);
+            if packed && width.is_some() {
+                return error(format!("a bit-field in the packed struct '{name}'"));
+            }
+            let align = if packed { 1 } else { self.alignment_of(&ty) };
             let size = self.size_of(&ty) * 8;
             if is_union {
                 bit = 0;
@@ -178,6 +190,23 @@ impl StructRegistry {
             CType::Struct(name) => self.layout_of(name).alignment,
             CType::Void => panic!("void has no alignment"),
             _ => ty.bit_width() / 8,
+        }
+    }
+
+    /// Whether every scalar in an object of type `ty` at `offset` is at a multiple of its
+    /// size, which `packed` can prevent.
+    pub fn is_aligned(&self, ty: &CType, offset: u32) -> bool {
+        match ty.unqualified() {
+            CType::Array(elem, count) => {
+                let size = self.size_of(elem);
+                (0..*count as u32).all(|n| self.is_aligned(elem, offset + n * size))
+            }
+            CType::Struct(name) => {
+                let fields = &self.layout_of(name).fields;
+                let aligned = |f: &Field| self.is_aligned(&f.ty, offset + f.offset);
+                fields.iter().all(|f| f.bits.is_some() || aligned(f))
+            }
+            ty => offset.is_multiple_of(self.alignment_of(ty)),
         }
     }
 

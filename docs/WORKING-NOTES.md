@@ -101,9 +101,6 @@ where one target and one e-graph can do what gcc and clang do not.
   - `edit_distance`, `x1.06` of clang: "A counter is worth removing". A compare that becomes 0 or 1 is a `cmovne` with
     both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
   - `struct_fields`: `x1.04` of clang.
-  - A byte loaded with `movzx` is sometimes extended again by a second one, three times in `state_machine` and nowhere
-    else in the kernels. Where it is the fifth arithmetic operation of a round it doubles the loop's time
-    ("A step added in four parts").
   *First*: `heat_grid`, by timing it with the compilers of the commits since it was `x1.02`. The games and renders on this
   laptop disturb timings: repeat rows marked `disturbed`.
   Where a hot loop is slower than its instructions explain, try another order before anything else
@@ -113,11 +110,10 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** `tests/run_outside.sh` checks what 16 of them print, not how fast. Every number above
+7. **Programs that are not ours.** `tests/run_outside.sh` checks what 18 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
   enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. A `switch` is compares by
-  halves; a jump table is not there. *More programs*: lz4 (`313fa63`) and minimp3 (`0dd168c`) need packed structs,
-  `__builtin_unreachable`, `__builtin_memcpy` and counting zeros at either end of an integer, which the library lacks too.
+  halves; a jump table is not there.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
@@ -232,8 +228,9 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   more remat shapes, per-parameter precoloring in blocks that call.
 - Branch layout beyond loops: a diamond's arms are ordered by RPO position.
 - A `subsume` marker so an isel rule's result replaces the generic node.
-- `bt`, `popcnt`, `bswap`, BMI and carry chains: blocked on tinyc having no
-  builtins or idiom that reaches them, and BMI on a CPU feature setting.
+- `bt`, `popcnt`, `bswap`, BMI and carry chains: no idiom in C reaches them, so each needs a
+  tinyc builtin, as the bit scans have, and BMI a CPU feature setting.
+- A bit scan whose result is returned is computed in one register and copied to `rax`.
 - Correctness: an audit for facts derived in two places; `gen_c.py` generating structs, which would also let the corpus price
   offset-aware alias analysis.
 - Diagnostics, built when an absence next costs a session: `f0:v14` instead of a

@@ -1,0 +1,14 @@
+The lowest bit set is looked for from the top.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/x86/encode/gpr.rs
++++ b/src/x86/encode/gpr.rs
+@@ -394,7 +394,7 @@ impl Encoder {
+         let opcode = match end {
+             BitEnd::Low => {
+                 self.emit_byte(0xF3);
+-                0xBC
++                0xBD
+             }
+             BitEnd::High => 0xBD,
+         };

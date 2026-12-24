@@ -1,0 +1,14 @@
+A small struct with an unaligned field is passed in registers.
+check: bash tests/run_abi.sh
+
+--- a/crates/tinyc/src/codegen/convention.rs
++++ b/crates/tinyc/src/codegen/convention.rs
+@@ -183,7 +183,7 @@ pub(super) fn parts_of(ty: &CType, conv: CallConv, structs: &StructRegistry) ->
+             }]
+         });
+     }
+-    if size > 16 || !structs.is_aligned(ty, 0) {
++    if size > 16 {
+         return None;
+     }
+     let mut holds_integer = [false; 2];

@@ -12,7 +12,7 @@ use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotD
 use crate::ir::instruction::Instruction;
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp, TlsModel};
+use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp, TlsModel};
 use crate::ir::source::{
     FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
 };
@@ -637,6 +637,24 @@ impl FunctionBuilder {
     pub fn vec(&mut self, op: crate::ir::vector::VecOp, args: &[Value]) -> Value {
         let children: Vec<ClassId> = args.iter().map(|v| v.0).collect();
         self.add_op(PureOp::Vec(op), &children)
+    }
+
+    /// The number of the lowest bit of `val` that is set, which is how many zeros are below it.
+    /// Any value when `val` is zero. `val` has 32 or 64 bits.
+    pub fn lowest_bit(&mut self, val: Value) -> Value {
+        self.bit_scan(BitEnd::Low, val)
+    }
+
+    /// The number of the highest bit of `val` that is set, its logarithm to base 2 rounded
+    /// down. Any value when `val` is zero. `val` has 32 or 64 bits.
+    pub fn highest_bit(&mut self, val: Value) -> Value {
+        self.bit_scan(BitEnd::High, val)
+    }
+
+    fn bit_scan(&mut self, end: BitEnd, val: Value) -> Value {
+        let ty = self.type_of(val);
+        assert!(matches!(ty, Type::I32 | Type::I64), "a bit scan of {ty:?}");
+        self.add_op(PureOp::BitScan(end), &[val.0])
     }
 
     /// Square root of a float.

@@ -3,7 +3,7 @@ use crate::egraph::unionfind::UnionFind;
 use crate::ir::call_conv::{ArgType, CallConv};
 use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 
@@ -82,6 +82,10 @@ pub fn fmt_op(op: &Op) -> String {
 
         // x86 immediate shifts
         Op::Mach(MachOp::X86AddI(n)) => format!("x86_add_imm({n})"),
+        Op::Pure(PureOp::BitScan(BitEnd::Low)) => "lowest_bit".into(),
+        Op::Pure(PureOp::BitScan(BitEnd::High)) => "highest_bit".into(),
+        Op::Mach(MachOp::X86BitScan(BitEnd::Low)) => "x86_tzcnt".into(),
+        Op::Mach(MachOp::X86BitScan(BitEnd::High)) => "x86_bsr".into(),
         Op::Mach(MachOp::X86ImulI(n)) => format!("x86_imul_imm({n})"),
         Op::Mach(MachOp::X86SubI(n)) => format!("x86_sub_imm({n})"),
         Op::Mach(MachOp::X86AndI(n)) => format!("x86_and_imm({n})"),

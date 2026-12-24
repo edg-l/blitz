@@ -489,6 +489,12 @@ impl Encoder {
             MachInst::ShrRCL { size, dst } => self.encode_shr_rcl(*size, reg(dst)),
             MachInst::SarRCL { size, dst } => self.encode_sar_rcl(*size, reg(dst)),
             MachInst::Imul2RR { size, dst, src } => self.encode_imul2_rr(*size, reg(dst), reg(src)),
+            MachInst::BitScan {
+                end,
+                size,
+                dst,
+                src,
+            } => self.encode_bit_scan(*end, *size, reg(dst), reg(src)),
             MachInst::Imul3RRI {
                 size,
                 dst,

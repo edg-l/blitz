@@ -23,8 +23,9 @@ The verdict per patch is one of
 The planted compilers stay in ~/.cache/blitz-plant/bin/<patch>/ until the next run.
 
 `git diff` of a hand-made bug is a patch: add the `check:` line on top. CARGO="cargo gc"
-and JOBS are honoured.
+and JOBS are honoured. A run waits for one already going.
 """
+import fcntl
 import os
 import re
 import shutil
@@ -143,6 +144,10 @@ def main():
         print(f"no such patch: {' '.join(absent)}")
         return 2
     patches = patches or sorted((ROOT / "tests/plants").glob("*.patch"))
+    # Held until the process ends: a second run would build over this one's copy.
+    COPY.mkdir(parents=True, exist_ok=True)
+    lock = open(COPY / "lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     shutil.rmtree(COPY / "bin", ignore_errors=True)
     sync()
     sound, error = build("sound")

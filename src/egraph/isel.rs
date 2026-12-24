@@ -26,8 +26,18 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("div", div),
     ("lookup", lookup),
     ("multiply_high", multiply_high),
+    ("bit_scan", bit_scan),
     ("vector", super::vector::isel),
 ];
+
+/// BitScan(x) -> Proj0(X86BitScan(x))
+fn bit_scan(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::BitScan(end)) = snap.op else {
+        return smallvec![];
+    };
+    let scan = egraph.add_op(MachOp::X86BitScan(end), &snap.children);
+    smallvec![egraph.add_op(PureOp::Proj0, &[scan])]
+}
 
 /// MulHi(a, b) -> Proj1(X86MulWide(a, b))
 fn multiply_high(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
