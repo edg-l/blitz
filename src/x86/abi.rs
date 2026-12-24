@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 
 use crate::ir::call_conv::CallConv;
+use crate::ir::function::StackSlotData;
 use crate::ir::types::Type;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
@@ -234,6 +235,8 @@ pub struct FrameLayout {
     /// - When `!uses_frame_pointer && use_red_zone`: negative offset from RSP (into red zone).
     /// - When `!uses_frame_pointer && !use_red_zone`: non-negative offset from RSP (within frame).
     pub spill_offset: i32,
+    /// Offset from `spill_base` to each of the function's own stack slots.
+    pub user_slots: Vec<i32>,
     /// The convention the function was called by.
     pub conv: CallConv,
     /// The callee-saved general registers the function overwrites, which it pushes.
@@ -289,6 +292,34 @@ impl Default for FrameRules {
     }
 }
 
+/// RSP is a multiple of this at a call, which is as far as a slot in the frame can be
+/// aligned (System V ABI, section 3.2.2).
+pub const STACK_ALIGN: u32 = 16;
+
+/// Whether `slot` starts at a multiple of 16: where it asks to, and where it has 16 bytes or
+/// more, as the System V ABI says of arrays (section 3.1.2). An access of 16 bytes then never
+/// crosses a cache line.
+fn is_wide(slot: &StackSlotData) -> bool {
+    slot.align > 8 || slot.size >= STACK_ALIGN
+}
+
+/// Where each of `slots` starts, in 8-byte words from an area that starts at a multiple of
+/// 16 and holds `before` words already, and the words of the whole area. The wide ones come
+/// first, so that one word at most is left empty between them and what is before.
+fn place_slots(slots: &[StackSlotData], before: u32) -> (Vec<u32>, u32) {
+    let mut starts = vec![0; slots.len()];
+    let mut end = before;
+    for wide in [true, false] {
+        for (start, slot) in starts.iter_mut().zip(slots) {
+            if is_wide(slot) == wide {
+                *start = if wide { end.next_multiple_of(2) } else { end };
+                end = *start + slot.size.div_ceil(8);
+            }
+        }
+    }
+    (starts, end)
+}
+
 /// Compute the stack frame layout.
 ///
 /// Stack state on entry to the prologue (after the caller's CALL):
@@ -305,16 +336,23 @@ pub fn compute_frame_layout(
     outgoing_arg_space: u32,
     has_calls: bool,
     rules: FrameRules,
-    user_stack_slots: u32,
+    user_stack_slots: &[StackSlotData],
 ) -> FrameLayout {
     let (xmms, pushed): (Vec<Reg>, Vec<Reg>) =
         callee_saved_used.iter().partition(|reg| reg.is_xmm());
     // The allocator's spill slots, above them the user's, and above those two slots
     // for each XMM register to give back.
-    let value_slots = spill_slots + user_stack_slots;
+    let (user_slots, value_slots) = place_slots(user_stack_slots, spill_slots);
     let total_slots = value_slots + 2 * xmms.len() as u32;
     let uses_frame_pointer = rules.frame_pointer;
     let n_callee = pushed.len() as u32;
+    // A wide slot needs the area below it to start at a multiple of 16.
+    let has_wide = user_stack_slots.iter().any(is_wide);
+    let outgoing_arg_space = if has_wide {
+        align_up(outgoing_arg_space, STACK_ALIGN)
+    } else {
+        outgoing_arg_space
+    };
 
     // Leaf: no calls, no callee-saved, no spills (including user stack slots).
     // A leaf has no prologue, so a forced frame pointer makes it something else.
@@ -324,26 +362,31 @@ pub fn compute_frame_layout(
     // Red zone: usable only for leaf-like functions (no calls, no callee-saved pushed).
     // We must not push callee-saved regs when using the red zone because the ABI guarantees
     // only the 128 bytes *below* the current RSP, and any push would shift RSP.
+    // RSP is 8 past a multiple of 16 there.
+    let red_zone_slots = total_slots + u32::from(has_wide && total_slots.is_multiple_of(2));
     let use_red_zone = rules.red_zone
         && rules.conv.has_red_zone()
         && !has_calls
         && callee_saved_used.is_empty()
         && !uses_frame_pointer
         && total_slots > 0
-        && total_slots * 8 <= 128;
+        && red_zone_slots * 8 <= 128;
 
     let (frame_size, spill_offset) = if is_leaf {
         // Nothing needed: no frame allocated, no spill area.
         (0, 0)
     } else if use_red_zone {
         // No RSP adjustment. Spill slots live in the red zone below RSP.
-        // Layout: slot 0 at [RSP - total_slots*8], slot 1 at [RSP - total_slots*8 + 8], ...
+        // Layout: slot 0 at [RSP - N*8], slot 1 at [RSP - N*8 + 8], ...
         //         slot N-1 at [RSP - 8]. All fit within the 128-byte red zone.
-        (0, -(total_slots as i32 * 8))
+        (0, -(red_zone_slots as i32 * 8))
     } else if uses_frame_pointer {
         // With frame pointer: push rbp shifts RSP to RSP % 16 == 0.
         // Each callee-saved push shifts RSP by 8.
         // We need (callee_push_bytes + frame_size) % 16 == 0.
+        // RBP is a multiple of 16.
+        let odd = !(n_callee + total_slots).is_multiple_of(2);
+        let total_slots = total_slots + u32::from(has_wide && odd);
         let raw = total_slots * 8 + outgoing_arg_space;
         let callee_push_bytes = n_callee * 8;
         let fs = align_up(callee_push_bytes + raw, 16) - callee_push_bytes;
@@ -378,6 +421,10 @@ pub fn compute_frame_layout(
     FrameLayout {
         frame_size,
         spill_offset,
+        user_slots: user_slots
+            .into_iter()
+            .map(|word| spill_offset + word as i32 * 8)
+            .collect(),
         conv: rules.conv,
         callee_saved: pushed,
         saved_xmm: saved_xmm.collect(),
@@ -853,7 +900,7 @@ mod tests {
     #[test]
     fn frame_layout_no_spills_no_callee_saved() {
         // No calls, no spills, no callee-saved: leaf function, frame_size == 0.
-        let layout = compute_frame_layout(0, &[], 0, false, FrameRules::default(), 0);
+        let layout = compute_frame_layout(0, &[], 0, false, FrameRules::default(), &[]);
         assert_eq!(layout.frame_size, 0);
         assert!(layout.callee_saved.is_empty());
         assert!(layout.is_leaf);
@@ -863,7 +910,7 @@ mod tests {
     fn frame_layout_two_spill_slots_with_fp() {
         // Force frame pointer. 2 spill slots = 16 bytes. After push RBP (RSP%16==0),
         // 0 callee-saved pushes. 16 bytes is already 16-byte aligned.
-        let layout = compute_frame_layout(2, &[], 0, true, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(2, &[], 0, true, WITH_FRAME_POINTER, &[]);
         assert_eq!(layout.frame_size, 16);
         assert!(layout.uses_frame_pointer);
     }
@@ -872,7 +919,7 @@ mod tests {
     fn frame_layout_alignment_with_one_callee_saved_with_fp() {
         // Force frame pointer. 1 callee-saved push = 8 bytes (RSP%16 == 8 after push RBP + 1 push).
         // If spill_slots=0, outgoing=0: raw=0, callee_push=8, misalign=8 → pad 8.
-        let layout = compute_frame_layout(0, &[Reg::RBX], 0, true, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(0, &[Reg::RBX], 0, true, WITH_FRAME_POINTER, &[]);
         assert_eq!(layout.frame_size, 8);
     }
 
@@ -880,7 +927,7 @@ mod tests {
     fn frame_layout_outgoing_arg_space_with_fp() {
         // Force frame pointer. outgoing_arg_space = 16 (two stack args), no spills, no callee-saved.
         // raw=16, callee_push=0, misalign=0 → frame_size=16.
-        let layout = compute_frame_layout(0, &[], 16, true, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(0, &[], 16, true, WITH_FRAME_POINTER, &[]);
         assert_eq!(layout.frame_size, 16);
     }
 
@@ -888,7 +935,7 @@ mod tests {
     fn frame_layout_spill_offset_with_fp() {
         // Force frame pointer. 3 spill slots, no callee-saved.
         // spill_offset = -(0 + 3)*8 = -24.
-        let layout = compute_frame_layout(3, &[], 0, true, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(3, &[], 0, true, WITH_FRAME_POINTER, &[]);
         assert_eq!(layout.spill_offset, -24);
         assert!(layout.uses_frame_pointer);
     }
@@ -896,7 +943,7 @@ mod tests {
     #[test]
     fn frame_layout_leaf_no_prologue() {
         // No calls, no spills, no callee-saved: pure leaf.
-        let layout = compute_frame_layout(0, &[], 0, false, FrameRules::default(), 0);
+        let layout = compute_frame_layout(0, &[], 0, false, FrameRules::default(), &[]);
         assert!(layout.is_leaf);
         assert!(!layout.uses_frame_pointer);
         assert_eq!(layout.frame_size, 0);
@@ -950,7 +997,7 @@ mod tests {
             conv: CallConv::Win64,
             ..Default::default()
         };
-        let layout = compute_frame_layout(3, &saved, 32, true, rules, 1);
+        let layout = compute_frame_layout(3, &saved, 32, true, rules, &[slot(8)]);
         assert_eq!(layout.callee_saved, [Reg::RBX]);
         assert_eq!(layout.spill_offset, 32);
         let at = |disp| Addr::new(Some(Reg::RSP), None, 1, disp);
@@ -966,7 +1013,7 @@ mod tests {
             conv: CallConv::Win64,
             ..Default::default()
         };
-        let layout = compute_frame_layout(2, &[], 0, false, rules, 0);
+        let layout = compute_frame_layout(2, &[], 0, false, rules, &[]);
         assert!(!layout.use_red_zone);
         assert!(layout.frame_size > 0);
     }
@@ -977,7 +1024,7 @@ mod tests {
             red_zone: false,
             ..Default::default()
         };
-        let layout = compute_frame_layout(2, &[], 0, false, rules, 0);
+        let layout = compute_frame_layout(2, &[], 0, false, rules, &[]);
         assert!(!layout.use_red_zone);
         assert_eq!(layout.spill_offset, 0);
         assert_eq!(layout.frame_size, 24);
@@ -987,7 +1034,7 @@ mod tests {
     fn frame_layout_red_zone_eligible() {
         // No calls, 2 spill slots, no callee-saved: use red zone.
         // slot 0 at [RSP - 2*8] = [RSP - 16], slot 1 at [RSP - 8].
-        let layout = compute_frame_layout(2, &[], 0, false, FrameRules::default(), 0);
+        let layout = compute_frame_layout(2, &[], 0, false, FrameRules::default(), &[]);
         assert!(layout.use_red_zone);
         assert!(!layout.is_leaf);
         assert_eq!(layout.frame_size, 0);
@@ -998,21 +1045,21 @@ mod tests {
     #[test]
     fn frame_layout_red_zone_ineligible_has_calls() {
         // Has calls: red zone must not be used.
-        let layout = compute_frame_layout(2, &[], 0, true, FrameRules::default(), 0);
+        let layout = compute_frame_layout(2, &[], 0, true, FrameRules::default(), &[]);
         assert!(!layout.use_red_zone);
     }
 
     #[test]
     fn frame_layout_red_zone_ineligible_too_many_spills() {
         // 17 spill slots * 8 = 136 bytes > 128: red zone ineligible.
-        let layout = compute_frame_layout(17, &[], 0, false, FrameRules::default(), 0);
+        let layout = compute_frame_layout(17, &[], 0, false, FrameRules::default(), &[]);
         assert!(!layout.use_red_zone);
     }
 
     #[test]
     fn frame_layout_red_zone_ineligible_callee_saved() {
         // Has callee-saved registers: red zone must not be used.
-        let layout = compute_frame_layout(2, &[Reg::RBX], 0, false, FrameRules::default(), 0);
+        let layout = compute_frame_layout(2, &[Reg::RBX], 0, false, FrameRules::default(), &[]);
         assert!(!layout.use_red_zone);
     }
 
@@ -1020,7 +1067,7 @@ mod tests {
     fn frame_layout_no_fp_alignment() {
         // Without frame pointer, has_calls=true, 0 spills, 1 callee-saved (RBX).
         // On entry RSP%16==8. total_pushed_before_sub = 8 + 8 = 16. raw=0. misalign=0. frame_size=0.
-        let layout = compute_frame_layout(0, &[Reg::RBX], 0, true, FrameRules::default(), 0);
+        let layout = compute_frame_layout(0, &[Reg::RBX], 0, true, FrameRules::default(), &[]);
         assert!(!layout.uses_frame_pointer);
         assert_eq!(layout.frame_size, 0);
         assert_eq!(layout.spill_base, Reg::RSP);
@@ -1031,7 +1078,7 @@ mod tests {
         // Without frame pointer, has_calls=true, 2 spills, no callee-saved.
         // total_pushed_before_sub = 8. raw=16. misalign=(8+16)%16=8 → frame_size=16+8=24.
         // spill_offset = outgoing_arg_space = 0.
-        let layout = compute_frame_layout(2, &[], 0, true, FrameRules::default(), 0);
+        let layout = compute_frame_layout(2, &[], 0, true, FrameRules::default(), &[]);
         assert!(!layout.uses_frame_pointer);
         assert_eq!(layout.spill_offset, 0);
         assert_eq!(layout.spill_base, Reg::RSP);
@@ -1042,7 +1089,7 @@ mod tests {
     #[test]
     fn frame_layout_force_frame_pointer() {
         // force_frame_pointer=true: uses_frame_pointer must be true regardless.
-        let layout = compute_frame_layout(0, &[], 0, false, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(0, &[], 0, false, WITH_FRAME_POINTER, &[]);
         assert!(layout.uses_frame_pointer);
         assert!(!layout.is_leaf, "a leaf has no prologue to set RBP up in");
     }
@@ -1059,7 +1106,7 @@ mod tests {
             0,
             true,
             WITH_FRAME_POINTER,
-            0,
+            &[],
         );
         assert_eq!(layout.frame_size, 40);
         assert_eq!(layout.spill_offset, -56);
@@ -1246,7 +1293,7 @@ mod tests {
         //   callee_push = 3*8 = 24, raw = 4*8 = 32
         //   misalign = (24+32) % 16 = 56 % 16 = 8 → frame_size = 32+8 = 40
         let callee_saved = [Reg::RBX, Reg::R12, Reg::R13];
-        let layout = compute_frame_layout(4, &callee_saved, 0, true, WITH_FRAME_POINTER, 0);
+        let layout = compute_frame_layout(4, &callee_saved, 0, true, WITH_FRAME_POINTER, &[]);
         assert_eq!(layout.frame_size, 40);
 
         let mut enc = Encoder::new();
@@ -1311,6 +1358,54 @@ mod tests {
         d
     }
 
+    fn slot(size: u32) -> StackSlotData {
+        StackSlotData { size, align: 8 }
+    }
+
+    /// `count` slots of the function's own, wide and narrow ones mixed.
+    fn user_slots_of(count: u32) -> Vec<StackSlotData> {
+        let aligned = StackSlotData { size: 8, align: 16 };
+        let mixed = [slot(4), slot(8), aligned, slot(24), slot(12), slot(16)];
+        mixed.into_iter().take(count as usize).collect()
+    }
+
+    /// No two of the function's slots share a byte, or one with the spills, and a wide one
+    /// starts at a multiple of 16.
+    #[test]
+    fn frame_layout_places_user_slots() {
+        let callee_pool = [Reg::RBX, Reg::R12, Reg::R13];
+        for spills in 0..6 {
+            for n_callee in 0..=callee_pool.len() {
+                for outgoing in [0, 8, 32] {
+                    for (count, frame_pointer) in (1..=6).flat_map(|n| [(n, false), (n, true)]) {
+                        let slots = user_slots_of(count);
+                        let rules = FrameRules {
+                            frame_pointer,
+                            ..Default::default()
+                        };
+                        let saved = &callee_pool[..n_callee];
+                        let calls = outgoing > 0;
+                        let layout =
+                            compute_frame_layout(spills, saved, outgoing, calls, rules, &slots);
+                        // From the caller's RSP, a multiple of 16 before the call.
+                        let base = -layout.cfa_offset();
+                        let mut taken =
+                            vec![(layout.spill_offset, layout.spill_offset + spills as i32 * 8)];
+                        for (slot, &at) in slots.iter().zip(&layout.user_slots) {
+                            assert!(!is_wide(slot) || (base + at) % 16 == 0, "{slot:?} at {at}");
+                            taken.push((at, at + slot.size as i32));
+                        }
+                        taken.sort_unstable();
+                        assert!(taken.windows(2).all(|w| w[0].1 <= w[1].0), "{taken:?}");
+                        let end = base + taken.last().expect("a slot").1;
+                        let kept = 8 + 8 * (n_callee as i32 + i32::from(frame_pointer));
+                        assert!(end <= -kept, "{taken:?} reaches the saved registers");
+                    }
+                }
+            }
+        }
+    }
+
     /// Every combination of inputs `compute_frame_layout` can see in practice.
     fn all_layouts() -> impl Iterator<Item = (u32, usize, u32, bool, bool, u32, FrameLayout)> {
         let callee_pool = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
@@ -1321,6 +1416,7 @@ mod tests {
                         [false, true].into_iter().flat_map(move |force_fp| {
                             (0..6u32).map(move |user_slots| {
                                 let saved = &callee_pool[..n_callee];
+                                let user = &user_slots_of(user_slots);
                                 let outgoing = outgoing_units * 8;
                                 let layout = compute_frame_layout(
                                     spill_slots,
@@ -1331,7 +1427,7 @@ mod tests {
                                         frame_pointer: force_fp,
                                         ..Default::default()
                                     },
-                                    user_slots,
+                                    user,
                                 );
                                 (
                                     spill_slots,
@@ -1339,7 +1435,7 @@ mod tests {
                                     outgoing,
                                     has_calls,
                                     force_fp,
-                                    user_slots,
+                                    user.iter().map(|s| s.size.div_ceil(8)).sum(),
                                     layout,
                                 )
                             })

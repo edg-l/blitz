@@ -22,6 +22,7 @@ when a loop is slower than its instructions explain, and add to it.
 - Four arithmetic operations leave in one cycle and a fifth waits for the next, so one redundant `movzx` took a
   byte-compare loop from 1 cycle a round to 2: [A step added in four parts hid the counter](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - Removing one register copy took a loop from 4.02 cycles a round to 5.99, and three `nop`s took it back: [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
+- A loop of six operations keeps the grouping it was entered with, so the code before it decides its speed: [Six operations a round remember how the loop was entered: 1.12 or 1.33 cycles](#six-operations-a-round-remember-how-the-loop-was-entered-112-or-133-cycles)
 - Two copies cost nothing apart and 17% together, where the second is one more than the loop's groups hold: [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
@@ -31,6 +32,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs](#an-address-the-counter-indexes-4-on-big_multiply-and-what-inc-before-shr-costs)
 - [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - [Division by a constant: 12.8% on `struct_fields`](#division-by-a-constant-128-on-struct_fields)
@@ -3761,3 +3763,52 @@ without it, `inc` last                           2.85
 places. **Moving every counter's step there** was tried over all 40 kernels as a pass on finished code: `big_multiply` -9.0%,
 `mixed_width` -6.8%, `state_machine` -2.3%, `hash_mix` +6.9%, geomean -0.3%. Not kept. It is the third rule of its kind that
 helps some loops and hurts others, and a machine model is what could tell them apart.
+
+## Six operations a round remember how the loop was entered: 1.12 or 1.33 cycles
+
+`transpose`'s walk down a column is `mov; add [m]; lea; lea; cmp; jb`. Two builds with the same six instructions on the
+same byte boundary ran it at 1.12 and at 1.33 cycles an element, on every run. They differed in the order of the five
+instructions that set the loop up. Patched in place, with the bytes before the loop split into more or fewer `nop`s:
+
+```
+                         1 nop   2 nops   3 nops   4 nops   5 nops     millions of cycles, whole kernel
+limit computed first      36.6     36.5     33.9     33.8     33.8
+limit computed last       33.8     33.8     33.9     36.8     36.8
+```
+
+Other registers in the loop changed nothing. The processor dispatches six operations at a time, so a loop of six keeps
+for all its rounds whatever split it was entered with, and `add [m], r` and the two `lea`s land in other places of a group.
+Loops of any other size drift through every split. This is `blend_pixels`' position effect with the position set from
+outside the loop.
+
+A kernel of this shape can move by 8% with any change to the code around it. `transpose` did, by +12.7%, +7.8%, +8.0% and
+-0.6% in four builds whose hot loops were the same. **Read the hot loop before believing its number.**
+
+A probe that pinned the program to one core and did not watch the core's second hardware thread showed 33M to 46M for one binary and
+suggested the stack's position. `tests/cycles.py`, which does watch it, gave 33.2M at all of them.
+
+## An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs
+
+`big_multiply`'s loop is `t = digit * b[j] + out[i + j] + carry`. `out + i * 4` does not change in it and `j` stays alive for
+`b[j]`, so a pointer stepped for `out[i + j]` was an instruction a round for nothing. `lsr::index_by_counter` computes the fixed
+part on entry and lets the addressing mode add the counter. By hand, cycles a round:
+
+```
+pointer stepped beside the counter                    3.12, or 3.35 with the loop moved by 16 bytes
+one index, `shr` then `inc`                           2.67 to 2.79
+one index, `inc` then `shr`, as the scheduler has it  3.01 to 3.06
+```
+
+`lea` or `add` for the sums, and the copy of the sum before its low half is stored, make no difference (2.70 to 2.79).
+
+Kernels: `big_multiply` -4.1%, `array_stride` -2.9%, geomean -0.15%. What is left on `big_multiply` against gcc (x1.15) is that one
+swap, the position effect. The same rule for a counter whose start is known only at run time costs a shift and a subtraction
+per address, which the remainder loop after a vectorized one does not earn back: `heat_grid` +3.3%.
+
+## A stack slot's alignment was not kept
+
+Each slot of a frame has an alignment and nothing read it: slots started wherever the spills before them ended. One spill
+more moved two arrays of `transpose` to 8 past a multiple of 16, and 16-byte accesses that cross a cache line went from 119
+to 880,000. Slots of 16 bytes or more now start at a multiple of 16, as the System V ABI says of arrays (section 3.1.2), and
+wide ones are placed first so that one word at most stays empty. An alignment over 16 is refused, since RSP has no more.
+`heat_grid` +2.1% for it: its loop starts at element 1, which the old layout happened to put on a multiple of 16.

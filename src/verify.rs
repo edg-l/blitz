@@ -1444,7 +1444,7 @@ mod machine_tests {
                 conv,
                 ..Default::default()
             };
-            let frame = compute_frame_layout(0, saved, 0, true, rules, 0);
+            let frame = compute_frame_layout(0, saved, 0, true, rules, &[]);
             !verify_saved_registers(&insts, &frame).is_empty()
         };
         assert!(!lost(CallConv::SysV, &[]));

@@ -56,6 +56,13 @@
 //! too removes the counter's step and its sign extension from the loop.
 //! [`retire_counter`] takes them where that is fewer instructions.
 //!
+//! # A counter that stays anyway
+//!
+//! `out[i + j]` in a loop over `j` is `out + i * 4`, fixed in the loop, plus `j * 4`. Where
+//! something else keeps `j`, a pointer would be stepped beside it for nothing:
+//! [`index_by_counter`] computes the fixed part on entry, and the addressing mode adds the
+//! counter. It takes the register the pointer would have and no instruction a round.
+//!
 //! # A multiple that is not an address
 //!
 //! `i * 7` read as a value is carried the same way, as a running sum
@@ -89,7 +96,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
-use self::exit_test::{ExitTest, TOO_FAR};
+use self::exit_test::{ExitTest, TOO_FAR, index_is_read_elsewhere};
 use self::step::{Invariants, Step, step_of};
 use super::cfg::{DomOrder, compute_idom, compute_rpo, predecessor_indices};
 use super::ifconv::reachable;
@@ -229,7 +236,20 @@ fn reduce_loop(
     let groups = if retired.is_some() {
         every_group
     } else {
-        group_by_base(addresses.iter().filter(|a| !a.encoded))
+        let groups = group_by_base(addresses.iter().filter(|a| !a.encoded));
+        match counter_that_stays(func, egraph, &facts, &groups, extra_roots) {
+            Some(counter) => index_by_counter(
+                func,
+                egraph,
+                &facts,
+                counter,
+                groups,
+                &mut room,
+                extra_roots,
+                trace,
+            ),
+            None => groups,
+        }
     };
     let carried = groups.len();
     let pointers = reduce_groups(func, egraph, &facts, groups, &mut room, extra_roots, trace);
@@ -267,6 +287,132 @@ fn reduce_loop(
         reduced += reduce_multiples(func, egraph, &facts, room, extra_roots, trace);
     }
     reduced
+}
+
+/// The loop's one counter, if something still reads it with every group in `groups` a pointer,
+/// and may index memory as it is: it is never negative, so its sign extension is free. With
+/// it, the constant it starts at.
+///
+/// A start known at run time is refused. The anchor of [`index_by_counter`] would cost a
+/// shift and a subtraction, and the loop after a vectorized one, which has such a start, may
+/// run a single round.
+fn counter_that_stays<'a>(
+    func: &Function,
+    egraph: &EGraph,
+    facts: &'a LoopFacts,
+    groups: &[Group],
+    extra_roots: &ExtraRoots,
+) -> Option<(&'a InductionVar, i64)> {
+    let mut stepping = facts.ivs.iter().filter(|iv| iv.step != 0);
+    let counter = stepping.next()?;
+    if stepping.next().is_some() {
+        return None;
+    }
+    if !groups.iter().any(|g| index_scale(g, counter).is_some()) {
+        return None;
+    }
+    let entry = entry_values(func, egraph, facts.info, &facts.edges)?;
+    let (start @ 0..=MAX_START, _) = egraph.get_constant(*entry.get(&counter.class)?)? else {
+        return None;
+    };
+    let preds = predecessor_indices(func);
+    if !bounded_induction_vars(func, egraph, facts.info, &|| &preds[..])
+        .iter()
+        .any(|&(class, _)| class == counter.class)
+    {
+        return None;
+    }
+    let carried = groups
+        .iter()
+        .flat_map(|g| g.members.iter().map(|&(member, _)| member))
+        .collect();
+    index_is_read_elsewhere(func, egraph, facts, counter, &carried, extra_roots)
+        .then_some((counter, start))
+}
+
+/// What an addressing mode multiplies `counter` by to step as `group` does.
+fn index_scale(group: &Group, counter: &InductionVar) -> Option<i64> {
+    let Step::Const(step) = group.step else {
+        return None;
+    };
+    let scale = step / counter.step;
+    (step % counter.step == 0 && matches!(scale, 1 | 2 | 4 | 8)).then_some(scale)
+}
+
+/// The greatest start of a counter whose distance from 0 a displacement holds at any scale.
+const MAX_START: i64 = i32::MAX as i64 / 8;
+
+/// Rewrites each group an addressing mode can hold as `anchor + counter * scale`, with the
+/// anchor computed where the loop is entered, and returns the other groups. An anchor takes
+/// one register from `room`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state every step of the pass changes"
+)]
+fn index_by_counter(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    facts: &LoopFacts,
+    (counter, start): (&InductionVar, i64),
+    groups: Vec<Group>,
+    room: &mut usize,
+    extra_roots: &mut ExtraRoots,
+    trace: bool,
+) -> Vec<Group> {
+    let Some(entry) = entry_values(func, egraph, facts.info, &facts.edges) else {
+        return groups;
+    };
+    let mut others = Vec::new();
+    for group in groups {
+        let entry_value = rebuild_at_entry(
+            egraph,
+            group.base,
+            &entry,
+            &facts.loop_defined,
+            &mut HashMap::new(),
+        );
+        let (Some(entry_value), Some(scale), 1..) =
+            (entry_value, index_scale(&group, counter), *room)
+        else {
+            others.push(group);
+            continue;
+        };
+        let anchor = if start == 0 {
+            entry_value
+        } else {
+            let before = egraph.add_op(PureOp::Iconst(-start * scale, Type::I64), &[]);
+            egraph.add_op(PureOp::Add, &[entry_value, before])
+        };
+        let hoisted = extra_roots.entry(facts.edges.preheader_idx).or_default();
+        hoisted.push(anchor);
+        let index = scaled_index(egraph, counter.class, scale);
+        let at = egraph.add_op(PureOp::Add, &[anchor, index]);
+        address_from(func, egraph, facts, &group, at);
+        *room -= 1;
+        crate::trace::fired("lsr-counter-index");
+        if trace {
+            eprintln!(
+                "[lsr]     {:?} -> {anchor:?} plus the counter times {scale}, serves {} address(es)",
+                group.base,
+                group.members.len()
+            );
+        }
+    }
+    others
+}
+
+/// `index`, 32 or 64 bits wide, sign-extended and times `scale`.
+fn scaled_index(egraph: &mut EGraph, index: ClassId, scale: i64) -> ClassId {
+    let index = if egraph.class(index).ty == Type::I64 {
+        index
+    } else {
+        egraph.add_op(PureOp::Sext(Type::I64), &[index])
+    };
+    if scale == 1 {
+        return index;
+    }
+    let scale = egraph.add_op(PureOp::Iconst(scale, Type::I64), &[]);
+    egraph.add_op(PureOp::Mul, &[index, scale])
 }
 
 /// Makes a pointer of every group `room` registers allow, taking them from it.

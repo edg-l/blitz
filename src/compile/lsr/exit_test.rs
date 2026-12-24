@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::LoopFacts;
 use crate::compile::cfg::{keep_block_params, predecessor_indices};
 use crate::compile::indvar::{
-    HeaderEdges, InductionVar, entry_values, largest_value, rebuild_at_entry, single_node,
+    InductionVar, entry_values, largest_value, rebuild_at_entry, single_node,
 };
 use crate::compile::licm::{ExtraRoots, LoopInfo};
 use crate::egraph::EGraph;
@@ -101,7 +101,7 @@ pub(super) fn plan(
         order.swapped().expect("an integer order")
     };
 
-    if index_is_read_elsewhere(func, egraph, edges, header_idx, iv, carried, extra_roots) {
+    if index_is_read_elsewhere(func, egraph, facts, iv, carried, extra_roots) {
         return Err("the counter is read by more than its test and its increment");
     }
 
@@ -282,18 +282,19 @@ fn safe_bound(
     Ok(egraph.add_op(PureOp::Select(cc), &[beyond, nearest, bound]))
 }
 
-/// Whether anything but `header_idx`'s branch condition and the back edges'
+/// Whether anything but the header's branch condition and the back edges'
 /// own argument for it reads the counter `iv`, directly or through anything
 /// computed from it. The loads and stores at `carried` count as reading a pointer.
-fn index_is_read_elsewhere(
+pub(super) fn index_is_read_elsewhere(
     func: &Function,
     egraph: &EGraph,
-    edges: &HeaderEdges,
-    header_idx: usize,
+    facts: &LoopFacts,
     iv: &InductionVar,
     carried: &BTreeSet<ClassId>,
     extra_roots: &ExtraRoots,
 ) -> bool {
+    let LoopFacts { info, edges, .. } = facts;
+    let header_idx = info.header_idx;
     let header_id = func.blocks[header_idx].id;
     let mut roots: Vec<ClassId> = extra_roots.values().flatten().copied().collect();
     let is_carried =

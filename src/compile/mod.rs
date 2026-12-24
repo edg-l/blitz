@@ -184,7 +184,7 @@ pub fn compile(
             red_zone: opts.red_zone,
             conv: func.conv,
         },
-        func.stack_slots.iter().map(|s| s.size.div_ceil(8)).sum(),
+        &func.stack_slots,
     );
     let ctx = LowerCtx {
         st: &st,

@@ -437,7 +437,7 @@ impl<'a> Body<'a> {
     fn variable_offsets(&self) -> Vec<i32> {
         let offset = |variable: &LocalVariable| {
             let slot = variable.slot.0;
-            let addr = slot_addr_in(self.func, self.frame, self.slots.count(), slot);
+            let addr = slot_addr_in(self.frame, slot);
             addr.disp - self.frame.cfa_offset()
         };
         self.func.source.variables.iter().map(offset).collect()

@@ -16,6 +16,7 @@ use crate::ir::source::{
     FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
 };
 use crate::ir::types::Type;
+use crate::x86::abi::STACK_ALIGN;
 
 // ── Value handle ──────────────────────────────────────────────────────────────
 
@@ -57,6 +58,11 @@ pub enum BuildError {
     UnsealedBlock {
         block: BlockId,
     },
+    /// A stack slot asks for more than the stack's own alignment, or for no power of two.
+    StackSlotAlign {
+        slot: StackSlot,
+        align: u32,
+    },
 }
 
 impl std::fmt::Display for BuildError {
@@ -78,6 +84,11 @@ impl std::fmt::Display for BuildError {
             }
             BuildError::NoBlocks => write!(f, "function has no blocks"),
             BuildError::UndefinedValue => write!(f, "undefined value"),
+            BuildError::StackSlotAlign { slot, align } => write!(
+                f,
+                "stack slot {} is aligned to {align}, and the stack to {STACK_ALIGN}",
+                slot.0
+            ),
             BuildError::UnsealedBlock { block } => {
                 write!(f, "block {block} was never sealed")
             }
@@ -693,7 +704,8 @@ impl FunctionBuilder {
 
     // ── Stack slot API ────────────────────────────────────────────────────────
 
-    /// Allocate a stack slot with the given size and alignment (in bytes).
+    /// Allocate a stack slot with the given size and alignment (in bytes). The alignment is
+    /// a power of two up to 16. A slot of 16 bytes or more is aligned to 16 whatever it asks.
     pub fn create_stack_slot(&mut self, size: u32, align: u32) -> StackSlot {
         let idx = self.stack_slots.len() as u32;
         self.stack_slots.push(StackSlotData { size, align });
@@ -1052,6 +1064,15 @@ impl FunctionBuilder {
         self.egraph.line = Line::NONE;
         if self.blocks.is_empty() {
             return Err(BuildError::NoBlocks);
+        }
+
+        for (slot, data) in self.stack_slots.iter().enumerate() {
+            if !data.align.is_power_of_two() || data.align > STACK_ALIGN {
+                return Err(BuildError::StackSlotAlign {
+                    slot: StackSlot(slot as u32),
+                    align: data.align,
+                });
+            }
         }
 
         // Validate every block has a terminator.

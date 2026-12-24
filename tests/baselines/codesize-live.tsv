@@ -1,13 +1,13 @@
 # program	level	insts	bytes	spills	reloads	copies	waste
 # corpus: live -- written by tests/run_codesize.sh --update
 accum_pair.c	O0	703	4238	204	248	128	130
-accum_pair.c	O1	298	1351	2	4	39	0
+accum_pair.c	O1	297	1351	2	4	39	0
 array_stride.c	O0	343	2009	96	116	61	64
-array_stride.c	O1	237	1129	0	0	26	0
+array_stride.c	O1	230	1129	0	0	24	0
 best_position.c	O0	276	1466	78	90	44	47
 best_position.c	O1	183	821	0	0	27	2
 big_multiply.c	O0	507	2818	126	169	102	107
-big_multiply.c	O1	230	1105	2	2	32	2
+big_multiply.c	O1	229	1105	2	2	29	2
 bitscan.c	O0	583	3621	179	213	91	95
 bitscan.c	O1	515	2062	0	0	111	0
 blend_pixels.c	O0	405	2167	100	125	83	86
@@ -51,7 +51,7 @@ int_divide.c	O1	117	546	0	0	22	0
 matmul_arg.c	O0	517	2891	133	173	101	106
 matmul_arg.c	O1	269	1226	8	31	22	3
 matmul_rt.c	O0	502	2959	137	171	90	96
-matmul_rt.c	O1	207	1072	2	4	12	3
+matmul_rt.c	O1	207	1072	2	4	13	3
 min_max.c	O0	427	2222	118	141	71	73
 min_max.c	O1	269	1152	0	0	55	4
 mixed_width.c	O0	510	3102	153	178	83	85
@@ -77,6 +77,6 @@ struct_fields.c	O1	235	1095	0	0	33	3
 tail_recursion.c	O0	294	1268	69	89	66	63
 tail_recursion.c	O1	64	258	0	0	11	1
 transpose.c	O0	518	3085	146	179	89	96
-transpose.c	O1	223	1112	0	0	18	1
+transpose.c	O1	221	1112	0	0	18	1
 tree_walk.c	O0	792	4630	233	283	116	119
 tree_walk.c	O1	155	687	3	15	26	7

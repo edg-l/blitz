@@ -15,6 +15,10 @@
 
 ### Changed
 
+- Stack slots keep the alignment they ask for, and one of 16 bytes or more is always aligned to 16. More than 16 is a
+  `BuildError::StackSlotAlign`. The alignment was ignored before.
+- `out[i + j]` in a loop over `j` that keeps `j` for something else steps no pointer: it is a fixed address plus the
+  counter.
 - An index known to be small and positive, also one that two branches merge, costs no instruction of its own: 15% fewer
   cycles filling a histogram, 7% on three other loops, and 9% fewer register copies in the code that changed.
 - Below a branch that proves a value not negative, dividing it by a constant and widening it take no sign fix: 5% fewer

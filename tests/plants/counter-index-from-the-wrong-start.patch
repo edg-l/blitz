@@ -1,0 +1,14 @@
+An address based on the counter forgets where the counter starts.
+check: bash tests/fuzz/run_fuzz.sh 900 index
+
+--- a/src/compile/lsr.rs
++++ b/src/compile/lsr.rs
+@@ -377,7 +377,7 @@
+             others.push(group);
+             continue;
+         };
+-        let anchor = if start == 0 {
++        let anchor = if start <= 1 {
+             entry_value
+         } else {
+             let before = egraph.add_op(PureOp::Iconst(-start * scale, Type::I64), &[]);
