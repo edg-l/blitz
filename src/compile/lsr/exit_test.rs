@@ -13,11 +13,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::LoopFacts;
-use crate::compile::cfg::{keep_block_params, predecessor_indices};
+use crate::compile::cfg::keep_block_params;
 use crate::compile::indvar::{
     InductionVar, entry_values, largest_value, rebuild_at_entry, single_node,
 };
-use crate::compile::licm::{ExtraRoots, LoopInfo};
+use crate::compile::licm::ExtraRoots;
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
@@ -117,7 +117,7 @@ pub(super) fn plan(
     let bound_on_entry = safe_bound(
         func,
         egraph,
-        loop_info,
+        facts,
         init,
         bound_on_entry,
         index_cc,
@@ -185,7 +185,7 @@ pub(super) const TOO_FAR: &str = "the address at the bound may wrap";
 fn safe_bound(
     func: &Function,
     egraph: &mut EGraph,
-    loop_info: &LoopInfo,
+    facts: &LoopFacts,
     init: ClassId,
     bound: ClassId,
     index_cc: CondCode,
@@ -193,6 +193,7 @@ fn safe_bound(
 ) -> Result<ClassId, &'static str> {
     const UP: i128 = 1 << 46;
     const DOWN: i128 = 1 << 16;
+    let loop_info = facts.info;
 
     let ends_only_at_the_test = loop_info
         .body
@@ -245,9 +246,14 @@ fn safe_bound(
     }
 
     // How far the bound can be from `init` on the side the loop runs towards.
-    let preds = predecessor_indices(func);
-    let largest = largest_value(func, egraph, &|| &preds[..], bound, &mut BTreeMap::new())
-        .filter(|&most| most < 1 << (ty.bit_width() - 1));
+    let largest = largest_value(
+        func,
+        egraph,
+        &|| &facts.shape.preds,
+        bound,
+        &mut BTreeMap::new(),
+    )
+    .filter(|&most| most < 1 << (ty.bit_width() - 1));
     let span = 1i128 << ty.bit_width();
     let farthest = match (largest, init_const) {
         // Both ends known not to be negative.

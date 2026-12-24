@@ -98,7 +98,7 @@ use crate::ir::types::Type;
 
 use self::exit_test::{ExitTest, TOO_FAR, index_is_read_elsewhere};
 use self::step::{Invariants, Step, step_of};
-use super::cfg::{DomOrder, compute_idom, compute_rpo, predecessor_indices};
+use super::cfg::{BlockList, DomOrder, compute_idom, compute_rpo, predecessor_indices};
 use super::ifconv::reachable;
 use super::indvar::{
     HeaderEdges, InductionVar, Linear, bounded_induction_vars, entry_values, header_edges,
@@ -119,23 +119,17 @@ pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mu
     }
 
     let trace = crate::trace::enabled_for("lsr", &func.name);
-    let headers: BTreeSet<usize> = loops.iter().map(|l| l.header_idx).collect();
-    // The pass adds parameters and no blocks, so one order serves every loop.
-    let order = DomOrder::new(&compute_idom(func, &compute_rpo(func)));
+    let shape = Shape {
+        headers: loops.iter().map(|l| l.header_idx).collect(),
+        order: DomOrder::new(&compute_idom(func, &compute_rpo(func))),
+        preds: predecessor_indices(func),
+    };
     let mut reduced = 0usize;
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
     // nested loop's header follows the one that contains it.
     for loop_info in loops.iter().rev() {
-        reduced += reduce_loop(
-            func,
-            egraph,
-            loop_info,
-            &headers,
-            &order,
-            extra_roots,
-            trace,
-        );
+        reduced += reduce_loop(func, egraph, loop_info, &shape, extra_roots, trace);
     }
     egraph.rebuild();
 
@@ -144,9 +138,20 @@ pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mu
     }
 }
 
+/// How the function's blocks connect.
+///
+/// The pass adds parameters, and no blocks or edges, so this holds for every loop it reduces.
+struct Shape {
+    /// The block index of every loop's header.
+    headers: BTreeSet<usize>,
+    order: DomOrder,
+    preds: Vec<BlockList>,
+}
+
 /// What the pass knows about one loop.
 struct LoopFacts<'a> {
     info: &'a LoopInfo,
+    shape: &'a Shape,
     edges: HeaderEdges,
     ivs: Vec<InductionVar>,
     /// The step of each counter in `ivs`.
@@ -155,13 +160,11 @@ struct LoopFacts<'a> {
 }
 
 /// Reduce one loop, returning how many addresses and multiples it now carries.
-/// `headers` holds the block index of every loop's header.
 fn reduce_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
-    headers: &BTreeSet<usize>,
-    order: &DomOrder,
+    shape: &Shape,
     extra_roots: &mut ExtraRoots,
     trace: bool,
 ) -> usize {
@@ -185,11 +188,11 @@ fn reduce_loop(
         loop_defined: &loop_defined,
         cache: &mut invariant_cache,
     };
-    let addresses = affine_addresses(func, egraph, loop_info, &ivs, order, &mut invariants);
+    let addresses = affine_addresses(func, egraph, loop_info, &ivs, shape, &mut invariants);
     let innermost = loop_info
         .body
         .iter()
-        .all(|b| *b == loop_info.header_idx || !headers.contains(b));
+        .all(|b| *b == loop_info.header_idx || !shape.headers.contains(b));
     let has_multiples =
         innermost && !costly_multiples(func, egraph, loop_info, &ivs, &mut invariants).is_empty();
     if addresses.is_empty() && !has_multiples {
@@ -226,6 +229,7 @@ fn reduce_loop(
 
     let facts = LoopFacts {
         info: loop_info,
+        shape,
         edges,
         ivs,
         param_steps,
@@ -315,8 +319,7 @@ fn counter_that_stays<'a>(
     let (start @ 0..=MAX_START, _) = egraph.get_constant(*entry.get(&counter.class)?)? else {
         return None;
     };
-    let preds = predecessor_indices(func);
-    if !bounded_induction_vars(func, egraph, facts.info, &|| &preds[..])
+    if !bounded_induction_vars(func, egraph, facts.info, &|| &facts.shape.preds)
         .iter()
         .any(|&(class, _)| class == counter.class)
     {
@@ -535,9 +538,8 @@ fn retire_counter(
         return None;
     }
     let counter = facts.ivs.iter().find(|iv| iv.step != 0)?.class;
-    let preds = predecessor_indices(func);
     let is_extended = egraph.class(counter).ty == Type::I32
-        && !bounded_induction_vars(func, egraph, facts.info, &|| &preds[..])
+        && !bounded_induction_vars(func, egraph, facts.info, &|| &facts.shape.preds)
             .iter()
             .any(|&(class, _)| class == counter);
     let pays_for = 1 + usize::from(is_extended);
@@ -890,7 +892,7 @@ fn affine_addresses(
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     ivs: &[InductionVar],
-    order: &DomOrder,
+    shape: &Shape,
     invariants: &mut Invariants,
 ) -> Vec<Candidate> {
     let mut seen: BTreeSet<ClassId> = BTreeSet::new();
@@ -906,13 +908,13 @@ fn affine_addresses(
             if seen.insert(addr) {
                 addresses.push(addr);
             }
-            *every_round.entry(addr).or_default() |= runs_every_round(loop_info, order, block_idx);
+            *every_round.entry(addr).or_default() |=
+                runs_every_round(loop_info, &shape.order, block_idx);
         }
     }
 
-    let preds = predecessor_indices(func);
     let largest: BTreeMap<ClassId, u64> =
-        bounded_induction_vars(func, egraph, loop_info, &|| &preds[..])
+        bounded_induction_vars(func, egraph, loop_info, &|| &shape.preds)
             .into_iter()
             .collect();
 
