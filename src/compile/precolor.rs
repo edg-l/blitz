@@ -6,7 +6,7 @@ use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::{EffOperand, EffectfulOp, SyncOp};
 use crate::ir::function::{BasicBlock, Function};
 use crate::regalloc::CallArgVRegs;
-use crate::x86::abi::{ArgLoc, FP_RETURN_REG, GPR_RETURN_REG};
+use crate::x86::abi::{ArgLoc, return_regs};
 use crate::x86::reg::{Reg, RegSet};
 
 /// Map function parameters to (VReg, Reg) pairs for pre-coloring.
@@ -203,18 +203,14 @@ pub(super) fn add_call_precolors_for_block(
                 }
             }
             if call_count == 1 {
-                // The result's VReg, as the CFG states it: the same VReg the
-                // barrier instruction defining it carries.
-                if let Some(vreg) = results.first().and_then(EffOperand::vreg)
-                    && !param_vregs.iter().any(|&(v, _)| v == vreg)
-                {
-                    let is_float_ret = ret_tys.first().is_some_and(|t| t.is_float());
-                    let abi_reg = if is_float_ret {
-                        FP_RETURN_REG
-                    } else {
-                        GPR_RETURN_REG
-                    };
-                    param_vregs.push((vreg, abi_reg));
+                // Each result's VReg, as the CFG states it: the same VReg the
+                // instruction defining it carries.
+                for (result, reg) in results.iter().zip(return_regs(ret_tys)) {
+                    if let Some(vreg) = result.vreg()
+                        && !param_vregs.iter().any(|&(v, _)| v == vreg)
+                    {
+                        param_vregs.push((vreg, reg));
+                    }
                 }
             }
         }
@@ -232,6 +228,7 @@ mod tests {
     use crate::ir::source::Line;
     use crate::ir::types::Type;
     use crate::test_utils::ret;
+    use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 
     fn operand(n: u32) -> EffOperand {
         EffOperand::Committed {

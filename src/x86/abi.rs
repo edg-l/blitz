@@ -2,6 +2,8 @@
 
 use std::cmp::Reverse;
 
+use smallvec::SmallVec;
+
 use crate::ir::call_conv::CallConv;
 use crate::ir::function::StackSlotData;
 use crate::ir::types::Type;
@@ -19,14 +21,19 @@ pub const GPR_RETURN_REG: Reg = Reg::RAX;
 /// Second GPR return register for 128-bit integer returns.
 pub const GPR_RETURN_REG2: Reg = Reg::RDX;
 pub const FP_RETURN_REG: Reg = Reg::XMM0;
+pub const FP_RETURN_REG2: Reg = Reg::XMM1;
 
-/// Returns the register a value of `ty` is returned in.
-pub fn return_reg(ty: &Type) -> Reg {
-    if ty.is_float() {
-        FP_RETURN_REG
-    } else {
-        GPR_RETURN_REG
-    }
+/// Returns the register each returned value is in, of one or two (System V AMD64 ABI 3.2.3):
+/// the integers take RAX and then RDX, the floats XMM0 and then XMM1.
+pub fn return_regs(tys: &[Type]) -> SmallVec<[Reg; 2]> {
+    let mut ints = [GPR_RETURN_REG, GPR_RETURN_REG2].into_iter();
+    let mut floats = [FP_RETURN_REG, FP_RETURN_REG2].into_iter();
+    let next = |ty: &Type| match ty.is_float() {
+        true => floats.next(),
+        false => ints.next(),
+    };
+    let regs: Option<_> = tys.iter().map(next).collect();
+    regs.expect("`check_signature` admits two values at most")
 }
 
 /// The one register the compiler keeps for itself, never allocated to a value.
@@ -51,7 +58,7 @@ pub const CALLEE_GPR: Reg = Reg::R10;
 /// Every register a value can cross a call in, or be lost in.
 const ALL_BUT_RSP: RegSet = RegSet::of(&ALL_REGS).difference(RegSet::of(&[Reg::RSP]));
 
-/// Where the conventions differ. Those of calls return in RAX and XMM0, and want RSP a
+/// Where the conventions differ. Those of calls return as `return_regs` says, and want RSP a
 /// multiple of 16 at the call.
 impl CallConv {
     /// The registers the first integer arguments go in.
@@ -259,18 +266,26 @@ pub fn classify(ty: &Type) -> Result<AbiClass, String> {
 }
 
 /// Check that a signature is one this backend can call or be called with:
-/// every parameter and the return value classify, and at most one value is
-/// returned (RAX or XMM0; the two-register returns are not implemented).
+/// every parameter and returned value classifies, and no more values are returned than
+/// the convention has registers for.
 ///
 /// `compile` runs this on the function's own signature and on every call it
 /// makes, so everything past it, [`CallConv::assign_args`] first, may assume it holds.
-pub fn check_signature(param_types: &[Type], return_types: &[Type]) -> Result<(), String> {
+pub fn check_signature(
+    conv: CallConv,
+    param_types: &[Type],
+    return_types: &[Type],
+) -> Result<(), String> {
     for (i, ty) in param_types.iter().enumerate() {
         classify(ty).map_err(|why| format!("parameter {i} ({ty:?}): {why}"))?;
     }
-    if return_types.len() > 1 {
+    let most = match conv {
+        CallConv::SysV => 2,
+        CallConv::Win64 | CallConv::Interrupt { .. } => 1,
+    };
+    if return_types.len() > most {
         return Err(format!(
-            "{} return values; at most one is supported",
+            "{} return values; {conv:?} has registers for {most}",
             return_types.len()
         ));
     }

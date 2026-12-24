@@ -23,7 +23,7 @@ use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_reg};
+use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_regs};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::{trace, verify};
@@ -113,7 +113,7 @@ impl<'a> Body<'a> {
     fn exit(&self) -> Exit {
         Exit {
             frame_pointer: self.frame.uses_frame_pointer,
-            returned: self.func.return_types.iter().map(return_reg).collect(),
+            returned: return_regs(&self.func.return_types).into_iter().collect(),
         }
     }
 

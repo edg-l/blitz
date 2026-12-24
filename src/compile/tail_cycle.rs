@@ -126,7 +126,7 @@ fn is_tail_call(func: &Function, block: usize, callee: &Function) -> bool {
             variadic: false,
             ..
         },
-        EffectfulOp::Ret { val, .. },
+        EffectfulOp::Ret { vals, .. },
     ] = func.blocks[block].ops.as_slice()
     else {
         return false;
@@ -139,5 +139,5 @@ fn is_tail_call(func: &Function, block: usize, callee: &Function) -> bool {
         && func
             .egraph
             .as_ref()
-            .is_some_and(|egraph| returns_call_result(egraph, val.as_ref(), results))
+            .is_some_and(|egraph| returns_call_result(egraph, vals, results))
 }

@@ -43,14 +43,14 @@ pub(crate) fn store(addr: ClassId, val: ClassId, ty: Type) -> EffectfulOp {
 
 pub(crate) fn ret() -> EffectfulOp {
     EffectfulOp::Ret {
-        val: None,
+        vals: vec![],
         line: Line::NONE,
     }
 }
 
 pub(crate) fn ret_value(val: ClassId) -> EffectfulOp {
     EffectfulOp::Ret {
-        val: Some(EffOperand::Class(val)),
+        vals: vec![EffOperand::Class(val)],
         line: Line::NONE,
     }
 }

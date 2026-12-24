@@ -89,7 +89,7 @@ enum Value {
 /// What a caller can see of one run.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
-    ret: Option<Value>,
+    ret: Vec<Value>,
     calls: Vec<Event>,
     memory: BTreeMap<u64, u8>,
 }
@@ -118,6 +118,11 @@ thread_local! {
 /// Run `func` and compare with the run `ir-entry` recorded. Panics naming
 /// `stage` when they differ.
 pub(crate) fn check_stage(stage: &str, func: &Function, egraph: &EGraph) {
+    if stage == "ir-construction" {
+        // What is recorded is of another function, which can have the same name.
+        BASELINE.with(|b| *b.borrow_mut() = None);
+        return;
+    }
     if stage == "ir-entry" {
         let pointers = pointer_params(func, egraph);
         let result = with_stack(|| record(&Shape::new(func, egraph, &pointers)));
@@ -196,10 +201,10 @@ pub fn byte_results(func: &Function) -> Vec<Option<u64>> {
         let shape = Shape::new(func, egraph, &pointers);
         (0..1 << (8 * func.param_types.len()))
             .map(|i| match Run::new(&shape, i, true).go() {
-                Ok(Outcome {
-                    ret: Some(Value::Int(v)),
-                    ..
-                }) => Some(v),
+                Ok(Outcome { ret, .. }) => match ret[..] {
+                    [Value::Int(v)] => Some(v),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -298,7 +303,10 @@ fn difference(want: &Outcome, got: &Outcome) -> String {
         );
     }
     if want.ret != got.ret {
-        let line = |r: &Option<Value>| r.as_ref().map_or("nothing".to_string(), show);
+        let line = |r: &[Value]| match r {
+            [] => "nothing".to_string(),
+            _ => r.iter().map(show).collect::<Vec<_>>().join(" and "),
+        };
         return format!(
             "it returned {}, returns {}",
             line(&want.ret),
@@ -692,11 +700,11 @@ impl<'a> Run<'a> {
                         }
                     }
                     EffectfulOp::Jump { target, args } => self.enter(*target, args)?,
-                    EffectfulOp::Ret { val, .. } => {
-                        let ret = match val {
-                            Some(v) => Some(self.need(v.class(), "the returned value")?),
-                            None => None,
-                        };
+                    EffectfulOp::Ret { vals, .. } => {
+                        let mut ret = Vec::with_capacity(vals.len());
+                        for v in vals {
+                            ret.push(self.need(v.class(), "the returned value")?);
+                        }
                         let own = SLOT_REGION..PARAM_REGION;
                         return Ok(Outcome {
                             ret,
@@ -1109,7 +1117,9 @@ impl<'a> Run<'a> {
                 .filter(|(at, _)| self.shape.dom.dominates(*at, self.here))
                 .map(|(_, v)| v.clone()),
             // Defined where the instruction runs.
-            Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..)) => None,
+            Op::Pseudo(
+                PseudoOp::LoadResult(..) | PseudoOp::CallResult(..) | PseudoOp::SecondResult(..),
+            ) => None,
             Op::Pseudo(PseudoOp::StackAddr(slot)) => Some(Value::Int(self.shape.slot_base(*slot))),
             Op::Pseudo(PseudoOp::GlobalAddr(name) | PseudoOp::ThreadLocalAddr(name, _)) => {
                 Some(Value::Int(symbol_address(name)))
@@ -1941,10 +1951,10 @@ mod tests {
         let pointers = pointer_params(func, &egraph);
         let runs = record(&Shape::new(func, &egraph, &pointers))?;
         assert_eq!(runs.len() as u64, INPUTS);
-        let Some(EffectfulOp::Ret { val: Some(v), .. }) = func.blocks[0].ops.last() else {
+        let Some(EffectfulOp::Ret { vals, .. }) = func.blocks[0].ops.last() else {
             panic!("the function returns a value");
         };
-        change(&mut egraph, v.class());
+        change(&mut egraph, vals[0].class());
         compare(&Shape::new(func, &egraph, &pointers), &runs)
     }
 

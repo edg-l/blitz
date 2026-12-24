@@ -54,13 +54,14 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::ArgLoc;
+use crate::x86::abi::{ArgLoc, return_regs};
 use crate::x86::reg::{Reg, RegClass};
 
 use super::coalesce::CoalesceAliases;
@@ -583,8 +584,14 @@ fn expand(
         return expand_pair(inst, operands, halves, taken, out, frame, ctx);
     }
 
-    let reg = match frame.precolored.get(&inst.dst) {
-        Some(&reg) => reg,
+    // What a call returns is stored from where the callee left it.
+    let left_in = match &inst.op {
+        Op::Pseudo(PseudoOp::CallResult(_, ty, _)) => Some(return_regs(slice::from_ref(ty))[0]),
+        Op::Pseudo(PseudoOp::SecondResult(_, _, reg)) => Some(*reg),
+        _ => frame.precolored.get(&inst.dst).copied(),
+    };
+    let reg = match left_in {
+        Some(reg) => reg,
         None => ctx.pick(ctx.class_of(inst.dst), &taken, &inst.op)?,
     };
     define(inst, operands, reg, out, frame, ctx);

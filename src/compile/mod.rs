@@ -221,7 +221,7 @@ pub fn compile(
 /// handler cannot be.
 fn check_abi(func: &Function) -> Result<(), CompileError> {
     let error = |message: String| CompileError::new("abi", &func.name, message);
-    check_signature(&func.param_types, &func.return_types)
+    check_signature(func.conv, &func.param_types, &func.return_types)
         .map_err(|why| error(format!("signature of '{}': {why}", func.name)))?;
     if let CallConv::Interrupt { error_code } = func.conv {
         let pushed = 1 + usize::from(error_code);
@@ -249,12 +249,13 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
                     callee,
                     arg_tys,
                     ret_tys,
+                    conv,
                     ..
-                } => check_signature(arg_tys, ret_tys).map_err(|why| {
+                } => check_signature(*conv, arg_tys, ret_tys).map_err(|why| {
                     error(format!("call to '{callee}': {why}")).in_block(block.id)
                 })?,
-                EffectfulOp::Ret { val, .. } if val.is_some() == func.return_types.is_empty() => {
-                    let (returned, declared) = (val.iter().count(), func.return_types.len());
+                EffectfulOp::Ret { vals, .. } if vals.len() != func.return_types.len() => {
+                    let (returned, declared) = (vals.len(), func.return_types.len());
                     return Err(error(format!(
                         "'{}' returns {returned} value(s) and declares {declared}",
                         func.name

@@ -306,7 +306,10 @@ impl AliasInfo {
 
             // Result placeholders
             Op::Pseudo(
-                PseudoOp::LoadResult(_, _) | PseudoOp::CallResult(..) | PseudoOp::SyncResult(..),
+                PseudoOp::LoadResult(_, _)
+                | PseudoOp::CallResult(..)
+                | PseudoOp::SecondResult(..)
+                | PseudoOp::SyncResult(..),
             ) => AddrBase::Unknown,
 
             // Spill pseudo-ops

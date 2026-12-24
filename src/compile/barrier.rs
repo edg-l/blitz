@@ -552,7 +552,7 @@ pub(crate) fn terminator_arg_classes(terminator: &EffectfulOp) -> Vec<ClassId> {
 ///
 /// This is where the argument numbering every pass indexes by is defined: one
 /// flat sequence per terminator, a Jump's args, then a Branch's `true_args`
-/// followed by its `false_args`, or a Ret's value alone.
+/// followed by its `false_args`, or a Ret's values.
 ///
 /// ONE OP CARRYING ALL ARGUMENTS, not one op per argument. Lowering emits an
 /// edge's phi copies as a parallel copy (`sequentialize_copies`), which really
@@ -599,17 +599,18 @@ pub(super) fn append_terminator_args(
                 operands.extend(committed.iter().map(|a| a.vreg));
             }
         }
-        EffectfulOp::Ret { val: Some(val), .. } => {
+        EffectfulOp::Ret { vals, .. } => {
             // A value with no VReg has nothing for the return move to read.
             // Reporting it here names it; skipping it silently leaves the
             // function returning whatever the ABI register happened to hold.
-            let vreg = val.vreg().ok_or_else(|| {
-                format!(
-                    "Ret value class {:?} was never committed to a VReg",
-                    val.class()
-                )
-            })?;
-            operands.push(vreg);
+            for val in vals {
+                operands.push(val.vreg().ok_or_else(|| {
+                    format!(
+                        "Ret value class {:?} was never committed to a VReg",
+                        val.class()
+                    )
+                })?);
+            }
         }
         _ => {}
     }

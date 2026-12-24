@@ -1749,15 +1749,15 @@ fn abi_rejects_vector_parameter() {
 }
 
 #[test]
-fn abi_rejects_call_with_two_return_values() {
+fn abi_rejects_call_with_three_return_values() {
     let mut b = FunctionBuilder::new("calls_pair", &[Type::I64], &[Type::I64]);
     let x = b.params().to_vec()[0];
-    let r = b.call("pair", &[x], &[Type::I64, Type::I64]);
+    let r = b.call("three", &[x], &[Type::I64, Type::I64, Type::F64]);
     b.ret(Some(r[0]));
     let e = compile_error(b.finalize().unwrap());
     assert_eq!(e.phase, "abi");
-    assert!(e.message.contains("call to 'pair'"), "{e}");
-    assert!(e.message.contains("2 return values"), "{e}");
+    assert!(e.message.contains("call to 'three'"), "{e}");
+    assert!(e.message.contains("3 return values"), "{e}");
 }
 
 #[test]

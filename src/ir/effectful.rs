@@ -481,9 +481,9 @@ pub enum EffectfulOp {
     /// Unconditional jump to `target` with block arguments.
     Jump { target: BlockId, args: TermArgs },
 
-    /// Return from the function, optionally with a value.
+    /// Return from the function, with a value for each of its return types.
     Ret {
-        val: Option<EffOperand>,
+        vals: Vec<EffOperand>,
         /// The source line this was written on.
         line: Line,
     },
@@ -535,11 +535,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids().for_each(&mut f),
-            EffectfulOp::Ret { val, .. } => {
-                if let Some(v) = val {
-                    f(v.class());
-                }
-            }
+            EffectfulOp::Ret { vals, .. } => vals.iter().for_each(|v| f(v.class())),
         }
     }
 
@@ -589,11 +585,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids_mut().for_each(&mut f),
-            EffectfulOp::Ret { val, .. } => {
-                if let Some(v) = val {
-                    f(v.class_mut());
-                }
-            }
+            EffectfulOp::Ret { vals, .. } => vals.iter_mut().for_each(|v| f(v.class_mut())),
         }
     }
 

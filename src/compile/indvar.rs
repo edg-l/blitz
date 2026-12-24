@@ -695,7 +695,11 @@ pub(super) fn is_invariant(
         Some(node)
             if matches!(
                 node.op,
-                Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..))
+                Op::Pseudo(
+                    PseudoOp::LoadResult(..)
+                        | PseudoOp::CallResult(..)
+                        | PseudoOp::SecondResult(..)
+                )
             ) =>
         {
             true

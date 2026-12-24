@@ -5,7 +5,7 @@ use smallvec::smallvec;
 use crate::egraph::enode::ENode;
 use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, Op, PureOp};
 
 use crate::ir::source::{Scope, ScopeId, ScopeKind};
 
@@ -35,11 +35,7 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
             EffectfulOp::Jump { args, .. } => {
                 ids.extend(args.expect_classes());
             }
-            EffectfulOp::Ret { val, .. } => {
-                if let Some(v) = val {
-                    ids.insert(v.class());
-                }
-            }
+            EffectfulOp::Ret { vals, .. } => ids.extend(vals.iter().map(EffOperand::class)),
         }
     }
     ids.remove(&ClassId::NONE);
@@ -164,7 +160,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
         .copied()
         .collect();
 
-    // Build continuation block param types: return value (if any) + external live-through values.
+    // Build continuation block param types: returned values + external live-through values.
     let mut cont_param_types = ret_tys.clone();
     let caller_egraph = caller.egraph.as_ref().expect("caller must have egraph");
     for &id in &external_ids {
@@ -211,49 +207,35 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     });
 
     // Rewrite callee Ret ops to Jump to continuation block,
-    // passing return value (if any) + external live-through values.
+    // passing the returned values + external live-through values.
     for block in &mut remapped_blocks {
-        let last_idx = block.ops.len().saturating_sub(1);
-        if let Some(op) = block.ops.get_mut(last_idx) {
-            match op {
-                EffectfulOp::Ret { val: Some(v), .. } => {
-                    let mut args = vec![v.class()];
-                    args.extend(external_ids.iter().copied());
-                    *op = EffectfulOp::Jump {
-                        target: cont_id,
-                        args: TermArgs::Classes(args),
-                    };
-                }
-                EffectfulOp::Ret { val: None, .. } => {
-                    *op = EffectfulOp::Jump {
-                        target: cont_id,
-                        args: TermArgs::classes(external_ids.iter().copied()),
-                    };
-                }
-                _ => {}
-            }
+        if let Some(op) = block.ops.last_mut()
+            && let EffectfulOp::Ret { vals, .. } = op
+        {
+            let returned = vals.iter().map(EffOperand::class);
+            let args = TermArgs::classes(returned.chain(external_ids.iter().copied()));
+            *op = EffectfulOp::Jump {
+                target: cont_id,
+                args,
+            };
         }
     }
 
-    // The continuation's first parameter takes the place of the call's result. The
-    // `CallResult` names a call that is gone, and left in the class it could be extracted.
-    if ret_tys.len() == 1 {
-        let caller_egraph = caller.egraph.as_mut().expect("caller must have egraph");
-        let block_param_enode = ENode {
-            op: Op::Pure(PureOp::BlockParam(cont_id, 0, ret_tys[0].clone())),
-            children: smallvec![],
-        };
-        let block_param_class = caller_egraph.add(block_param_enode);
-        let result = caller_egraph.find(call_results[0].class());
+    // The continuation's first parameters take the places of the call's results. The
+    // placeholders name a call that is gone, and left in a class one could be extracted.
+    let caller_egraph = caller.egraph.as_mut().expect("caller must have egraph");
+    for (index, (ty, result)) in (0u32..).zip(ret_tys.iter().zip(&call_results)) {
+        let param = caller_egraph.add_op(PureOp::BlockParam(cont_id, index, ty.clone()), &[]);
+        let result = caller_egraph.find(result.class());
         let placeholder = caller_egraph
             .class(result)
             .nodes
             .iter()
             .map(|node| &node.op)
-            .find(|op| matches!(op, Op::Pseudo(PseudoOp::CallResult(..))))
+            .find(|op| op.is_call_result())
             .cloned()
-            .expect("the class of a call's result holds its `CallResult`");
-        caller_egraph.merge(result, block_param_class);
+            .expect("the class of a call's result holds its placeholder");
+        caller_egraph.merge(result, param);
         caller_egraph.remove_result_placeholder(&placeholder);
         caller_egraph.rebuild();
     }

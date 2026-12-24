@@ -646,7 +646,7 @@ mod tests {
             compute_rpo(func)
                 .into_iter()
                 .filter_map(|b| match func.blocks[b].ops.last() {
-                    Some(EffectfulOp::Ret { val, .. }) => Some(val.is_some()),
+                    Some(EffectfulOp::Ret { vals, .. }) => Some(!vals.is_empty()),
                     _ => None,
                 })
                 .count()

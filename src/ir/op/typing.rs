@@ -366,6 +366,7 @@ fn pseudo(op: &PseudoOp, operands: &Operands) -> Type {
     match op {
         PseudoOp::LoadResult(_, ty)
         | PseudoOp::CallResult(_, ty, _)
+        | PseudoOp::SecondResult(_, ty, _)
         | PseudoOp::SyncResult(_, _, ty) => {
             operands.count(0);
             ty.clone()

@@ -55,14 +55,14 @@ fn is_self_tail_call(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> b
             variadic: false,
             ..
         },
-        EffectfulOp::Ret { val, .. },
+        EffectfulOp::Ret { vals, .. },
     ] = ops
     else {
         return false;
     };
     *callee == func.name
         && *arg_tys == func.param_types
-        && returns_call_result(egraph, val.as_ref(), results)
+        && returns_call_result(egraph, vals, results)
 }
 
 /// Copies `func` with its body behind an entry block that only passes the parameters

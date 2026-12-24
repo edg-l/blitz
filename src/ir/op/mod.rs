@@ -8,7 +8,8 @@ use crate::ir::machine_code::AsmOp;
 use crate::ir::types::Type;
 pub use crate::ir::vector::{SseOp, VecOp};
 pub use crate::ir::xor_table::XorTable;
-use crate::x86::reg::RegClass;
+use crate::x86::abi::return_regs;
+use crate::x86::reg::{Reg, RegClass};
 
 /// Opaque identifier for an e-class.
 /// `ClassId::NONE` is used as a sentinel for absent optional operands.
@@ -451,6 +452,12 @@ pub enum PseudoOp {
     /// Has no children. Cost is zero (instruction emitted by effectful lowering).
     CallResult(u32, Type, CallConv),
 
+    /// The second value a call returns, named as `CallResult` names the first. The
+    /// callee leaves it in this register.
+    ///
+    /// In a schedule it comes behind its call, and nothing in between writes that register.
+    SecondResult(u32, Type, Reg),
+
     /// Placeholder node for the result of a Sync effectful op, numbered as
     /// `LoadResult` is.
     SyncResult(u32, SyncOp, Type),
@@ -560,6 +567,16 @@ impl PseudoOp {
         }
     }
 
+    /// Returns the placeholders of what a call returns, with uids from `uid` on.
+    pub(crate) fn call_results(uid: u32, conv: CallConv, tys: &[Type]) -> Vec<Self> {
+        let placeholder = |(i, (ty, reg)): (usize, (&Type, Reg))| match i {
+            0 => PseudoOp::CallResult(uid, ty.clone(), conv),
+            _ => PseudoOp::SecondResult(uid + i as u32, ty.clone(), reg),
+        };
+        let results = tys.iter().zip(return_regs(tys));
+        results.enumerate().map(placeholder).collect()
+    }
+
     /// The load of frame slot `slot` into a register of class `class`.
     ///
     /// # Panics
@@ -665,6 +682,14 @@ impl Op {
             }
             _ => None,
         }
+    }
+
+    /// Whether this is the placeholder of a value a call returns.
+    pub fn is_call_result(&self) -> bool {
+        matches!(
+            self,
+            Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::SecondResult(..))
+        )
     }
 
     /// Whether this takes one result out of an instruction that has two.

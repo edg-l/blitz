@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::barrier::terminator_uses;
 use crate::egraph::extract::VReg;
-use crate::ir::op::{Op, PureOp};
+use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::coloring::RegisterFile;
 use crate::regalloc::global_liveness::compute_global_liveness_excluding;
 use crate::regalloc::interference::{
@@ -16,7 +16,7 @@ use crate::regalloc::{AllocRequest, build_vreg_classes_from_all_blocks, first_un
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
 use crate::x86::abi::{ArgLoc, marker_is_entry_resident};
-use crate::x86::reg::RegClass;
+use crate::x86::reg::{RegClass, RegSet};
 
 use super::report;
 
@@ -85,11 +85,20 @@ impl Interference {
             let order = registers.colour_order(class);
             for (sched, live) in schedules.iter().zip(&self.live) {
                 for (i, inst) in sched.iter().enumerate() {
-                    let clobbered = clobbered_registers(&inst.op).of_class(class);
+                    let (taken, kept_out) = match inst.op {
+                        Op::Pseudo(PseudoOp::SecondResult(_, _, reg)) => {
+                            let between = defined_since_call(&self.graph, class, &sched[..i]);
+                            (RegSet::from_iter([reg]), between)
+                        }
+                        _ => (
+                            clobbered_registers(&inst.op),
+                            kept_out_at(&self.graph, class, inst, live, i),
+                        ),
+                    };
+                    let clobbered = taken.of_class(class);
                     if clobbered.is_empty() {
                         continue;
                     }
-                    let kept_out = kept_out_at(&self.graph, class, inst, live, i);
                     if kept_out.is_empty() {
                         continue;
                     }
@@ -109,6 +118,23 @@ impl Interference {
         }
         phantoms
     }
+}
+
+/// The values of `class` that `before`, which ends where a call's second result is taken,
+/// defines from the call on. In the register of that result one would overwrite it, read
+/// later or not.
+fn defined_since_call(
+    graph: &InterferenceGraph,
+    class: RegClass,
+    before: &[ScheduledInst],
+) -> Vec<usize> {
+    let call = before.iter().rposition(|inst| inst.op.is_call());
+    before[call.expect("a second result comes behind its call")..]
+        .iter()
+        .filter(|inst| !inst.op.has_no_result())
+        .map(|inst| inst.dst.0 as usize)
+        .filter(|&v| graph.reg_class[v] == class)
+        .collect()
 }
 
 /// The values of `class` that may not sit in a register `inst` overwrites.

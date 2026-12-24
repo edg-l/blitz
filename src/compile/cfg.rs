@@ -535,18 +535,20 @@ pub(super) fn commit_terminator_arg_vregs(
         // it. The blocks that end in a `Ret` have no successors, so the back-edge
         // half of `overrides` is empty for them and this sees the fresh-parameter
         // half alone.
-        if let EffectfulOp::Ret { val: Some(val), .. } = term {
-            let canon = egraph.unionfind.find_immutable(val.class());
-            let vreg = overrides
-                .get(&canon)
-                .copied()
-                .or_else(|| snapshot.lookup(canon, exit_point))
-                .ok_or_else(|| {
-                    format!(
-                        "block {block_idx}: Ret value class {canon:?} has no VReg at block exit"
-                    )
-                })?;
-            *val = EffOperand::Committed { class: canon, vreg };
+        if let EffectfulOp::Ret { vals, .. } = term {
+            for val in vals {
+                let canon = egraph.unionfind.find_immutable(val.class());
+                let vreg = overrides
+                    .get(&canon)
+                    .copied()
+                    .or_else(|| snapshot.lookup(canon, exit_point))
+                    .ok_or_else(|| {
+                        format!(
+                            "block {block_idx}: Ret value class {canon:?} has no VReg at block exit"
+                        )
+                    })?;
+                *val = EffOperand::Committed { class: canon, vreg };
+            }
         }
     }
     Ok(())
@@ -1709,11 +1711,11 @@ mod tests {
             &rpo_pos,
         )
         .unwrap();
-        let EffectfulOp::Ret { val: Some(val), .. } = func.blocks[0].ops.last().unwrap() else {
+        let EffectfulOp::Ret { vals, .. } = func.blocks[0].ops.last().unwrap() else {
             unreachable!()
         };
         assert_eq!(
-            *val,
+            vals[0],
             EffOperand::Committed {
                 class: ClassId(0),
                 vreg: VReg(4),

@@ -115,7 +115,8 @@ fn flags_among(sched: &[ScheduledInst], types: &BTreeMap<VReg, Type>) -> BTreeSe
 ///
 /// A load's or call's result comes first in its group: its register is occupied
 /// from the effectful op at the group's start, and a later position would let the
-/// allocator give that register away. A reload comes first for the same reason.
+/// allocator give that register away. A reload comes first for the same reason. A call's
+/// second result comes right after the first.
 fn sort_by_group(sched: &[ScheduledInst], group: &BlockGroups) -> Vec<ScheduledInst> {
     let mut sorted = sched.to_vec();
     // A stable sort, so equal keys keep their order.
@@ -129,7 +130,8 @@ fn sort_by_group(sched: &[ScheduledInst], group: &BlockGroups) -> Vec<ScheduledI
                 | PseudoOp::SpillLoad(_)
                 | PseudoOp::XmmSpillLoad(_),
             ) => 1,
-            _ => 2,
+            Op::Pseudo(PseudoOp::SecondResult(..)) => 2,
+            _ => 3,
         };
         (group.get(&inst.dst).copied().unwrap_or(0), within)
     });

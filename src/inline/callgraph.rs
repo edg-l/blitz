@@ -95,7 +95,7 @@ fn op_cost(op: &Op) -> u32 {
         | Op::Pure(PureOp::Param(..))
         | Op::Pure(PureOp::BlockParam(..))
         | Op::Pseudo(PseudoOp::LoadResult(..))
-        | Op::Pseudo(PseudoOp::CallResult(..))
+        | Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::SecondResult(..))
         | Op::Pseudo(PseudoOp::SyncResult(..))
         | Op::Pseudo(PseudoOp::SyncBarrier(_))
         | Op::Pseudo(PseudoOp::StoreBarrier)
@@ -247,9 +247,6 @@ pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptio
         return false;
     }
     if callee.egraph.is_none() {
-        return false;
-    }
-    if callee.return_types.len() > 1 {
         return false;
     }
     if callee.param_class_ids.is_empty() && !callee.param_types.is_empty() {

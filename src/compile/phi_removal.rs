@@ -275,7 +275,7 @@ fn is_placed_value(extraction: &ExtractionResult, class: ClassId) -> bool {
             node.op,
             Op::Pseudo(PseudoOp::LoadResult(..))
                 | Op::Pseudo(PseudoOp::SyncResult(..))
-                | Op::Pseudo(PseudoOp::CallResult(..))
+                | Op::Pseudo(PseudoOp::CallResult(..) | PseudoOp::SecondResult(..))
                 | Op::Pure(PureOp::Param(..))
                 | Op::Pure(PureOp::BlockParam(..))
         ),
@@ -337,7 +337,7 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
                     .chain(result.iter_mut())
                     .for_each(EffOperand::uncommit),
                 EffectfulOp::Branch { cond, .. } => cond.uncommit(),
-                EffectfulOp::Ret { val: Some(val), .. } => val.uncommit(),
+                EffectfulOp::Ret { vals, .. } => vals.iter_mut().for_each(EffOperand::uncommit),
                 _ => {}
             }
         }
@@ -367,12 +367,12 @@ pub(super) fn barrier_offenders(func: &Function, lin: &Linearized) -> BTreeSet<B
     use crate::ir::op::Op;
     let mut offenders = BTreeSet::new();
     for (idx, block) in func.blocks.iter().enumerate() {
-        // What the block's own effectful ops produce: one result instruction per
-        // Load, and one per Call that has results.
+        // What the block's own effectful ops produce: one instruction per
+        // result.
         let owned = block.ops[..block.non_term_count()]
             .iter()
-            .filter(|op| !op.results().is_empty())
-            .count();
+            .map(|op| op.results().len())
+            .sum::<usize>();
         let emitted = lin.block_vreg_insts[idx]
             .iter()
             .filter(|inst| {
@@ -382,6 +382,7 @@ pub(super) fn barrier_offenders(func: &Function, lin: &Linearized) -> BTreeSet<B
                         PseudoOp::LoadResult(..)
                             | PseudoOp::SyncResult(..)
                             | PseudoOp::CallResult(..)
+                            | PseudoOp::SecondResult(..)
                     )
                 )
             })

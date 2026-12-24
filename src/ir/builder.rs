@@ -964,17 +964,9 @@ impl FunctionBuilder {
         // Create a CallResult placeholder node for each return value.
         // Each result gets a globally unique UID to prevent the egraph from merging
         // return values of different calls that happen to have the same type.
-        let ret_vals: Vec<Value> = ret_tys
-            .iter()
-            .enumerate()
-            .map(|(i, ty)| {
-                let uid = uid_base + i as u32;
-                let node = ENode {
-                    op: Op::Pseudo(PseudoOp::CallResult(uid, ty.clone(), conv)),
-                    children: smallvec![],
-                };
-                Value(self.egraph.add(node))
-            })
+        let ret_vals: Vec<Value> = PseudoOp::call_results(uid_base, conv, ret_tys)
+            .into_iter()
+            .map(|result| Value(self.egraph.add_op(result, &[])))
             .collect();
 
         // Collect ClassIds of the CallResult nodes for storage in the effectful op.
@@ -1088,6 +1080,13 @@ impl FunctionBuilder {
     ///
     /// Panics if the block is already terminated.
     pub fn ret(&mut self, val: Option<Value>) {
+        self.ret_values(val.as_slice());
+    }
+
+    /// Emits a return with a value for each of the function's return types, which can be two.
+    ///
+    /// Panics if the block is already terminated.
+    pub fn ret_values(&mut self, vals: &[Value]) {
         let line = self.egraph.line;
         let block = self.current_block_mut();
         assert!(
@@ -1097,7 +1096,7 @@ impl FunctionBuilder {
         );
         block.ops.push(EffectfulOp::Ret {
             line,
-            val: val.map(|v| EffOperand::Class(v.0)),
+            vals: vals.iter().map(|v| EffOperand::Class(v.0)).collect(),
         });
         block.terminated = true;
     }

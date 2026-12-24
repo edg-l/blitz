@@ -49,15 +49,23 @@ pub(super) fn name_results(
     names: &mut BTreeMap<ClassId, ClassId>,
 ) {
     for op in &block.ops {
-        for result in op.results() {
+        let results = op.results();
+        let tys: Vec<Type> = results
+            .iter()
+            .map(|result| egraph.class(result.class()).ty.clone())
+            .collect();
+        let placeholders = match op {
+            EffectfulOp::Load { .. } => vec![PseudoOp::LoadResult(*uid, tys[0].clone())],
+            EffectfulOp::Sync { op, .. } => tys
+                .first()
+                .map(|ty| PseudoOp::SyncResult(*uid, *op, ty.clone()))
+                .into_iter()
+                .collect(),
+            EffectfulOp::Call { conv, .. } => PseudoOp::call_results(*uid, *conv, &tys),
+            _ => Vec::new(),
+        };
+        for (result, op) in results.iter().zip(placeholders) {
             let class = egraph.find_immutable(result.class());
-            let ty = egraph.class(class).ty.clone();
-            let op = match op {
-                EffectfulOp::Load { .. } => PseudoOp::LoadResult(*uid, ty),
-                EffectfulOp::Sync { op, .. } => PseudoOp::SyncResult(*uid, *op, ty),
-                EffectfulOp::Call { conv, .. } => PseudoOp::CallResult(*uid, ty, *conv),
-                _ => unreachable!("{op:?} has a result"),
-            };
             *uid += 1;
             names.insert(class, leaf(egraph, Op::Pseudo(op)));
         }

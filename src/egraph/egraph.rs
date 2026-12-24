@@ -353,7 +353,7 @@ impl EGraph {
         canonical
     }
 
-    /// Remove a `LoadResult` / `CallResult` placeholder node from the graph.
+    /// Remove a `LoadResult`, `CallResult` or `SecondResult` placeholder node from the graph.
     ///
     /// Used by pipeline passes that eliminate the effectful op backing the
     /// placeholder (e.g. store-to-load forwarding removes a `Load` after
@@ -362,15 +362,19 @@ impl EGraph {
     /// extraction may pick it, but the lowerer expects the (now-deleted)
     /// effectful op to produce the vreg, so the vreg would be garbage.
     ///
-    /// Only `LoadResult`/`CallResult` are valid: they're leaf nodes with
+    /// Only these are valid: they're leaf nodes with
     /// unique UIDs, so removing one can't break congruences.
     pub fn remove_result_placeholder(&mut self, op: &Op) {
         debug_assert!(
             matches!(
                 op,
-                Op::Pseudo(PseudoOp::LoadResult(_, _)) | Op::Pseudo(PseudoOp::CallResult(..))
+                Op::Pseudo(
+                    PseudoOp::LoadResult(..)
+                        | PseudoOp::CallResult(..)
+                        | PseudoOp::SecondResult(..)
+                )
             ),
-            "remove_result_placeholder only accepts LoadResult/CallResult"
+            "remove_result_placeholder only accepts the results of loads and calls"
         );
         let key = ENode {
             op: op.clone(),
@@ -517,9 +521,11 @@ impl EGraph {
             .iter()
             .flat_map(|class| &class.nodes)
             .filter_map(|node| match node.op {
-                Op::Pseudo(PseudoOp::LoadResult(uid, _) | PseudoOp::CallResult(uid, ..)) => {
-                    Some(uid)
-                }
+                Op::Pseudo(
+                    PseudoOp::LoadResult(uid, _)
+                    | PseudoOp::CallResult(uid, ..)
+                    | PseudoOp::SecondResult(uid, ..),
+                ) => Some(uid),
                 _ => None,
             })
             .max()

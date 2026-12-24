@@ -65,7 +65,7 @@ mod tests {
         // The builder speaks `Value`; the class the CFG actually holds is on
         // the Ret it just emitted.
         let returned = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
+            EffectfulOp::Ret { vals, .. } => vals[0],
             other => panic!("expected Ret, got {other:?}"),
         };
 
@@ -79,7 +79,7 @@ mod tests {
             EffOperand::Class(other)
         };
         *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
-            val: Some(stale),
+            vals: vec![stale],
             line: Line::NONE,
         };
         (func, egraph)
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(canonicalize_class_refs(&mut func, &egraph), 1);
 
         let val = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
+            EffectfulOp::Ret { vals, .. } => vals[0],
             other => panic!("expected Ret, got {other:?}"),
         };
         assert_eq!(egraph.find_immutable(val.class()), val.class());

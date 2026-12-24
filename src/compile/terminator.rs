@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 
 use crate::egraph::extract::VReg;
+use crate::emit::phi_elim::copy_step_insts;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::source::Line;
-use crate::regalloc::Allocation;
-use crate::x86::abi::return_reg;
+use crate::x86::abi::{SCRATCH_GPR, return_regs, sequentialize_copies};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
-use crate::x86::reg::Reg;
 
 use super::edge_copies::edge_copies;
 use super::state::LowerCtx;
@@ -64,56 +63,61 @@ fn emit_jcc(cc: CondCode, target: LabelId, next_label: &mut LabelId, line: Line)
     }
 }
 
-/// The register holding a `Ret`'s value, which is argument 0 of the schedule's
-/// `Op::TerminatorArgs`: the VReg as splitting and coalescing left it.
-fn ret_value_reg(args: &BTreeMap<u32, VReg>, regs: &Allocation) -> Option<Reg> {
-    let vreg = regs.coalesce_aliases.resolve(*args.get(&0)?);
-    regs.reg(vreg)
-}
-
-/// The instruction that puts a returned value in its ABI register, or `None` if it
-/// is there already.
-fn return_value_move(
+/// The instructions that put the returned values in their ABI registers.
+///
+/// The copies are one parallel copy, since one value can be in the other's register. A
+/// constant is loaded behind them and not copied, so that whatever put it in a register
+/// can go when nothing else reads it.
+fn return_value_moves(
     ctx: &LowerCtx,
     site: &TerminatorSite,
-    value: &EffOperand,
-) -> Result<Option<MachInst>, CompileError> {
+    values: &[EffOperand],
+) -> Result<Vec<MachInst>, CompileError> {
     let (func, egraph) = (ctx.st.func, ctx.st.egraph);
-    let ty = func.return_types.first().ok_or_else(|| {
-        ctx.error(
-            "lowering",
-            "Ret: a value is returned from a function that declares no return type",
-        )
-    })?;
-    // Without a move the function would return whatever the ABI register happened to
-    // hold, and nothing downstream could see it.
-    let src = ret_value_reg(site.args, ctx.regs).ok_or_else(|| {
-        ctx.error(
-            "lowering",
-            format!(
-                "Ret: no register for value class {:?}; the terminator names {:?} and the CFG \
-                 states {:?}",
-                egraph.unionfind.find_immutable(value.class()),
-                site.args.get(&0),
-                value.vreg(),
-            ),
-        )
-    })?;
-    let abi_reg = return_reg(ty);
-    if src == abi_reg {
-        return Ok(None);
+    let mut copies = Vec::new();
+    let mut constants = Vec::new();
+    let homes = func
+        .return_types
+        .iter()
+        .zip(return_regs(&func.return_types));
+    for ((index, value), (ty, abi_reg)) in (0u32..).zip(values).zip(homes) {
+        // The VReg as splitting and coalescing left it. Without a move the function would
+        // return whatever the ABI register happened to hold.
+        let vreg = site.args.get(&index);
+        let src = vreg
+            .and_then(|&v| ctx.regs.reg(ctx.regs.coalesce_aliases.resolve(v)))
+            .ok_or_else(|| {
+                ctx.error(
+                    "lowering",
+                    format!(
+                        "Ret: no register for value class {:?}; the terminator names {vreg:?} and \
+                         the CFG states {:?}",
+                        egraph.unionfind.find_immutable(value.class()),
+                        value.vreg(),
+                    ),
+                )
+            })?;
+        let constant = egraph.get_constant(value.class());
+        if src == abi_reg {
+            continue;
+        }
+        match constant.filter(|_| !ty.is_float()) {
+            Some((imm, _)) => constants.push(MachInst::MovRI {
+                size: OpSize::from_int_type(ty),
+                dst: Operand::Reg(abi_reg),
+                imm,
+            }),
+            None => copies.push((src, abi_reg)),
+        }
     }
-    let (dst, src) = (Operand::Reg(abi_reg), Operand::Reg(src));
-    if ty.is_float() {
-        return Ok(Some(MachInst::MovsdRR { dst, src }));
-    }
-    let size = OpSize::from_int_type(ty);
-    // A constant is loaded and not copied, so that whatever put it in `src` can go
-    // when nothing else reads it.
-    Ok(Some(match egraph.get_constant(value.class()) {
-        Some((imm, _)) => MachInst::MovRI { size, dst, imm },
-        None => MachInst::MovRR { size, dst, src },
-    }))
+    // Two registers' worth of copies are 64 bits wide: a cycle's temporary holds either.
+    let size = match &func.return_types[..] {
+        [ty] if !ty.is_float() => OpSize::from_int_type(ty),
+        _ => OpSize::S64,
+    };
+    let steps = sequentialize_copies(&copies, SCRATCH_GPR).into_iter();
+    let moves = steps.flat_map(|step| copy_step_insts(step, size));
+    Ok(moves.chain(constants).collect())
 }
 
 /// Where a terminator stands, and what the final schedule says it passes.
@@ -143,11 +147,9 @@ pub(super) fn lower_terminator(
     let line = op.line();
     let item = |inst| BlockItem::Inst(inst, line);
     match op {
-        EffectfulOp::Ret { val, .. } => {
-            let mut items = Vec::new();
-            if let Some(value) = val {
-                items.extend(return_value_move(ctx, site, value)?.map(item));
-            }
+        EffectfulOp::Ret { vals, .. } => {
+            let moves = return_value_moves(ctx, site, vals)?;
+            let mut items: Vec<BlockItem> = moves.into_iter().map(item).collect();
             // Ret marker: `Body::encode` puts the frame teardown in front of it.
             items.push(item(MachInst::Ret));
             Ok(items)
@@ -307,29 +309,4 @@ fn lower_branch(
     items.push(BlockItem::BindLabel(l_other));
     items.extend(other.inline());
     items
-}
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::regalloc::Assignment;
-    use crate::regalloc::coalesce::CoalesceAliases;
-
-    /// The schedule's answer is the one coalescing renamed, so the lookup follows
-    /// the alias to the VReg that has the register.
-    #[test]
-    fn ret_value_follows_the_coalesced_name() {
-        let regs = Allocation {
-            per_block_insts: vec![],
-            assignment: BTreeMap::from([(VReg(3), Assignment::Reg(Reg::RDX))]),
-            callee_saved_used: vec![],
-            unprecolored_params: vec![],
-            coalesce_aliases: CoalesceAliases::new(&[(3, 1)]),
-        };
-        let args = BTreeMap::from([(0, VReg(1))]);
-        assert_eq!(ret_value_reg(&args, &regs), Some(Reg::RDX));
-        assert_eq!(ret_value_reg(&BTreeMap::new(), &regs), None);
-    }
 }

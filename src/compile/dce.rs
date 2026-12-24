@@ -192,11 +192,7 @@ fn collect_consumed_class_ids(
                 EffectfulOp::Jump { args, .. } => {
                     seeds.extend(args.expect_classes().iter().copied());
                 }
-                EffectfulOp::Ret { val, .. } => {
-                    if let Some(v) = val {
-                        seeds.push(v.class());
-                    }
-                }
+                EffectfulOp::Ret { vals, .. } => seeds.extend(vals.iter().map(EffOperand::class)),
             }
         }
     }

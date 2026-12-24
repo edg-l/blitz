@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::effectful::EffectfulOp;
-use crate::ir::op::{Op, PureOp};
+use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::stress::mix;
 use crate::trace;
@@ -102,6 +102,15 @@ fn is_marker(op: &Op) -> bool {
     matches!(op, Op::Pure(PureOp::Param(..) | PureOp::BlockParam(..)))
 }
 
+/// Whether this comes last in its unit: a pair's value, whose copy ends the pair where its
+/// flags are no instruction, and a call's second result, which the call leaves behind.
+fn follows(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Pure(PureOp::Proj0) | Op::Pseudo(PseudoOp::SecondResult(..))
+    )
+}
+
 struct Units {
     all: Vec<Unit>,
     /// The unit that defines each VReg of the block.
@@ -132,9 +141,8 @@ impl Units {
         }
         units.read_folded_addresses(block);
         for unit in &mut units.all {
-            // The flags half first: it is no instruction, and the value's copy ends the pair.
             unit.insts
-                .sort_by_key(|&i| (block.insts[i].op == Op::Pure(PureOp::Proj0), i));
+                .sort_by_key(|&i| (follows(&block.insts[i].op), i));
         }
         for u in 0..units.all.len() {
             let unit = &units.all[u];

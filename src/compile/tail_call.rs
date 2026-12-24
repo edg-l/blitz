@@ -66,7 +66,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
             variadic: false,
             ..
         },
-        EffectfulOp::Ret { val, .. },
+        EffectfulOp::Ret { vals, .. },
     ] = ops
     else {
         return None;
@@ -87,7 +87,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
         .assign_args(arg_tys)
         .iter()
         .all(|loc| matches!(loc, ArgLoc::Reg(_)));
-    let returns_result = returns_call_result(egraph, val.as_ref(), results);
+    let returns_result = returns_call_result(egraph, vals, results);
     if !in_registers || !returns_result || args.len() != arg_tys.len() {
         return None;
     }
@@ -101,12 +101,12 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
 /// Whether a return hands back exactly what the call before it returned.
 pub(super) fn returns_call_result(
     egraph: &EGraph,
-    returned: Option<&EffOperand>,
+    returned: &[EffOperand],
     results: &[EffOperand],
 ) -> bool {
-    match (returned, results.first()) {
-        (None, None) => true,
-        (Some(v), Some(r)) => egraph.find_immutable(v.class()) == egraph.find_immutable(r.class()),
-        _ => false,
-    }
+    returned.len() == results.len()
+        && returned
+            .iter()
+            .zip(results)
+            .all(|(v, r)| egraph.find_immutable(v.class()) == egraph.find_immutable(r.class()))
 }

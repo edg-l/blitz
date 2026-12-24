@@ -1,6 +1,7 @@
 //! Lowers loads, stores and calls.
 
 use crate::ir::call_conv::CallConv;
+use std::slice;
 use std::sync::Arc;
 
 use crate::egraph::extract::VReg;
@@ -11,8 +12,8 @@ use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
-    ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR,
-    sequentialize_copies, setup_call_args,
+    ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, SCRATCH_GPR, return_regs, sequentialize_copies,
+    setup_call_args,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, MachInst, OpSize, Operand};
@@ -20,7 +21,7 @@ use crate::x86::reg::Reg;
 
 use super::CompileError;
 use super::barrier::{address_role_count, role_operand_count};
-use super::lower::{load, spill_addr, store, user_slot_addr};
+use super::lower::{load, spill_addr, store, user_slot_addr, value_move};
 use super::state::LowerCtx;
 use super::tail_call::TailCall;
 
@@ -507,26 +508,12 @@ impl Site<'_> {
             .collect()
     }
 
-    /// Moves a call's result to the register its readers expect it in. With no
+    /// Moves a call's first result to the register its readers expect it in. With no
     /// register for it, nothing reads it.
-    fn result_move(&self, ty: &Type) -> Option<MachInst> {
-        let to = self.ctx.regs.reg(self.barrier().dst)?;
-        let from = if ty.is_float() {
-            FP_RETURN_REG
-        } else {
-            GPR_RETURN_REG
-        };
-        let (dst, src) = (Operand::Reg(to), Operand::Reg(from));
-        (to != from).then(|| {
-            if ty.is_float() {
-                MachInst::MovsdRR { dst, src }
-            } else {
-                MachInst::MovRR {
-                    size: OpSize::from_int_type(ty),
-                    dst,
-                    src,
-                }
-            }
-        })
+    fn result_move(&self, ty: &Type) -> Vec<MachInst> {
+        match self.ctx.regs.reg(self.barrier().dst) {
+            Some(to) => value_move(ty, return_regs(slice::from_ref(ty))[0], to),
+            None => Vec::new(),
+        }
     }
 }

@@ -208,6 +208,7 @@ impl PseudoOp {
         match self {
             PseudoOp::LoadResult(_, ty)
             | PseudoOp::CallResult(_, ty, _)
+            | PseudoOp::SecondResult(_, ty, _)
             | PseudoOp::SyncResult(_, _, ty) => ty.reg_class(),
             PseudoOp::XmmSpillLoad(_) => XMM,
             PseudoOp::StackAddr(_)
@@ -235,6 +236,7 @@ impl PseudoOp {
             | PseudoOp::SpillLoad(_)
             | PseudoOp::XmmSpillLoad(_)
             | PseudoOp::CallResult(..)
+            | PseudoOp::SecondResult(..)
             | PseudoOp::VoidCallBarrier(..)
             | PseudoOp::SyncResult(..)
             | PseudoOp::SyncBarrier(_)

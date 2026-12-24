@@ -136,6 +136,10 @@ pub fn fmt_op(op: &Op) -> String {
             format!("call_result({id}, {ty:?}{})", conv_name(*conv, ", "))
         }
 
+        Op::Pseudo(PseudoOp::SecondResult(id, ty, reg)) => {
+            format!("second_result({id}, {ty:?}, {reg:?})")
+        }
+
         // x86 FP double
         Op::Mach(MachOp::X86Addsd) => "x86_addsd".into(),
         Op::Mach(MachOp::X86Subsd) => "x86_subsd".into(),
@@ -314,8 +318,11 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
         EffectfulOp::Jump { target, args } => {
             format!("jump block{target}({})", names.list(args.class_ids()))
         }
-        EffectfulOp::Ret { val: Some(val), .. } => format!("ret {}", names.name(val.class())),
-        EffectfulOp::Ret { val: None, .. } => "ret".into(),
+        EffectfulOp::Ret { vals, .. } if vals.is_empty() => "ret".into(),
+        EffectfulOp::Ret { vals, .. } => {
+            let vals: Vec<String> = vals.iter().map(|val| names.name(val.class())).collect();
+            format!("ret {}", vals.join(", "))
+        }
     }
 }
 

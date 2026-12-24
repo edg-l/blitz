@@ -4129,3 +4129,155 @@ fn e2e_vector_ops_match_scalar_reference() {
         }
     }
 }
+
+/// A C type of two eightbytes as `a` and `b`, and the type each is in blitz.
+const TWO_EIGHTBYTES: [([&str; 2], [Type; 2]); 4] = [
+    (["long", "long"], [Type::I64, Type::I64]),
+    (["long", "double"], [Type::I64, Type::F64]),
+    (["double", "long"], [Type::F64, Type::I64]),
+    (["double", "double"], [Type::F64, Type::F64]),
+];
+
+fn plus(b: &mut FunctionBuilder, ty: &Type, x: Value, n: i64) -> Value {
+    if ty.is_float() {
+        let n = b.fconst(n as f64);
+        b.fadd(x, n)
+    } else {
+        let n = b.iconst(n, Type::I64);
+        b.add(x, n)
+    }
+}
+
+/// Builds the functions `two_results_agree_with_cc` calls. `make` is C's and `made` is one
+/// of them, each returning its arguments plus 1 and plus 2.
+fn two_result_functions(tys: &[Type; 2]) -> Vec<Function> {
+    let build = |name: &str, body: &dyn Fn(&mut FunctionBuilder, [Value; 2]) -> [Value; 2]| {
+        let mut b = FunctionBuilder::new(name, tys, tys);
+        let params = [b.params()[0], b.params()[1]];
+        let returned = body(&mut b, params);
+        b.ret_values(&returned);
+        b.finalize().expect("finalize")
+    };
+    let pair = |results: Vec<Value>| [results[0], results[1]];
+    let steps = |b: &mut FunctionBuilder, p: [Value; 2]| {
+        [plus(b, &tys[0], p[0], 1), plus(b, &tys[1], p[1], 2)]
+    };
+    vec![
+        build("made", &steps),
+        // The call is the last thing it does.
+        build("passed_on", &|b, p| pair(b.call("make", &p, tys))),
+        build("from_blitz", &|b, p| pair(b.call("made", &p, tys))),
+        build("first_unread", &|b, p| {
+            let made = b.call("make", &p, tys);
+            [p[0], plus(b, &tys[1], made[1], 10)]
+        }),
+        build("second_unread", &|b, p| {
+            let made = b.call("make", &p, tys);
+            [plus(b, &tys[0], made[0], 10), p[1]]
+        }),
+        // Each result of a call is live across the calls after it.
+        build("held", &|b, p| {
+            let mut sums = p;
+            let made: Vec<[Value; 2]> = (0..9)
+                .map(|n| {
+                    let args = [plus(b, &tys[0], p[0], n), plus(b, &tys[1], p[1], n)];
+                    pair(b.call("make", &args, tys))
+                })
+                .collect();
+            for results in made {
+                for (i, ty) in tys.iter().enumerate() {
+                    sums[i] = if ty.is_float() {
+                        b.fadd(sums[i], results[i])
+                    } else {
+                        b.add(sums[i], results[i])
+                    };
+                }
+            }
+            sums
+        }),
+        build("constants", &|b, _| {
+            [0, 1].map(|i| {
+                let n = 40 + i as i64;
+                if tys[i].is_float() {
+                    b.fconst(n as f64)
+                } else {
+                    b.iconst(n, Type::I64)
+                }
+            })
+        }),
+    ]
+}
+
+#[test]
+fn two_results_agree_with_cc() {
+    for (which, ([a, b], tys)) in TWO_EIGHTBYTES.iter().enumerate() {
+        let c_main = format!(
+            r#"
+struct two {{ {a} a; {b} b; }};
+typedef struct two made_by({a}, {b});
+made_by made, passed_on, from_blitz, first_unread, second_unread, held, constants;
+struct two make({a} a, {b} b) {{ struct two t = {{ a + 1, b + 2 }}; return t; }}
+int is(struct two t, long a, long b) {{ return t.a == a && t.b == b; }}
+int main(void) {{
+    if (!is(made(5, 70), 6, 72)) return 1;
+    if (!is(passed_on(5, 70), 6, 72)) return 2;
+    if (!is(from_blitz(5, 70), 6, 72)) return 3;
+    if (!is(first_unread(5, 70), 5, 82)) return 4;
+    if (!is(second_unread(5, 70), 16, 70)) return 5;
+    if (!is(held(5, 70), 5 + 9 * 6 + 36, 70 + 9 * 72 + 36)) return 6;
+    if (!is(constants(5, 70), 40, 41)) return 7;
+    return 0;
+}}
+"#
+        );
+        for (level, opts) in [
+            ("o0", CompileOptions::o0()),
+            ("o1", CompileOptions::default()),
+        ] {
+            let obj = compile_module(two_result_functions(tys), &opts).expect("compile");
+            let name = format!("blitz_two_results_{which}_{level}");
+            if let Some(code) = link_and_run_obj(&name, &obj, &c_main) {
+                assert_eq!(code, 0, "{a} and {b} at {level}");
+            }
+        }
+    }
+}
+
+/// Two values that are each other's argument register swap places in a return.
+#[test]
+fn returned_values_trade_registers() {
+    let two = [Type::I64, Type::I64];
+    let mut b = FunctionBuilder::new("swapped", &[Type::I64, Type::I64], &two);
+    let p = b.params().to_vec();
+    let made = b.call("make", &p, &two);
+    b.ret_values(&[made[1], made[0]]);
+    let func = b.finalize().expect("finalize");
+    let c_main = r#"
+struct two { long a, b; };
+struct two make(long a, long b) { struct two t = { a + 1, b + 2 }; return t; }
+struct two swapped(long, long);
+int main(void) { struct two t = swapped(5, 70); return t.a != 72 || t.b != 6; }
+"#;
+    for opts in [CompileOptions::o0(), CompileOptions::default()] {
+        let obj = compile(func.clone(), &opts, None).expect("compile");
+        if let Some(code) = link_and_run_obj("blitz_swapped_results", &obj, c_main) {
+            assert_eq!(code, 0);
+        }
+    }
+}
+
+#[test]
+fn more_results_than_registers_are_refused() {
+    let refused = |conv: CallConv, count: usize| {
+        let tys = vec![Type::I64; count];
+        let mut b = FunctionBuilder::new("many", &[Type::I64], &tys);
+        let returned = vec![b.params()[0]; count];
+        b.ret_values(&returned);
+        let mut func = b.finalize().expect("finalize");
+        func.conv = conv;
+        compile(func, &CompileOptions::default(), None).is_err()
+    };
+    assert!(!refused(CallConv::SysV, 2));
+    assert!(refused(CallConv::SysV, 3));
+    assert!(refused(CallConv::Win64, 2));
+}

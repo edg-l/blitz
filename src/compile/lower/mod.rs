@@ -14,7 +14,7 @@ use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{ArgLoc, SCRATCH_GPR, sequentialize_copies};
+use crate::x86::abi::{ArgLoc, CopyStep, SCRATCH_GPR, sequentialize_copies};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
@@ -78,6 +78,11 @@ pub(super) fn lower_block_pure_ops(
                         dst: Operand::Reg(dst),
                         addr: user_slot_addr(ctx, *slot),
                     });
+                }
+            }
+            Op::Pseudo(PseudoOp::SecondResult(_, ty, from)) => {
+                if let Some(to) = ctx.regs.reg(inst.dst) {
+                    result.extend(value_move(ty, *from, to));
                 }
             }
             op if op.spill_slot().is_some() => result.push(spill_move(ctx, inst)?),
@@ -210,6 +215,15 @@ fn value_size(ty: &Type) -> OpSize {
         ty if ty.is_integer() => OpSize::from_int_type(ty),
         _ => OpSize::S64,
     }
+}
+
+/// The instructions that move a value of type `ty` from one register to another, which are
+/// none when they are the same.
+pub(super) fn value_move(ty: &Type, from: Reg, to: Reg) -> Vec<MachInst> {
+    if from == to {
+        return Vec::new();
+    }
+    copy_step_insts(CopyStep::Move(from, to), value_size(ty))
 }
 
 /// Takes a division's results out of RAX and RDX as one parallel copy. Taken one

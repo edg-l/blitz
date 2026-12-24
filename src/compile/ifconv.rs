@@ -497,7 +497,11 @@ fn exists_already(egraph: &EGraph, class: ClassId) -> bool {
         matches!(
             n.op,
             Op::Pure(PureOp::Iconst(..) | PureOp::Param(..) | PureOp::BlockParam(..))
-                | Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..))
+                | Op::Pseudo(
+                    PseudoOp::LoadResult(..)
+                        | PseudoOp::CallResult(..)
+                        | PseudoOp::SecondResult(..)
+                )
         )
     })
 }

@@ -311,17 +311,17 @@ impl Verifier<'_> {
             EffectfulOp::Jump { target, args } => {
                 self.check_edge(&at, "jump", *target, args);
             }
-            EffectfulOp::Ret { val, .. } => {
+            EffectfulOp::Ret { vals, .. } => {
                 let expected = self.func.return_types.len();
-                let actual = usize::from(val.is_some());
+                let actual = vals.len();
                 if actual != expected {
                     self.error(format!(
                         "{at}: Ret returns {actual} value(s) but function '{}' declares {expected}",
                         self.func.name
                     ));
                 }
-                if let Some(v) = val {
-                    self.check_class(v.class(), &format!("{at}: Ret val"));
+                for (i, v) in vals.iter().enumerate() {
+                    self.check_class(v.class(), &format!("{at}: Ret value {i}"));
                 }
             }
         }
@@ -538,14 +538,14 @@ mod tests {
     fn detects_block_param_arity_mismatch() {
         let (mut func, egraph) = simple_function();
         let ret_val = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
+            EffectfulOp::Ret { vals, .. } => vals[0],
             other => panic!("expected Ret, got {other:?}"),
         };
         // Add a block taking one param, then jump to it passing none.
         let target_id = func.fresh_block_id();
         let mut target = BasicBlock::new(target_id, vec![Type::I64]);
         target.ops.push(EffectfulOp::Ret {
-            val: Some(ret_val),
+            vals: vec![ret_val],
             line: Line::NONE,
         });
         func.blocks.push(target);
@@ -615,7 +615,7 @@ mod tests {
     fn stale_class_id_is_strict_only() {
         let (mut func, mut egraph) = simple_function();
         let returned = match func.blocks[0].ops.last().unwrap() {
-            EffectfulOp::Ret { val, .. } => val.expect("has return value"),
+            EffectfulOp::Ret { vals, .. } => vals[0],
             other => panic!("expected Ret, got {other:?}"),
         };
         // Merge the returned class with a fresh one; whichever of the two loses
@@ -634,7 +634,7 @@ mod tests {
             "merge should have left one of the two ids non-canonical"
         );
         *func.blocks[0].ops.last_mut().unwrap() = EffectfulOp::Ret {
-            val: Some(stale),
+            vals: vec![stale],
             line: Line::NONE,
         };
 
