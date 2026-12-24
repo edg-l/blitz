@@ -113,7 +113,7 @@ irfuzz_some() {
     vary "$2"
     "$RUN/irfuzz" $1 "$2" "$3" "$FOUND"
 }
-export -f interpret_one irfuzz_some generate_program vary
+export -f interpret_one irfuzz_some generate_program vary limited
 
 search_passes() {
     seq "$1" $(($1 + $2 - 1)) | xargs -P "$JOBS" -I{} bash -c 'interpret_one "$0" "$1"' "$3" {}
