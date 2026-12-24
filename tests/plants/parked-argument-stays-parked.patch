@@ -1,0 +1,14 @@
+An argument parked for its edge never reaches the parameter's slot.
+check: bash tests/fuzz/run_fuzz.sh 200 carried
+
+--- a/src/compile/edge_copies.rs
++++ b/src/compile/edge_copies.rs
+@@ -200,7 +200,7 @@ impl Edge<'_> {
+         // point. The class map does not follow those rewrites.
+         let Some(&vreg) = self.site.args.get(&(arg_idx as u32)) else {
+             let parked = (self.site.block_idx, arg_idx as u32);
+-            if let Some(&slot) = self.ctx.st.parked_args.get(&parked) {
++            if let Some(&slot) = self.ctx.st.parked_args.get(&parked).filter(|&&slot| slot < 0) {
+                 return Ok(Some((None, Assignment::Slot(slot as u32))));
+             }
+             // `compile::slot_args` found the slot filled or stored it in this block.

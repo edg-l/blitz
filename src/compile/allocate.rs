@@ -3,13 +3,10 @@
 
 use crate::regalloc::coloring::RegisterFile;
 use crate::x86::reg::RegSet;
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::{BlockId, EffectfulOp};
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
-use crate::ir::source::Line;
+use crate::ir::effectful::EffectfulOp;
 use crate::ir::types::Type;
 use crate::regalloc::coloring::planned_colors;
 use crate::regalloc::fast::allocate_fast;
@@ -19,21 +16,18 @@ use crate::regalloc::{
     AllocRequest, Allocation, CallArgVRegs, MAX_GLOBAL_SPILL_ROUNDS, SlotAllocator, VRegBitSet,
     allocate_global,
 };
-use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::{Reg, RegClass};
 use crate::{trace, verify};
 
 use super::CompileError;
-use super::barrier::{
-    remove_terminator_arg_operands, terminator_arg_classes, terminator_arg_destinations,
-    terminator_arg_operands, terminator_uses,
-};
+use super::barrier::terminator_uses;
 use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_params};
 use super::latency::latency_bound_blocks;
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
+use super::slot_args::store_slot_arguments;
 use super::split::{
-    MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, cannot_colour,
-    plan_splits, points_in_round,
+    MAX_SPLIT_ROUNDS, SplitPlan, SplitRequest, apply_plan_to, cannot_colour, plan_splits,
+    points_in_round,
 };
 use super::state::FnState;
 
@@ -240,7 +234,7 @@ fn split_until_it_colours(
         let plan = plan_splits(&request, st.next_vreg, &mut st.slots, &mut st.vreg_types);
         let converged = plan.is_empty();
         apply_plan(st, plan, &mut fixed.call_arg_precolors);
-        store_slot_routed_arguments(st, &dom);
+        store_slot_arguments(st, &dom, &fixed.cfg_succs);
         phi_uses = terminator_uses(&st.schedules);
 
         // An empty plan in round 0 has not been checked against the colouring.
@@ -292,123 +286,6 @@ fn apply_plan(st: &mut FnState, plan: SplitPlan, call_arg_precolors: &mut [(VReg
             );
         }
     }
-}
-
-/// A terminator argument whose destination parameter lives in a slot.
-struct RoutedArg {
-    arg_idx: u32,
-    vreg: VReg,
-    dest: (BlockId, u32),
-    info: SlotSpilledParamInfo,
-}
-
-/// Turns each terminator argument bound for a slot into a store of its own.
-///
-/// The terminator's operands are one parallel copy, which needs every argument
-/// readable at one point, so sixteen slot-bound arguments left there still ask
-/// for sixteen registers at once. A store clobbers no other argument's register,
-/// so these go one at a time.
-///
-/// Decided per argument, by the destination it feeds. An edge can pass one
-/// routed parameter's VReg to a different parameter. `edge_copies` reads an
-/// argument index with no operand as one whose store is already in the block.
-fn store_slot_routed_arguments(st: &mut FnState, dom: &DomOrder) {
-    for (block_idx, block) in st.func.blocks.iter().enumerate() {
-        let terminator = block.ops.last().expect("block must have terminator");
-        let dests = terminator_arg_destinations(terminator);
-        let routed: Vec<RoutedArg> = terminator_arg_operands(&st.schedules[block_idx])
-            .into_iter()
-            .filter_map(|(arg_idx, vreg)| {
-                let &dest = dests.get(arg_idx as usize)?;
-                let info = st.slot_params.get(&dest)?.clone();
-                Some(RoutedArg {
-                    arg_idx,
-                    vreg,
-                    dest,
-                    info,
-                })
-            })
-            .collect();
-        if routed.is_empty() {
-            continue;
-        }
-        let args: BTreeSet<u32> = routed.iter().map(|arg| arg.arg_idx).collect();
-        remove_terminator_arg_operands(&mut st.schedules[block_idx], &args);
-
-        let arg_classes = terminator_arg_classes(terminator);
-        let mut stores: Vec<(usize, ScheduledInst)> = Vec::new();
-        for arg in &routed {
-            if slot_already_filled(st, dom, block_idx, arg, &arg_classes) {
-                continue;
-            }
-            let store = ScheduledInst {
-                op: Op::Pseudo(PseudoOp::spill_store(arg.info.slot, arg.info.reg_class)),
-                dst: st.fresh_vreg(),
-                operands: vec![arg.vreg],
-                line: Line::NONE,
-            };
-            let at = last_needed(&st.schedules[block_idx], arg.vreg, arg.info.slot);
-            stores.push((at, store));
-        }
-        // Descending, so an insertion never moves a position not yet used.
-        stores.sort_by_key(|&(at, _)| Reverse(at));
-        for (at, store) in stores {
-            st.schedules[block_idx].insert(at, store);
-        }
-    }
-}
-
-/// Whether the slot holds the argument's value without a store: the edge is a
-/// back edge and the argument is the parameter itself, which the forward edge
-/// into the loop stored.
-///
-/// Both halves are needed. On a forward edge an argument equal to its parameter
-/// is the value arriving for the first time. The class says whether it is the
-/// parameter, since two values can share a VReg.
-fn slot_already_filled(
-    st: &FnState,
-    dom: &DomOrder,
-    block_idx: usize,
-    arg: &RoutedArg,
-    arg_classes: &[ClassId],
-) -> bool {
-    let (dest_block, param_idx) = arg.dest;
-    let dest_idx = cfg::block_index(st.func, dest_block);
-    if !dom.dominates(dest_idx, block_idx) {
-        return false;
-    }
-    let same_class = arg_classes
-        .get(arg.arg_idx as usize)
-        .zip(st.block_param_map.get(&arg.dest))
-        .is_some_and(|(&arg_class, &param_class)| {
-            let uf = &st.egraph.unionfind;
-            uf.find_immutable(arg_class) == uf.find_immutable(param_class)
-        });
-    same_class
-        || arg.vreg == arg.info.vreg
-        || st.func.blocks[dest_idx].param_vreg(param_idx) == Some(arg.vreg)
-}
-
-/// The first position in `sched` where `vreg` can be stored into `slot`.
-///
-/// Right after the value's definition or last other use, so that its register is
-/// free from there on. Not before a reload of the same slot, which reads this
-/// iteration's parameter while the store carries the next one's. And not between
-/// a division and the projections that take its results out of RAX and RDX.
-fn last_needed(sched: &[ScheduledInst], vreg: VReg, slot: i64) -> usize {
-    let holds_back = |inst: &ScheduledInst| match inst.op {
-        Op::Pseudo(PseudoOp::TerminatorArgs(_)) => false,
-        Op::Pseudo(PseudoOp::SpillLoad(s) | PseudoOp::XmmSpillLoad(s)) if s == slot => true,
-        _ => inst.dst == vreg || inst.operands.contains(&vreg),
-    };
-    let mut at = sched.iter().rposition(holds_back).map_or(0, |i| i + 1);
-    while sched
-        .get(at)
-        .is_some_and(|inst| matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1)))
-    {
-        at += 1;
-    }
-    at
 }
 
 /// Checks the allocation against the VRegs it was made for, which the rewrite to

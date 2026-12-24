@@ -436,7 +436,6 @@ impl<'a> ParamRouter<'a> {
                     slot,
                     reg_class: group.reg_class,
                     block_idx,
-                    value_alias: def_block.is_some(),
                 };
                 plan.put_param_in_slot((block, pidx), info);
             }

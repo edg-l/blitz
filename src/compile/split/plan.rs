@@ -27,11 +27,6 @@ pub(in crate::compile) struct SlotSpilledParamInfo {
     pub slot: i64,
     pub reg_class: RegClass,
     pub block_idx: usize,
-    /// The parameter shares an ordinary value's VReg and has no storage of its
-    /// own. An argument equal to `vreg` is then the value arriving on a forward
-    /// edge, where it would otherwise be the parameter arriving back on a back
-    /// edge, with its slot already filled.
-    pub value_alias: bool,
 }
 
 /// An operand that reads another VReg once the plan is applied.

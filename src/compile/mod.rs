@@ -71,6 +71,7 @@ mod ranges;
 mod reassociate;
 mod rotate;
 mod sccp;
+mod slot_args;
 mod specialize;
 pub(crate) mod split;
 mod state;

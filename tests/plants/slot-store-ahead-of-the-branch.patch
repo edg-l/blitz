@@ -1,0 +1,14 @@
+A loop's next value is stored where the way out still reads this round's.
+check: bash tests/fuzz/run_fuzz.sh 200 carried
+
+--- a/src/compile/slot_args.rs
++++ b/src/compile/slot_args.rs
+@@ -64,7 +64,7 @@ pub(super) fn store_slot_arguments(
+     for block_idx in 0..st.func.blocks.len() {
+         let (on_edge, in_block): (Vec<_>, Vec<_>) = slot_args(st, block_idx)
+             .into_iter()
+-            .partition(|arg| live.needed_past_another_edge(block_idx, arg));
++            .partition(|arg| live.needed_past_another_edge(block_idx, arg) && false);
+         if !on_edge.is_empty() {
+             trace::fired("store-on-edge");
+             stays = true;

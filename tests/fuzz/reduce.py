@@ -8,8 +8,10 @@ that leaves the program still failing, until nothing more can go. A candidate co
   * `cc -O0` and `cc -O2` agree, one with every local starting as zeros and the other
     as a pattern, which is the cheap check that the reduction has not introduced
     undefined behaviour and started comparing against noise,
-  * blitz still compiles it, and
-  * blitz still disagrees with the reference.
+  * blitz still compiles it,
+  * blitz still disagrees with the reference, and
+  * the reference's address and undefined-behaviour sanitizers find nothing. The two levels
+    can agree on what lies behind the end of a constant table.
 
 The "blitz still compiles it" condition is what keeps the reduction on the bug
 it started from. Without it the search happily drifts onto any internal panic or
@@ -45,7 +47,7 @@ class Oracle:
     def __init__(self, cc, blitz, opt, want_compile_failure=False):
         self.cc, self.blitz, self.opt = cc, blitz, opt
         self.want_compile_failure = want_compile_failure
-        self.ub_check = False
+        self.ub_check = self.sanitize = False
         # Deleted with the oracle.
         self.work = tempfile.TemporaryDirectory(prefix="reduce_")
         self.dir = self.work.name
@@ -96,8 +98,17 @@ class Oracle:
         checked = run(cmd)
         return checked is not None and checked.returncode == 0
 
+    def _is_clean(self, src, binary):
+        """Whether the program runs to its end under the reference's sanitizers."""
+        flags = ["-w", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+        built = run([self.cc, *flags, src, "-o", binary])
+        if built is None or built.returncode != 0:
+            return False
+        ran = run([binary])
+        return ran is not None and b"Sanitizer" not in ran.stderr and b"runtime error" not in ran.stderr
+
     def calibrate_ub_check(self, text):
-        """Enable the UB check only if the starting program passes it.
+        """Enable each UB check only if the starting program passes it.
 
         The flag set is not portable -- gcc and clang disagree about which
         -W names exist -- and a compiler that rejects an option rejects the
@@ -113,6 +124,9 @@ class Oracle:
             self.ub_check = False
             print("note: UB warning check unavailable, reductions may introduce UB",
                   file=sys.stderr)
+        self.sanitize = self._is_clean(src, os.path.join(self.dir, "cal"))
+        if not self.sanitize:
+            print("note: sanitizers unavailable, reductions may introduce UB", file=sys.stderr)
 
     def fails(self, text):
         with tempfile.TemporaryDirectory(dir=self.dir) as work:
@@ -139,7 +153,9 @@ class Oracle:
         b = self._build_run([self.blitz, self.opt, src, "-o", out], out)
         if b is None:
             return self.want_compile_failure
-        return not self.want_compile_failure and b != r0
+        if self.want_compile_failure or b == r0:
+            return False
+        return not self.sanitize or self._is_clean(src, os.path.join(work, "clean"))
 
 def line_runs(size):
     """Candidates deleting each run of `size` lines."""

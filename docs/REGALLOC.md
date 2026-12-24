@@ -92,8 +92,11 @@ What has to hold, each from a miscompile:
 - The store is skipped only when the argument *is* the parameter **and** the edge is
   a back edge. Equal VRegs or equal classes are not that question.
 - Trigger 3 refuses a parameter group spanning two blocks: one class, two values.
-- `SlotSpilledParamInfo::value_alias` marks a parameter that shares the incoming
-  value's VReg. Its forward edge is the one that must store.
+- The store stays on its own edge where another way out of the block reads the slot as it
+  is, or writes it: code after a loop computes from the last round's parameter, and a
+  second way back can leave the parameter alone. `slot_args::SlotLiveness` answers that.
+  Where the registers do not hold all such arguments, the excess is parked in slots of
+  its own and copied on the edge.
 
 ## Rules
 

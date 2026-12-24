@@ -237,7 +237,8 @@ impl Side {
             .map(|inst| BlockItem::Inst(inst, self.line))
     }
 
-    /// The copies, and a jump to the target unless it comes next.
+    /// The copies, and a jump to the target unless it comes next. For code that ends the
+    /// block.
     fn inline(&self) -> impl Iterator<Item = BlockItem> + '_ {
         let len = self.copies.len() + usize::from(!self.is_next);
         self.with_jump().take(len)
@@ -303,10 +304,79 @@ fn lower_branch(
         items.extend(taken.inline());
         return items;
     }
-    let l_other = fresh_label(next_label);
-    let mut items = emit_jcc(cc.negated(), l_other, next_label, line);
-    items.extend(taken.inline());
-    items.push(BlockItem::BindLabel(l_other));
-    items.extend(other.inline());
+    // Only the side emitted last can fall into the block laid out next.
+    let (cc, first, last) = if taken.is_next {
+        (cc, &other, &taken)
+    } else {
+        (cc.negated(), &taken, &other)
+    };
+    let l_last = fresh_label(next_label);
+    let mut items = emit_jcc(cc, l_last, next_label, line);
+    items.extend(first.with_jump());
+    items.push(BlockItem::BindLabel(l_last));
+    items.extend(last.inline());
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x86::inst::{OpSize, Operand};
+    use crate::x86::reg::Reg;
+
+    fn copy(dst: Reg) -> MachInst {
+        MachInst::MovRR {
+            size: OpSize::S64,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(Reg::RAX),
+        }
+    }
+
+    /// Where the branch ends up and the copies it makes on the way, with the block labelled
+    /// `next` laid out after it.
+    fn follow(items: &[BlockItem], taken: bool, next: LabelId) -> (LabelId, Vec<MachInst>) {
+        let mut at = 0;
+        let mut copies = Vec::new();
+        while let Some(item) = items.get(at) {
+            at += 1;
+            let target = match item {
+                BlockItem::Inst(MachInst::Jcc { cc, target }, _) => {
+                    if (*cc == CondCode::Eq) != taken {
+                        continue;
+                    }
+                    *target
+                }
+                BlockItem::Inst(MachInst::Jmp { target }, _) => *target,
+                BlockItem::Inst(inst, _) => {
+                    copies.push(inst.clone());
+                    continue;
+                }
+                BlockItem::BindLabel(_) => continue,
+            };
+            let is_target = |i: &BlockItem| matches!(i, BlockItem::BindLabel(l) if *l == target);
+            match items.iter().position(is_target) {
+                Some(label) => at = label,
+                None => return (target, copies),
+            }
+        }
+        (next, copies)
+    }
+
+    /// Whichever way comes next, each goes to its own block through its own copies.
+    #[test]
+    fn both_ways_out_with_copies() {
+        for next in [1, 2, 3] {
+            let side = |target: BlockId, dst| Side {
+                target,
+                line: Line::NONE,
+                copies: vec![copy(dst)],
+                is_next: target as LabelId == next,
+                depth: 0,
+            };
+            let (taken, other) = (side(1, Reg::RCX), side(2, Reg::RDX));
+            let items = lower_branch(CondCode::Eq, taken, other, &mut 10, &mut Vec::new());
+            assert_eq!(follow(&items, true, next), (1, vec![copy(Reg::RCX)]));
+            assert_eq!(follow(&items, false, next), (2, vec![copy(Reg::RDX)]));
+        }
+    }
 }

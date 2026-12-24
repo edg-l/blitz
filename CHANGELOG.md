@@ -31,6 +31,10 @@
 
 ### Fixed
 
+- At `-O1`, a loop that carries more values than there are registers could compute wrong results after it: the next round's
+  value was stored where the code after the loop still read the last one's.
+- At `-O1`, a branch could go the wrong way when both ways out moved values into registers and the way it jumps to was laid
+  out next.
 - A call that passes other types than the function is defined with was inlined as if it passed those.
 - At `-O1`, a call with many arguments passed on the stack could get a wrong value: the pair of an addition's result and
   its flags was spilled as if it were one value, and read before it was written.

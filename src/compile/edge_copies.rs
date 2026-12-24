@@ -41,16 +41,12 @@ enum EdgeCopy {
 }
 
 /// Which pass put a block parameter in a frame slot, and where.
-///
-/// The two are not interchangeable: one leaves the value where it already is
-/// and the other gives the parameter storage of its own, so what makes a copy
-/// on an edge unnecessary is a different question for each.
 #[derive(Clone, Copy)]
 enum ParamSlot {
     /// The pressure splitter routed the parameter through a slot before the
-    /// schedules were built. `value_alias` marks a parameter that names the
-    /// value it carries rather than storage of its own.
-    Routed { slot: i64, value_alias: bool },
+    /// schedules were built. An argument it left an operand has to be stored
+    /// (`compile::slot_args`).
+    Routed { slot: i64 },
     /// The allocator placed it, as it places every value it keeps in memory.
     Allocated { slot: i64 },
 }
@@ -191,21 +187,24 @@ impl Edge<'_> {
         Ok(copy)
     }
 
-    /// Returns the VReg holding argument `arg_idx` and where the allocator put
-    /// it, or `None` when the splitter already stored it to the parameter's slot.
+    /// Returns where argument `arg_idx` is, with its VReg unless it is parked in a
+    /// slot (`compile::slot_args`), or `None` when the parameter's slot has the value without a store here.
     fn source(
         &self,
         param_idx: usize,
         arg_class: ClassId,
         arg_idx: usize,
-    ) -> Result<Option<(VReg, Assignment)>, CompileError> {
+    ) -> Result<Option<(Option<VReg>, Assignment)>, CompileError> {
         // The operand the schedule carries is the one the splitter rewrote and
         // coalescing renamed, so it names the VReg that holds the value at this
         // point. The class map does not follow those rewrites.
         let Some(&vreg) = self.site.args.get(&(arg_idx as u32)) else {
-            // The slot store the splitter placed in this block wrote it, which is
-            // only true when the parameter reads that slot. Otherwise nothing on
-            // this edge writes the parameter.
+            let parked = (self.site.block_idx, arg_idx as u32);
+            if let Some(&slot) = self.ctx.st.parked_args.get(&parked) {
+                return Ok(Some((None, Assignment::Slot(slot as u32))));
+            }
+            // `compile::slot_args` found the slot filled or stored it in this block.
+            // For a parameter in no slot, nothing on this edge writes it.
             let routed = (self.target.id, param_idx as u32);
             return if self.ctx.st.slot_params.contains_key(&routed) {
                 Ok(None)
@@ -224,7 +223,7 @@ impl Edge<'_> {
             );
             self.error(param_idx, &what)
         })?;
-        Ok(Some((vreg, place)))
+        Ok(Some((Some(vreg), place)))
     }
 
     /// Returns the VReg the copy writes. Every pass touching one of these copies
@@ -248,10 +247,7 @@ impl Edge<'_> {
     fn param_slot(&self, param_idx: usize, place: Option<Assignment>) -> Option<ParamSlot> {
         let routed = (self.target.id, param_idx as u32);
         match self.ctx.st.slot_params.get(&routed) {
-            Some(info) => Some(ParamSlot::Routed {
-                slot: info.slot,
-                value_alias: info.value_alias,
-            }),
+            Some(info) => Some(ParamSlot::Routed { slot: info.slot }),
             None => Some(ParamSlot::Allocated {
                 slot: i64::from(place?.slot()?),
             }),
@@ -269,16 +265,7 @@ impl Edge<'_> {
         let place = param_vreg.and_then(|v| self.ctx.regs.assignment.get(&v).copied());
         if let Some(param_slot) = self.param_slot(param_idx, place) {
             let (slot, store) = match param_slot {
-                // The splitter leaves the value where it already is, so on the
-                // edge that carries it unchanged the parameter's slot *is* the
-                // argument's storage, and storing from a register that has since
-                // been reused would clobber it. Class identity names that edge.
-                // The exception is a parameter that carries the expression the
-                // argument names rather than storage of its own: its feeding edge
-                // is the one that must store.
-                ParamSlot::Routed { slot, value_alias } => {
-                    (slot, arg_class != param || value_alias)
-                }
+                ParamSlot::Routed { slot } => (slot, true),
                 // A slot of the parameter's own, so the same class on both ends
                 // says nothing about where the value is.
                 ParamSlot::Allocated { slot } => (slot, src != Assignment::Slot(slot as u32)),

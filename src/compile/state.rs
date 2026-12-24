@@ -44,6 +44,9 @@ pub(super) struct FnState<'a> {
     /// Block parameters that live in a frame slot, so that predecessors store
     /// into it instead of copying to a register.
     pub slot_params: BlockParamSlotMap,
+    /// Terminator arguments that wait in a slot of their own until their edge is taken,
+    /// by block index and argument number.
+    pub parked_args: BTreeMap<(usize, u32), i64>,
 }
 
 impl<'a> FnState<'a> {
@@ -71,6 +74,7 @@ impl<'a> FnState<'a> {
             next_vreg: linear.lin.next_vreg,
             slots: SlotAllocator::new(),
             slot_params: BlockParamSlotMap::new(),
+            parked_args: BTreeMap::new(),
         }
     }
 
