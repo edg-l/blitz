@@ -790,6 +790,7 @@ fn affine_addresses(
                 }
                 stepping().find_map(|iv| runtime_step(egraph, addr, iv, invariants))
             });
+        let candidate = candidate.filter(|c| !ivs.iter().any(|iv| c.is_a_step_of(iv)));
         out.extend(candidate.map(|c| Candidate { encoded, ..c }));
     }
 
@@ -866,6 +867,14 @@ struct Candidate {
     addr: ClassId,
     step: Step,
     form: Linear,
+}
+
+impl Candidate {
+    /// Whether this is `iv` itself, or a constant past it: a pointer the program steps,
+    /// which is all a new one would be.
+    fn is_a_step_of(&self, iv: &InductionVar) -> bool {
+        self.form.terms.len() == 1 && self.form.coefficient(iv.class) == 1
+    }
 }
 
 /// How many classes the loop body recomputes to build `c`, not counting the

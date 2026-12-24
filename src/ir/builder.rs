@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use smallvec::smallvec;
 
-use crate::egraph::algebraic::mask_to_type;
+use crate::egraph::algebraic::{fold_constants, mask_to_type};
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs, Within};
@@ -104,7 +104,7 @@ macro_rules! binop {
     ($name:ident, $op:expr, $doc:expr) => {
         #[doc = $doc]
         pub fn $name(&mut self, a: Value, b: Value) -> Value {
-            self.add_op($op, &[a.0, b.0])
+            self.binary($op, a, b)
         }
     };
 }
@@ -328,6 +328,19 @@ impl FunctionBuilder {
     /// of "returns an error or panics indicating type mismatch."
     fn add_op(&mut self, op: impl Into<Op>, children: &[ClassId]) -> Value {
         Value(self.egraph.add_op(op, children))
+    }
+
+    /// `a op b`, which for two constants is a constant: the passes before the rules read
+    /// a bound, a step or a divisor, and `-1` is written `0 - 1`.
+    fn binary(&mut self, op: Op, a: Value, b: Value) -> Value {
+        if let (Some((x, ty)), Some((y, other))) =
+            (self.egraph.get_constant(a.0), self.egraph.get_constant(b.0))
+            && ty == other
+            && let Some(folded) = fold_constants(&op, x, y, &ty)
+        {
+            return self.iconst(folded, ty);
+        }
+        self.add_op(op, &[a.0, b.0])
     }
 
     // ── Pure op builders ──────────────────────────────────────────────────────
@@ -1181,6 +1194,37 @@ fn canonical_icmp_operands(
 mod tests {
     use super::*;
     use crate::ir::types::Type;
+
+    /// Asserts what `op` gives for two I32 constants.
+    fn folds_to(
+        op: fn(&mut FunctionBuilder, Value, Value) -> Value,
+        (a, b): (i64, i64),
+        expected: Option<i64>,
+    ) {
+        let mut builder = FunctionBuilder::new("f", &[], &[]);
+        let [x, y] = [a, b].map(|k| builder.iconst(k, Type::I32));
+        let result = op(&mut builder, x, y);
+        let constant = builder.egraph.get_constant(result.0);
+        assert_eq!(constant.map(|(k, _)| k), expected, "{a} and {b}");
+    }
+
+    #[test]
+    fn arithmetic_on_constants_is_a_constant() {
+        folds_to(FunctionBuilder::sub, (0, 1), Some(-1));
+        folds_to(
+            FunctionBuilder::add,
+            (i32::MAX.into(), 1),
+            Some(i32::MIN.into()),
+        );
+        folds_to(FunctionBuilder::udiv, (-1, 2), Some(i32::MAX.into()));
+        folds_to(FunctionBuilder::sdiv, (-7, 2), Some(-3));
+    }
+
+    #[test]
+    fn an_undefined_division_is_left_to_run() {
+        folds_to(FunctionBuilder::sdiv, (1, 0), None);
+        folds_to(FunctionBuilder::urem, (1, 0), None);
+    }
 
     // Build add(a, b) function, finalize succeeds.
     #[test]

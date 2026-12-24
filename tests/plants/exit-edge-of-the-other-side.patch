@@ -1,0 +1,14 @@
+The way out of a loop passes what the way in was given.
+check: bash tests/fuzz/run_fuzz.sh 600 cond
+
+--- a/src/compile/exit_edges.rs
++++ b/src/compile/exit_edges.rs
+@@ -43,7 +43,7 @@
+             let id = func.fresh_block_id();
+             let branch = func.blocks[b].ops.last_mut().expect("it branches");
+             let (target, args) = {
+-                let (target, args) = terminator_edges_mut(branch).swap_remove(side);
++                let (target, args) = terminator_edges_mut(branch).swap_remove(0);
+                 (target, std::mem::replace(args, TermArgs::classes([])))
+             };
+             let EffectfulOp::Branch {

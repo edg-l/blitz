@@ -284,46 +284,47 @@ fn float_constant_conversion(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalent
 }
 
 fn constant_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    if snap.children.len() != 2 {
+    let &[a, b] = snap.children.as_slice() else {
         return smallvec![];
+    };
+    let (Some((a, ty)), Some((b, _))) = (egraph.get_constant(a), egraph.get_constant(b)) else {
+        return smallvec![];
+    };
+    match fold_constants(&snap.op, a, b, &ty) {
+        Some(folded) => smallvec![make_iconst(egraph, folded, ty)],
+        None => smallvec![],
     }
-    let Some((lv, lty)) = egraph.get_constant(snap.children[0]) else {
-        return smallvec![];
-    };
-    let Some((rv, _rty)) = egraph.get_constant(snap.children[1]) else {
-        return smallvec![];
-    };
+}
 
+/// `a op b` for two constants of type `ty`, or `None` where the result is undefined or `op`
+/// is no integer operation of two operands.
+pub(crate) fn fold_constants(op: &Op, a: i64, b: i64, ty: &Type) -> Option<i64> {
+    let Op::Pure(op) = op else {
+        return None;
+    };
     // A constant is held sign-extended from its width, so an I32 `0xfffffff9`
     // arrives as `-7`. An unsigned operation is over the value's own width and
     // must not see the sign bits above it: as a `u64`, `0xfffffff9u / 2` is
     // `0x7ffffffffffffffc`, whose low half is `0xfffffffc` where C has
     // `0x7ffffffc`. The signed operations are right on the extended value.
-    let unsigned = |v: i64| v as u64 & type_mask(&lty);
-    let result: Option<i64> = match &snap.op {
-        Op::Pure(PureOp::Add) => Some(lv.wrapping_add(rv)),
-        Op::Pure(PureOp::Sub) => Some(lv.wrapping_sub(rv)),
-        Op::Pure(PureOp::Mul) => Some(lv.wrapping_mul(rv)),
-        Op::Pure(PureOp::UDiv) if rv != 0 => Some((unsigned(lv) / unsigned(rv)) as i64),
-        Op::Pure(PureOp::SDiv) if rv != 0 => Some(lv.wrapping_div(rv)),
-        Op::Pure(PureOp::URem) if rv != 0 => Some((unsigned(lv) % unsigned(rv)) as i64),
-        Op::Pure(PureOp::SRem) if rv != 0 => Some(lv.wrapping_rem(rv)),
-        Op::Pure(PureOp::And) => Some(lv & rv),
-        Op::Pure(PureOp::Or) => Some(lv | rv),
-        Op::Pure(PureOp::Xor) => Some(lv ^ rv),
-        Op::Pure(PureOp::Shl) if (0..64).contains(&rv) => Some(lv.wrapping_shl(rv as u32)),
-        Op::Pure(PureOp::Shr) if (0..64).contains(&rv) => Some((unsigned(lv) >> rv) as i64),
-        Op::Pure(PureOp::Sar) if (0..64).contains(&rv) => Some(lv.wrapping_shr(rv as u32)),
-        _ => None,
+    let unsigned = |v: i64| v as u64 & type_mask(ty);
+    let result = match op {
+        PureOp::Add => a.wrapping_add(b),
+        PureOp::Sub => a.wrapping_sub(b),
+        PureOp::Mul => a.wrapping_mul(b),
+        PureOp::UDiv if b != 0 => (unsigned(a) / unsigned(b)) as i64,
+        PureOp::SDiv if b != 0 => a.wrapping_div(b),
+        PureOp::URem if b != 0 => (unsigned(a) % unsigned(b)) as i64,
+        PureOp::SRem if b != 0 => a.wrapping_rem(b),
+        PureOp::And => a & b,
+        PureOp::Or => a | b,
+        PureOp::Xor => a ^ b,
+        PureOp::Shl if (0..64).contains(&b) => a.wrapping_shl(b as u32),
+        PureOp::Shr if (0..64).contains(&b) => (unsigned(a) >> b) as i64,
+        PureOp::Sar if (0..64).contains(&b) => a.wrapping_shr(b as u32),
+        _ => return None,
     };
-
-    match result {
-        Some(folded) => {
-            let folded = mask_to_type(folded, &lty);
-            smallvec![make_iconst(egraph, folded, lty)]
-        }
-        None => smallvec![],
-    }
+    Some(mask_to_type(result, ty))
 }
 
 // ── Commutativity rules ───────────────────────────────────────────────────────

@@ -1,0 +1,14 @@
+What a branch proves on one side is used on the other.
+check: bash tests/fuzz/run_fuzz.sh 600 cond
+
+--- a/src/compile/branch_facts.rs
++++ b/src/compile/branch_facts.rs
+@@ -61,7 +61,7 @@
+             let form = single_node(egraph, c).and_then(|node| unsigned_form(egraph, node));
+             if let Some((x, form)) = form {
+                 let each = unsigned.entry(c).or_insert(Some(form));
+-                if !holds(x, b) {
++                if !holds(x, b) && !proved.contains_key(&x) {
+                     *each = None;
+                 }
+             }

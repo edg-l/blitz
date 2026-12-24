@@ -18,9 +18,9 @@ use super::cfg::{
 };
 use super::linearize::{Linearized, linearize};
 use super::{
-    CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, carry, closed_form, dce,
-    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, range_check, reassociate,
-    sccp, specialize, store_join, unroll, vectorize, xor_tables,
+    CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, branch_facts, carry,
+    closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal,
+    range_check, reassociate, sccp, specialize, store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -382,12 +382,27 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("zero-tests", func, egraph);
     }
 
+    // After every pass that reads a loop's index as a sign extension, and before range checks,
+    // which take one of the two branches that prove a sign.
+    if opts.enable_branch_facts && branch_facts::run_branch_facts(func, egraph, &extra_roots) {
+        crate::trace::fired("branch-facts");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("branch-facts", func, egraph);
+    }
+
     // After every pass that reads a loop's exit test, for the same reason, and before blocks
     // are joined, which makes one of the two that a range check leaves.
     if opts.enable_range_check && range_check::run_range_checks(func, egraph) {
         crate::trace::fired("range-check");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("range-check", func, egraph);
+    }
+
+    // After every pass that reads the one block a loop leaves to, and before blocks are
+    // joined, which takes the new block into its target where nothing else enters it.
+    if opts.enable_exit_edges && exit_edges::run_exit_edges(func, egraph) {
+        crate::trace::fired("exit-edges");
+        crate::verify::verify_stage("exit-edges", func, egraph);
     }
 
     // After every pass that reads a loop by the blocks the frontend gave it.

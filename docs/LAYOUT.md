@@ -161,6 +161,8 @@ Source (C via tinyc)
   - `dse.rs` -- Intra-block dead store elimination
   - `interp.rs` -- Runs a function's IR before and after every pass, for `BLITZ_VERIFY=run`
   - `branch_cond.rs` -- A branch on a condition read out as a value branches on the condition; the polarity rule is `egraph::algebraic::tested_condition`, shared with the rule that unwinds the same shape as a value
+  - `branch_facts.rs` -- A value that a branch proves not negative is divided and widened unsigned below it. After the loop passes, which read an index as a sign extension. On at -O1 (`BLITZ_PASSES=-branch-facts`)
+  - `exit_edges.rs` -- A constant a loop passes on its way out gets a block on that edge, so it is loaded once and not every round. After the loop passes and range checks, before block joining. On at -O1 (`BLITZ_PASSES=-exit-edges`)
   - `range_check.rs` -- Two branches that hold a value between two constants become one unsigned compare. After the loop passes, which know a counter by the test against its bound. On at -O1 (`BLITZ_PASSES=-range-check`)
   - `specialize.rs` -- Loop specialization by state: a loop whose header parameter only ever holds constants gets one copy of its body per constant, so an arm jumps straight to the next state's code; what it refuses is its module doc. On at -O1 (`BLITZ_PASSES=-specialize`)
   - `ifconv.rs` -- If-conversion: a diamond or triangle whose arms only choose the join's arguments becomes one jump passing `Select`s, arms that each load a field of one object included; which arms qualify and why is its module doc

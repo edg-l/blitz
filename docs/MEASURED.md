@@ -222,6 +222,17 @@ zero bytes as immediates and holds one register fewer. The `index` fuzz shape
 draws `int`, `long` and `short` counters, since those loops had never reached the
 passes before.
 
+**Arithmetic on two constants is folded there too**, by the rule's own function
+(`egraph::algebraic::fold_constants`). `-1` is written `0 - 1`, so every pass before the rewrite was blind to negative
+constants: `v >= -1 && v < 5` stayed two compares, and a pointer stepped by `q++` was no counter. Over the size-tracked
+programs that changed, -O1 code has 1.3% fewer instructions and 13% fewer reloads. Two flaws came out from behind it:
+
+- Strength reduction made a second pointer beside one the program steps itself. An address that is a counter, or a
+  constant past one, is no candidate now.
+- `early_exit` lost 15%. Its `idx = -1` before a search became a constant on the edge that leaves the loop, and what a
+  branch passes is computed before the branch: a `mov` every round for a value read once. Such an edge has a block of its
+  own now (`compile::exit_edges`), and the kernel takes 4.1% fewer cycles than before the folding.
+
 ## A multiple of the counter as a running sum
 
 `i * 7` read as a value cost `shl; sub`, a copy and their latency every
@@ -3654,6 +3665,11 @@ Alone, the range check and the `lea`s were worth nothing (+0.2%, +1.7%). The rea
 - `movzx r, [m]; movsx d, r` is one load (`emit::mem_fold`). A 32-bit load keeps its `mov`, which gets a stored value
   sooner.
 - `v * 10 + d` missed its `lea` where the shift was the right operand of the sum, which class numbering decided.
+
+The writer's division is built, -4.8% more, and -3.0% on `sort_search`: below a branch that proves a value not negative
+it is divided and widened unsigned (`compile::branch_facts`). The proof has to reach the multiplier. As a plain unsigned
+division `v / 10` needs a multiplier over 32 bits, which no immediate holds, and the kernel lost 3.8%. Knowing that
+`v < 2^31`, the multiplier fits.
 
 **A copy that costs nothing when removed, and 2 cycles a round.** A truncation is lowered as `mov`. Letting it take the
 register of the value it narrows removed 4% of all copies and gave `read_numbers` another 0.5%, and `struct_fields`

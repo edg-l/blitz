@@ -15,7 +15,7 @@ blend_pixels.c	O1	193	954	2	2	31	5
 branchy_filter.c	O0	473	2932	147	173	72	73
 branchy_filter.c	O1	255	1149	1	3	46	0
 byte_copy.c	O0	638	3873	178	221	105	109
-byte_copy.c	O1	296	1489	2	3	36	4
+byte_copy.c	O1	296	1489	2	3	37	4
 call_hot.c	O0	237	1171	62	76	48	50
 call_hot.c	O1	53	213	2	4	5	1
 call_inlinable.c	O0	237	1171	62	76	48	50
@@ -27,7 +27,7 @@ clamp.c	O1	218	1000	0	0	43	3
 crc_bits.c	O0	333	1808	93	109	57	61
 crc_bits.c	O1	113	541	0	0	24	4
 early_exit.c	O0	427	2527	123	145	75	76
-early_exit.c	O1	137	609	2	4	18	0
+early_exit.c	O1	133	589	1	2	17	0
 edit_distance.c	O0	569	3266	153	191	100	105
 edit_distance.c	O1	165	721	2	8	28	6
 float_convert.c	O0	238	1353	63	74	46	46
@@ -52,7 +52,7 @@ matmul_arg.c	O0	517	2891	133	173	101	106
 matmul_arg.c	O1	270	1226	8	31	24	3
 matmul_rt.c	O0	502	2959	137	171	90	96
 matmul_rt.c	O1	213	1042	2	4	18	3
-min_max.c	O0	424	2202	117	140	71	73
+min_max.c	O0	427	2222	118	141	71	73
 min_max.c	O1	277	1172	0	0	62	4
 mixed_width.c	O0	510	3102	153	178	83	85
 mixed_width.c	O1	176	816	1	2	22	2
@@ -65,11 +65,11 @@ pointer_chase.c	O1	117	562	0	0	22	0
 queens.c	O0	270	1301	60	88	66	66
 queens.c	O1	68	301	0	0	18	1
 read_numbers.c	O0	620	3438	168	199	104	111
-read_numbers.c	O1	140	537	0	0	21	2
+read_numbers.c	O1	136	527	0	0	21	2
 sieve.c	O0	259	1344	71	88	41	45
 sieve.c	O1	95	413	0	0	16	2
 sort_search.c	O0	786	4872	235	288	127	130
-sort_search.c	O1	175	713	6	7	21	5
+sort_search.c	O1	175	713	6	7	22	5
 state_machine.c	O0	662	4178	205	238	88	91
 state_machine.c	O1	270	1235	2	3	41	5
 struct_fields.c	O0	475	2708	120	158	90	95
@@ -79,4 +79,4 @@ tail_recursion.c	O1	64	258	0	0	11	1
 transpose.c	O0	518	3085	146	179	89	96
 transpose.c	O1	227	1114	0	0	23	1
 tree_walk.c	O0	792	4630	233	283	116	119
-tree_walk.c	O1	157	638	5	18	25	10
+tree_walk.c	O1	155	687	3	15	26	7

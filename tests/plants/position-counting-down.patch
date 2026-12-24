@@ -1,5 +1,5 @@
 The steps to a position are counted up in a loop that counts down.
-check: bash tests/fuzz/run_fuzz.sh 400 cond
+check: bash tests/fuzz/run_fuzz.sh 900 cond
 
 --- a/src/compile/vectorize/splice.rs
 +++ b/src/compile/vectorize/splice.rs

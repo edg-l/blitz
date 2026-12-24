@@ -7,7 +7,8 @@ wrong first where a comparison's order, sign or width is, or where an arm that
 leaves the total alone is forgotten. So these vary: the element type; every
 comparison, against constants at, around and past the type's ends, another array and the
 counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, an element between two
-constants or outside them, one end read without its sign now and then, and `?:`;
+constants or outside them, one end read without its sign now and then, with divisions
+and widenings of it on either side; `?:`;
 one to three totals under add, subtract, and, or, xor, or keeping the largest or the
 smallest, spelled with the comparison either way round; a largest or smallest kept with
 the counter where it was first or last found; counters running either way; right
@@ -100,9 +101,13 @@ class Gen:
     def in_range(self):
         """Whether an element lies between two constants, or outside them, with the ends
         among the values elements have. Now and then one end is read without a sign."""
+        return self.range_of(self.element())
+
+    def range_of(self, x):
         r = self.r
-        x = self.element()
         base = r.randrange(-50 if signed(self.ty) else 0, 60)
+        if signed(self.ty) and r.random() < 0.7:
+            base = r.choice([-2, -1, -1, 0, 0, 1])
         low, high = base, base + r.choice([0, 1, 5, 9, 30, 90])
         inside = r.random() < 0.6
         ends = [(r.choice([">=", ">"]) if inside else r.choice(["<", "<="]), low),
@@ -125,13 +130,35 @@ class Gen:
         return f" {'&&' if inside else '||'} ".join(texts), lambda e: join(t(e) for t in tests)
 
     def ranged(self, t):
-        """A range that guards a division, which keeps the branch a branch."""
-        cond, by, name = self.in_range(), self.r.randrange(1, 9), f"t{t}"
+        """A range that guards a division, which keeps the branch a branch. What is computed
+        from the element there may use what the range says of its sign, and the other arm may
+        want the same value without it."""
+        r = self.r
+        x, by, name = self.element(), r.randrange(1, 9), f"t{t}"
+        cond = self.range_of(x)
+        k = r.choice([2, 3, 7, 8, 10, 16, 100, 641, 1 << 20])
+        divided = lambda a, d: abs(a) // d * (1 if a >= 0 else -1)
+        # Computed as 32 bits in C too: an unsigned element is divided as one.
+        reads = [
+            (f"{x[0]} / {k}", lambda e: divided(x[1](e), k)),
+            (f"{x[0]} % {k}", lambda e: x[1](e) - divided(x[1](e), k) * k),
+            (f"((long){x[0]} * 5 >> 3)", lambda e: x[1](e) * 5 >> 3),
+            (f"(long){x[0]} / {k}", lambda e: divided(x[1](e), k)),
+        ]
+        yes = r.choice(reads)
+        no = yes if r.random() < 0.3 else r.choice(reads)
+        other = r.random() < 0.4
 
         def run(e):
             if cond[1](e):
-                e[name] = fit(self.sum, e[name] ^ (1000 // ((e["i"] & 7) + by)))
-        return [f"if ({cond[0]}) {{", f"    {name} = {name} ^ ({self.sum})(1000 / ((i & 7) + {by}));", "}"], run
+                e[name] = fit(self.sum, e[name] ^ (1000 // ((e["i"] & 7) + by)) ^ yes[1](e))
+            elif other:
+                e[name] = fit(self.sum, e[name] ^ no[1](e))
+        lines = [f"if ({cond[0]}) {{",
+                 f"    {name} = {name} ^ ({self.sum})(1000 / ((i & 7) + {by})) ^ ({self.sum})({yes[0]});"]
+        if other:
+            lines += ["} else {", f"    {name} = {name} ^ ({self.sum})({no[0]});"]
+        return lines + ["}"], run
 
     def condition(self):
         if self.r.random() < 0.12:
@@ -453,7 +480,7 @@ class Gen:
                              self.update(targets[0]) if k < 0.85 else self.bits(targets[0]))
             if r.random() < 0.15:
                 parts.append(self.near_miss())
-            if r.random() < 0.2:
+            if r.random() < 0.4:
                 parts.append(self.ranged(r.randrange(totals)))
             if r.random() < 0.25:
                 # After the choice of `c`, which its condition may read.
@@ -486,16 +513,20 @@ class Gen:
 
         top = 1 << (BITS[self.ty] - 1)
         k1, k2, k3 = (r.randrange(1, 60) | 1 for _ in range(3))
-        # Small values, with one in eight at an end of the type, the lowest and the highest in turn.
+        # Small values, with one in eight at an end of the type, the lowest and the highest in turn,
+        # and one at zero or just below it, where a sign is decided.
         def cell(i, k):
             if i % 8 == k % 8:
                 return fit(self.ty, top - (i // 8 & 1))
+            if i % 8 == (k + 3) % 8:
+                return fit(self.ty, 0 - (i // 8 & 1))
             return fit(self.ty, (i * k + k3) % 120 - (50 if signed(self.ty) else 0))
         def fill(name, k):
             low = "- 50" if signed(self.ty) else "+ 0"
             end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i / 8 & 1))"
             return [f"    {name}[i] = (i * {k} + {k3}) % 120 {low};",
-                    f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }"]
+                    f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }",
+                    f"    if (i % 8 == {(k + 3) % 8}) {{", f"        {name}[i] = ({self.ty})(0 - (i / 8 & 1));", "    }"]
         a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], list(range(70))
         starts = [r.choice([0, 1, 1000, -1 if self.sum == "int" else 77]) for _ in range(totals)]
         # Mostly one the first elements beat.

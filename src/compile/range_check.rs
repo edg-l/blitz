@@ -154,13 +154,28 @@ enum End {
     High(i128),
 }
 
-struct Bound {
+pub(super) struct Bound {
     end: End,
     signed: bool,
 }
 
+impl Bound {
+    /// Whether a value of type `ty` inside it is never negative when read as signed.
+    pub(super) fn non_negative(&self, ty: &Type) -> bool {
+        match self.end {
+            End::Low(low) => self.signed && low >= 0,
+            End::High(high) => !self.signed && high >> (ty.bit_width() - 1) == 0,
+        }
+    }
+}
+
 /// The value `block` branches on and the bound it has where the condition is `holds`.
-fn bound(func: &Function, egraph: &EGraph, block: usize, holds: bool) -> Option<(ClassId, Bound)> {
+pub(super) fn bound(
+    func: &Function,
+    egraph: &EGraph,
+    block: usize,
+    holds: bool,
+) -> Option<(ClassId, Bound)> {
     let Some(EffectfulOp::Branch { cond, cc, .. }) = func.blocks[block].ops.last() else {
         return None;
     };

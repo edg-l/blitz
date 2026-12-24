@@ -126,6 +126,12 @@ pub struct CompileOptions {
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
+    /// A value a branch proves not negative is divided and widened unsigned below it; see
+    /// `compile::branch_facts`.
+    pub enable_branch_facts: bool,
+    /// Load a constant a loop passes on its way out on the way out. See
+    /// `compile::exit_edges`.
+    pub enable_exit_edges: bool,
     /// Two branches that hold a value between two constants become one unsigned compare;
     /// see `compile::range_check`.
     pub enable_range_check: bool,
@@ -219,6 +225,8 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("xor-tables", |o| &mut o.enable_xor_tables),
     ("reassociate", |o| &mut o.enable_reassociate),
     ("branch-cond", |o| &mut o.enable_branch_cond),
+    ("branch-facts", |o| &mut o.enable_branch_facts),
+    ("exit-edges", |o| &mut o.enable_exit_edges),
     ("range-check", |o| &mut o.enable_range_check),
     ("phi-removal", |o| &mut o.enable_phi_removal),
     ("sccp", |o| &mut o.enable_sccp),
@@ -329,6 +337,8 @@ impl CompileOptions {
             enable_xor_tables: false,
             enable_reassociate: false,
             enable_branch_cond: false,
+            enable_branch_facts: false,
+            enable_exit_edges: false,
             enable_range_check: false,
             enable_phi_removal: true,
             enable_sccp: false,
@@ -378,6 +388,8 @@ impl CompileOptions {
             enable_xor_tables: true,
             enable_reassociate: true,
             enable_branch_cond: true,
+            enable_branch_facts: true,
+            enable_exit_edges: true,
             enable_range_check: true,
             enable_phi_removal: true,
             enable_sccp: true,

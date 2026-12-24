@@ -68,6 +68,25 @@ fn divide(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     form.into_iter().collect()
 }
 
+/// `x / d` for a caller that knows no `x` it is read for to be over `max`, where the type
+/// alone does not say so. `d` is 2 or more.
+pub(crate) fn quotient_up_to(egraph: &mut EGraph, x: ClassId, d: u64, max: u64) -> ClassId {
+    let ty = egraph.class(x).ty.clone();
+    Quotient { egraph, x, ty }.unsigned(d, max)
+}
+
+/// `x % d`, on the same terms.
+pub(crate) fn remainder_up_to(egraph: &mut EGraph, x: ClassId, d: u64, max: u64) -> ClassId {
+    let ty = egraph.class(x).ty.clone();
+    let mut on = Quotient { egraph, x, ty };
+    if d.is_power_of_two() {
+        return on.masked(x, d - 1);
+    }
+    let quotient = on.unsigned(d, max);
+    let divisor = on.constant(d, &on.ty.clone());
+    on.less_multiple(quotient, divisor)
+}
+
 /// Builds the forms of a quotient of `x`.
 struct Quotient<'a> {
     egraph: &'a mut EGraph,
@@ -120,6 +139,11 @@ impl Quotient<'_> {
     /// `x` less the multiple of the divisor the quotient stands for.
     fn remainder(&mut self, quotient: PureOp, divisor: ClassId) -> ClassId {
         let quotient = self.op(quotient, &[self.x, divisor]);
+        self.less_multiple(quotient, divisor)
+    }
+
+    /// `x - quotient * divisor`.
+    fn less_multiple(&mut self, quotient: ClassId, divisor: ClassId) -> ClassId {
         let multiple = self.op(PureOp::Mul, &[quotient, divisor]);
         self.op(PureOp::Sub, &[self.x, multiple])
     }

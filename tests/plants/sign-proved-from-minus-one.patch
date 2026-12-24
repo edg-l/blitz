@@ -1,0 +1,14 @@
+A value over -2 counts as not negative.
+check: bash tests/fuzz/run_fuzz.sh 600 cond
+
+--- a/src/compile/range_check.rs
++++ b/src/compile/range_check.rs
+@@ -163,7 +163,7 @@
+     /// Whether a value of type `ty` inside it is never negative when read as signed.
+     pub(super) fn non_negative(&self, ty: &Type) -> bool {
+         match self.end {
+-            End::Low(low) => self.signed && low >= 0,
++            End::Low(low) => self.signed && low >= -1,
+             End::High(high) => !self.signed && high >> (ty.bit_width() - 1) == 0,
+         }
+     }
