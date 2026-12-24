@@ -1,0 +1,14 @@
+A store to a bit-field clears the others in its bytes.
+check: bash tests/fuzz/run_fuzz.sh 100 fields
+
+--- a/crates/tinyc/src/codegen/place.rs
++++ b/crates/tinyc/src/codegen/place.rs
+@@ -302,7 +302,7 @@ impl<'b> FnCtx<'b> {
+             if taken != all {
+                 let old = self.read_scalar(&piece);
+                 let old = self.emit_convert(old, piece.ty(), &CType::ULong);
+-                let others = self.builder.iconst((all & !taken) as i64, Type::I64);
++                let others = self.builder.iconst((all & !taken & !all) as i64, Type::I64);
+                 let others = self.builder.and(old, others);
+                 new = self.builder.or(others, new);
+             }

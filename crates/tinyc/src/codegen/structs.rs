@@ -3,7 +3,7 @@ use blitzgen::ir::types::Type;
 
 use crate::ast::CType;
 use crate::error::TinyErr;
-use crate::layout::StructRegistry;
+use crate::layout::{Field, StructRegistry};
 use crate::lexer::Span;
 
 use super::{FnCtx, err};
@@ -13,7 +13,7 @@ pub(super) fn resolve_field(
     struct_name: &str,
     field_name: &str,
     span: Span,
-) -> Result<(u32, CType), TinyErr> {
+) -> Result<Field, TinyErr> {
     if registry.get(struct_name).is_none() {
         return Err(err(span, format!("unknown struct '{struct_name}'")));
     }
@@ -42,11 +42,19 @@ pub(super) fn emit_struct_copy(
         return Ok(());
     }
     let fields: Vec<_> = layout.fields.clone();
-    for (_, fty, foffset) in &fields {
-        let offset_val = ctx.builder.iconst(*foffset as i64, Type::I64);
+    for field in &fields {
+        let fty = &field.ty;
+        let offset_val = ctx.builder.iconst(field.offset.into(), Type::I64);
         let src_field = ctx.builder.add(src_addr, offset_val);
         let dst_field = ctx.builder.add(dst_addr, offset_val);
-        if fty.is_array() {
+        if let Some(bits) = field.bits {
+            if fty.is_volatile() {
+                let msg = "copying a struct that holds a volatile bit-field is not supported";
+                return Err(err(span, msg));
+            }
+            // The other bits in those bytes are of bit-fields that are copied as well.
+            copy_bytes(ctx, dst_field, src_field, bits.bytes());
+        } else if fty.is_array() {
             let mut elem = fty;
             while elem.is_array() {
                 elem = elem.array_element();

@@ -2,7 +2,7 @@
 
 use crate::ast::{CType, Expr, IntConst, SpannedExpr};
 use crate::error::TinyErr;
-use crate::layout::StructRegistry;
+use crate::layout::{Bits, StructRegistry};
 use crate::lexer::Span;
 
 #[derive(Clone)]
@@ -39,6 +39,8 @@ pub(crate) enum Designator {
 pub struct Item {
     pub offset: u32,
     pub ty: CType,
+    /// Which bits from `offset` on it is, for a bit-field.
+    pub bits: Option<Bits>,
     pub value: SpannedExpr,
 }
 
@@ -64,11 +66,28 @@ pub(crate) fn flatten(
         is_struct,
         items: Vec::new(),
     };
-    let length = flattener.object(ty, 0, init)?;
+    let length = flattener.object(&Target::whole(ty, 0), init)?;
     Ok(Flattened {
         items: flattener.items,
         length,
     })
+}
+
+/// An object that is initialized, or a part of one.
+struct Target {
+    ty: CType,
+    offset: u32,
+    bits: Option<Bits>,
+}
+
+impl Target {
+    fn whole(ty: &CType, offset: u32) -> Self {
+        Target {
+            ty: ty.clone(),
+            offset,
+            bits: None,
+        }
+    }
 }
 
 /// The entries of one braced list that are still to be used.
@@ -81,8 +100,9 @@ struct Flattener<'a> {
 }
 
 impl Flattener<'_> {
-    /// Initializes the object of type `ty` at `offset` with the whole of `init`.
-    fn object(&mut self, ty: &CType, offset: u32, init: &Initializer) -> Result<usize, TinyErr> {
+    /// Initializes `target` with the whole of `init`.
+    fn object(&mut self, target: &Target, init: &Initializer) -> Result<usize, TinyErr> {
+        let (ty, offset) = (&target.ty, target.offset);
         match init {
             Initializer::Value(value) => {
                 if let Some(length) = self.string(ty, offset, value)? {
@@ -94,7 +114,7 @@ impl Flattener<'_> {
                         "an array is initialized by a list or a string",
                     ));
                 }
-                self.item(ty, offset, value);
+                self.item(target, value);
                 Ok(1)
             }
             Initializer::List(members, span) => {
@@ -111,15 +131,19 @@ impl Flattener<'_> {
                     return Ok(length);
                 }
                 // The list sets all of the object, also what an earlier entry did (6.7.9p19).
-                let end = offset + self.structs.size_of(ty);
-                self.items
-                    .retain(|item| item.offset < offset || item.offset >= end);
+                // A scalar's one value replaces the earlier one, and other bit-fields can
+                // begin in the same byte.
+                if ty.is_array() || ty.is_struct() {
+                    let end = offset + self.structs.size_of(ty);
+                    self.items
+                        .retain(|item| item.offset < offset || item.offset >= end);
+                }
                 let mut entries = members.iter().peekable();
                 let length = if ty.is_array() || ty.is_struct() {
                     self.members(ty, offset, &mut entries, None)?
                 } else {
                     if entries.peek().is_some() {
-                        self.part(ty, offset, &mut entries)?;
+                        self.part(target, &mut entries)?;
                     }
                     1
                 };
@@ -164,14 +188,13 @@ impl Flattener<'_> {
                 // Only a union's first member is initialized without a designator.
                 break;
             }
-            let Some((member_ty, member_offset)) = self.member(ty, next) else {
+            let Some(member) = self.member(ty, offset, next) else {
                 break;
             };
-            let at = offset + member_offset;
             if used_here < entry.designators.len() {
-                self.members(&member_ty, at, entries, Some(used_here))?;
+                self.members(&member.ty, member.offset, entries, Some(used_here))?;
             } else {
-                self.part(&member_ty, at, entries)?;
+                self.part(&member, entries)?;
             }
             next += 1;
             length = length.max(next);
@@ -182,35 +205,40 @@ impl Flattener<'_> {
     /// Initializes one member from the front of `entries`: with one entry, or where that is
     /// a scalar for an array or a struct without braces of its own, with as many as it has
     /// members (6.7.9p20).
-    fn part(&mut self, ty: &CType, offset: u32, entries: &mut Entries) -> Result<(), TinyErr> {
+    fn part(&mut self, target: &Target, entries: &mut Entries) -> Result<(), TinyErr> {
+        let (ty, offset) = (&target.ty, target.offset);
         let &entry = entries.peek().expect("the caller saw an entry");
         if let Initializer::Value(value) = &entry.value {
             let is_whole =
                 (ty.is_struct() && (self.is_struct)(value)) || !(ty.is_struct() || ty.is_array());
             if is_whole {
-                self.item(ty, offset, value);
+                self.item(target, value);
             } else if self.string(ty, offset, value)?.is_none() {
                 self.members(ty, offset, entries, Some(entry.designators.len()))?;
                 return Ok(());
             }
         } else {
-            self.object(ty, offset, &entry.value)?;
+            self.object(target, &entry.value)?;
         }
         entries.next();
         Ok(())
     }
 
-    /// The type and offset of a member, by position.
-    fn member(&self, ty: &CType, at: usize) -> Option<(CType, u32)> {
+    /// A member of the object of type `ty` at `offset`, by position.
+    fn member(&self, ty: &CType, offset: u32, at: usize) -> Option<Target> {
         match ty {
             CType::Array(elem, count) => {
                 let exists = *count == 0 || at < *count;
-                exists.then(|| ((**elem).clone(), at as u32 * self.structs.size_of(elem)))
+                exists.then(|| Target::whole(elem, offset + at as u32 * self.structs.size_of(elem)))
             }
             CType::Struct(name) => {
                 let layout = self.structs.get(name)?;
-                let (_, ty, offset) = layout.fields.get(at)?;
-                Some((ty.clone(), *offset))
+                let field = layout.fields.get(at)?;
+                Some(Target {
+                    ty: field.ty.clone(),
+                    offset: offset + field.offset,
+                    bits: field.bits,
+                })
             }
             _ => None,
         }
@@ -229,11 +257,11 @@ impl Flattener<'_> {
             }
             (CType::Struct(name), Designator::Field(field)) => {
                 let fields = &self.structs.get(name)?.fields;
-                if let Some(at) = fields.iter().position(|(name, ..)| name == field) {
+                if let Some(at) = fields.iter().position(|member| member.name == *field) {
                     return Some((at, true));
                 }
-                let at = fields.iter().position(|(name, ty, _)| {
-                    name.is_empty() && self.designated(ty, designator).is_some()
+                let at = fields.iter().position(|member| {
+                    member.name.is_empty() && self.designated(&member.ty, designator).is_some()
                 })?;
                 Some((at, false))
             }
@@ -241,10 +269,11 @@ impl Flattener<'_> {
         }
     }
 
-    fn item(&mut self, ty: &CType, offset: u32, value: &SpannedExpr) {
+    fn item(&mut self, target: &Target, value: &SpannedExpr) {
         self.items.push(Item {
-            offset,
-            ty: ty.clone(),
+            offset: target.offset,
+            ty: target.ty.clone(),
+            bits: target.bits,
             value: value.clone(),
         });
     }
@@ -271,7 +300,7 @@ impl Flattener<'_> {
         for (at, &byte) in with_null.take(limit).enumerate() {
             let byte = Expr::IntLit(IntConst::char_constant(byte));
             let value = SpannedExpr::new(byte, value.span);
-            self.item(elem, offset + at as u32, &value);
+            self.item(&Target::whole(elem, offset + at as u32), &value);
         }
         Ok(Some(bytes.len() + 1))
     }

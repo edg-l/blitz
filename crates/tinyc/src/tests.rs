@@ -1358,6 +1358,23 @@ fn test_struct_undefined_error() {
 }
 
 #[test]
+fn test_bit_field_misuse_is_refused() {
+    for (members, body) in [
+        ("int a : 33;", "return 0;"),
+        ("int a : 0;", "return 0;"),
+        ("int a : -1;", "return 0;"),
+        ("float a : 3;", "return 0;"),
+        ("int *a : 3;", "return 0;"),
+        ("int : 3;", "return 0;"),
+        ("int a : 3;", "struct s x; int *p = &x.a; return *p;"),
+        ("int a : 3;", "struct s x; return (int)sizeof(x.a);"),
+    ] {
+        let source = format!("struct s {{ {members} }}; int main() {{ {body} }}");
+        assert!(compile_source(&source).is_err(), "{members} {body}");
+    }
+}
+
+#[test]
 fn test_struct_of_another_type_is_refused() {
     let types = "struct a { int x; }; struct b { int x; };";
     for body in [

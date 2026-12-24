@@ -4,6 +4,7 @@ use super::*;
 use crate::ast::{Expr, SpannedExpr, Stmt};
 use crate::constant::{Constant, evaluate};
 use crate::initializer::{Designator, Initializer, Item, Member, flatten};
+use crate::layout::MemberDecl;
 
 /// One entry of a parameter list.
 #[derive(Clone)]
@@ -394,38 +395,64 @@ impl Parser {
             self.expect_ident("struct name")?
         };
         if self.eat(Token::LBrace) {
-            let mut fields = Vec::new();
+            let mut members = Vec::new();
             while !self.eat(Token::RBrace) {
-                self.parse_members(&mut fields)?;
+                self.parse_members(&mut members)?;
             }
-            self.program.structs.define(&name, fields, is_union, span)?;
+            self.program
+                .structs
+                .define(&name, members, is_union, span)?;
         }
         Ok(CType::Struct(name))
     }
 
-    fn parse_members(&mut self, fields: &mut Vec<(String, CType)>) -> Result<(), TinyErr> {
+    fn parse_members(&mut self, members: &mut Vec<MemberDecl>) -> Result<(), TinyErr> {
         let base = self.parse_specifiers()?.ty;
         if base.is_struct() && self.at(Token::Semi) {
-            fields.push((String::new(), base.clone()));
+            members.push(MemberDecl {
+                name: String::new(),
+                ty: base.clone(),
+                width: None,
+            });
         }
         while !self.at(Token::Semi) {
-            let declarator = self.parse_declarator(&base, &mut Attributes::default())?;
-            if self.at(Token::Colon) {
-                return Err(TinyErr::at(*self.span(), "bit-fields are not supported"));
+            let span = *self.span();
+            // Only a bit-field can be without a name.
+            let (name, ty) = if self.at(Token::Colon) {
+                (String::new(), base.clone())
+            } else {
+                let declarator = self.parse_declarator(&base, &mut Attributes::default())?;
+                (declarator.name, declarator.ty)
+            };
+            if ty.is_function() {
+                return Err(TinyErr::at(span, "a member cannot be a function"));
             }
-            if declarator.ty.is_function() {
-                return Err(TinyErr::at(
-                    declarator.span,
-                    "a member cannot be a function",
-                ));
-            }
-            fields.push((declarator.name, declarator.ty));
+            let width = self.parse_width(&name, &ty, span)?;
+            members.push(MemberDecl { name, ty, width });
             if !self.eat(Token::Comma) {
                 break;
             }
         }
         self.expect(Token::Semi)?;
         Ok(())
+    }
+
+    /// The width of the bit-field `name`, if a colon says that it is one (6.7.2.1p4).
+    fn parse_width(&mut self, name: &str, ty: &CType, span: Span) -> Result<Option<u32>, TinyErr> {
+        if !self.eat(Token::Colon) {
+            return Ok(None);
+        }
+        if !ty.unqualified().is_integer() {
+            return Err(TinyErr::at(span, "a bit-field has an integer type"));
+        }
+        let width = u32::try_from(self.parse_constant()?)
+            .ok()
+            .filter(|&width| width <= ty.bit_width())
+            .ok_or_else(|| TinyErr::at(span, "the width does not fit the bit-field's type"))?;
+        if width == 0 && !name.is_empty() {
+            return Err(TinyErr::at(span, "a bit-field of no bits has no name"));
+        }
+        Ok(Some(width))
     }
 
     /// `enum`, whose constants are ints (6.7.2.2). The type is the one gcc picks:
@@ -805,6 +832,9 @@ impl Parser {
             Expr::Sizeof(ty)
         } else {
             let value = self.parse_unary()?;
+            if self.typing(|typing| typing.is_bit_field(&value)) {
+                return Err(TinyErr::at(value.span, "sizeof of a bit-field"));
+            }
             let ty = self.typing(|typing| typing.of(&value));
             let msg = "the type of this operand of sizeof is not known";
             Expr::Sizeof(ty.ok_or_else(|| TinyErr::at(value.span, msg))?)

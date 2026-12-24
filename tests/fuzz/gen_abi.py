@@ -108,6 +108,7 @@ STRUCTS = {
     "ints": ("int a, b, c;", ["a", "b", "c"]),
     "nested": ("struct packed a; struct one b[2];", ["a.a", "a.b", "b[0].a", "b[1].a"]),
     "shared": ("union { double a; int b; };", ["b"]),
+    "bits": ("int a : 9, b : 11; unsigned c : 12; double d;", ["a", "b", "c", "d"]),
     "word": ("short a; char b[5];", ["a"] + [f"b[{i}]" for i in range(5)]),
 }
 

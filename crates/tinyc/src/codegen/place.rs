@@ -8,6 +8,8 @@ use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
+use crate::initializer::Item;
+use crate::layout::Bits;
 use crate::lexer::Span;
 
 use super::structs::{emit_struct_copy, resolve_field};
@@ -22,6 +24,18 @@ pub(super) enum Place {
     Memory(Value, CType, Option<Within>),
     /// A volatile scalar in memory, with its unqualified type.
     Volatile(Value, CType),
+    /// A bit-field of a struct in memory.
+    Bits(BitField),
+}
+
+pub(super) struct BitField {
+    /// Where its first byte is.
+    addr: Value,
+    /// The type it is declared with, qualifier included.
+    declared: CType,
+    ty: CType,
+    bits: Bits,
+    within: Option<Within>,
 }
 
 impl Place {
@@ -40,10 +54,22 @@ impl Place {
         }
     }
 
-    /// The type of the value it holds.
+    /// The bit-field of type `ty` whose first byte is at `addr`.
+    fn bit_field(addr: Value, ty: &CType, bits: Bits, within: Option<Within>) -> Self {
+        Place::Bits(BitField {
+            addr,
+            declared: ty.clone(),
+            ty: ty.unqualified().clone(),
+            bits,
+            within,
+        })
+    }
+
+    /// The type of the object it is.
     pub(super) fn ty(&self) -> &CType {
         match self {
             Place::Local(_, ty) | Place::Memory(_, ty, _) | Place::Volatile(_, ty) => ty,
+            Place::Bits(field) => &field.ty,
         }
     }
 
@@ -103,15 +129,17 @@ impl<'b> FnCtx<'b> {
                         format!("member access '.{field}' on non-struct type {struct_ty:?}"),
                     ));
                 };
-                let (offset, field_ty) =
-                    resolve_field(self.struct_registry, struct_name, field, span)?;
+                let field = resolve_field(self.struct_registry, struct_name, field, span)?;
                 let within = Within {
-                    offset,
+                    offset: field.offset,
                     size: self.struct_registry.size_of(&struct_ty),
                 };
-                let offset_val = self.builder.iconst(offset as i64, Type::I64);
+                let offset_val = self.builder.iconst(field.offset.into(), Type::I64);
                 let field_addr = self.builder.add(struct_addr, offset_val);
-                Ok(Place::part(field_addr, &field_ty, Some(within)))
+                Ok(match field.bits {
+                    Some(bits) => Place::bit_field(field_addr, &field.ty, bits, Some(within)),
+                    None => Place::part(field_addr, &field.ty, Some(within)),
+                })
             }
             Expr::UnaryOp {
                 op: UnaryOp::Deref,
@@ -163,14 +191,26 @@ impl<'b> FnCtx<'b> {
             Place::Local(var, ty) => (self.builder.use_var(var), ty),
             Place::Memory(addr, ty, _) if ty.is_array() || ty.is_function() => (addr, ty.decay()),
             Place::Memory(addr, ty, _) if ty.is_struct() => (addr, ty),
-            place @ (Place::Memory(..) | Place::Volatile(..)) => {
-                let val = self.read_scalar(&place);
-                (val, place.ty().clone())
-            }
+            place => self.read_value(&place),
         }
     }
 
-    /// The current value of a scalar place.
+    /// The current value of a scalar place, as an rvalue.
+    fn read_value(&mut self, place: &Place) -> (Value, CType) {
+        let val = self.read_scalar(place);
+        match place {
+            Place::Bits(field) => self.value_of_bits(field, val),
+            _ => (val, place.ty().clone()),
+        }
+    }
+
+    /// The value `val` of `field` in the type an expression has it in.
+    fn value_of_bits(&mut self, field: &BitField, val: Value) -> (Value, CType) {
+        let ty = field.bits.value_type(&field.ty);
+        (self.emit_convert(val, &field.ty, &ty), ty)
+    }
+
+    /// The current value of a scalar place, in the place's type.
     pub(super) fn read_scalar(&mut self, place: &Place) -> Value {
         match place {
             Place::Local(var, _) => self.builder.use_var(*var),
@@ -182,12 +222,101 @@ impl<'b> FnCtx<'b> {
                 .builder
                 .sync(SyncOp::Load, *addr, &[], scalar_type(ty))
                 .expect("a load has a result"),
+            Place::Bits(field) => self.read_bits(field),
         }
     }
 
-    /// Store `val`, already of the place's type, into a scalar place.
-    pub(super) fn store_place(&mut self, place: &Place, val: Value) {
+    /// The pieces of memory that hold `field`: the place of each, its first byte counted from
+    /// the field's, and its size in bytes. Together they are the bytes that hold a part of it
+    /// and no other, since those may be of another member, which another thread may write
+    /// (C17, section 3.14).
+    fn pieces(&mut self, field: &BitField) -> Vec<(Place, u32, u32)> {
+        let mut pieces = Vec::new();
+        let mut done = 0;
+        while done < field.bits.bytes() {
+            let (ty, size) = match field.bits.bytes() - done {
+                8.. => (CType::ULong, 8),
+                4.. => (CType::UInt, 4),
+                2.. => (CType::UShort, 2),
+                _ => (CType::UChar, 1),
+            };
+            let offset = self.builder.iconst(done.into(), Type::I64);
+            let addr = self.builder.add(field.addr, offset);
+            let place = if field.declared.is_volatile() {
+                Place::Volatile(addr, ty)
+            } else {
+                let within = field.within.map(|within| Within {
+                    offset: within.offset + done,
+                    ..within
+                });
+                Place::Memory(addr, ty, within)
+            };
+            pieces.push((place, done, size));
+            done += size;
+        }
+        pieces
+    }
+
+    fn read_bits(&mut self, field: &BitField) -> Value {
+        let mut whole = self.builder.iconst(0, Type::I64);
+        for (piece, at, _) in self.pieces(field) {
+            let val = self.read_scalar(&piece);
+            let val = self.emit_convert(val, piece.ty(), &CType::ULong);
+            let val = self.shift_left(val, at * 8);
+            whole = self.builder.or(whole, val);
+        }
+        let above = 64 - field.bits.start - field.bits.width;
+        self.extend_bits(field, whole, above)
+    }
+
+    /// The value in the bits of `val` that have `above` bits above them, in the type of `field`.
+    fn extend_bits(&mut self, field: &BitField, val: Value, above: u32) -> Value {
+        let val = self.shift_left(val, above);
+        let unused = self
+            .builder
+            .iconst((64 - field.bits.width).into(), Type::I64);
+        let (val, wide) = if field.ty.is_unsigned() {
+            (self.builder.shr(val, unused), CType::ULong)
+        } else {
+            (self.builder.sar(val, unused), CType::Long)
+        };
+        self.emit_convert(val, &wide, &field.ty)
+    }
+
+    fn shift_left(&mut self, val: Value, by: u32) -> Value {
+        let by = self.builder.iconst(by.into(), Type::I64);
+        self.builder.shl(val, by)
+    }
+
+    /// Stores what fits of `val`, of the type of `field`, and returns what the field then has.
+    fn store_bits(&mut self, field: &BitField, val: Value) -> Value {
+        let val = self.emit_convert(val, &field.ty, &CType::ULong);
+        let mask = self.builder.iconst(field.bits.mask() as i64, Type::I64);
+        let kept = self.builder.and(val, mask);
+        let shifted = self.shift_left(kept, field.bits.start);
+        for (piece, at, size) in self.pieces(field) {
+            let by = self.builder.iconst((at * 8).into(), Type::I64);
+            let mut new = self.builder.shr(shifted, by);
+            let all = u64::MAX >> (64 - size * 8);
+            let taken = (field.bits.mask() << field.bits.start) >> (at * 8) & all;
+            if taken != all {
+                let old = self.read_scalar(&piece);
+                let old = self.emit_convert(old, piece.ty(), &CType::ULong);
+                let others = self.builder.iconst((all & !taken) as i64, Type::I64);
+                let others = self.builder.and(old, others);
+                new = self.builder.or(others, new);
+            }
+            let new = self.emit_convert(new, &CType::ULong, piece.ty());
+            self.store_place(&piece, new);
+        }
+        self.extend_bits(field, kept, 64 - field.bits.width)
+    }
+
+    /// Stores `val`, already of the place's type, into a scalar place, and returns what the
+    /// place then has: a bit-field takes only the bits that fit.
+    pub(super) fn store_place(&mut self, place: &Place, val: Value) -> Value {
         match place {
+            Place::Bits(field) => return self.store_bits(field, val),
             Place::Local(var, _) => self.builder.def_var(*var, val),
             Place::Memory(addr, ..) => self.builder.store(*addr, val),
             Place::Volatile(addr, ty) => {
@@ -195,6 +324,27 @@ impl<'b> FnCtx<'b> {
                 self.builder.sync(SyncOp::Store, *addr, &[val], ty);
             }
         }
+        val
+    }
+
+    /// Stores `val`, of type `from`, into a scalar place, and returns the value and the type of
+    /// the assignment (C17, section 6.5.16p3).
+    fn assign(&mut self, place: &Place, val: Value, from: &CType) -> (Value, CType) {
+        let val = self.emit_convert(val, from, place.ty());
+        let held = self.store_place(place, val);
+        match place {
+            Place::Bits(field) => self.value_of_bits(field, held),
+            _ => (held, place.ty().clone()),
+        }
+    }
+
+    /// Stores `val`, of type `from`, to what an initializer names at `addr`.
+    pub(super) fn store_item(&mut self, addr: Value, item: &Item, val: Value, from: &CType) {
+        let place = match item.bits {
+            Some(bits) => Place::bit_field(addr, &item.ty, bits, None),
+            None => Place::memory(addr, &item.ty),
+        };
+        self.assign(&place, val, from);
     }
 
     /// Loads the scalar object of type `ty` at `addr`.
@@ -221,6 +371,7 @@ impl<'b> FnCtx<'b> {
             }
             // `addr_analysis` gives every variable whose address is taken a
             // stack slot before its declaration is compiled.
+            Place::Bits(_) => Err(err(inner.span, "the address of a bit-field")),
             Place::Local(..) => Err(err(
                 inner.span,
                 "internal error: address taken of a variable held in a register",
@@ -261,14 +412,12 @@ impl<'b> FnCtx<'b> {
         let (val, val_ty) = match op {
             None => self.compile_expr(value)?,
             Some(op) => {
-                let old = self.read_scalar(&place);
+                let old = self.read_value(&place);
                 let rhs = self.compile_expr(value)?;
-                self.apply_binop(op, (old, target_ty.clone()), rhs, span)?
+                self.apply_binop(op, old, rhs, span)?
             }
         };
-        let converted = self.emit_convert(val, &val_ty, &target_ty);
-        self.store_place(&place, converted);
-        Ok((converted, target_ty))
+        Ok(self.assign(&place, val, &val_ty))
     }
 
     /// `++e`, `--e`, `e++` and `e--` (C17 6.5.2.4, 6.5.3.1): `e += 1` and
@@ -288,13 +437,11 @@ impl<'b> FnCtx<'b> {
                 "cannot increment or decrement a struct, an array or a function",
             ));
         }
-        let old = self.read_scalar(&place);
+        let old = self.read_value(&place);
         let one = self.builder.iconst(1, Type::I32);
         let op = if is_inc { BinOp::Add } else { BinOp::Sub };
-        let (new, new_ty) =
-            self.apply_binop(op, (old, ty.clone()), (one, CType::Int), target.span)?;
-        let new = self.emit_convert(new, &new_ty, &ty);
-        self.store_place(&place, new);
-        Ok((if is_pre { new } else { old }, ty))
+        let (new, new_ty) = self.apply_binop(op, old.clone(), (one, CType::Int), target.span)?;
+        let new = self.assign(&place, new, &new_ty);
+        Ok(if is_pre { new } else { old })
     }
 }

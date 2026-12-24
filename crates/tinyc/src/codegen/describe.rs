@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use blitzgen::ir::source::{Encoding, Member, SourceType, SourceTypeId};
+use blitzgen::ir::source::{BitRange, Encoding, Member, SourceType, SourceTypeId};
 
 use crate::ast::CType;
 
-use crate::layout::StructRegistry;
+use crate::layout::{Field, StructRegistry};
 
 /// The types described so far.
 #[derive(Default)]
@@ -67,10 +67,14 @@ impl SourceTypes {
             CType::Volatile(ty) => return SourceType::Volatile(self.id(ty, structs)),
             CType::Struct(name) => {
                 let layout = structs.get(name).expect("an object's struct is defined");
-                let mut member = |(name, ty, offset): &(String, CType, u32)| Member {
-                    name: name.clone(),
-                    ty: self.id(ty, structs),
-                    offset: *offset,
+                let mut member = |field: &Field| Member {
+                    name: field.name.clone(),
+                    ty: self.id(&field.ty, structs),
+                    offset: field.offset,
+                    bits: field.bits.map(|bits| BitRange {
+                        start: bits.start,
+                        width: bits.width,
+                    }),
                 };
                 return SourceType::Struct {
                     // The parser's own names for those without one are not C's.

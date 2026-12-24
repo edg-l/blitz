@@ -81,6 +81,7 @@ const DW_FORM_FLAG_PRESENT: u8 = 0x19;
 const DW_AT_LOCATION: u8 = 0x02;
 const DW_AT_NAME: u8 = 0x03;
 const DW_AT_BYTE_SIZE: u8 = 0x0b;
+const DW_AT_BIT_SIZE: u8 = 0x0d;
 const DW_AT_STMT_LIST: u8 = 0x10;
 const DW_AT_LOW_PC: u8 = 0x11;
 const DW_AT_HIGH_PC: u8 = 0x12;
@@ -101,6 +102,7 @@ const DW_AT_TYPE: u8 = 0x49;
 const DW_AT_RANGES: u8 = 0x55;
 const DW_AT_CALL_FILE: u8 = 0x58;
 const DW_AT_CALL_LINE: u8 = 0x59;
+const DW_AT_DATA_BIT_OFFSET: u8 = 0x6b;
 
 // Tags (DWARF 5, table 7.3).
 const DW_TAG_ARRAY_TYPE: u8 = 0x01;
@@ -406,10 +408,18 @@ fn write_types(entries: &mut Entries, types: &[SourceType]) {
                 };
                 let at = entries.open(tag, attributes);
                 for member in members {
-                    let mut attributes = vec![
-                        (DW_AT_TYPE, Value::Type(member.ty)),
-                        (DW_AT_DATA_MEMBER_LOCATION, Value::Number(member.offset)),
-                    ];
+                    let mut attributes = vec![(DW_AT_TYPE, Value::Type(member.ty))];
+                    match member.bits {
+                        None => attributes
+                            .push((DW_AT_DATA_MEMBER_LOCATION, Value::Number(member.offset))),
+                        Some(bits) => attributes.extend([
+                            (DW_AT_BIT_SIZE, Value::Number(bits.width)),
+                            (
+                                DW_AT_DATA_BIT_OFFSET,
+                                Value::Number(member.offset * 8 + bits.start),
+                            ),
+                        ]),
+                    }
                     attributes.extend(name_attribute(&member.name));
                     entries.leaf(DW_TAG_MEMBER, attributes);
                 }

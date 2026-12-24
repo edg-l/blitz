@@ -130,6 +130,15 @@ pub struct Member {
     pub name: String,
     pub ty: SourceTypeId,
     pub offset: u32,
+    /// Which bits from the byte at `offset` on it has, for a bit-field.
+    pub bits: Option<BitRange>,
+}
+
+/// Bits in memory, counted from the lowest of a byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitRange {
+    pub start: u32,
+    pub width: u32,
 }
 
 /// A global variable of the module, or one of a function that keeps its value between calls.

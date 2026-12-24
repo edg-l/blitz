@@ -11,7 +11,7 @@ use crate::ast::{BinOp, CType, Expr, FunctionType, SpannedExpr, UnaryOp};
 use crate::constant::{Constant, evaluate};
 use crate::error::TinyErr;
 use crate::initializer::Item;
-use crate::layout::StructRegistry;
+use crate::layout::{Bits, StructRegistry};
 use crate::lexer::Span;
 
 use super::structs::emit_struct_copy;
@@ -124,7 +124,7 @@ impl FnCtx<'_> {
     ) -> Result<(), TinyErr> {
         let size = self.struct_registry.size_of(ty);
         let mut is_written = vec![false; size as usize];
-        for item in items {
+        for item in items.iter().filter(|item| item.bits.is_none()) {
             let start = item.offset as usize;
             let end = start + self.struct_registry.size_of(&item.ty) as usize;
             is_written[start..end].fill(true);
@@ -143,8 +143,7 @@ impl FnCtx<'_> {
                 }
                 emit_struct_copy(self, at, value, name, item.value.span)?;
             } else {
-                let value = self.emit_convert(value, &from, item.ty.unqualified());
-                self.store_object(at, &item.ty, value);
+                self.store_item(at, item, value, &from);
             }
         }
         Ok(())
@@ -215,6 +214,15 @@ struct Address {
     object: CType,
 }
 
+/// Puts the low bits of `value` into the bits of a bit-field that `bytes` hold.
+fn set_bits(bytes: &mut [u8], bits: Bits, value: &[u8]) {
+    for n in 0..bits.width as usize {
+        let at = bits.start as usize + n;
+        let bit = value[n / 8] >> (n % 8) & 1;
+        bytes[at / 8] = bytes[at / 8] & !(1 << (at % 8)) | bit << (at % 8);
+    }
+}
+
 impl Statics<'_> {
     /// The value `items` give an object of type `ty`.
     pub(super) fn value(&mut self, ty: &CType, items: &[Item]) -> Result<StaticValue, TinyErr> {
@@ -241,7 +249,13 @@ impl Statics<'_> {
             };
             let msg = "this initializer has to be a constant";
             let bytes = bytes.ok_or_else(|| err(item.value.span, msg))?;
-            value.bytes[start..start + bytes.len()].copy_from_slice(&bytes);
+            match item.bits {
+                Some(bits) => {
+                    let held = &mut value.bytes[start..start + bits.bytes() as usize];
+                    set_bits(held, bits, &bytes);
+                }
+                None => value.bytes[start..start + bytes.len()].copy_from_slice(&bytes),
+            }
         }
         Ok(value)
     }
@@ -320,10 +334,13 @@ impl Statics<'_> {
                 let CType::Struct(name) = &whole.object else {
                     return None;
                 };
-                let (offset, object) = self.structs.field(name, field)?;
+                let field = self.structs.field(name, field)?;
+                if field.bits.is_some() {
+                    return None;
+                }
                 Address {
-                    addend: whole.addend + i64::from(offset),
-                    object,
+                    addend: whole.addend + i64::from(field.offset),
+                    object: field.ty,
                     ..whole
                 }
             }

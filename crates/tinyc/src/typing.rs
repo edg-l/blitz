@@ -1,7 +1,7 @@
 //! The type an expression has, found without compiling it.
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
-use crate::layout::StructRegistry;
+use crate::layout::{Field, StructRegistry};
 
 pub(crate) struct Typing<'a> {
     pub(crate) structs: &'a StructRegistry,
@@ -26,10 +26,11 @@ impl Typing<'_> {
             },
             Expr::Index { base, .. } => self.target_of(base)?,
             Expr::FieldAccess { expr, field } => {
-                let CType::Struct(name) = self.of(expr)? else {
-                    return None;
-                };
-                self.structs.field(&name, field)?.1
+                let field = self.field(expr, field)?;
+                match field.bits {
+                    Some(bits) => bits.value_type(&field.ty),
+                    None => field.ty,
+                }
             }
             Expr::UnaryOp { op, expr } => match op {
                 UnaryOp::Deref => self.target_of(expr)?,
@@ -59,6 +60,20 @@ impl Typing<'_> {
             Expr::Assign { target, .. } => self.value(target)?,
             Expr::Comma(_, right) => self.value(right)?,
         })
+    }
+
+    fn field(&self, of: &SpannedExpr, name: &str) -> Option<Field> {
+        let CType::Struct(tag) = self.of(of)? else {
+            return None;
+        };
+        self.structs.field(&tag, name)
+    }
+
+    pub(crate) fn is_bit_field(&self, expr: &SpannedExpr) -> bool {
+        let Expr::FieldAccess { expr, field } = &expr.expr else {
+            return false;
+        };
+        self.field(expr, field).is_some_and(|f| f.bits.is_some())
     }
 
     /// The type of the value of `expr`, which is never an array or a function and has no qualifier.

@@ -1,0 +1,14 @@
+The initializer of a global puts a bit-field at the start of its byte.
+check: bash tests/fuzz/run_fuzz.sh 100 fields
+
+--- a/crates/tinyc/src/codegen/initialize.rs
++++ b/crates/tinyc/src/codegen/initialize.rs
+@@ -217,7 +217,7 @@ struct Address {
+ /// Puts the low bits of `value` into the bits of a bit-field that `bytes` hold.
+ fn set_bits(bytes: &mut [u8], bits: Bits, value: &[u8]) {
+     for n in 0..bits.width as usize {
+-        let at = bits.start as usize + n;
++        let at = n;
+         let bit = value[n / 8] >> (n % 8) & 1;
+         bytes[at / 8] = bytes[at / 8] & !(1 << (at % 8)) | bit << (at % 8);
+     }

@@ -196,8 +196,8 @@ fn find_integers(ty: &CType, offset: u32, structs: &StructRegistry, found: &mut 
         }
         CType::Struct(name) => {
             let layout = structs.get(name).expect("the struct is complete");
-            for (_, ty, within) in &layout.fields {
-                find_integers(ty, offset + within, structs, found);
+            for field in &layout.fields {
+                find_integers(&field.ty, offset + field.offset, structs, found);
             }
         }
         ty if ty.is_float() => {}

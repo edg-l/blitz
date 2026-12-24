@@ -7,6 +7,7 @@
 - `EffectfulOp::Call` has `callee`, a `Callee`, instead of `func`: a function's name or a value that holds its address.
 - `SourceType` has a new variant, `Function`, and `MachInst` one, `TailCallIndirect`. `setup_call_args` takes the address
   to call, if it has to be moved out of the way of the arguments.
+- `ir::source::Member` has a new field, `bits`, for a bit-field.
 - `EffectfulOp::Ret` has `vals`, a list, instead of `val`. `PseudoOp` has a new variant, `SecondResult`.
 - `Function::param_types` and `EffectfulOp::Call::arg_tys` are lists of `ArgType`, a value's type or a copy of memory.
   `FunctionBuilder::call_with` and `call_value` take `Arg`s.
@@ -22,6 +23,7 @@
   and tinyexpr.
 - tinyc: structs as parameters and results as the System V ABI and `ms_abi` have them, so they can cross to and from
   functions of another compiler.
+- tinyc: bit-fields, laid out as gcc has them and described to debuggers.
 
 ### Fixed
 
