@@ -8,3 +8,8 @@ int abs(int value);
 void exit(int status);
 double strtod(const char *text, char **end);
 long strtol(const char *text, char **end, int base);
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+char *getenv(const char *name);
+int system(const char *command);
+void abort(void);

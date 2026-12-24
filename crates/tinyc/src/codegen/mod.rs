@@ -228,6 +228,7 @@ impl Codegen {
             functions: &fn_signatures,
             structs: &struct_registry,
             globals: &global_types,
+            returning_twice: &program.returning_twice,
         };
         for func in &program.functions {
             functions.push(compile_fn(
@@ -261,6 +262,8 @@ pub(super) struct Declared<'b> {
     pub(super) functions: &'b HashMap<String, FunctionType>,
     pub(super) structs: &'b StructRegistry,
     pub(super) globals: &'b HashMap<String, Global>,
+    /// The functions that can return a second time.
+    pub(super) returning_twice: &'b HashSet<String>,
 }
 
 /// Where a variable in memory is.
@@ -298,6 +301,9 @@ pub(super) struct FnCtx<'b> {
     pub(super) strings: &'b mut StringPool,
     /// The types described to debuggers, when variables are.
     source_types: Option<&'b mut SourceTypes>,
+    returning_twice: &'b HashSet<String>,
+    /// Whether one of those is called.
+    pub(super) calls_returning_twice: bool,
 }
 
 impl<'b> FnCtx<'b> {
@@ -325,6 +331,8 @@ impl<'b> FnCtx<'b> {
             fn_signatures: declared.functions,
             struct_registry: declared.structs,
             global_types: declared.globals,
+            returning_twice: declared.returning_twice,
+            calls_returning_twice: false,
             loop_stack: Vec::new(),
             switches: Vec::new(),
             labels: BTreeMap::new(),

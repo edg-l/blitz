@@ -6,3 +6,10 @@
 #define INT_MIN (-INT_MAX - 1)
 #define SHRT_MAX 0x7fff
 #define SHRT_MIN (-SHRT_MAX - 1)
+#define LLONG_MAX 9223372036854775807ll
+#define LLONG_MIN (-LLONG_MAX - 1)
+#define UCHAR_MAX 0xff
+#define USHRT_MAX 0xffff
+#define LONG_MAX 0x7fffffffffffffffl
+#define LONG_MIN (-LONG_MAX - 1)
+#define ULONG_MAX 0xfffffffffffffffful

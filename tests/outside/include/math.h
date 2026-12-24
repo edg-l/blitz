@@ -22,3 +22,5 @@ double tan(double x);
 double tanh(double x);
 double frexp(double x, int *exponent);
 double ldexp(double x, int exponent);
+#define HUGE_VAL INFINITY
+double log2(double x);

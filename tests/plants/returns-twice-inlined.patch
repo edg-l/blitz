@@ -1,0 +1,14 @@
+A function that calls `setjmp` is inlined.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/inline/callgraph.rs
++++ b/src/inline/callgraph.rs
+@@ -302,7 +302,7 @@ const MAX_INLINE_COPY: u32 = 128;
+ 
+ /// Decide whether a callee should be inlined.
+ pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptions) -> bool {
+-    if callee.noinline || callee.calls_returning_twice {
++    if callee.noinline {
+         return false;
+     }
+     if callee.egraph.is_none() {

@@ -759,6 +759,10 @@ impl Parser {
                 if specifiers.storage == Storage::Static {
                     self.local.insert(declarator.name.clone());
                 }
+                if attributes.returns_twice {
+                    let name = declarator.name.clone();
+                    self.program.returning_twice.insert(name);
+                }
                 if !declarator.ty.is_function() {
                     self.finish_global(declarator, attributes, &specifiers)?;
                 } else if specifiers.thread_local {

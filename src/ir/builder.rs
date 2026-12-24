@@ -1277,6 +1277,7 @@ impl FunctionBuilder {
             stack_slots: self.stack_slots,
             machine_code: self.machine_code,
             noinline: false,
+            calls_returning_twice: false,
             linkage: Linkage::default(),
             placement: Placement::default(),
             next_block_id: self.next_block_id,

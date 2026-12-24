@@ -5,6 +5,7 @@ use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::{Linkage, Placement};
 use blitzgen::ir::types::Type;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CType {
@@ -356,6 +357,8 @@ pub struct Program {
     pub extern_globals: Vec<ExternGlobalVar>,
     pub structs: StructRegistry,
     pub global_vars: Vec<GlobalVar>,
+    /// The functions that are `__attribute__((returns_twice))`.
+    pub returning_twice: HashSet<String>,
 }
 
 /// A function whose body is only assembly: `__attribute__((naked))`.

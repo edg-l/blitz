@@ -25,6 +25,7 @@ mod statements;
 struct Attributes {
     noinline: bool,
     naked: bool,
+    returns_twice: bool,
     /// Goes on a struct or a union and not on what is declared with it.
     packed: bool,
     conv: Option<CallConv>,
@@ -272,7 +273,8 @@ impl Parser {
         match name.as_str() {
             "noinline" => attributes.noinline = true,
             // Changes nothing a program can see.
-            "always_inline" | "unused" => {}
+            "always_inline" | "noreturn" | "unused" => {}
+            "returns_twice" => attributes.returns_twice = true,
             "naked" => attributes.naked = true,
             "packed" | "__packed__" => attributes.packed = true,
             "ms_abi" => attributes.conv = Some(CallConv::Win64),

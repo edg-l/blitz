@@ -573,6 +573,7 @@ impl<'b> FnCtx<'b> {
             } else {
                 let function = self.fn_signatures.get(name).cloned();
                 let msg = || err(call_span, format!("undefined function '{name}'"));
+                self.calls_returning_twice |= self.returning_twice.contains(name);
                 (Err(name), function.ok_or_else(msg)?)
             }
         } else {

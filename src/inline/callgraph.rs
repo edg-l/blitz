@@ -302,7 +302,7 @@ const MAX_INLINE_COPY: u32 = 128;
 
 /// Decide whether a callee should be inlined.
 pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptions) -> bool {
-    if callee.noinline {
+    if callee.noinline || callee.calls_returning_twice {
         return false;
     }
     if callee.egraph.is_none() {

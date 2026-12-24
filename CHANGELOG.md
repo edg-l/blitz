@@ -5,6 +5,7 @@
 ### Breaking
 
 - `Function`, `FunctionInfo` and `GlobalInfo` have a new field, `linkage`, and `ObjectFile::append_code` a parameter for it.
+- `Function` has a new field, `calls_returning_twice`: set it on a function that calls `setjmp` or the like.
 - `SymbolTable::add_defined` replaces `add_local_object`, `add_function` and `add_object`.
 
 ### Added
@@ -12,6 +13,8 @@
 - Functions and variables that only their own object file sees: `Linkage::Local`. A local function that nothing leads to
   is left out of the object.
 - tinyc: `static` functions and variables are local to their file, and unary `+`. It compiles zlib and stb_image.
+- tinyc: `__attribute__((returns_twice))` and `noreturn`, and the address of a member of a constant address where only a
+  constant can be. It compiles Lua, which passes its own tests.
 
 ### Changed
 

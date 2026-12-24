@@ -13,7 +13,7 @@
 //! given to an earlier call is reachable too, so any escape anywhere in the
 //! function keeps every call a call.
 
-use super::escape::frame_escapes;
+use super::escape::frame_is_needed;
 use crate::egraph::egraph::EGraph;
 use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
@@ -44,7 +44,7 @@ pub(super) fn tail_calls(func: &Function, egraph: &EGraph) -> Vec<Option<TailCal
         .iter()
         .map(|block| in_tail_position(func, egraph, &block.ops))
         .collect();
-    if found.iter().any(Option::is_some) && frame_escapes(func, egraph) {
+    if found.iter().any(Option::is_some) && frame_is_needed(func, egraph) {
         return vec![None; found.len()];
     }
     found

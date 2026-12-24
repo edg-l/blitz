@@ -62,10 +62,12 @@ pub(super) fn compile_fn(
         ctx.return_zeros();
     }
 
+    let calls_returning_twice = ctx.calls_returning_twice;
     let mut func = builder
         .finalize()
         .map_err(|e| err(fn_def.span, e.to_string()))?;
     func.noinline = fn_def.noinline;
+    func.calls_returning_twice = calls_returning_twice;
     func.linkage = fn_def.linkage;
     func.conv = fn_def.conv;
     func.placement = fn_def.placement.clone();

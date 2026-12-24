@@ -63,7 +63,7 @@ fn collapse(
         // At least one, so that functions that only call each other run out too.
         let nodes = callee.egraph.as_ref()?.node_count().max(1);
         budget = budget.checked_sub(nodes)?;
-        if callee.noinline || !is_tail_call(&func, block, callee) {
+        if callee.noinline || callee.calls_returning_twice || !is_tail_call(&func, block, callee) {
             return None;
         }
         inline_tail_call(&mut func, block, callee);

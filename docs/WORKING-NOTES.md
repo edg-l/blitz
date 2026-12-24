@@ -110,10 +110,12 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** `tests/run_outside.sh` checks what 20 of them print, not how fast. Every number above
+7. **Programs that are not ours.** `tests/run_outside.sh` checks what 21 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
   enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. A `switch` is compares by
-  halves; a jump table is not there.
+  halves; a jump table is not there, nor gcc's `goto` to a
+  computed label. Lua's interpreter loop is a `switch` of 85 cases that uses either in other compilers, which makes it
+  the program to measure them on.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
@@ -236,8 +238,6 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 - Diagnostics, built when an absence next costs a session: `f0:v14` instead of a
   bare `v14` in dumps, a `BLITZ_DEBUG=spill` category (read the choice off the
   list the colouring ran on, not off the result).
-- `static` functions kept in a separate compilation, because `ir::Function`
-  carries no visibility.
 - tinyc, only where it blocks an experiment: jump tables, `ms_abi` functions with `...`.
 - DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
 - Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists.

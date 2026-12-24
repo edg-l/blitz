@@ -13,9 +13,10 @@ use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp};
 
-/// Whether any slot escapes.
-pub(super) fn frame_escapes(func: &Function, egraph: &EGraph) -> bool {
-    !escaped_slots(func, egraph).is_empty()
+/// Whether other code can still need the function's frame when its last call starts: it has the
+/// address of a slot, or returns there a second time.
+pub(super) fn frame_is_needed(func: &Function, egraph: &EGraph) -> bool {
+    func.calls_returning_twice || !escaped_slots(func, egraph).is_empty()
 }
 
 /// Every slot whose address other code may have.

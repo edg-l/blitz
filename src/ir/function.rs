@@ -176,6 +176,9 @@ pub struct Function {
     pub machine_code: Vec<Arc<MachineCode>>,
     /// If true, the inliner should never inline this function.
     pub noinline: bool,
+    /// Whether it calls a function that can return a second time, as `setjmp` does. It then
+    /// keeps its own frame until it returns: it makes no tail call, and is not inlined.
+    pub calls_returning_twice: bool,
     pub linkage: Linkage,
     /// Where it goes in the object file.
     pub placement: Placement,
@@ -222,6 +225,7 @@ impl Function {
             stack_slots: Vec::new(),
             machine_code: Vec::new(),
             noinline: false,
+            calls_returning_twice: false,
             linkage: Linkage::default(),
             placement: Placement::default(),
             next_block_id: 0,

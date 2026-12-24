@@ -20,7 +20,7 @@ use crate::ir::op::{ClassId, PureOp};
 use crate::ir::types::Type;
 use crate::trace;
 
-use super::escape::frame_escapes;
+use super::escape::frame_is_needed;
 use super::tail_call::returns_call_result;
 
 /// Turns every self tail call of `func` into a jump. Returns whether there was one.
@@ -31,7 +31,7 @@ pub(super) fn run_tail_loop(func: &mut Function) -> bool {
     let calls: Vec<usize> = (0..func.blocks.len())
         .filter(|&block| is_self_tail_call(func, egraph, &func.blocks[block].ops))
         .collect();
-    if calls.is_empty() || frame_escapes(func, egraph) {
+    if calls.is_empty() || frame_is_needed(func, egraph) {
         return false;
     }
 
@@ -79,6 +79,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
         func.return_types.clone(),
     );
     looped.noinline = func.noinline;
+    looped.calls_returning_twice = func.calls_returning_twice;
     looped.linkage = func.linkage;
     looped.conv = func.conv;
     looped.placement = func.placement.clone();

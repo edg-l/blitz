@@ -110,6 +110,14 @@ pub(crate) fn evaluate(expr: &SpannedExpr, structs: &StructRegistry) -> Option<C
             }
             value.convert(ty)
         }
+        // As `offsetof` is often written, from a null pointer.
+        Expr::UnaryOp {
+            op: UnaryOp::AddrOf,
+            expr,
+        } => {
+            let (address, ty) = place(expr, structs)?;
+            Constant::Int(wrap(address, &CType::Ptr(Box::new(ty))))
+        }
         Expr::UnaryOp { op, expr } => unary(*op, &value(expr)?)?,
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::And if !value(lhs)?.is_true() => Constant::Int(IntConst::int(0)),
@@ -136,6 +144,42 @@ pub(crate) fn evaluate(expr: &SpannedExpr, structs: &StructRegistry) -> Option<C
         }
         _ => return None,
     })
+}
+
+/// The address and the type of an object whose address is a constant number.
+fn place(expr: &SpannedExpr, structs: &StructRegistry) -> Option<(i64, CType)> {
+    match &expr.expr {
+        Expr::UnaryOp {
+            op: UnaryOp::Deref,
+            expr,
+        } => match evaluate(expr, structs)? {
+            Constant::Int(IntConst {
+                bits,
+                ty: CType::Ptr(target),
+            }) => Some((bits, *target)),
+            _ => None,
+        },
+        Expr::FieldAccess { expr, field } => {
+            let (address, ty) = place(expr, structs)?;
+            let CType::Struct(name) = ty.unqualified() else {
+                return None;
+            };
+            let field = structs.field(name, field).filter(|f| f.bits.is_none())?;
+            Some((address.wrapping_add(field.offset.into()), field.ty))
+        }
+        Expr::Index { base, index } => {
+            let (address, CType::Array(element, _)) = place(base, structs)? else {
+                return None;
+            };
+            let Constant::Int(index) = evaluate(index, structs)? else {
+                return None;
+            };
+            let size = i64::from(structs.size_of(&element));
+            let offset = index.bits.wrapping_mul(size);
+            Some((address.wrapping_add(offset), *element))
+        }
+        _ => None,
+    }
 }
 
 fn unary(op: UnaryOp, value: &Constant) -> Option<Constant> {
