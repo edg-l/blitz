@@ -17,11 +17,11 @@ with blitz's IR and get back an ELF object file that links with `cc` like any ot
 Blitz does the optimizing, the instruction selection and the register allocation. It is
 all Rust, with three direct dependencies and no LLVM to install.
 
-On its own set of 40 small benchmark programs, the code it generates takes **27% fewer cycles
-than `gcc -O2`** and 4% fewer than `clang -O2`. The set flatters it: of the 12 programs added
-last, picked for what the others lacked, three are faster than gcc's because blitz vectorizes
-them, and one because blitz turns a CRC into table lookups. On the other eight blitz takes 5%
-more cycles than gcc and 8% more than clang.
+On its own set of 40 small benchmark programs, the code it generates takes **34% fewer cycles
+than `gcc -O2`** and 13% fewer than `clang -O2`. The set flatters it: of the 12 programs added
+last, picked for what the others lacked, four are faster than gcc's because blitz vectorizes
+them, and one because blitz turns a CRC into table lookups. On the other seven blitz takes 2%
+more cycles than gcc and 1% more than clang.
 
 ## Quick start
 
@@ -144,58 +144,58 @@ Below 1.00, blitz is faster. The first 24 programs are the ones blitz was tuned 
 
 | | vs gcc 14.2 | vs clang 23.1 |
 |---|:---:|:---:|
-| **Geometric mean, all 40** | **0.73** | **0.96** |
-| The first 24 | 0.77 | 0.96 |
-| The last 12 | 0.71 | 0.95 |
-| The last 12 without the three blitz vectorizes and the CRC | 1.05 | 1.08 |
-| Best | 0.15 | 0.19 |
-| Worst | 1.18 | 1.81 |
+| **Geometric mean, all 40** | **0.66** | **0.87** |
+| The first 24 | 0.72 | 0.89 |
+| The last 12 | 0.62 | 0.84 |
+| The last 12 without the four blitz vectorizes and the CRC | 1.02 | 1.01 |
+| Best | 0.14 | 0.19 |
+| Worst | 1.16 | 1.36 |
 
 <details>
 <summary>All 40 programs</summary>
 
 | Program | vs gcc | vs clang |
 |---|:---:|:---:|
-| `blend_pixels` | 0.15 | 0.19 |
+| `blend_pixels` | 0.14 | 0.19 |
+| `min_max` | 0.25 | 0.84 |
 | `particles` | 0.29 | 0.96 |
-| `call_inlinable` | 0.30 | 0.34 |
-| `array_stride` | 0.38 | 0.92 |
-| `bitscan` | 0.43 | 0.95 |
-| `branchy_filter` | 0.44 | 0.94 |
-| `min_max` | 0.45 | 1.53 |
-| `clamp` | 0.52 | 1.18 |
+| `call_inlinable` | 0.30 | 0.35 |
+| `best_position` | 0.32 | 0.48 |
+| `crc_bits` | 0.32 | 1.23 |
+| `array_stride` | 0.33 | 0.79 |
+| `tail_recursion` | 0.37 | 1.13 |
+| `branchy_filter` | 0.43 | 0.92 |
+| `bitscan` | 0.43 | 0.94 |
+| `clamp` | 0.46 | 0.99 |
 | `matmul_arg` | 0.54 | 0.74 |
-| `tail_recursion` | 0.57 | 1.80 |
-| `early_exit` | 0.61 | 1.47 |
+| `early_exit` | 0.56 | 1.36 |
+| `byte_copy` | 0.58 | 0.39 |
 | `accum_pair` | 0.60 | 0.85 |
-| `byte_copy` | 0.62 | 0.41 |
+| `nested_carried` | 0.66 | 1.24 |
+| `heat_grid` | 0.67 | 1.05 |
 | `global_random` | 0.72 | 0.81 |
-| `crc_bits` | 0.32 | 1.24 |
-| `heat_grid` | 0.77 | 1.21 |
-| `call_in_pressure` | 0.84 | 1.07 |
-| `mixed_width` | 0.88 | 0.90 |
-| `histogram` | 0.91 | 1.15 |
-| `matmul_rt` | 0.91 | 0.71 |
-| `nested_carried` | 0.97 | 1.81 |
-| `state_machine` | 0.94 | 0.71 |
+| `histogram` | 0.77 | 0.97 |
+| `state_machine` | 0.80 | 0.60 |
+| `call_in_pressure` | 0.81 | 1.03 |
+| `mixed_width` | 0.89 | 0.92 |
+| `matmul_rt` | 0.90 | 0.70 |
+| `transpose` | 0.95 | 1.16 |
 | `queens` | 0.97 | 0.98 |
-| `transpose` | 0.96 | 1.17 |
-| `pointer_chase` | 0.98 | 0.98 |
-| `best_position` | 1.00 | 1.49 |
+| `read_numbers` | 0.98 | 0.91 |
+| `edit_distance` | 0.98 | 1.06 |
 | `call_hot` | 1.00 | 1.00 |
-| `float_convert` | 1.00 | 1.00 |
 | `int_divide` | 1.00 | 1.00 |
-| `hash_mix` | 1.01 | 1.09 |
-| `tree_walk` | 1.02 | 0.77 |
-| `big_multiply` | 1.04 | 1.11 |
-| `sieve` | 1.04 | 1.10 |
-| `funnel_mix` | 1.08 | 1.08 |
-| `hash_table` | 1.09 | 1.11 |
-| `edit_distance` | 1.10 | 1.11 |
-| `float_reduce` | 1.14 | 1.09 |
-| `sort_search` | 1.14 | 1.05 |
-| `read_numbers` | 1.18 | 1.11 |
+| `float_convert` | 1.00 | 1.01 |
 | `struct_fields` | 1.00 | 1.04 |
+| `hash_mix` | 1.00 | 1.09 |
+| `float_reduce` | 1.01 | 0.97 |
+| `hash_table` | 1.01 | 1.03 |
+| `tree_walk` | 1.02 | 0.77 |
+| `sort_search` | 1.05 | 0.70 |
+| `pointer_chase` | 1.05 | 1.05 |
+| `sieve` | 1.08 | 1.14 |
+| `big_multiply` | 1.15 | 1.24 |
+| `funnel_mix` | 1.16 | 1.16 |
 
 </details>
 

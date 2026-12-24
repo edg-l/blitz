@@ -13,11 +13,12 @@ wrong.
 
 - **`x0.66` against `gcc -O2` (14.2), `x0.87` against `clang -O2` (23.1)**: cycles, geomean over
   the 40 `live` kernels (`bash tests/run_perf.sh`), on the OMEN laptop (Zen 4 Ryzen 9 7940HS).
-  The averages by age of kernel, here and in the README, are owed from the next full ranking (item 5). The last 12 kernels
-  were chosen for what the others lacked, before anything was timed, and began at `x1.25` and `x1.67`: without
-  `blend_pixels`, `heat_grid` and `particles`, which blitz vectorizes and `gcc -O2` does not, and `crc_bits`, which it
-  reads from tables, they are the closest there is to code nobody tuned for. Compare a new figure only with one over the
-  same kernels.
+  By age: the first 24 are `x0.72` and `x0.89`; `matmul_arg`, `global_random`, `clamp` and `min_max`
+  `x0.46` and `x0.84`; the last 12 `x0.62` and `x0.84`, but **`x1.02` and `x1.01` without
+  `blend_pixels`, `heat_grid`, `particles` and `best_position`**, which blitz vectorizes and `gcc -O2` does not, **and
+  `crc_bits`**, which it reads from tables. Those 12 were chosen for what the others lacked, before anything was timed, and
+  began at `x1.25` and `x1.67`: that is the closest there is to code nobody tuned for. Compare a new figure only with one
+  over the same kernels.
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
@@ -93,17 +94,17 @@ where one target and one e-graph can do what gcc and clang do not.
 5. **Every kernel within 3% of the faster of gcc and clang, or an entry in `docs/MEASURED.md`** with the cause, what was
   tried and the cycles it gave. Worst first, general fixes only. Entries exist for `early_exit`, `nested_carried`,
   `crc_bits`, `big_multiply`, `funnel_mix`, `transpose`, `tail_recursion`, `sieve`, `hash_mix` and `call_in_pressure`. Open:
-  - `sort_search`: `x1.06` of gcc. Noise is 3 to 4% on it, so repeat it before looking for a cause.
-  - `pointer_chase`: `x1.05` and `x1.06`, the same noise.
-  - `heat_grid`: `x1.06` to `x1.08` of clang. It was `x1.02`, so find which change moved it: its loop start has mattered.
-  - `edit_distance`, about 12% behind: "A counter is worth removing". A compare that becomes 0 or 1 is a `cmovne` with
+  - `sort_search`: `x1.05` of gcc in two rankings. Noise is 3 to 4% on it.
+  - `pointer_chase`: `x1.05` of both, the same noise. It has also measured `x1.00` and `x0.93`.
+  - `heat_grid`: `x1.05` of clang. It was `x1.02`, so find which change moved it: its loop start has mattered.
+  - `edit_distance`, `x1.06` of clang: "A counter is worth removing". A compare that becomes 0 or 1 is a `cmovne` with
     both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
-  - `struct_fields` and `clamp`: `x1.05` of clang.
+  - `struct_fields`: `x1.04` of clang.
   - A byte loaded with `movzx` is sometimes extended again by a second one, three times in `state_machine` and nowhere
     else in the kernels. Where it is the fifth arithmetic operation of a round it doubles the loop's time
     ("A step added in four parts").
-  *First*: a full ranking on a quiet machine. The games and renders on this laptop disturb it: check `uptime`, and ask
-  for a quiet hour if rows come out `disturbed`. Take from it the averages for the README and "Where it stands".
+  *First*: `heat_grid`, by timing it with the compilers of the commits since it was `x1.02`. The games and renders on this
+  laptop disturb timings: repeat rows marked `disturbed`.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says").
 
