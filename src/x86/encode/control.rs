@@ -76,6 +76,13 @@ impl Encoder {
         self.emit_byte(0x50 | (s & 7));
     }
 
+    /// PUSH r/m64 (FF /6), whose operand is 64 bits without REX.W.
+    pub fn encode_push_m(&mut self, addr: &Addr) {
+        self.emit_prefix_and_rex_mem(OpSize::S32, 6, addr);
+        self.emit_byte(0xFF);
+        self.emit_addr(6, addr);
+    }
+
     pub fn encode_pop(&mut self, dst: Reg) {
         let d = dst.hw_enc();
         self.maybe_emit_rex(false, 0, 0, d);

@@ -1,0 +1,14 @@
+A struct takes the last registers although it needs more.
+check: bash tests/run_abi.sh
+
+--- a/crates/tinyc/src/codegen/convention.rs
++++ b/crates/tinyc/src/codegen/convention.rs
+@@ -85,7 +85,7 @@ impl Convention {
+         let mut take = |types: &[&Type]| {
+             let sse = types.iter().filter(|ty| ty.is_float()).count();
+             let int = types.len() - sse;
+-            let fits = ints + int <= INT_REGS && floats + sse <= SSE_REGS;
++            let fits = ints + int.min(1) <= INT_REGS && floats + sse <= SSE_REGS;
+             if fits {
+                 ints += int;
+                 floats += sse;

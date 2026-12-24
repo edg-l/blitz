@@ -8,14 +8,25 @@
 - `SourceType` has a new variant, `Function`, and `MachInst` one, `TailCallIndirect`. `setup_call_args` takes the address
   to call, if it has to be moved out of the way of the arguments.
 - `EffectfulOp::Ret` has `vals`, a list, instead of `val`. `PseudoOp` has a new variant, `SecondResult`.
+- `Function::param_types` and `EffectfulOp::Call::arg_tys` are lists of `ArgType`, a value's type or a copy of memory.
+  `FunctionBuilder::call_with` and `call_value` take `Arg`s.
 
 ### Added
 
 - Calls through a pointer: `FunctionBuilder::call_value`. One at the end of a function is a jump. One whose address turns
   out to be that of a known function is a call of that function, which can be inlined.
 - Functions that return two values, in the registers the System V ABI names: `FunctionBuilder::ret_values`.
+- Arguments that are a copy of memory on the stack, as the System V ABI passes a large struct: `Arg::CopyOf`, and
+  `FunctionBuilder::with_params` for the function that takes one.
 - tinyc: pointers to functions and to arrays, with C's full declarators, and compound literals. It compiles CoreMark
   and tinyexpr.
+- tinyc: structs as parameters and results as the System V ABI and `ms_abi` have them, so they can cross to and from
+  functions of another compiler.
+
+### Fixed
+
+- At `-O1`, a call with many arguments passed on the stack could get a wrong value: the pair of an addition's result and
+  its flags was spilled as if it were one value, and read before it was written.
 
 ## 0.6.0 (2026-12-24)
 

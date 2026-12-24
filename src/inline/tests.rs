@@ -8,7 +8,7 @@ use crate::inline::callgraph::{
 };
 use crate::inline::inline_module;
 use crate::inline::transform::inline_call_site;
-use crate::ir::builder::FunctionBuilder;
+use crate::ir::builder::{Arg, FunctionBuilder};
 use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
@@ -144,15 +144,6 @@ fn test_should_inline_simple_leaf() {
     let opts = inline_opts();
     let leaf = build_leaf();
     assert!(should_inline(&leaf, 2, &opts));
-}
-
-#[test]
-fn test_inline_multi_return_skipped() {
-    let opts = inline_opts();
-    let mut f = Function::new("multi_ret", vec![Type::I64], vec![Type::I64, Type::I32]);
-    // Multi-return functions should not be inlined.
-    assert!(!should_inline(&f, 2, &opts));
-    let _ = &mut f;
 }
 
 #[test]
@@ -469,7 +460,7 @@ fn call_of_address(callee: &str, arg: Type, conv: CallConv) -> Function {
     let mut b = FunctionBuilder::new("main", &[], &[Type::I64]);
     let address = b.global_addr(callee);
     let arg = b.iconst(5, arg);
-    let results = b.call_value(address, &[arg], &[Type::I64], conv, false);
+    let results = b.call_value(address, &[Arg::Value(arg)], &[Type::I64], conv, false);
     b.ret(Some(results[0]));
     b.finalize().expect("caller finalize")
 }

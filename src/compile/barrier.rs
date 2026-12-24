@@ -780,7 +780,7 @@ mod tests {
             role_operand_count(&EffectfulOp::Call {
                 callee: Callee::Symbol("g".to_string()),
                 args: vec![committed(0), committed(1), committed(2)],
-                arg_tys: vec![Type::I64; 3],
+                arg_tys: vec![Type::I64.into(); 3],
                 ret_tys: vec![],
                 results: vec![],
                 conv: CallConv::SysV,
@@ -877,7 +877,7 @@ mod tests {
             &[EffectfulOp::Call {
                 callee: Callee::Symbol("g".to_string()),
                 args: vec![committed(1), committed(0)],
-                arg_tys: vec![Type::I64; 2],
+                arg_tys: vec![Type::I64.into(); 2],
                 ret_tys: vec![Type::I64],
                 results: vec![committed(2)],
                 conv: CallConv::SysV,

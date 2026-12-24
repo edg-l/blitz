@@ -7,11 +7,25 @@
 // to R15, 910 and 911 for RSI and RDI, 926 to 935 for XMM6 to XMM15. With MS_ABI defined
 // `callee` follows the Win64 convention.
 //
+// With STRUCTS defined, `callee` returns a struct: its result can be in RDX and XMM1 too,
+// which are left alone, and a lost register is written to `probe_lost`.
+//
 // The arguments stay where they are: the return address is taken off the stack for the
 // time of the call, and nothing here writes an argument register or RAX before it.
 // Neither function is ever called from inside itself.
 
 .intel_syntax noprefix
+
+.macro lost code
+#ifdef STRUCTS
+    je 9f
+    mov dword ptr [rip + probe_lost], \code
+9:
+#else
+    mov r11d, \code
+    cmovne eax, r11d
+#endif
+.endm
 
 .macro keep name, reg, at
     mov [rip + old_\name + \at], \reg
@@ -21,8 +35,7 @@
 .macro check name, reg, at, code
     movabs r11, 0x5a5a0000a5a50000 + \at
     cmp \reg, r11
-    mov r11d, \code
-    cmovne eax, r11d
+    lost \code
     mov \reg, [rip + old_\name + \at]
 .endm
 
@@ -34,12 +47,10 @@
 .macro check_xmm name, n
     movq r11, xmm\n
     cmp r11, [rip + pattern]
-    mov r11d, 920 + \n
-    cmovne eax, r11d
+    lost 920+\n
     pextrq r11, xmm\n, 1
     cmp r11, [rip + pattern + 8]
-    mov r11d, 920 + \n
-    cmovne eax, r11d
+    lost 920+\n
     movdqu xmm\n, [rip + old_\name + 16 * \n]
 .endm
 
@@ -66,8 +77,7 @@ __wrap_\name:
 .endif
     call __real_\name@PLT
     cmp rsp, [rip + old_\name + 264]
-    mov r11d, 900
-    cmovne eax, r11d
+    lost 900
     mov rsp, [rip + old_\name + 264]
     check \name, rbx, 272, 901
     check \name, rbp, 280, 902
@@ -88,10 +98,14 @@ __wrap_\name:
     movdqu xmm\n, [rip + pattern]
     .endr
 .endif
-    .irp n, 1, 2, 3, 4, 5
+#ifndef STRUCTS
+    movdqu xmm1, [rip + pattern]
+    mov rdx, -7
+#endif
+    .irp n, 2, 3, 4, 5
     movdqu xmm\n, [rip + pattern]
     .endr
-    .irp reg, rcx, rdx, r8, r9, r10, r11
+    .irp reg, rcx, r8, r9, r10, r11
     mov \reg, -7
     .endr
     push [rip + old_\name + 256]

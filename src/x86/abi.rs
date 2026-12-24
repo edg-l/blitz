@@ -1,10 +1,8 @@
 //! What each [`CallConv`] says about registers and the stack, and the frame that follows.
 
-use std::cmp::Reverse;
-
 use smallvec::SmallVec;
 
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use crate::ir::function::StackSlotData;
 use crate::ir::types::Type;
 use crate::x86::addr::Addr;
@@ -165,12 +163,12 @@ impl CallConv {
     ///
     /// SysV gives out its integer and its floating-point registers separately. Win64
     /// has four positions, each with a register of either kind. The arguments left
-    /// over are on the stack, eight bytes each.
+    /// over are on the stack, eight bytes each, and among them the copies.
     ///
     /// An interrupt's are where the processor pushed them.
     ///
     /// Every type must classify, which `check_signature` establishes at entry.
-    pub fn assign_args(self, param_types: &[Type]) -> Vec<ArgLoc> {
+    pub fn assign_args(self, param_types: &[ArgType]) -> Vec<ArgLoc> {
         if let CallConv::Interrupt { .. } = self {
             let pushed = [
                 ArgLoc::Address { offset: -8 },
@@ -180,7 +178,15 @@ impl CallConv {
         }
         let (mut ints, mut floats) = (0, 0);
         let mut stack_offset = self.shadow_space();
-        let place = |(position, ty): (usize, &Type)| {
+        let place = |(position, arg): (usize, &ArgType)| {
+            let ty = match arg {
+                ArgType::Value(ty) => ty,
+                ArgType::Copy { bytes } => {
+                    let offset = stack_offset;
+                    stack_offset += *bytes as i32;
+                    return ArgLoc::Address { offset };
+                }
+            };
             let class = classify(ty).unwrap_or_else(|why| {
                 panic!("assign_args: {why}; check_signature admits no {ty:?}")
             });
@@ -209,14 +215,10 @@ impl CallConv {
     /// `RSP % 16 == 0` at the `call`. The setup and the cleanup after the `call` both
     /// take the number from here, since they have to move RSP by the same amount. A
     /// call without stack arguments uses the shadow space the frame holds.
-    pub fn stack_arg_bytes(self, param_types: &[Type]) -> i32 {
-        let in_stack = |loc: &&ArgLoc| matches!(loc, ArgLoc::Stack { .. });
-        match self
-            .assign_args(param_types)
-            .iter()
-            .filter(in_stack)
-            .count() as i32
-        {
+    pub fn stack_arg_bytes(self, param_types: &[ArgType]) -> i32 {
+        let locs = self.assign_args(param_types);
+        let words: i32 = param_types.iter().zip(&locs).map(stack_words).sum();
+        match words {
             0 => 0,
             pushed => (pushed + pushed % 2) * 8 + self.shadow_space(),
         }
@@ -238,6 +240,15 @@ pub enum ArgLoc {
     Address {
         offset: i32,
     },
+}
+
+/// How many eightbytes of the stack an argument at `loc` takes.
+fn stack_words((arg, loc): (&ArgType, &ArgLoc)) -> i32 {
+    match (arg, loc) {
+        (ArgType::Copy { bytes }, _) => *bytes as i32 / 8,
+        (_, ArgLoc::Stack { .. }) => 1,
+        _ => 0,
+    }
 }
 
 /// The SystemV AMD64 class of a value passed or returned by value (§3.2.3).
@@ -265,6 +276,9 @@ pub fn classify(ty: &Type) -> Result<AbiClass, String> {
     }
 }
 
+/// The largest copy an argument can be: a call pushes it eight bytes at a time.
+const MAX_COPY: u32 = 1 << 16;
+
 /// Check that a signature is one this backend can call or be called with:
 /// every parameter and returned value classifies, and no more values are returned than
 /// the convention has registers for.
@@ -273,11 +287,24 @@ pub fn classify(ty: &Type) -> Result<AbiClass, String> {
 /// makes, so everything past it, [`CallConv::assign_args`] first, may assume it holds.
 pub fn check_signature(
     conv: CallConv,
-    param_types: &[Type],
+    param_types: &[ArgType],
     return_types: &[Type],
 ) -> Result<(), String> {
-    for (i, ty) in param_types.iter().enumerate() {
-        classify(ty).map_err(|why| format!("parameter {i} ({ty:?}): {why}"))?;
+    for (i, arg) in param_types.iter().enumerate() {
+        let refused = |why: String| format!("parameter {i} ({arg:?}): {why}");
+        match arg {
+            ArgType::Value(ty) => {
+                classify(ty).map_err(refused)?;
+            }
+            ArgType::Copy { bytes } if !bytes.is_multiple_of(8) || *bytes > MAX_COPY => {
+                let why = format!("a copy is a multiple of 8 bytes, at most {MAX_COPY}");
+                return Err(refused(why));
+            }
+            ArgType::Copy { .. } if conv != CallConv::SysV => {
+                return Err(refused(format!("{conv:?} passes no copies on the stack")));
+            }
+            ArgType::Copy { .. } => {}
+        }
     }
     let most = match conv {
         CallConv::SysV => 2,
@@ -833,7 +860,7 @@ pub enum ArgSrc {
 /// lives, and it is told that those positions need a register.
 pub fn setup_call_args(
     conv: CallConv,
-    arg_types: &[Type],
+    arg_types: &[ArgType],
     arg_srcs: &[ArgSrc],
     address: Option<(Reg, Reg)>,
     temp: Reg,
@@ -843,29 +870,15 @@ pub fn setup_call_args(
     let locs = conv.assign_args(arg_types);
     let mut insts: Vec<MachInst> = Vec::new();
 
-    // Push stack arguments right-to-left BEFORE doing register copies.
-    // This ensures the stack-arg source registers are not yet clobbered by
-    // moves that place other values into the ABI argument registers.
-    let stack_args: Vec<(i32, ArgSrc)> = locs
-        .iter()
-        .zip(arg_srcs.iter())
-        .filter_map(|(loc, src)| {
-            if let ArgLoc::Stack { offset } = *loc {
-                Some((offset, src.clone()))
-            } else {
-                None
-            }
-        })
-        .collect();
+    // The stack arguments are pushed from the last to the first, before the register
+    // copies: those write registers a stack argument can be in.
+    let words: i32 = arg_types.iter().zip(&locs).map(stack_words).sum();
+    let in_stack = arg_types.iter().zip(&locs).zip(arg_srcs);
+    let in_stack = in_stack.filter(|&((arg, loc), _)| stack_words((arg, loc)) > 0);
 
-    // Sort descending by offset (rightmost = highest offset pushed first).
-    let mut stack_args = stack_args;
-    stack_args.sort_by_key(|a| Reverse(a.0));
-
-    // An odd number of pushes would leave RSP eight out at the `call`. The pad
-    // goes below the arguments, so their offsets from RSP at the call are the
-    // ones the callee reads.
-    let pad = (stack_args.len() as i32 % 2) * 8;
+    // RSP has to be a multiple of 16 at the `call`. The pad goes above the arguments, whose
+    // offsets from RSP at the call are the ones the callee reads.
+    let pad = (words % 2) * 8;
     if pad > 0 {
         insts.push(MachInst::SubRI {
             size: OpSize::S64,
@@ -873,56 +886,59 @@ pub fn setup_call_args(
             imm: pad,
         });
     }
+    let shadow = if words == 0 { 0 } else { conv.shadow_space() };
 
-    // How far RSP has already moved below where the allocator computed frame
-    // displacements from: the alignment pad, plus eight per push done so far. A
-    // frame slot addressed off RSP is at a different displacement after each
-    // push, and getting this wrong reads the neighbouring slot rather than
-    // faulting. RBP-relative addresses are unaffected, which is why the base is
-    // checked rather than assumed.
-    let shadow = if stack_args.is_empty() {
-        0
-    } else {
-        conv.shadow_space()
-    };
+    // How far RSP is below where the allocator measured frame displacements from. An
+    // address off RBP does not move.
     let mut rsp_moved = pad;
-    for (_, src) in stack_args {
-        // `push` addresses no XMM register, and a stack argument slot is eight
-        // bytes whatever it holds, so a floating-point argument travels through
-        // the scratch GPR. It is free here for the same reason the copy
-        // sequentialization below can use it: no value is in it.
-        //
-        // A value already in memory travels through the same scratch. `push m64`
-        // exists and would be one instruction shorter, but it would still need
-        // the displacement fixed up, so it buys only the load.
-        match src {
-            ArgSrc::Reg(r) if r.is_xmm() => {
-                insts.push(MachInst::MovqFromXmm {
-                    dst: Operand::Reg(temp),
-                    src: Operand::Reg(r),
-                });
-                insts.push(MachInst::Push {
-                    src: Operand::Reg(temp),
-                });
-            }
-            ArgSrc::Reg(r) => insts.push(MachInst::Push {
-                src: Operand::Reg(r),
-            }),
-            ArgSrc::Mem(mut addr) => {
-                if addr.base == Some(Reg::RSP) {
-                    addr.disp += rsp_moved;
-                }
-                insts.push(MachInst::MovRM {
-                    size: OpSize::S64,
-                    dst: Operand::Reg(temp),
-                    addr,
-                });
-                insts.push(MachInst::Push {
-                    src: Operand::Reg(temp),
-                });
-            }
+    let moved_by = |mut addr: Addr, rsp_moved: i32| {
+        if addr.base == Some(Reg::RSP) {
+            addr.disp += rsp_moved;
         }
-        rsp_moved += 8;
+        addr
+    };
+    let load = |addr| MachInst::MovRM {
+        size: OpSize::S64,
+        dst: Operand::Reg(temp),
+        addr,
+    };
+    for ((arg, _), src) in in_stack.rev() {
+        let ArgType::Copy { bytes } = *arg else {
+            match src.clone() {
+                // `push` takes no XMM register.
+                ArgSrc::Reg(r) if r.is_xmm() => insts.extend([
+                    MachInst::MovqFromXmm {
+                        dst: Operand::Reg(temp),
+                        src: Operand::Reg(r),
+                    },
+                    MachInst::Push {
+                        src: Operand::Reg(temp),
+                    },
+                ]),
+                ArgSrc::Reg(r) => insts.push(MachInst::Push {
+                    src: Operand::Reg(r),
+                }),
+                ArgSrc::Mem(addr) => insts.extend([
+                    load(moved_by(addr, rsp_moved)),
+                    MachInst::Push {
+                        src: Operand::Reg(temp),
+                    },
+                ]),
+            }
+            rsp_moved += 8;
+            continue;
+        };
+        let from = match src.clone() {
+            ArgSrc::Reg(r) => r,
+            ArgSrc::Mem(addr) => {
+                insts.push(load(moved_by(addr, rsp_moved)));
+                temp
+            }
+        };
+        insts.extend((0..bytes as i32 / 8).rev().map(|word| MachInst::PushM {
+            addr: Addr::new(Some(from), None, 1, word * 8),
+        }));
+        rsp_moved += bytes as i32;
     }
     if shadow > 0 {
         insts.push(MachInst::SubRI {
@@ -968,9 +984,14 @@ mod tests {
 
     // ── assign_args ──────────────────────────────────────────────────────────
 
+    fn locations(conv: CallConv, types: &[Type]) -> Vec<ArgLoc> {
+        let args: Vec<ArgType> = types.iter().cloned().map(ArgType::Value).collect();
+        conv.assign_args(&args)
+    }
+
     #[test]
     fn assign_args_three_i64() {
-        let locs = CallConv::SysV.assign_args(&[Type::I64, Type::I64, Type::I64]);
+        let locs = locations(CallConv::SysV, &[Type::I64, Type::I64, Type::I64]);
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::RSI));
         assert_eq!(locs[2], ArgLoc::Reg(Reg::RDX));
@@ -979,7 +1000,7 @@ mod tests {
     #[test]
     fn assign_args_eight_i64_two_on_stack() {
         let types = vec![Type::I64; 8];
-        let locs = CallConv::SysV.assign_args(&types);
+        let locs = locations(CallConv::SysV, &types);
         // First 6 in registers.
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::RSI));
@@ -996,11 +1017,36 @@ mod tests {
     fn assign_args_mixed_int_float() {
         // (i64, f64, i64, f64) -> RDI, XMM0, RSI, XMM1
         let types = [Type::I64, Type::F64, Type::I64, Type::F64];
-        let locs = CallConv::SysV.assign_args(&types);
+        let locs = locations(CallConv::SysV, &types);
         assert_eq!(locs[0], ArgLoc::Reg(Reg::RDI));
         assert_eq!(locs[1], ArgLoc::Reg(Reg::XMM0));
         assert_eq!(locs[2], ArgLoc::Reg(Reg::RSI));
         assert_eq!(locs[3], ArgLoc::Reg(Reg::XMM1));
+    }
+
+    #[test]
+    fn a_copy_is_on_the_stack_and_takes_no_register() {
+        let int = || ArgType::Value(Type::I64);
+        let copy = |bytes| ArgType::Copy { bytes };
+        let mut args = vec![copy(24), int(), copy(16)];
+        args.extend(vec![int(); 6]);
+        let locs = CallConv::SysV.assign_args(&args);
+        assert_eq!(locs[0], ArgLoc::Address { offset: 0 });
+        assert_eq!(locs[1], ArgLoc::Reg(Reg::RDI));
+        assert_eq!(locs[2], ArgLoc::Address { offset: 24 });
+        assert_eq!(locs[7], ArgLoc::Reg(Reg::R9));
+        assert_eq!(locs[8], ArgLoc::Stack { offset: 40 });
+        assert_eq!(CallConv::SysV.stack_arg_bytes(&args), 48);
+        assert_eq!(CallConv::SysV.stack_arg_bytes(&args[..2]), 32);
+    }
+
+    #[test]
+    fn copies_the_convention_cannot_pass_are_refused() {
+        let refused = |conv, bytes| check_signature(conv, &[ArgType::Copy { bytes }], &[]).is_err();
+        assert!(!refused(CallConv::SysV, 24));
+        assert!(refused(CallConv::SysV, 20));
+        assert!(refused(CallConv::SysV, MAX_COPY + 8));
+        assert!(refused(CallConv::Win64, 24));
     }
 
     // ── compute_frame_layout ─────────────────────────────────────────────────
@@ -1070,7 +1116,7 @@ mod tests {
         let (i, f) = (Type::I64, Type::F64);
         let types = [i.clone(), f.clone(), i.clone(), f.clone(), i, f];
         assert_eq!(
-            CallConv::Win64.assign_args(&types),
+            locations(CallConv::Win64, &types),
             [
                 ArgLoc::Reg(Reg::RCX),
                 ArgLoc::Reg(Reg::XMM1),
@@ -1084,7 +1130,7 @@ mod tests {
 
     #[test]
     fn win64_stack_arguments_sit_above_the_shadow_space() {
-        let bytes = |n| CallConv::Win64.stack_arg_bytes(&vec![Type::I64; n]);
+        let bytes = |n| CallConv::Win64.stack_arg_bytes(&vec![Type::I64.into(); n]);
         assert_eq!([bytes(4), bytes(5), bytes(6), bytes(7)], [0, 48, 48, 64]);
     }
 

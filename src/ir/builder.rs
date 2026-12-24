@@ -1,4 +1,4 @@
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -121,9 +121,33 @@ macro_rules! binop {
     };
 }
 
+/// What a call passes as one argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arg {
+    Value(Value),
+    /// A copy of the `bytes` bytes at `address`, passed as [`ArgType::Copy`] says.
+    CopyOf {
+        address: Value,
+        bytes: u32,
+    },
+}
+
+impl Arg {
+    fn value(self) -> Value {
+        match self {
+            Arg::Value(value) => value,
+            Arg::CopyOf { address, .. } => address,
+        }
+    }
+}
+
+fn passed(values: &[Value]) -> Vec<Arg> {
+    values.iter().copied().map(Arg::Value).collect()
+}
+
 pub struct FunctionBuilder {
     name: String,
-    param_types: Vec<Type>,
+    param_types: Vec<ArgType>,
     return_types: Vec<Type>,
     pub(crate) egraph: EGraph,
     pub(crate) blocks: Vec<BlockData>,
@@ -156,6 +180,12 @@ impl FunctionBuilder {
     /// automatically, and e-classes for function parameters are inserted into
     /// the e-graph.
     pub fn new(name: &str, param_types: &[Type], return_types: &[Type]) -> Self {
+        let params: Vec<ArgType> = param_types.iter().cloned().map(ArgType::Value).collect();
+        Self::with_params(name, &params, return_types)
+    }
+
+    /// `new`, for a function that takes copies of memory too.
+    pub fn with_params(name: &str, param_types: &[ArgType], return_types: &[Type]) -> Self {
         let mut egraph = EGraph::new();
 
         // Create e-classes for function parameters using Op::Pure(PureOp::Param(i, ty)).
@@ -166,7 +196,7 @@ impl FunctionBuilder {
             .enumerate()
             .map(|(i, ty)| {
                 let node = ENode {
-                    op: Op::Pure(PureOp::Param(i as u32, ty.clone())),
+                    op: Op::Pure(PureOp::Param(i as u32, ty.ty())),
                     children: smallvec![],
                 };
                 Value(egraph.add(node))
@@ -913,12 +943,12 @@ impl FunctionBuilder {
     /// Emit a call to `func` with the given `args`. Returns Values for each
     /// return type.
     pub fn call(&mut self, func: &str, args: &[Value], ret_tys: &[Type]) -> Vec<Value> {
-        self.call_with(func, args, ret_tys, CallConv::SysV, false)
+        self.call_with(func, &passed(args), ret_tys, CallConv::SysV, false)
     }
 
     /// `call`, for a callee declared with a trailing `...`.
     pub fn call_variadic(&mut self, func: &str, args: &[Value], ret_tys: &[Type]) -> Vec<Value> {
-        self.call_with(func, args, ret_tys, CallConv::SysV, true)
+        self.call_with(func, &passed(args), ret_tys, CallConv::SysV, true)
     }
 
     /// `call`, for a callee that follows `conv`, which has to be what the callee's
@@ -926,7 +956,7 @@ impl FunctionBuilder {
     pub fn call_with(
         &mut self,
         func: &str,
-        args: &[Value],
+        args: &[Arg],
         ret_tys: &[Type],
         conv: CallConv,
         variadic: bool,
@@ -940,7 +970,7 @@ impl FunctionBuilder {
     pub fn call_value(
         &mut self,
         address: Value,
-        args: &[Value],
+        args: &[Arg],
         ret_tys: &[Type],
         conv: CallConv,
         variadic: bool,
@@ -952,7 +982,7 @@ impl FunctionBuilder {
     fn push_call(
         &mut self,
         callee: Callee,
-        args: &[Value],
+        args: &[Arg],
         ret_tys: &[Type],
         conv: CallConv,
         variadic: bool,
@@ -973,14 +1003,23 @@ impl FunctionBuilder {
         let result_class_ids: Vec<ClassId> = ret_vals.iter().map(|v| v.0).collect();
 
         // Derive argument types from the egraph's per-class type info.
-        let arg_tys: Vec<Type> = args.iter().map(|v| self.type_of(*v)).collect();
+        let arg_tys: Vec<ArgType> = args
+            .iter()
+            .map(|arg| match *arg {
+                Arg::Value(v) => ArgType::Value(self.type_of(v)),
+                Arg::CopyOf { bytes, .. } => ArgType::Copy { bytes },
+            })
+            .collect();
 
         let line = self.egraph.line;
         let block = self.current_block_mut();
         block.ops.push(EffectfulOp::Call {
             line,
             callee,
-            args: args.iter().map(|v| EffOperand::Class(v.0)).collect(),
+            args: args
+                .iter()
+                .map(|arg| EffOperand::Class(arg.value().0))
+                .collect(),
             arg_tys,
             ret_tys: ret_tys.to_vec(),
             results: result_class_ids
@@ -1329,7 +1368,7 @@ mod tests {
         );
         let func = result.unwrap();
         assert_eq!(func.name, "add");
-        assert_eq!(func.param_types, vec![Type::I64, Type::I64]);
+        assert_eq!(func.param_types, [Type::I64.into(), Type::I64.into()]);
         assert_eq!(func.return_types, vec![Type::I64]);
         assert!(func.is_well_formed());
     }

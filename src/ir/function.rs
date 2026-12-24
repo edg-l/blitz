@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::machine_code::MachineCode;
 use crate::ir::op::ClassId;
@@ -149,7 +149,7 @@ impl BasicBlock {
 #[derive(Clone)]
 pub struct Function {
     pub name: String,
-    pub param_types: Vec<Type>,
+    pub param_types: Vec<ArgType>,
     pub return_types: Vec<Type>,
     pub conv: CallConv,
     pub blocks: Vec<BasicBlock>,
@@ -194,7 +194,11 @@ impl Function {
     }
 
     /// Create a new function with no blocks.
-    pub fn new(name: impl Into<String>, param_types: Vec<Type>, return_types: Vec<Type>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        param_types: Vec<ArgType>,
+        return_types: Vec<Type>,
+    ) -> Self {
         Self {
             name: name.into(),
             param_types,
@@ -301,7 +305,7 @@ mod tests {
 
     #[test]
     fn function_single_block() {
-        let mut f = Function::new("foo", vec![Type::I64], vec![Type::I64]);
+        let mut f = Function::new("foo", vec![Type::I64.into()], vec![Type::I64]);
         let mut bb0 = BasicBlock::new(0, vec![]);
         bb0.ops.push(ret());
         f.blocks.push(bb0);

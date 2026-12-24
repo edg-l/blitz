@@ -294,7 +294,8 @@ fn relieve_points(round: &Round, scan: &BlockScan, plan: &mut PlanBuilder) {
     if any {
         return;
     }
-    for _ in 0..round.req.points {
+    let mut left = round.req.points;
+    while left > 0 {
         // The larger excess first, and XMM on a tie.
         let (sweep, overshoot) = match (gpr.next(Count::WithResult), xmm.next(Count::WithResult)) {
             (Some(g), Some(x)) if g.excess > x.excess => (&mut gpr, g),
@@ -303,6 +304,7 @@ fn relieve_points(round: &Round, scan: &BlockScan, plan: &mut PlanBuilder) {
             (None, None) => return,
         };
         let victims = relieve(round, scan, overshoot, plan);
+        left -= usize::from(!victims.is_empty());
         sweep.pass(scan, overshoot, &victims);
     }
 }

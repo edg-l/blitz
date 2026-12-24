@@ -24,8 +24,10 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
 
 mod asm;
 mod atomics;
+mod convention;
 mod describe;
 mod instructions;
+use convention::Returning;
 use describe::SourceTypes;
 mod initialize;
 use initialize::Statics;
@@ -107,30 +109,10 @@ impl Codegen {
 
         // Register extern declarations so they are callable with type-checking.
         for ext in &program.extern_decls {
-            // Code of another compiler would look for a struct elsewhere.
-            let is_defined = program.functions.iter().any(|func| func.name == ext.name);
-            for param_ty in &ext.ty.params {
-                if param_ty.is_struct() && !is_defined {
-                    return Err(err(
-                        ext.span,
-                        format!(
-                            "extern function '{}' cannot have struct parameters",
-                            ext.name
-                        ),
-                    ));
-                }
-            }
             fn_signatures.insert(ext.name.clone(), ext.ty.clone());
         }
 
         for func in &program.functions {
-            // Error on struct return types
-            if func.return_type.is_struct() {
-                return Err(err(
-                    func.span,
-                    format!("function '{}' cannot have struct return type", func.name),
-                ));
-            }
             let declared = fn_signatures.get(&func.name).map(|sig| sig.conv);
             if declared.is_some_and(|conv| conv != func.conv) {
                 return Err(err(
@@ -238,12 +220,15 @@ impl Codegen {
             }
         }
 
+        let declared = Declared {
+            functions: &fn_signatures,
+            structs: &struct_registry,
+            globals: &global_types,
+        };
         for func in &program.functions {
             functions.push(compile_fn(
                 func,
-                &fn_signatures,
-                &struct_registry,
-                &global_types,
+                declared,
                 &mut strings,
                 source_types.as_mut(),
             )?);
@@ -265,13 +250,33 @@ pub(super) struct LoopContext {
     pub(super) exit_block: BlockId,
 }
 
+/// What a whole file declares.
+#[derive(Clone, Copy)]
+pub(super) struct Declared<'b> {
+    pub(super) functions: &'b HashMap<String, FunctionType>,
+    pub(super) structs: &'b StructRegistry,
+    pub(super) globals: &'b HashMap<String, Global>,
+}
+
+/// Where a variable in memory is.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Storage {
+    Slot(StackSlot),
+    /// At the address the caller passed a parameter at.
+    Passed(Value),
+}
+
 pub(super) struct FnCtx<'b> {
     pub(super) builder: &'b mut FunctionBuilder,
     pub(super) locals: HashMap<String, Variable>,
     pub(super) local_types: HashMap<String, CType>,
-    pub(super) stack_slots: HashMap<String, (StackSlot, CType)>,
+    /// The variables that are in memory.
+    pub(super) in_memory: HashMap<String, (Storage, CType)>,
     pub(super) addressed_vars: HashSet<String>,
     pub(super) fn_return_type: CType,
+    returning: Returning,
+    /// Where a struct that is returned in memory goes.
+    pub(super) result_address: Option<Value>,
     pub(super) fn_signatures: &'b HashMap<String, FunctionType>,
     pub(super) struct_registry: &'b StructRegistry,
     pub(super) global_types: &'b HashMap<String, Global>,
@@ -292,10 +297,9 @@ impl<'b> FnCtx<'b> {
     fn new(
         builder: &'b mut FunctionBuilder,
         fn_return_type: CType,
-        fn_signatures: &'b HashMap<String, FunctionType>,
+        returning: Returning,
+        declared: Declared<'b>,
         addressed_vars: HashSet<String>,
-        struct_registry: &'b StructRegistry,
-        global_types: &'b HashMap<String, Global>,
         strings: &'b mut StringPool,
     ) -> Self {
         let entry = builder
@@ -305,12 +309,14 @@ impl<'b> FnCtx<'b> {
             builder,
             locals: HashMap::new(),
             local_types: HashMap::new(),
-            stack_slots: HashMap::new(),
+            in_memory: HashMap::new(),
             addressed_vars,
             fn_return_type,
-            fn_signatures,
-            struct_registry,
-            global_types,
+            returning,
+            result_address: None,
+            fn_signatures: declared.functions,
+            struct_registry: declared.structs,
+            global_types: declared.globals,
             loop_stack: Vec::new(),
             switches: Vec::new(),
             labels: BTreeMap::new(),
@@ -329,8 +335,8 @@ impl<'b> FnCtx<'b> {
 
     /// Makes `name` the object of type `ty` in `slot`.
     pub(super) fn bind_slot(&mut self, name: &str, ty: &CType, slot: StackSlot, param: bool) {
-        self.stack_slots
-            .insert(name.to_string(), (slot, ty.clone()));
+        self.in_memory
+            .insert(name.to_string(), (Storage::Slot(slot), ty.clone()));
         if let Some(types) = &mut self.source_types {
             let ty = types.id(ty, self.struct_registry);
             self.builder.describe_variable(name, ty, slot, param);

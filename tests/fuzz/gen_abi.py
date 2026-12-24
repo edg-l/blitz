@@ -6,7 +6,7 @@ functions at random and had never once produced an odd number of *stack*
 arguments underneath a libc call, which is how a stack-misalignment segfault
 survived a corpus of 400 seeds a shape. The space is finite, so it gets walked:
 
-    parameter count 0..25  x  {int, double, mixed}  x  {leaf, calls libc, busy}
+    parameter count 0..25  x  {int, double, mixed, structs}  x  {leaf, calls libc, busy}
                            x  {SysV, ms_abi}  x  {by name, through a pointer}
 
 Each axis earns its place.
@@ -28,6 +28,12 @@ the stack, half again the whole register file.
 same test as either pure form: a mixed signature consumes GPRs and SSE registers
 at different rates, so it puts an integer on the stack while SSE registers are
 still free.
+
+*Structs* are passed in one or two registers of either file, on the stack or through a
+pointer, as their size and members say, and one that does not fit the registers left goes
+to the stack as a whole while a later argument still gets them. Each program returns a
+struct as well, whose address can take the first argument register. The callee reports what
+did not arrive through a pointer, and 400 on are the members of the result.
 
 *Leaf or caller* decides whether the callee's own frame has to be aligned, and
 the caller variant makes its libc call **before** it checks its parameters. A
@@ -87,7 +93,27 @@ def dbl_value(i):
     return -v if i % 2 else v
 
 
-KINDS = ("int", "double", "mixed")
+# Every way the conventions class a struct: whole and broken eightbytes, one or two of them,
+# integers, floats and both, in one eightbyte and apart, nested, a union, and too large.
+STRUCTS = {
+    "tiny": ("char a, b, c;", ["a", "b", "c"]),
+    "both": ("long a; double b;", ["a", "b"]),
+    "doubles": ("double a, b;", ["a", "b"]),
+    "five": ("int a[5];", [f"a[{i}]" for i in range(5)]),
+    "floats": ("float a, b, c;", ["a", "b", "c"]),
+    "packed": ("float a; int b;", ["a", "b"]),
+    "big": ("long a, b; double c;", ["a", "b", "c"]),
+    "swapped": ("double a; char b;", ["a", "b"]),
+    "one": ("float a;", ["a"]),
+    "ints": ("int a, b, c;", ["a", "b", "c"]),
+    "nested": ("struct packed a; struct one b[2];", ["a.a", "a.b", "b[0].a", "b[1].a"]),
+    "shared": ("union { double a; int b; };", ["b"]),
+    "word": ("short a; char b[5];", ["a"] + [f"b[{i}]" for i in range(5)]),
+}
+
+# A kind of structs is where in the row of types its parameters start.
+STRUCT_KINDS = {"structs0": 0, "structs1": 5, "structs2": 10}
+KINDS = ("int", "double", "mixed", *STRUCT_KINDS)
 VARIANTS = ("leaf", "call", "busy")
 CONVENTIONS = {"": "", "_ms": "ms_abi"}
 WAYS = {"": False, "_ptr": True}
@@ -106,16 +132,62 @@ def param_types(kind, n):
         return ["int"] * n
     if kind == "double":
         return ["double"] * n
+    if kind in STRUCT_KINDS:
+        row = [f"struct {name}" for name in STRUCTS]
+        row[4:4], row[9:9] = ["int"], ["double"]
+        return [row[(STRUCT_KINDS[kind] + 3 * n + i) % len(row)] for i in range(n)]
     return ["int" if i % 2 == 0 else "double" for i in range(n)]
+
+
+def result_type(kind, n):
+    names = list(STRUCTS)
+    return f"struct {names[(STRUCT_KINDS[kind] + n) % len(names)]}" if kind in STRUCT_KINDS else "int"
+
+
+def members(ty, i):
+    """The members of parameter `i` of the struct type `ty`, and the value of each."""
+    names = STRUCTS[ty.removeprefix("struct ")][1]
+    return [(name, 1 + (5 * i + k) % 120) for k, name in enumerate(names)]
+
+
+def fill(ty, name, i):
+    """Statements that make `name` the value parameter `i` has."""
+    if not ty.startswith("struct "):
+        return [f"    {ty} {name} = {literal(ty, i)};"]
+    return [f"    {ty} {name};"] + [f"    {name}.{m} = {v};" for m, v in members(ty, i)]
+
+
+def differs(ty, name, i):
+    """Whether `name` is not the value parameter `i` has."""
+    if not ty.startswith("struct "):
+        return f"{name} != {literal(ty, i)}"
+    return " || ".join(f"{name}.{m} != {v}" for m, v in members(ty, i))
+
+
+def definitions(kind):
+    if kind not in STRUCT_KINDS:
+        return []
+    return [f"struct {name} {{ {body} }};" for name, body in order_structs()]
+
+
+def order_structs():
+    """The structs and their members, a nested one after those it holds."""
+    bodies = [(name, body) for name, (body, _) in STRUCTS.items()]
+    return sorted(bodies, key=lambda item: "struct " in item[1])
+
+
+# The value of the result of a function that returns a struct, as a parameter's number.
+RESULT = 77
 
 
 def literal(ty, i):
     return f"{int_value(i)}" if ty == "int" else f"{float(dbl_value(i)):.1f}"
 
 
-def busy_body(seed):
+def busy_body(seed, fail):
     """Two rows of values, each made from its neighbour round after round, and a check of
-    both sums. Returns the statements, given the statement that sets `seed`."""
+    both sums, whose failure `{fail}` reports. Returns the statements, given what `seed`
+    starts as."""
     ints = [3 + i for i in range(BUSY)]
     doubles = [1.0 + i for i in range(BUSY)]
     lines = [f"    unsigned int seed = {seed};"]
@@ -132,17 +204,25 @@ def busy_body(seed):
     int_sum = " + ".join(f"i{k}" for k in range(BUSY))
     double_sum = " + ".join(f"d{k}" for k in range(BUSY))
     lines += [
-        f"    if ({int_sum} != {sum(ints) % 2**32}u) {{ return 301; }}",
-        f"    if ({double_sum} != {sum(doubles)!r}) {{ return 302; }}",
+        f"    if ({int_sum} != {sum(ints) % 2**32}u) {{ {fail(301)} }}",
+        f"    if ({double_sum} != {sum(doubles)!r}) {{ {fail(302)} }}",
     ]
     return lines
 
 
 def callee_source(kind, n, variant, attribute):
     tys = param_types(kind, n)
-    params = ", ".join(f"{ty} p{i}" for i, ty in enumerate(tys)) or "void"
-    lines = ["extern int printf(char* fmt, ...);", ""]
-    lines.append(f"__attribute__(({attribute})) int callee({params}) {{")
+    ret = result_type(kind, n)
+    by_struct = kind in STRUCT_KINDS
+    params = ["int* wrong"] * by_struct + [f"{ty} p{i}" for i, ty in enumerate(tys)]
+    lines = ["extern int printf(char* fmt, ...);", *definitions(kind), ""]
+    lines.append(f"__attribute__(({attribute})) {ret} callee({', '.join(params) or 'void'}) {{")
+    if by_struct:
+        lines += fill(ret, "result", RESULT)
+
+    def fail(code):
+        return f"*wrong = {code}; return result;" if by_struct else f"return {code};"
+
     if variant == "call":
         # Before the checks, not after: the call clobbers every caller-saved
         # register, so a parameter the callee failed to preserve across it is
@@ -150,19 +230,25 @@ def callee_source(kind, n, variant, attribute):
         lines.append(f'    printf("%d\\n", {n});')
     if variant == "busy":
         # Zero, which only the caller knows.
-        lines += busy_body("p0 - " + str(int(float(literal(tys[0], 0)))) if tys else "0")
+        seed = "*wrong" if by_struct else "0"
+        if tys and not by_struct:
+            seed = "p0 - " + str(int(float(literal(tys[0], 0))))
+        lines += busy_body(seed, fail)
     for i, ty in enumerate(tys):
-        lines.append(f"    if (p{i} != {literal(ty, i)}) {{ return {i + 1}; }}")
-    return lines + ["    return 0;", "}"]
+        lines.append(f"    if ({differs(ty, f'p{i}', i)}) {{ {fail(i + 1)} }}")
+        if ty.startswith("struct "):
+            # A struct that was passed is the callee's to change, and the caller's stays.
+            lines += [f"    p{i}.{m} = 0;" for m, _ in members(ty, i)]
+    return lines + [f"    return {'result' if by_struct else '0'};", "}"]
 
 
-def through_source(tys, convention):
+def through_source(ret, tys, convention):
     """The function that calls what its first argument points to."""
     pointer = f"__attribute__(({convention})) *f" if convention else "*f"
     params = "".join(f", {ty} p{i}" for i, ty in enumerate(tys))
     args = ", ".join(f"p{i}" for i in range(len(tys)))
     return [
-        f"__attribute__((noinline)) int through(int ({pointer})({', '.join(tys) or 'void'}){params}) {{",
+        f"__attribute__((noinline)) {ret} through({ret} ({pointer})({', '.join(tys) or 'void'}){params}) {{",
         f"    return f({args});",
         "}",
         "",
@@ -171,18 +257,34 @@ def through_source(tys, convention):
 
 def caller_source(kind, n, convention, by_pointer):
     tys = param_types(kind, n)
-    args = ", ".join(literal(ty, i) for i, ty in enumerate(tys))
+    ret = result_type(kind, n)
+    by_struct = kind in STRUCT_KINDS
+    args = [literal(ty, i) for i, ty in enumerate(tys)]
+    if by_struct:
+        args = [f"v{i}" for i in range(n)]
+    args = ", ".join(["&wrong"] * by_struct + args)
     held = [f"int a{i}" for i in range(HELD_INTS)]
     held += [f"double x{i}" for i in range(HELD_DOUBLES)]
     call = f"callee({args})"
     if by_pointer:
         call = f"through({', '.join(filter(None, ['callee', args]))})"
-    lines = through_source(tys, convention) if by_pointer else []
+    signature = ["int*"] * by_struct + tys
+    lines = through_source(ret, signature, convention) if by_pointer else []
     lines += [
         f"__attribute__((noinline)) int hold({', '.join(held)}) {{",
-        f"    int r = {call};",
-        "    if (r != 0) { return r; }",
     ]
+    if by_struct:
+        for i, ty in enumerate(tys):
+            lines += fill(ty, f"v{i}", i)
+        lines += ["    int wrong = 0;", f"    {ret} r = {call};"]
+        lines += ["    if (probe_lost != 0) { return probe_lost; }"]
+        lines += ["    if (wrong != 0) { return wrong; }"]
+        for k, (m, v) in enumerate(members(ret, RESULT)):
+            lines.append(f"    if (r.{m} != {v}) {{ return {400 + k}; }}")
+        for i, ty in enumerate(tys):
+            lines.append(f"    if ({differs(ty, f'v{i}', i)}) {{ return {500 + i}; }}")
+    else:
+        lines += [f"    int r = {call};", "    if (r != 0) { return r; }"]
     for i in range(HELD_INTS):
         lines.append(f"    if (a{i} != {31 + i}) {{ return {100 + i}; }}")
     for i in range(HELD_DOUBLES):
@@ -212,7 +314,7 @@ def header(kind, n, variant, convention, by_pointer):
         f"// {n} {kind} parameter(s), callee {does[variant]}{' and is ms_abi' if convention else ''}.",
         f"// It is called {'through a pointer' if by_pointer else 'by its name'}.",
         "// The callee returns the 1-based index of the first argument that did",
-        "// not arrive intact, so a failure names the argument.",
+        "// not arrive intact, or reports it, so a failure names the argument.",
         "//",
         "// Free of undefined behavior by construction: every argument is a",
         "// constant, the doubles hold exact values, and nothing is read",
@@ -228,9 +330,11 @@ def program(kind, n, variant, convention, by_pointer):
     attribute = ", ".join(filter(None, ["noinline", convention]))
     callee = callee_source(kind, n, variant, attribute)
     prototype = next(line for line in callee if " callee(" in line).replace(" {", ";")
-    main = ["extern int printf(char* fmt, ...);", prototype, ""] + caller_source(
-        kind, n, convention, by_pointer
-    )
+    main = ["extern int printf(char* fmt, ...);"]
+    if kind in STRUCT_KINDS:
+        # tests/abi/probe.S writes the register it lost here, the result being a struct.
+        main += ["int probe_lost;", "//STRUCTS"]
+    main += [prototype, ""] + caller_source(kind, n, convention, by_pointer)
     return header(kind, n, variant, convention, by_pointer), callee, main
 
 
@@ -262,7 +366,10 @@ def main():
                 head, callee, main = program(
                     kind, n, variant, CONVENTIONS[suffix], WAYS[way]
                 )
-                parts = {"": head + callee + [""] + main}
+                structs = definitions(kind)
+                whole = [line for line in main if line != "//STRUCTS"]
+                parts = {"": head + callee + [""] + whole}
+                main = [s for line in main for s in (structs if line == "//STRUCTS" else [line])]
                 if args.split:
                     parts = {".callee": callee, ".main": head + main}
                 for part, lines in parts.items():

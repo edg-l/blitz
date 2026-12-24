@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use smallvec::smallvec;
 
 use crate::egraph::enode::ENode;
+use crate::ir::call_conv::ArgType;
 use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
-use crate::ir::function::{BasicBlock, Function};
-use crate::ir::op::{ClassId, Op, PureOp};
+use crate::ir::function::{BasicBlock, Function, StackSlotData};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::types::Type;
 
 use crate::ir::source::{Scope, ScopeId, ScopeKind};
 
@@ -50,6 +52,63 @@ fn collect_produced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
         .collect()
 }
 
+/// Makes the copies of memory that the call `ops[op_idx]` of `block_idx` passes, each in a
+/// new stack slot whose address the call then passes as a value. Returns the call's new index.
+fn make_copies(caller: &mut Function, block_idx: usize, op_idx: usize) -> usize {
+    let EffectfulOp::Call {
+        line,
+        args,
+        arg_tys,
+        ..
+    } = &mut caller.blocks[block_idx].ops[op_idx]
+    else {
+        panic!("op at [{block_idx}][{op_idx}] is not a call");
+    };
+    let line = *line;
+    let egraph = caller.egraph.as_mut().expect("caller must have an egraph");
+    let mut uid = egraph.fresh_effect_uid();
+    let mut copies = Vec::new();
+    for (arg, arg_ty) in args.iter_mut().zip(arg_tys) {
+        let ArgType::Copy { bytes } = *arg_ty else {
+            continue;
+        };
+        let slot = caller.stack_slots.len() as u32;
+        caller.stack_slots.push(StackSlotData {
+            size: bytes,
+            align: 8,
+        });
+        let from = arg.class();
+        let to = egraph.add_op(PseudoOp::StackAddr(slot), &[]);
+        for word in 0..bytes / 8 {
+            let mut at = |base: ClassId| {
+                let offset = egraph.add_op(PureOp::Iconst(i64::from(word) * 8, Type::I64), &[]);
+                EffOperand::Class(egraph.add_op(PureOp::Add, &[base, offset]))
+            };
+            let (load, store) = (at(from), at(to));
+            let word = EffOperand::Class(egraph.add_op(PseudoOp::LoadResult(uid, Type::I64), &[]));
+            uid += 1;
+            copies.push(EffectfulOp::Load {
+                addr: load,
+                ty: Type::I64,
+                result: word,
+                within: None,
+                line,
+            });
+            copies.push(EffectfulOp::Store {
+                addr: store,
+                val: word,
+                ty: Type::I64,
+                line,
+            });
+        }
+        *arg = EffOperand::Class(to);
+        *arg_ty = ArgType::Value(Type::I64);
+    }
+    let call = op_idx + copies.len();
+    caller.blocks[block_idx].ops.splice(op_idx..op_idx, copies);
+    call
+}
+
 /// Copies `callee` into the caller for the call at `ops[op_idx]` of `block_idx`: its stack
 /// slots, its machine code, its scopes and its values. Returns its blocks, which are not
 /// yet the caller's and still end in the callee's returns.
@@ -92,7 +151,7 @@ fn import_body(
 /// Inlines the call `block_idx` ends with, right before a return of its result. The
 /// callee's returns are then the caller's, so a tail call in the callee is one here.
 pub fn inline_tail_call(caller: &mut Function, block_idx: usize, callee: &Function) {
-    let call = caller.blocks[block_idx].ops.len() - 2;
+    let call = make_copies(caller, block_idx, caller.blocks[block_idx].ops.len() - 2);
     let body = import_body(caller, block_idx, call, callee);
     let ops = &mut caller.blocks[block_idx].ops;
     ops.truncate(call);
@@ -110,6 +169,7 @@ pub fn inline_tail_call(caller: &mut Function, block_idx: usize, callee: &Functi
 /// `block_idx` and `op_idx` identify the Call op within the caller's blocks.
 /// `callee` is a cloned copy of the function being inlined.
 pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, callee: &Function) {
+    let op_idx = make_copies(caller, block_idx, op_idx);
     // Extract the Call op details.
     let call_op = &caller.blocks[block_idx].ops[op_idx];
     let (call_args, ret_tys, call_results) = match call_op {

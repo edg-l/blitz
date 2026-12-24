@@ -1358,15 +1358,18 @@ fn test_struct_undefined_error() {
 }
 
 #[test]
-fn test_struct_extern_param_error() {
-    let src = "
-        struct Foo {
-            int x;
-        };
-        extern void bad(struct Foo f);
-        int main() { return 0; }";
-    let result = compile_source(src);
-    assert!(result.is_err());
+fn test_struct_of_another_type_is_refused() {
+    let types = "struct a { int x; }; struct b { int x; };";
+    for body in [
+        "int f(struct a s) { return s.x; } int main() { struct b t; t.x = 1; return f(t); }",
+        "struct a f(struct b t) { return t; } int main() { return 0; }",
+        "int f(struct a s) { return s.x; } int main() { return f(1); }",
+        "int main() { struct a s; struct b t; s.x = t.x = 1; return (s.x ? s : t).x; }",
+        "struct c f(void); int main() { f(); return 0; }",
+    ] {
+        let source = format!("{types} {body}");
+        assert!(compile_source(&source).is_err(), "{body}");
+    }
 }
 
 /// A definition with no caller in its own translation unit must survive

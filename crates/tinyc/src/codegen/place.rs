@@ -11,7 +11,7 @@ use crate::error::TinyErr;
 use crate::lexer::Span;
 
 use super::structs::{emit_struct_copy, resolve_field};
-use super::{FnCtx, err};
+use super::{FnCtx, Storage, err};
 
 /// An object an lvalue designates.
 pub(super) enum Place {
@@ -65,9 +65,8 @@ impl<'b> FnCtx<'b> {
         let span = sexpr.span;
         match &sexpr.expr {
             Expr::Var(name) => {
-                if let Some((slot, ty)) = self.stack_slots.get(name) {
-                    let (slot, ty) = (*slot, ty.clone());
-                    Ok(Place::memory(self.builder.stack_addr(slot), &ty))
+                if let Some(addr) = self.address_of(name) {
+                    Ok(Place::memory(addr, &self.in_memory[name].1))
                 } else if let Some(&var) = self.locals.get(name) {
                     Ok(Place::Local(var, self.local_types[name].clone()))
                 } else if let Some(global) = self.global_types.get(name) {
@@ -130,8 +129,17 @@ impl<'b> FnCtx<'b> {
         }
     }
 
+    /// The address of the variable `name`, if it is in memory.
+    pub(super) fn address_of(&mut self, name: &str) -> Option<Value> {
+        let (storage, _) = self.in_memory.get(name)?;
+        Some(match *storage {
+            Storage::Slot(slot) => self.builder.stack_addr(slot),
+            Storage::Passed(addr) => addr,
+        })
+    }
+
     pub(super) fn names_variable(&self, name: &str) -> bool {
-        self.stack_slots.contains_key(name)
+        self.in_memory.contains_key(name)
             || self.locals.contains_key(name)
             || self.global_types.contains_key(name)
     }

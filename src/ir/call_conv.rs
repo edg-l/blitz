@@ -1,4 +1,6 @@
-//! Which calling convention a function or a call follows.
+//! Which calling convention a function or a call follows, and how it passes one argument.
+
+use crate::ir::types::Type;
 
 /// How arguments, results and registers cross a call.
 ///
@@ -20,4 +22,37 @@ pub enum CallConv {
         /// Whether the processor pushes an error code for this vector, as for a page fault.
         error_code: bool,
     },
+}
+
+/// How a signature passes one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgType {
+    /// A value, in a register while there are some left and on the stack after.
+    Value(Type),
+    /// A copy of this many bytes of memory, on the stack whatever registers are left. For a
+    /// struct the ABI does not pass in registers (System V AMD64 ABI 3.2.3, class MEMORY).
+    ///
+    /// The caller gives the address of what is copied, and the parameter is the address of
+    /// the copy, which is the callee's to change. A multiple of 8, aligned to 8.
+    Copy { bytes: u32 },
+}
+
+impl ArgType {
+    /// The type of the value that stands for the argument in the IR, an address for a copy.
+    pub fn ty(&self) -> Type {
+        match self {
+            ArgType::Value(ty) => ty.clone(),
+            ArgType::Copy { .. } => Type::I64,
+        }
+    }
+
+    pub fn is_copy(&self) -> bool {
+        matches!(self, ArgType::Copy { .. })
+    }
+}
+
+impl From<Type> for ArgType {
+    fn from(ty: Type) -> Self {
+        ArgType::Value(ty)
+    }
 }

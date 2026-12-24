@@ -185,7 +185,7 @@ fn every_byte(func: &Function) -> bool {
     static BYTES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| std::env::var("BLITZ_VERIFY_SEED").is_ok_and(|s| s.trim() == "bytes"))
         && func.param_types.len() <= 2
-        && func.param_types.iter().all(|t| *t == Type::I8)
+        && func.param_types.iter().all(|t| t.ty() == Type::I8)
 }
 
 /// What `func` returns for each value of its 8-bit parameters, the first in the
@@ -421,7 +421,7 @@ impl<'a> Shape<'a> {
             return Value::Int(seed >> (8 * i) & 0xff);
         }
         let h = digest(&(seed, "param", i));
-        let ty = &self.func.param_types[i];
+        let ty = &self.func.param_types[i].ty();
         if self.pointers.contains(&(i as u32)) && *ty == Type::I64 && h & 15 != 0 {
             const NEAR: [u64; 8] = [0, 4, 8, 12, 16, 24, 64, 1];
             let near = NEAR[(h >> 8) as usize % NEAR.len()];

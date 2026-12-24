@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::compile::CompileOptions;
+use crate::ir::call_conv::ArgType;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
@@ -241,6 +242,9 @@ pub fn topological_order(
     result
 }
 
+/// The most bytes of memory passed by copy that inlining turns into loads and stores.
+const MAX_INLINE_COPY: u32 = 128;
+
 /// Decide whether a callee should be inlined.
 pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptions) -> bool {
     if callee.noinline {
@@ -253,6 +257,15 @@ pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptio
         return false;
     }
     if callee.blocks.is_empty() {
+        return false;
+    }
+
+    // Each eight bytes of a copy are a load and a store in the caller.
+    let copied = callee.param_types.iter().map(|param| match param {
+        ArgType::Copy { bytes } => *bytes,
+        ArgType::Value(_) => 0,
+    });
+    if copied.sum::<u32>() > MAX_INLINE_COPY {
         return false;
     }
 

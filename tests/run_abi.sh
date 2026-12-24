@@ -45,7 +45,8 @@ if [ "${1:-}" = --one ]; then
     expected=$(sed -n 's,^// OUTPUT: ,,p' "$main")
     export CC TINYC
     convention=$(grep -q ms_abi "$main" && echo -DMS_ABI)
-    "$CC" $convention -c "$ROOT/tests/abi/probe.S" -o "$dir/probe.o" || echo "FAIL $name: probe"
+    structs=$(grep -q probe_lost "$main" && echo -DSTRUCTS)
+    "$CC" $convention $structs -c "$ROOT/tests/abi/probe.S" -o "$dir/probe.o" || echo "FAIL $name: probe"
     for half in main callee; do
         "$CC" -O2 -w -fno-builtin -c "$stem.$half.c" -o "$dir/$half.cc.o" || echo "FAIL $name: cc"
     done

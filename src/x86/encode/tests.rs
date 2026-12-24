@@ -1605,3 +1605,15 @@ fn scalar_float_operations_from_memory() {
         check(&e.buf, bytes);
     }
 }
+
+#[test]
+fn push_from_memory() {
+    let encoded = |base: Reg, disp: i32| {
+        let mut e = Encoder::new();
+        e.encode_push_m(&Addr::new(Some(base), None, 1, disp));
+        e.buf
+    };
+    assert_eq!(encoded(Reg::RAX, 0), [0xff, 0x30]);
+    assert_eq!(encoded(Reg::R11, 16), [0x41, 0xff, 0x73, 0x10]);
+    assert_eq!(encoded(Reg::RSP, 8), [0xff, 0x74, 0x24, 0x08]);
+}

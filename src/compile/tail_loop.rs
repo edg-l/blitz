@@ -13,9 +13,11 @@
 
 use crate::egraph::egraph::EGraph;
 use crate::inline::remap::RemapContext;
+use crate::ir::call_conv::ArgType;
 use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, PureOp};
+use crate::ir::types::Type;
 use crate::trace;
 
 use super::escape::frame_escapes;
@@ -62,12 +64,15 @@ fn is_self_tail_call(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> b
     };
     *callee == func.name
         && *arg_tys == func.param_types
+        // A copy is made for the call, and the jump that replaces it makes none.
+        && !arg_tys.iter().any(ArgType::is_copy)
         && returns_call_result(egraph, vals, results)
 }
 
 /// Copies `func` with its body behind an entry block that only passes the parameters
 /// on, and returns the copy with the id of the block that receives them.
 fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
+    let param_types: Vec<Type> = func.param_types.iter().map(ArgType::ty).collect();
     let mut looped = Function::new(
         func.name.clone(),
         func.param_types.clone(),
@@ -83,7 +88,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
     let header = entry + 1;
     let mut graph = EGraph::new();
     let mut header_params: Vec<ClassId> = Vec::new();
-    for (index, ty) in (0u32..).zip(&func.param_types) {
+    for (index, ty) in (0u32..).zip(&param_types) {
         looped
             .param_class_ids
             .push(graph.add_op(PureOp::Param(index, ty.clone()), &[]));
@@ -93,7 +98,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
     let mut remap = RemapContext::new(&looped, func, &header_params, None);
     remap.import_egraph(&mut graph, egraph);
     looped.blocks.extend(remap.remap_blocks(func));
-    looped.blocks[1].param_types = func.param_types.clone();
+    looped.blocks[1].param_types = param_types;
     looped.blocks[0].ops.push(EffectfulOp::Jump {
         target: header,
         args: TermArgs::classes(looped.param_class_ids.iter().copied()),

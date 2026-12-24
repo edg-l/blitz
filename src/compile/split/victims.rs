@@ -111,8 +111,11 @@ enum Rejection {
     /// The allocator leaves it in a slot where it does not fit, and could not leave a
     /// reload of it there.
     PassedOnStack,
-    /// It lives in EFLAGS.
-    Flags,
+    /// The instruction at the point reads it, so a reload of it is live there too.
+    ReadHere,
+    /// It lives in EFLAGS, or is the pair of a value and the flags, which only a projection
+    /// takes apart.
+    NotARegister,
 }
 
 fn rejection(
@@ -127,6 +130,12 @@ fn rejection(
     }
     if round.req.stack_args.contains(vreg) {
         return Some(Rejection::PassedOnStack);
+    }
+    if let Some(inst) = scan.schedule.get(inst_idx)
+        && inst.operands.contains(&vreg)
+        && !scan.live[inst_idx + 1].contains(vreg)
+    {
+        return Some(Rejection::ReadHere);
     }
     // A value with no definition here flows through the block. A split across
     // blocks stores it where it is defined.
@@ -149,7 +158,7 @@ fn rejection(
         .class_to_vreg
         .vreg_to_class(vreg, scan.point(inst_idx))?;
     let ty = &egraph.class(egraph.find_immutable(class)).ty;
-    (*ty == Type::Flags).then_some(Rejection::Flags)
+    matches!(ty, Type::Flags | Type::Pair(..)).then_some(Rejection::NotARegister)
 }
 
 /// Plans the splits that bring one point back within its budget, and returns the values

@@ -492,6 +492,10 @@ pub enum MachInst {
     Push {
         src: Operand,
     },
+    /// Pushes the eight bytes at `addr`.
+    PushM {
+        addr: Addr,
+    },
     Pop {
         dst: Operand,
     },
@@ -977,7 +981,7 @@ impl MachInst {
     /// returns.
     pub fn stack_growth(&self) -> Option<i32> {
         match self {
-            MachInst::Push { .. } => Some(8),
+            MachInst::Push { .. } | MachInst::PushM { .. } => Some(8),
             MachInst::Pop { .. } => Some(-8),
             MachInst::SubRI {
                 dst: Operand::Reg(Reg::RSP),
@@ -1097,7 +1101,7 @@ impl MachInst {
             MachInst::MovsdMR { .. } => Vec::new(),
             MachInst::MovdquMR { .. } => Vec::new(),
             MachInst::MovssMR { .. } => Vec::new(),
-            MachInst::Push { src: _ } => Vec::new(),
+            MachInst::Push { .. } | MachInst::PushM { .. } => Vec::new(),
             MachInst::Pop { dst } => collect(&[dst]),
             MachInst::Idiv { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::Div { .. } => vec![Reg::RAX, Reg::RDX],
@@ -1272,6 +1276,7 @@ impl MachInst {
                 v
             }
             MachInst::Push { src } => collect(&[src]),
+            MachInst::PushM { addr } => addr_regs(addr),
             MachInst::Pop { dst: _ } => Vec::new(),
             MachInst::Idiv { src, .. } => {
                 let mut v = collect(&[src]);

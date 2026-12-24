@@ -378,10 +378,7 @@ impl Site<'_> {
             .iter()
             .filter_map(|l| match l {
                 ArgLoc::Reg(r) => Some(*r),
-                ArgLoc::Stack { .. } => None,
-                ArgLoc::Address { .. } => {
-                    unreachable!("no call is made as an interrupt, which `check_abi` establishes")
-                }
+                ArgLoc::Stack { .. } | ArgLoc::Address { .. } => None,
             })
             .collect();
 
@@ -491,7 +488,7 @@ impl Site<'_> {
     /// Where each argument is before the call.
     ///
     /// One the ABI passes on the stack is pushed, and a push can read memory, so
-    /// the allocator may leave it in its frame slot. That is what lets a call
+    /// the allocator may leave it, or the address of what is copied, in its frame slot. That is what lets a call
     /// with 14 arguments fit: the barrier reads all of them at one instruction.
     fn argument_sources(&self, locs: &[ArgLoc]) -> Result<Vec<ArgSrc>, CompileError> {
         locs.iter()
@@ -499,7 +496,7 @@ impl Site<'_> {
             .map(|(i, loc)| {
                 let slot = self.role(i).and_then(|v| self.ctx.regs.slot(v));
                 match (loc, slot) {
-                    (ArgLoc::Stack { .. }, Some(slot)) => {
+                    (ArgLoc::Stack { .. } | ArgLoc::Address { .. }, Some(slot)) => {
                         Ok(ArgSrc::Mem(spill_addr(self.ctx.frame, slot as i32)))
                     }
                     _ => self.role_reg(i, &format!("argument {i}")).map(ArgSrc::Reg),

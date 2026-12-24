@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
+use crate::ir::op::{Op, PureOp};
 use crate::trace;
 use crate::x86::reg::RegClass;
 
@@ -155,12 +156,13 @@ impl Attempt<'_> {
         let mut chosen = cheapest_cover(&relief, &self.weighted_references(&candidates));
         if chosen.is_empty() {
             let unmarked = self.unmarked_params();
+            let pairs: BTreeSet<VReg> = self.pairs().collect();
             chosen = uncoloured
                 .into_iter()
                 .filter(|&v| interference.graph.reg_class[v] == class)
                 .map(|v| VReg(v as u32))
                 .filter(|v| !self.spilled.contains(v) && !unmarked.contains(v))
-                .filter(|v| !self.division_pairs().any(|pair| pair == *v))
+                .filter(|v| !pairs.contains(v))
                 .map(|v| v.0 as usize)
                 .collect();
         }
@@ -174,17 +176,19 @@ impl Attempt<'_> {
     fn not_spillable(&self) -> BTreeSet<VReg> {
         let params = self.block_params.iter().flatten().map(|v| VReg(v as u32));
         params
-            .chain(self.division_pairs())
+            .chain(self.pairs())
             .chain(self.spilled.iter().copied())
             .collect()
     }
 
-    /// The pairs that hold no register (`Op::result_in_fixed_regs`).
-    fn division_pairs(&self) -> impl Iterator<Item = VReg> + '_ {
+    /// The pairs of a value and the flags, or of a division's two results. Only the
+    /// projections right behind the instruction take one apart, and its store would go behind
+    /// those.
+    fn pairs(&self) -> impl Iterator<Item = VReg> + '_ {
         let insts = self.schedules.iter().flatten();
         insts
-            .filter(|inst| inst.op.result_in_fixed_regs())
-            .map(|inst| inst.dst)
+            .filter(|inst| matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1)))
+            .map(|inst| inst.operands[0])
     }
 
     /// The block parameters some block takes without a marker in its schedule. The

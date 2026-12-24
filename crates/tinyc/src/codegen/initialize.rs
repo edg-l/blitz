@@ -31,8 +31,9 @@ impl FnCtx<'_> {
         self.declare_variable(name, ty);
         if ty.is_array() || ty.is_struct() {
             let Some(items) = init else { return Ok(()) };
-            let (slot, _) = self.stack_slots[name];
-            let addr = self.builder.stack_addr(slot);
+            let addr = self
+                .address_of(name)
+                .expect("an array or a struct is in memory");
             return self.initialize_object(addr, ty, items);
         }
         let value = match init {
@@ -43,9 +44,8 @@ impl FnCtx<'_> {
             Some([]) => Some(self.zero_of(ty)),
             None => None,
         };
-        if let Some(&(slot, _)) = self.stack_slots.get(name) {
+        if let Some(addr) = self.address_of(name) {
             if let Some(value) = value {
-                let addr = self.builder.stack_addr(slot);
                 self.store_object(addr, ty, value);
             }
         } else {
@@ -57,7 +57,7 @@ impl FnCtx<'_> {
 
     /// Gives the variable `name` its storage. It hides the one that had the name.
     pub(super) fn declare_variable(&mut self, name: &str, ty: &CType) {
-        self.stack_slots.remove(name);
+        self.in_memory.remove(name);
         self.locals.remove(name);
         self.local_types.remove(name);
         let is_aggregate = ty.is_array() || ty.is_struct();

@@ -1,0 +1,13 @@
+A self call that passes a struct becomes a jump, which makes no copy.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/compile/tail_loop.rs
++++ b/src/compile/tail_loop.rs
+@@ -65,7 +65,6 @@ fn is_self_tail_call(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> b
+     *callee == func.name
+         && *arg_tys == func.param_types
+         // A copy is made for the call, and the jump that replaces it makes none.
+-        && !arg_tys.iter().any(ArgType::is_copy)
+         && returns_call_result(egraph, vals, results)
+ }
+ 

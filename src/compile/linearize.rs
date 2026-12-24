@@ -826,7 +826,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut func = function("f", blocks);
-        func.param_types = vec![Type::I64; param_class_ids.len()];
+        func.param_types = vec![Type::I64.into(); param_class_ids.len()];
         func.param_class_ids = param_class_ids;
         func
     }

@@ -3,7 +3,7 @@ use smallvec::{SmallVec, smallvec};
 use super::machine_code::AsmOp;
 use super::source::Line;
 use crate::egraph::extract::VReg;
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -448,7 +448,7 @@ pub enum EffectfulOp {
     Call {
         callee: Callee,
         args: Vec<EffOperand>,
-        arg_tys: Vec<Type>,
+        arg_tys: Vec<ArgType>,
         ret_tys: Vec<Type>,
         results: Vec<EffOperand>,
         /// The callee's calling convention.

@@ -29,7 +29,11 @@ fn iconst(dst: u32) -> ScheduledInst {
 }
 
 fn read(dst: u32, src: u32) -> ScheduledInst {
-    inst(dst, Op::Pure(PureOp::Proj0), &[src])
+    let widen = MachOp::X86Movzx {
+        from: Type::I8,
+        to: Type::I64,
+    };
+    inst(dst, Op::Mach(widen), &[src])
 }
 
 fn add(dst: u32, operands: &[u32]) -> ScheduledInst {

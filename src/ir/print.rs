@@ -1,6 +1,6 @@
 use crate::egraph::extract::{ClassVRegMap, ExtractionResult};
 use crate::egraph::unionfind::UnionFind;
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
@@ -326,6 +326,13 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
     }
 }
 
+fn arg_type_name(arg: &ArgType) -> String {
+    match arg {
+        ArgType::Value(ty) => format!("{ty:?}"),
+        ArgType::Copy { bytes } => format!("copy of {bytes} bytes"),
+    }
+}
+
 /// Names a convention that is not the usual one, after `before`.
 fn conv_name(conv: CallConv, before: &str) -> String {
     match conv {
@@ -338,7 +345,7 @@ fn conv_name(conv: CallConv, before: &str) -> String {
 
 /// Print the complete IR for a function given pre-computed printable blocks.
 pub fn print_function_ir(func: &Function, blocks: &[PrintableBlock], names: &ValueNames) -> String {
-    let param_types_str: Vec<String> = func.param_types.iter().map(|t| format!("{t:?}")).collect();
+    let param_types_str: Vec<String> = func.param_types.iter().map(arg_type_name).collect();
     let mut out = format!(
         "function {}({}){}:\n",
         func.name,

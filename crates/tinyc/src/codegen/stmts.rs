@@ -1,44 +1,27 @@
-use std::collections::HashMap;
-
-use blitzgen::ir::builder::{FunctionBuilder, Variable};
-use blitzgen::ir::function::{Function, StackSlot};
-use blitzgen::ir::types::Type;
+use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
+use blitzgen::ir::function::Function;
 
 use crate::addr_analysis::find_addressed_vars;
-use crate::ast::{CType, FnDef, FunctionType, SpannedExpr, Stmt};
+use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
 use crate::error::TinyErr;
-use crate::layout::StructRegistry;
+use crate::lexer::Span;
 
+use super::convention::{Convention, Passing, Returning};
 use super::describe::SourceTypes;
 use super::structs::emit_struct_copy;
-use super::{FnCtx, Global, LoopContext, err};
+use super::{Declared, FnCtx, LoopContext, Storage, err};
 
 pub(super) fn compile_fn(
     fn_def: &FnDef,
-    fn_sigs: &HashMap<String, FunctionType>,
-    struct_registry: &StructRegistry,
-    global_types: &HashMap<String, Global>,
+    declared: Declared,
     strings: &mut super::StringPool,
     source_types: Option<&mut SourceTypes>,
 ) -> Result<Function, TinyErr> {
-    let param_ir_types: Vec<Type> = fn_def
-        .params
-        .iter()
-        .map(|(ty, _)| {
-            if ty.is_struct() {
-                Type::I64
-            } else {
-                ty.to_ir_type().unwrap()
-            }
-        })
-        .collect();
-    let ret_ir_types: Vec<Type> = fn_def
-        .return_type
-        .to_ir_type()
-        .map(|t| vec![t])
-        .unwrap_or_default();
-
-    let mut builder = FunctionBuilder::new(&fn_def.name, &param_ir_types, &ret_ir_types);
+    let signature = &declared.functions[&fn_def.name];
+    let convention = Convention::new(signature, &signature.params, declared.structs, fn_def.span)?;
+    let returns = convention.returning.types();
+    let mut builder =
+        FunctionBuilder::with_params(&fn_def.name, &convention.param_types(), &returns);
     // Debuggers show a function as starting where its body opens.
     builder.set_line(fn_def.body_span.line);
 
@@ -47,10 +30,9 @@ pub(super) fn compile_fn(
     let mut ctx = FnCtx::new(
         &mut builder,
         fn_def.return_type.clone(),
-        fn_sigs,
+        convention.returning.clone(),
+        declared,
         addressed_vars,
-        struct_registry,
-        global_types,
         strings,
     );
     ctx.source_types = source_types;
@@ -58,48 +40,17 @@ pub(super) fn compile_fn(
     if let Some(types) = &mut ctx.source_types
         && fn_def.return_type != CType::Void
     {
-        let ty = types.id(&fn_def.return_type, struct_registry);
+        let ty = types.id(&fn_def.return_type, declared.structs);
         ctx.builder.describe_return(ty);
     }
 
-    for ((ty, name), val) in fn_def.params.iter().zip(param_vals.iter()) {
-        if let Some(sn) = ty.struct_name() {
-            let struct_name = sn.to_owned();
-            let layout = struct_registry
-                .get(&struct_name)
-                .ok_or_else(|| err(fn_def.span, format!("unknown struct '{struct_name}'")))?;
-            let slot = ctx
-                .builder
-                .create_stack_slot(layout.byte_size, layout.alignment);
-            let dst_addr = ctx.builder.stack_addr(slot);
-            let src_addr = *val;
-            emit_struct_copy(&mut ctx, dst_addr, src_addr, &struct_name, fn_def.span)?;
-            ctx.bind_slot(name, ty, slot, true);
-        } else if ctx.lives_in_memory(name) {
-            let size = ty.bit_width() / 8;
-            let slot = ctx.builder.create_stack_slot(size, 8);
-            let addr = ctx.builder.stack_addr(slot);
-            ctx.builder.store(addr, *val);
-            ctx.bind_slot(name, ty, slot, true);
-        } else {
-            let var = ctx.builder.declare_var(ty.to_ir_type().unwrap());
-            ctx.builder.def_var(var, *val);
-            ctx.locals.insert(name.clone(), var);
-            ctx.local_types.insert(name.clone(), ty.clone());
-        }
-    }
+    ctx.receive_params(&fn_def.params, &convention, &param_vals, fn_def.span)?;
 
     compile_stmts(&mut ctx, &fn_def.body)?;
     ctx.finish_labels()?;
 
     if !ctx.is_terminated() {
-        if fn_def.return_type == CType::Void {
-            ctx.builder.ret(None);
-        } else {
-            let ir_ty = fn_def.return_type.to_ir_type().unwrap();
-            let zero = ctx.builder.iconst(0, ir_ty);
-            ctx.builder.ret(Some(zero));
-        }
+        ctx.return_zeros();
     }
 
     let mut func = builder
@@ -109,6 +60,62 @@ pub(super) fn compile_fn(
     func.conv = fn_def.conv;
     func.placement = fn_def.placement.clone();
     Ok(func)
+}
+
+impl FnCtx<'_> {
+    /// Makes a variable of each parameter from the values the function starts with.
+    fn receive_params(
+        &mut self,
+        params: &[(CType, String)],
+        convention: &Convention,
+        values: &[Value],
+        span: Span,
+    ) -> Result<(), TinyErr> {
+        let mut values = values.iter().copied();
+        let mut next = || values.next().expect("a value for each parameter of the IR");
+        if matches!(convention.returning, Returning::ByAddress) {
+            self.result_address = Some(next());
+        }
+        for ((ty, name), passing) in params.iter().zip(&convention.params) {
+            match passing {
+                Passing::Scalar(_) if self.lives_in_memory(name) => {
+                    let slot = self.builder.create_stack_slot(ty.bit_width() / 8, 8);
+                    let addr = self.builder.stack_addr(slot);
+                    self.builder.store(addr, next());
+                    self.bind_slot(name, ty, slot, true);
+                }
+                Passing::Scalar(scalar) => {
+                    let var = self.builder.declare_var(scalar.clone());
+                    self.builder.def_var(var, next());
+                    self.locals.insert(name.clone(), var);
+                    self.local_types.insert(name.clone(), ty.clone());
+                }
+                Passing::Parts(parts) => {
+                    let size = self.struct_registry.size_of(ty).next_multiple_of(8);
+                    let slot = self.builder.create_stack_slot(size, 8);
+                    let addr = self.builder.stack_addr(slot);
+                    let values: Vec<Value> = parts.iter().map(|_| next()).collect();
+                    self.store_parts(addr, parts, &values);
+                    self.bind_slot(name, ty, slot, true);
+                }
+                // Debuggers are told of slots only.
+                Passing::OnStack { .. } | Passing::ByAddress if self.source_types.is_some() => {
+                    let size = self.struct_registry.size_of(ty);
+                    let align = self.struct_registry.alignment_of(ty);
+                    let slot = self.builder.create_stack_slot(size, align);
+                    let addr = self.builder.stack_addr(slot);
+                    let struct_name = ty.struct_name().expect("a struct");
+                    emit_struct_copy(self, addr, next(), struct_name, span)?;
+                    self.bind_slot(name, ty, slot, true);
+                }
+                Passing::OnStack { .. } | Passing::ByAddress => {
+                    let passed = (Storage::Passed(next()), ty.clone());
+                    self.in_memory.insert(name.clone(), passed);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn compile_stmts(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyErr> {
@@ -141,7 +148,7 @@ type Shadowed = Vec<(
     String,
     Option<Variable>,
     Option<CType>,
-    Option<(StackSlot, CType)>,
+    Option<(Storage, CType)>,
 )>;
 
 /// Compile a nested block, restoring the bindings its declarations shadowed.
@@ -162,7 +169,7 @@ pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
                 name.clone(),
                 ctx.locals.get(name).copied(),
                 ctx.local_types.get(name).cloned(),
-                ctx.stack_slots.get(name).cloned(),
+                ctx.in_memory.get(name).cloned(),
             ));
         }
     }
@@ -188,8 +195,8 @@ pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
             None => ctx.local_types.remove(&name),
         };
         match slot {
-            Some(s) => ctx.stack_slots.insert(name.clone(), s),
-            None => ctx.stack_slots.remove(&name),
+            Some(s) => ctx.in_memory.insert(name.clone(), s),
+            None => ctx.in_memory.remove(&name),
         };
     }
     result
@@ -207,9 +214,7 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::Return(opt_expr, _span) => match opt_expr {
             Some(expr) => {
                 let (val, ty) = ctx.compile_expr(expr)?;
-                let ret_ty = ctx.fn_return_type.clone();
-                let converted = ctx.emit_convert(val, &ty, &ret_ty);
-                ctx.builder.ret(Some(converted));
+                ctx.compile_return(val, &ty, expr.span)?;
             }
             None => {
                 ctx.builder.ret(None);

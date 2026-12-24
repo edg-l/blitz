@@ -657,7 +657,7 @@ mod tests {
         let call = EffectfulOp::Call {
             callee: Callee::Symbol("g".to_string()),
             args: vec![EffOperand::Class(ClassId(0)), EffOperand::Class(ClassId(0))],
-            arg_tys: vec![Type::I64],
+            arg_tys: vec![Type::I64.into()],
             ret_tys: vec![],
             results: vec![],
             conv: CallConv::SysV,

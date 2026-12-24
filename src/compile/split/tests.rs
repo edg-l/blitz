@@ -506,3 +506,20 @@ fn a_store_goes_before_a_load_at_the_same_point() {
     });
     assert_eq!(spill_traffic(&f.apply(plan)[0]), [&STORE, &LOAD]);
 }
+
+#[test]
+fn a_value_the_overfull_instruction_reads_stays() {
+    // Sixteen values are live at the addition, one more than there are registers. The two it
+    // reads have been live the longest and would have to be reloaded for it.
+    let early = [iconst(0, 1), iconst(1, 2)];
+    let unused = (100..110).map(|v| iconst(v, 3));
+    let others: Vec<u32> = (2..16).collect();
+    let mut schedule: Vec<ScheduledInst> = early.into_iter().chain(unused).collect();
+    schedule.extend(others.iter().map(|&v| iconst(v, 4)));
+    let addition = schedule.len();
+    schedule.extend([add(20, 0, 1), proj0(21, 20), void_call(22, &others)]);
+    let plan = Fixture::new(vec![schedule]).plan();
+    let rewrites = &plan.rewrites;
+    assert!(!rewrites.is_empty());
+    assert!(rewrites.iter().all(|r| r.inst != addition), "{rewrites:?}");
+}

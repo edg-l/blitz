@@ -1,9 +1,9 @@
-use crate::ir::call_conv::CallConv;
+use crate::ir::call_conv::{ArgType, CallConv};
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::egraph::extract::VReg;
-use crate::ir::builder::{FunctionBuilder, Value};
+use crate::ir::builder::{Arg, FunctionBuilder, Value};
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -4280,4 +4280,107 @@ fn more_results_than_registers_are_refused() {
     assert!(!refused(CallConv::SysV, 2));
     assert!(refused(CallConv::SysV, 3));
     assert!(refused(CallConv::Win64, 2));
+}
+
+/// `mix(a, s, x, t, b..g)` with `s` of 24 bytes and `t` of 40, each changed by the function
+/// before it is read, and callers of it and of C's `cmix`.
+fn functions_with_copies() -> Vec<Function> {
+    let mut signature: Vec<ArgType> = vec![
+        Type::I64.into(),
+        ArgType::Copy { bytes: 24 },
+        Type::F64.into(),
+        ArgType::Copy { bytes: 40 },
+    ];
+    signature.extend(vec![Type::I64.into(); 6]);
+
+    let word = |b: &mut FunctionBuilder, at: Value, n: i64| {
+        let offset = b.iconst(8 * n, Type::I64);
+        b.add(at, offset)
+    };
+    let mut b = FunctionBuilder::with_params("mix", &signature, &[Type::I64]);
+    let p = b.params().to_vec();
+    let mut sum = b.float_to_int(p[2], Type::I64);
+    for (copy, words) in [(p[1], 3), (p[3], 5)] {
+        for n in 0..words {
+            let at = word(&mut b, copy, n);
+            let old = b.load(at, Type::I64);
+            let new = b.add(old, p[0]);
+            b.store(at, new);
+        }
+        for n in 0..words {
+            let at = word(&mut b, copy, n);
+            let read = b.load(at, Type::I64);
+            let scale = b.iconst(3 + n, Type::I64);
+            let scaled = b.mul(read, scale);
+            sum = b.add(sum, scaled);
+        }
+    }
+    for (n, &arg) in p[4..].iter().enumerate() {
+        let scale = b.iconst(20 + n as i64, Type::I64);
+        let scaled = b.mul(arg, scale);
+        sum = b.add(sum, scaled);
+    }
+    b.ret(Some(sum));
+    let mix = b.finalize().expect("finalize");
+
+    let caller = |name: &str, callee: &str| {
+        let types = [Type::I64, Type::I64, Type::F64];
+        let mut b = FunctionBuilder::new(name, &types, &[Type::I64]);
+        let p = b.params().to_vec();
+        let copy = |address, bytes| Arg::CopyOf { address, bytes };
+        let mut args = vec![Arg::Value(p[1])];
+        args.extend([copy(p[0], 24), Arg::Value(p[2]), copy(p[0], 40)]);
+        args.extend((0..6).map(|n| Arg::Value(b.iconst(n, Type::I64))));
+        let made = b.call_with(callee, &args, &[Type::I64], CallConv::SysV, false);
+        // What was copied is as it was.
+        let first = b.load(p[0], Type::I64);
+        let sum = b.add(made[0], first);
+        b.ret(Some(sum));
+        b.finalize().expect("finalize")
+    };
+    vec![mix, caller("calls_blitz", "mix"), caller("calls_c", "cmix")]
+}
+
+#[test]
+fn copies_of_memory_agree_with_cc() {
+    let c_main = r#"
+struct s { long v[3]; };
+struct t { long v[5]; };
+#define SIGNATURE (long a, struct s s, double x, struct t t, long b, long c, long d, long e, long f, long g)
+long mix SIGNATURE;
+long cmix SIGNATURE {
+    long sum = x;
+    for (int n = 0; n < 3; n++) { s.v[n] += a; sum += s.v[n] * (3 + n); }
+    for (int n = 0; n < 5; n++) { t.v[n] += a; sum += t.v[n] * (3 + n); }
+    return sum + b * 20 + c * 21 + d * 22 + e * 23 + f * 24 + g * 25;
+}
+long calls_blitz(long *, long, double);
+long calls_c(long *, long, double);
+int main(void) {
+    long m[5] = {5, 70, 900, 11000, 130000};
+    struct s s = {{5, 70, 900}};
+    struct t t = {{5, 70, 900, 11000, 130000}};
+    long want = cmix(7, s, 2.0, t, 0, 1, 2, 3, 4, 5);
+    if (mix(7, s, 2.0, t, 0, 1, 2, 3, 4, 5) != want) return 1;
+    if (calls_c(m, 7, 2.0) != want + 5) return 2;
+    if (calls_blitz(m, 7, 2.0) != want + 5) return 3;
+    return 0;
+}
+"#;
+    let apart = |mut functions: Vec<Function>| {
+        functions.iter_mut().for_each(|f| f.noinline = true);
+        functions
+    };
+    let inlined = functions_with_copies();
+    let cases = [
+        ("o0", CompileOptions::o0(), inlined.clone()),
+        ("o1", CompileOptions::default(), inlined.clone()),
+        ("o1_apart", CompileOptions::default(), apart(inlined)),
+    ];
+    for (name, opts, functions) in cases {
+        let obj = compile_module(functions, &opts).expect("compile");
+        if let Some(code) = link_and_run_obj(&format!("blitz_copies_{name}"), &obj, c_main) {
+            assert_eq!(code, 0, "{name}");
+        }
+    }
 }

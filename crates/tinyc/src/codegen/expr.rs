@@ -1,4 +1,4 @@
-use blitzgen::ir::builder::Value;
+use blitzgen::ir::builder::{Arg, Value};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::types::Type;
@@ -7,7 +7,7 @@ use crate::ast::{BinOp, CType, Expr, FunctionType, IntConst, SpannedExpr, UnaryO
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::structs::emit_struct_copy;
+use super::convention::{Convention, Passing, Returning};
 use super::{FnCtx, err};
 
 impl<'b> FnCtx<'b> {
@@ -569,7 +569,17 @@ impl<'b> FnCtx<'b> {
             };
             (Some(address), (**function).clone())
         };
-        let arg_vals = self.compile_args(&function, args, call_span)?;
+        let (values, types) = self.compile_args(&function, args, call_span)?;
+        let convention = Convention::new(&function, &types, self.struct_registry, call_span)?;
+        let returned_to = matches!(convention.returning, Returning::ByAddress)
+            .then(|| self.make_room(&function.ret));
+        let mut passed: Vec<Arg> = returned_to.into_iter().map(Arg::Value).collect();
+        for ((value, ty), passing) in values.into_iter().zip(&types).zip(&convention.params) {
+            match passing {
+                Passing::Scalar(_) => passed.push(Arg::Value(value)),
+                passing => self.pass_struct(value, ty, passing, &mut passed, call_span)?,
+            }
+        }
 
         let FunctionType {
             ret,
@@ -577,35 +587,36 @@ impl<'b> FnCtx<'b> {
             conv,
             ..
         } = function;
-        let ret_ir_tys: Vec<Type> = ret.to_ir_type().into_iter().collect();
+        let ret_types = convention.returning.types();
         let results = match (address, name) {
-            (None, Some(name)) => {
-                self.builder
-                    .call_with(name, &arg_vals, &ret_ir_tys, conv, variadic)
-            }
-            (Some(address), _) => {
-                self.builder
-                    .call_value(address, &arg_vals, &ret_ir_tys, conv, variadic)
-            }
+            (None, Some(name)) => self
+                .builder
+                .call_with(name, &passed, &ret_types, conv, variadic),
+            (Some(address), _) => self
+                .builder
+                .call_value(address, &passed, &ret_types, conv, variadic),
             (None, None) => unreachable!("a callee has a name or an address"),
         };
-        if ret == CType::Void {
-            let dummy = self.builder.iconst(0, Type::I32);
-            return Ok((dummy, CType::Int));
-        }
-        match results.first() {
-            Some(&result) => Ok((result, ret)),
-            None => Err(err(call_span, format!("a function returns {ret:?}"))),
-        }
+        Ok(match convention.returning {
+            Returning::Nothing => (self.builder.iconst(0, Type::I32), CType::Int),
+            Returning::Scalar(_) => (results[0], ret),
+            // The value of a struct is its address.
+            Returning::Parts(parts) => {
+                let addr = self.make_room(&ret);
+                self.store_parts(addr, &parts, &results);
+                (addr, ret)
+            }
+            Returning::ByAddress => (returned_to.expect("room was made"), ret),
+        })
     }
 
-    /// The arguments of a call of `function`, converted to its parameters' types.
+    /// The arguments of a call of `function`, converted to its parameters' types, and their types.
     fn compile_args(
         &mut self,
         function: &FunctionType,
         args: &[SpannedExpr],
         call_span: Span,
-    ) -> Result<Vec<Value>, TinyErr> {
+    ) -> Result<(Vec<Value>, Vec<CType>), TinyErr> {
         let expected = function.params.len();
         let fits = if function.variadic {
             args.len() >= expected
@@ -620,48 +631,27 @@ impl<'b> FnCtx<'b> {
             );
             return Err(err(call_span, msg));
         }
-        let mut arg_vals: Vec<Value> = Vec::new();
-        for (i, arg_expr) in args.iter().enumerate() {
+        let mut values = Vec::new();
+        let mut types = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let (value, ty) = self.compile_expr(arg)?;
             // Past the declared parameters there is no type to convert to, so
             // C17 6.5.2.2p7's default argument promotions apply instead: the
             // integer promotions, and `float` to `double`. An array has already
             // decayed at parse time.
-            let Some(param_ty) = function.params.get(i) else {
-                let (arg_val, arg_ty) = self.compile_expr(arg_expr)?;
-                if arg_ty.is_struct() {
-                    let msg = "passing a struct where the function has '...' is not supported";
-                    return Err(err(call_span, msg));
-                }
-                let (arg_val, arg_ty) = self.emit_promote(arg_val, &arg_ty);
-                let promoted = if arg_ty == CType::Float {
-                    self.emit_convert(arg_val, &arg_ty, &CType::Double)
-                } else {
-                    arg_val
-                };
-                arg_vals.push(promoted);
-                continue;
+            let to = match function.params.get(i) {
+                Some(param) => param.unqualified().clone(),
+                None if ty == CType::Float => CType::Double,
+                None if ty.is_struct() => ty.clone(),
+                None => ty.promoted(),
             };
-            if let Some(sn) = param_ty.struct_name() {
-                let struct_name = sn.to_owned();
-                let layout = self
-                    .struct_registry
-                    .get(&struct_name)
-                    .ok_or_else(|| err(call_span, format!("unknown struct '{struct_name}'")))?;
-                let byte_size = layout.byte_size;
-                let alignment = layout.alignment;
-                let tmp_slot = self.builder.create_stack_slot(byte_size, alignment);
-                let tmp_addr = self.builder.stack_addr(tmp_slot);
-                let (src_addr, _) = self.compile_expr(arg_expr)?;
-                emit_struct_copy(self, tmp_addr, src_addr, &struct_name, call_span)?;
-                arg_vals.push(tmp_addr);
-            } else {
-                let (arg_val, arg_ty) = self.compile_expr(arg_expr)?;
-                let converted = self.emit_convert(arg_val, &arg_ty, param_ty);
-                arg_vals.push(converted);
+            if (ty.is_struct() || to.is_struct()) && ty != to {
+                return Err(err(arg.span, format!("passing {ty:?} for {to:?}")));
             }
+            values.push(self.emit_convert(value, &ty, &to));
+            types.push(to);
         }
-
-        Ok(arg_vals)
+        Ok((values, types))
     }
 
     fn compile_ternary(
@@ -700,9 +690,17 @@ impl<'b> FnCtx<'b> {
         } else {
             then_ty.clone()
         };
-        let result_ir_ty = result_ty
-            .to_ir_type()
-            .ok_or_else(|| err(then_expr.span, "ternary operand must be a scalar type"))?;
+        if (then_ty.is_struct() || else_ty.is_struct()) && then_ty != else_ty {
+            let msg = format!("a choice between {then_ty:?} and {else_ty:?}");
+            return Err(err(then_expr.span, msg));
+        }
+        let result_ir_ty = if result_ty.is_struct() {
+            Type::I64
+        } else {
+            let msg = "ternary operand must be a scalar or a struct";
+            let ty = result_ty.to_ir_type();
+            ty.ok_or_else(|| err(then_expr.span, msg))?
+        };
 
         let (merge_block, merge_params) = self.builder.create_block_with_params(&[result_ir_ty]);
         let result = merge_params[0];

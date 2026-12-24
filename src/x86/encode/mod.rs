@@ -501,6 +501,7 @@ impl Encoder {
             MachInst::TestRR { size, dst, src } => self.encode_test_rr(*size, reg(dst), reg(src)),
             MachInst::TestRI { size, dst, imm } => self.encode_test_ri(*size, reg(dst), *imm),
             MachInst::Push { src } => self.encode_push(reg(src)),
+            MachInst::PushM { addr } => self.encode_push_m(addr),
             MachInst::Pop { dst } => self.encode_pop(reg(dst)),
             MachInst::CallDirect { target, .. } => self.encode_call_direct(target),
             MachInst::CallIndirect { target, .. } => self.encode_call_indirect(reg(target)),

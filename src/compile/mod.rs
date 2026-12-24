@@ -225,7 +225,7 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
         .map_err(|why| error(format!("signature of '{}': {why}", func.name)))?;
     if let CallConv::Interrupt { error_code } = func.conv {
         let pushed = 1 + usize::from(error_code);
-        let all_words = func.param_types.iter().all(|ty| *ty == Type::I64);
+        let all_words = func.param_types.iter().all(|ty| *ty == Type::I64.into());
         if func.param_types.len() > pushed || !all_words || !func.return_types.is_empty() {
             return Err(error(format!(
                 "'{}' is entered by an interrupt: it has at most {pushed} parameter(s), all I64, \

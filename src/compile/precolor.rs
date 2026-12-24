@@ -85,10 +85,8 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
             for (arg, loc) in args.iter().zip(conv.assign_args(arg_tys).iter()) {
                 if let Some(vreg) = arg.vreg() {
                     match loc {
-                        ArgLoc::Stack { .. } => on_stack.insert(vreg),
-                        ArgLoc::Address { .. } => unreachable!(
-                            "no call is made as an interrupt, which `check_abi` establishes"
-                        ),
+                        // A copy's address can be loaded to push from.
+                        ArgLoc::Stack { .. } | ArgLoc::Address { .. } => on_stack.insert(vreg),
                         ArgLoc::Reg(_) => in_reg.insert(vreg),
                     };
                 }
@@ -193,12 +191,9 @@ pub(super) fn add_call_precolors_for_block(
                                 param_vregs.push((vreg, *reg));
                             }
                         }
-                        ArgLoc::Stack { .. } => {
+                        ArgLoc::Stack { .. } | ArgLoc::Address { .. } => {
                             live_out.insert(vreg);
                         }
-                        ArgLoc::Address { .. } => unreachable!(
-                            "no call is made as an interrupt, which `check_abi` establishes"
-                        ),
                     }
                 }
             }
@@ -242,7 +237,7 @@ mod tests {
         EffectfulOp::Call {
             callee: Callee::Symbol("callee".to_string()),
             args: (0..arg_count).map(operand).collect(),
-            arg_tys: vec![Type::I64; arg_count as usize],
+            arg_tys: vec![Type::I64.into(); arg_count as usize],
             ret_tys: vec![if float_ret { Type::F64 } else { Type::I64 }],
             results: vec![operand(100)],
             conv: CallConv::SysV,
