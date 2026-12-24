@@ -507,6 +507,8 @@ impl Encoder {
             MachInst::MovsxWR { dst, src } => self.encode_movsx_wr(reg(dst), reg(src)),
             MachInst::MovzxBRM { dst, addr } => self.encode_movzx_brm(reg(dst), addr),
             MachInst::MovzxWRM { dst, addr } => self.encode_movzx_wrm(reg(dst), addr),
+            MachInst::MovsxBRM { dst, addr } => self.encode_movsx_brm(reg(dst), addr),
+            MachInst::MovsxWRM { dst, addr } => self.encode_movsx_wrm(reg(dst), addr),
             MachInst::MovsxDR { dst, src } => self.encode_movsx_dr(reg(dst), reg(src)),
             MachInst::MovdquRR { dst, src } => self.encode_movdqu_rr(reg(dst), reg(src)),
             MachInst::MovdquRM { dst, addr } => self.encode_movdqu_rm(reg(dst), addr),

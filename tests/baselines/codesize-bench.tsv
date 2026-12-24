@@ -11,7 +11,7 @@ dot_product.c	O1	94	493	4	4	14	4
 fib_memo.c	O0	327	1518	78	103	65	56
 fib_memo.c	O1	127	520	0	0	39	4
 hash_table.c	O0	542	3017	136	178	109	107
-hash_table.c	O1	142	616	0	0	27	7
+hash_table.c	O1	152	614	0	0	27	4
 loop_nest.c	O0	513	2863	123	164	108	114
 loop_nest.c	O1	183	802	0	0	26	0
 matmul.c	O0	584	3302	137	188	128	133
@@ -19,7 +19,7 @@ matmul.c	O1	165	659	0	0	24	2
 nbody_step.c	O0	704	4423	176	232	117	121
 nbody_step.c	O1	190	972	4	4	23	3
 queens.c	O0	392	2219	102	142	59	58
-queens.c	O1	139	575	4	12	26	5
+queens.c	O1	142	571	4	13	26	4
 sieve.c	O0	253	1410	63	84	42	44
 sieve.c	O1	73	394	0	0	12	1
 sort_insert.c	O0	442	2495	107	140	89	89
@@ -27,6 +27,6 @@ sort_insert.c	O1	96	413	0	0	20	3
 sort_quick.c	O0	489	2606	120	170	87	85
 sort_quick.c	O1	122	482	0	0	31	3
 strops.c	O0	565	2761	136	177	112	111
-strops.c	O1	130	544	0	0	18	6
+strops.c	O1	138	604	0	0	18	2
 struct_walk.c	O0	398	2196	92	124	82	83
 struct_walk.c	O1	229	1047	0	0	37	5

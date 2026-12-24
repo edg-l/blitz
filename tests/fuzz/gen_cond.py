@@ -6,7 +6,8 @@ their answer.
 wrong first where a comparison's order, sign or width is, or where an arm that
 leaves the total alone is forgotten. So these vary: the element type; every
 comparison, against constants at, around and past the type's ends, another array and the
-counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `?:`;
+counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, an element between two
+constants or outside them, one end read without its sign now and then, and `?:`;
 one to three totals under add, subtract, and, or, xor, or keeping the largest or the
 smallest, spelled with the comparison either way round; a largest or smallest kept with
 the counter where it was first or last found; counters running either way; right
@@ -96,7 +97,45 @@ class Gen:
             a, b = b, a
         return f"{a[0]} {op} {b[0]}", lambda e: COMPARE[op](a[1](e), b[1](e))
 
+    def in_range(self):
+        """Whether an element lies between two constants, or outside them, with the ends
+        among the values elements have. Now and then one end is read without a sign."""
+        r = self.r
+        x = self.element()
+        base = r.randrange(-50 if signed(self.ty) else 0, 60)
+        low, high = base, base + r.choice([0, 1, 5, 9, 30, 90])
+        inside = r.random() < 0.6
+        ends = [(r.choice([">=", ">"]) if inside else r.choice(["<", "<="]), low),
+                (r.choice(["<=", "<"]) if inside else r.choice([">", ">="]), high)]
+        # The one whose operands lose their sign.
+        bare = r.randrange(0, 2) if signed(self.ty) and r.random() < 0.25 else None
+        texts, tests = [], []
+        for at, (op, k) in enumerate(ends):
+            if at == bare:
+                left, right = f"(unsigned int){x[0]}", f"(unsigned int){literal(k)}"
+                tests.append(lambda e, op=op, k=k: COMPARE[op](x[1](e) & 0xFFFFFFFF, k & 0xFFFFFFFF))
+            else:
+                left, right = x[0], f"(unsigned int){k}" if self.ty == "unsigned int" else literal(k)
+                tests.append(lambda e, op=op, k=k: COMPARE[op](x[1](e), k))
+            turned = {">": "<", ">=": "<=", "<": ">", "<=": ">="}[op]
+            texts.append(f"{left} {op} {right}" if r.random() < 0.7 else f"{right} {turned} {left}")
+        if r.random() < 0.5:
+            texts.reverse()
+        join = all if inside else any
+        return f" {'&&' if inside else '||'} ".join(texts), lambda e: join(t(e) for t in tests)
+
+    def ranged(self, t):
+        """A range that guards a division, which keeps the branch a branch."""
+        cond, by, name = self.in_range(), self.r.randrange(1, 9), f"t{t}"
+
+        def run(e):
+            if cond[1](e):
+                e[name] = fit(self.sum, e[name] ^ (1000 // ((e["i"] & 7) + by)))
+        return [f"if ({cond[0]}) {{", f"    {name} = {name} ^ ({self.sum})(1000 / ((i & 7) + {by}));", "}"], run
+
     def condition(self):
+        if self.r.random() < 0.12:
+            return self.in_range()
         a = self.comparison()
         k = self.r.random()
         if k < 0.8:
@@ -414,6 +453,8 @@ class Gen:
                              self.update(targets[0]) if k < 0.85 else self.bits(targets[0]))
             if r.random() < 0.15:
                 parts.append(self.near_miss())
+            if r.random() < 0.2:
+                parts.append(self.ranged(r.randrange(totals)))
             if r.random() < 0.25:
                 # After the choice of `c`, which its condition may read.
                 parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.reread(r.randrange(totals)))

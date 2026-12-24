@@ -19,8 +19,8 @@ use super::cfg::{
 use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, carry, closed_form, dce,
-    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, reassociate, sccp, specialize,
-    store_join, unroll, vectorize, xor_tables,
+    dse, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal, range_check, reassociate,
+    sccp, specialize, store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -380,6 +380,14 @@ pub(super) fn run_ir_passes(
     if opts.enable_branch_cond && branch_cond::run_zero_tests(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("zero-tests", func, egraph);
+    }
+
+    // After every pass that reads a loop's exit test, for the same reason, and before blocks
+    // are joined, which makes one of the two that a range check leaves.
+    if opts.enable_range_check && range_check::run_range_checks(func, egraph) {
+        crate::trace::fired("range-check");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("range-check", func, egraph);
     }
 
     // After every pass that reads a loop by the blocks the frontend gave it.

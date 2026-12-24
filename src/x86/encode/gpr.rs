@@ -497,6 +497,16 @@ impl Encoder {
         self.encode_0f_rm(0xB7, dst, addr);
     }
 
+    /// `movsx r64, byte ptr [addr]`.
+    pub fn encode_movsx_brm(&mut self, dst: Reg, addr: &Addr) {
+        self.encode_0f_rm(0xBE, dst, addr);
+    }
+
+    /// `movsx r64, word ptr [addr]`.
+    pub fn encode_movsx_wrm(&mut self, dst: Reg, addr: &Addr) {
+        self.encode_0f_rm(0xBF, dst, addr);
+    }
+
     pub fn encode_movsx_dr(&mut self, dst: Reg, src: Reg) {
         let d = dst.hw_enc();
         let s = src.hw_enc();

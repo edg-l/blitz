@@ -1,3 +1,5 @@
+use smallvec::SmallVec;
+
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
 use crate::egraph::known_bits::type_mask;
@@ -188,25 +190,13 @@ fn lea(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
                 equal.push(lea2);
             }
 
-            // Add(a, Shl(b, Iconst(n))) -> X86Lea3(a, b, 2^n) for n in {1,2,3}
-            let rhs_canon = egraph.unionfind.find_immutable(b);
-            let rhs_nodes: Vec<_> = egraph.class(rhs_canon).nodes.clone();
-            for rhs_node in &rhs_nodes {
-                if rhs_node.op == Op::Pure(PureOp::Shl) && rhs_node.children.len() == 2 {
-                    let idx = rhs_node.children[0];
-                    let shift = rhs_node.children[1];
-                    if let Some((n, _)) = egraph.get_constant(shift)
-                        && matches!(n, 1..=3)
-                    {
-                        let scale = 1u8 << n;
-                        let idx_ty = egraph
-                            .class(egraph.unionfind.find_immutable(idx))
-                            .ty
-                            .clone();
-                        if matches!(a_ty, Type::I32 | Type::I64) && a_ty == idx_ty {
-                            let lea3 = egraph.add_op(MachOp::X86Lea3 { scale }, &[a, idx]);
-                            equal.push(lea3);
-                        }
+            // Add(a, Shl(b, Iconst(n))) -> X86Lea3(a, b, 2^n) for n in {1,2,3}, with the
+            // shift on either side: the mirrored `Add` exists for one order only.
+            for (base, shifted) in [(a, b), (b, a)] {
+                for (idx, scale) in scaled_forms(egraph, shifted) {
+                    let idx_ty = &egraph.class(egraph.unionfind.find_immutable(idx)).ty;
+                    if matches!(a_ty, Type::I32 | Type::I64) && a_ty == *idx_ty {
+                        equal.push(egraph.add_op(MachOp::X86Lea3 { scale }, &[base, idx]));
                     }
                 }
             }
@@ -265,6 +255,19 @@ fn lea(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         _ => {}
     }
     equal
+}
+
+/// Every `(x, 2^n)` for which `class` is `Shl(x, n)` and an address can scale by `2^n`.
+fn scaled_forms(egraph: &EGraph, class: ClassId) -> SmallVec<[(ClassId, u8); 2]> {
+    let nodes = &egraph.class(egraph.unionfind.find_immutable(class)).nodes;
+    nodes
+        .iter()
+        .filter(|n| n.op == Op::Pure(PureOp::Shl))
+        .filter_map(|n| {
+            let (shift, _) = egraph.get_constant(n.children[1])?;
+            matches!(shift, 1..=3).then(|| (n.children[0], 1 << shift))
+        })
+        .collect()
 }
 
 fn three_component_lea(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {

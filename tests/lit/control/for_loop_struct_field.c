@@ -3,7 +3,7 @@
 // CHECK-LABEL: # main
 // field assign in update clause, the increment a lea displacement
 // CHECK: inc    {{[a-z0-9]+}}
-// CHECK: jmp
+// CHECK: jl
 
 struct Counter {
     int val;

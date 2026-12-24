@@ -126,6 +126,9 @@ pub struct CompileOptions {
     /// A branch on a condition read out as a value branches on the condition;
     /// see `compile::branch_cond`.
     pub enable_branch_cond: bool,
+    /// Two branches that hold a value between two constants become one unsigned compare;
+    /// see `compile::range_check`.
+    pub enable_range_check: bool,
     /// Remove block parameters whose predecessors all pass one VReg, and
     /// linearize again over the reduced CFG.
     ///
@@ -216,6 +219,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("xor-tables", |o| &mut o.enable_xor_tables),
     ("reassociate", |o| &mut o.enable_reassociate),
     ("branch-cond", |o| &mut o.enable_branch_cond),
+    ("range-check", |o| &mut o.enable_range_check),
     ("phi-removal", |o| &mut o.enable_phi_removal),
     ("sccp", |o| &mut o.enable_sccp),
     ("inlining", |o| &mut o.enable_inlining),
@@ -325,6 +329,7 @@ impl CompileOptions {
             enable_xor_tables: false,
             enable_reassociate: false,
             enable_branch_cond: false,
+            enable_range_check: false,
             enable_phi_removal: true,
             enable_sccp: false,
             enable_inlining: false,
@@ -373,6 +378,7 @@ impl CompileOptions {
             enable_xor_tables: true,
             enable_reassociate: true,
             enable_branch_cond: true,
+            enable_range_check: true,
             enable_phi_removal: true,
             enable_sccp: true,
             enable_inlining: true,

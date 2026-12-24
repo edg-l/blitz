@@ -20,9 +20,8 @@
 //! reached the header, so the instructions run at the same point in the trace on
 //! the same registers, and the path that runs the copy does not also run the
 //! original. Nothing has to be proved live: what makes a run ineligible is that
-//! it cannot be *written* twice -- a bound label would be bound twice, and an
-//! operand naming memory or a symbol is not known to encode the same at a second
-//! address.
+//! it cannot be *written* twice -- a bound label would be bound twice, and a
+//! symbol carries a relocation.
 
 use crate::emit::lines::LinedInst;
 use crate::ir::source::Line;
@@ -37,19 +36,15 @@ use super::licm::detect_loops;
 /// The most instructions a header's test may cost before duplicating it stops
 /// paying. The win is one `jmp` per iteration, so a run longer than that trades
 /// instructions for nothing on entry and bytes everywhere.
-const MAX_TEST_INSTS: usize = 3;
+const MAX_TEST_INSTS: usize = 4;
 
 /// True for an instruction that a second copy of encodes to the same bytes at
 /// any address and whose effect does not depend on where it sits.
 ///
-/// Register and immediate operands, and `lea`. A memory access is excluded
-/// because the addressing mode may be RIP-relative and a symbol reference
-/// because it carries a relocation, and neither is duplicated by cloning the
-/// instruction. A `lea` is neither: it reads no memory, and `x86::Addr` has no
-/// RIP-relative form (that is `LeaRipRelative`), so a copy encodes the same
-/// anywhere. A loop whose exit test compares a pointer against a limit it
-/// rebuilds in the header -- `lea rcx, [r12 + 0x800]` when the limit's
-/// register is needed in the body -- is rotated like any other.
+/// Register and immediate operands, `lea`, and the loads a scan tests (`*p != 0`).
+/// `x86::Addr` has no RIP-relative form, so an access through one encodes the same
+/// anywhere. A symbol reference is excluded because it carries a relocation, which
+/// cloning the instruction does not duplicate.
 fn is_duplicable(inst: &MachInst) -> bool {
     matches!(
         inst,
@@ -76,6 +71,16 @@ fn is_duplicable(inst: &MachInst) -> bool {
             | MachInst::UcomisdRR { .. }
             | MachInst::UcomissRR { .. }
             | MachInst::Lea { .. }
+            | MachInst::MovRM { .. }
+            | MachInst::MovzxBRM { .. }
+            | MachInst::MovzxWRM { .. }
+            | MachInst::MovsxBRM { .. }
+            | MachInst::MovsxWRM { .. }
+            | MachInst::MovzxBR { .. }
+            | MachInst::MovzxWR { .. }
+            | MachInst::MovsxBR { .. }
+            | MachInst::MovsxWR { .. }
+            | MachInst::MovsxDR { .. }
     )
 }
 

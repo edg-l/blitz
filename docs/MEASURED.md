@@ -21,6 +21,7 @@ when a loop is slower than its instructions explain, and add to it.
   line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
 - Four arithmetic operations leave in one cycle and a fifth waits for the next, so one redundant `movzx` took a
   byte-compare loop from 1 cycle a round to 2: [A step added in four parts hid the counter](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
+- Removing one register copy took a loop from 4.02 cycles a round to 5.99, and three `nop`s took it back: [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
 **Finding bugs**
@@ -29,6 +30,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - [Division by a constant: 12.8% on `struct_fields`](#division-by-a-constant-128-on-struct_fields)
 - [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
 - [Conversions of a constant, folded as the IR is built](#conversions-of-a-constant-folded-as-the-ir-is-built)
@@ -3625,3 +3627,54 @@ the 14 rows of the codesize table that changed.
 
 Not built: a second vector a round is 1% here without sharing the load, and sharing or carrying it is worth 3 to 8%
 more on a loop that reads a neighbour.
+
+
+## Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping
+
+`read_numbers` parses decimal text and writes it back, and was `x1.18` of gcc. Its assembly edited by hand:
+
+```
+blitz as it was                                        7.91M
+reader: test at the bottom of the space loop           -3.1%
+reader: one range check, sharing its `x - 48`          -3.5%
+reader: those, `v * 10 + d` as two `lea`, `movsx` load -8.8%
+writer: `/ 10` without the sign fix, value known > 9   -3.5%
+writer: a 64-bit index in the copy loop                -2.7%
+writer: no copy before a byte is stored                -1.0%
+all of them                                           -15.5%
+gcc -O2                                                7.32M
+clang -O2                                              7.10M
+```
+
+Alone, the range check and the `lea`s were worth nothing (+0.2%, +1.7%). The reader's four are built, -5.1%:
+
+- A loop whose test loads through a register is turned, so it has one branch a round (`compile::rotate`). It also gave
+  `early_exit` 4%.
+- `x >= 48 && x <= 57` is one unsigned compare of `x - 48` (`compile::range_check`).
+- `movzx r, [m]; movsx d, r` is one load (`emit::mem_fold`). A 32-bit load keeps its `mov`, which gets a stored value
+  sooner.
+- `v * 10 + d` missed its `lea` where the shift was the right operand of the sum, which class numbering decided.
+
+**A copy that costs nothing when removed, and 2 cycles a round.** A truncation is lowered as `mov`. Letting it take the
+register of the value it narrows removed 4% of all copies and gave `read_numbers` another 0.5%, and `struct_fields`
+lost 13%: its fill loop went from 4.02 cycles a round to 5.99 with one `mov` less and nothing else changed. In a copy of
+that loop:
+
+```
+as it was, with the `mov`                              4.02
+without it                                             5.99
+a `nop` in its place, or one or two at the top         5.99
+three `nop`s at the top                                4.02
+the counter's `inc` moved up to after its last read    4.02
+`x * 11` as two `lea`s for `imul`                      4.39, or 4.03 with the `inc` moved
+```
+
+It is the position effect again. The change is not kept while the scheduler cannot see units; the patch and the loop are in
+`~/.cache/blitz-perf/unit-position/trunc/`. Merging the two values into one VReg was also wrong: a VReg has one type and
+lowering takes the width from it, so `rol ebx, 7` became `rol rbx, 7`. They may share a register, as a colouring hint
+gives them, and never a name.
+
+**`x * 11`, `x * 13`, `x * 25` as two `lea`s** take 2 cycles for `imul`'s 3. In a loop chained through such products
+that is 25%, and level with gcc. Everywhere, it gave `struct_fields` 9% and cost `blend_pixels` 10% and `clamp` 3%, so the
+rule for the other two-instruction forms stands: only where the chain is what a round waits for. `x * 7` stays
+`mov; shl; sub`: as two `lea`s `call_in_pressure` lost 15%.

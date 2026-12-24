@@ -15,6 +15,9 @@
 
 ### Changed
 
+- A value held between two constants is tested by one compare, loops whose test loads a value have it at the bottom, and
+  a sign-extending load is one instruction: 5% fewer cycles reading and writing decimal numbers.
+- Multiplies by 11, 13, 25 and the like take two cycles in place of three where a loop waits for them.
 - Arrays walked in step share one stepping pointer: 14% fewer cycles in a loop that reads four rows of a grid.
 - Loops that keep the position of the largest or smallest beside it are vectorized.
 - A vector loop whose length is known only at run time does four vectors a round where it carries a total or

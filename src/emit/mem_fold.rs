@@ -29,7 +29,11 @@
 //! round, `movd r, x; mov [m], r` is `movss [m], x`, one per lane where a vector is
 //! scattered.
 //!
-//! Only 32- and 64-bit accesses fold. A narrow one is a widening load, 32-bit
+//! **A sign extension takes the byte or word it extends.** `movzx r, [m]; movsx d, r` is
+//! `movsx d, [m]`. A 32-bit load keeps its own `mov`, which is the instruction a store is
+//! forwarded to at almost no cost.
+//!
+//! Only 32- and 64-bit accesses fold into arithmetic. A narrow one is a widening load, 32-bit
 //! arithmetic and a truncating store, whose flags are those of the wide result.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +69,7 @@ pub fn fold_memory_updates(
             block.fold_into_vector_load(at);
             block.fold_into_vector_store(at);
             block.fold_into_float(at);
+            block.fold_into_extension(at);
         }
     }
 }
@@ -222,6 +227,34 @@ impl Block<'_> {
         Some(())
     }
 
+    /// `movzx r, byte [m]; movsx d, r` becomes `movsx d, byte [m]`, and so for a word.
+    fn fold_into_extension(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let (dst, value, size) = match &self.insts[at] {
+            MachInst::MovsxBR {
+                dst,
+                src: Operand::Reg(value),
+            } => (dst.clone(), *value, OpSize::S8),
+            MachInst::MovsxWR {
+                dst,
+                src: Operand::Reg(value),
+            } => (dst.clone(), *value, OpSize::S16),
+            _ => return None,
+        };
+        if dst != Operand::Reg(value) && !self.dead_after(at, value) {
+            return None;
+        }
+        let (load_at, addr) = self.load_reaching(at, value, size)?;
+        self.insts[at] = match size {
+            OpSize::S8 => MachInst::MovsxBRM { dst, addr },
+            _ => MachInst::MovsxWRM { dst, addr },
+        };
+        self.removed.insert(load_at);
+        Some(())
+    }
+
     /// `mov r, [m]; op r, s; mov [m], r` becomes `op [m], s`.
     fn fold_into_store(&mut self, at: usize) -> Option<()> {
         if self.removed.contains(&at) {
@@ -310,6 +343,8 @@ impl Block<'_> {
 fn plain_load(inst: &MachInst) -> Option<(Reg, OpSize, &Addr)> {
     let (dst, size, addr) = match inst {
         MachInst::MovRM { size, dst, addr } => (dst, *size, addr),
+        MachInst::MovzxBRM { dst, addr } => (dst, OpSize::S8, addr),
+        MachInst::MovzxWRM { dst, addr } => (dst, OpSize::S16, addr),
         MachInst::MovssRM { dst, addr } => (dst, OpSize::S32, addr),
         MachInst::MovsdRM { dst, addr } => (dst, OpSize::S64, addr),
         _ => return None,
@@ -369,6 +404,8 @@ fn leaves_flags(inst: &MachInst) -> bool {
             | MachInst::MovRM { .. }
             | MachInst::MovzxBRM { .. }
             | MachInst::MovzxWRM { .. }
+            | MachInst::MovsxBRM { .. }
+            | MachInst::MovsxWRM { .. }
             | MachInst::MovzxBR { .. }
             | MachInst::MovzxWR { .. }
             | MachInst::MovsxBR { .. }

@@ -3,7 +3,7 @@
 // CHECK-LABEL: # main
 // index assign in update clause
 // CHECK: lea
-// CHECK: jmp
+// CHECK: jl
 
 // use arr[0] as the loop counter via index-assign update
 int main() {

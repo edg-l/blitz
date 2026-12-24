@@ -63,6 +63,7 @@ mod phi_removal;
 mod precolor;
 pub(crate) mod pressure;
 pub mod program_point;
+mod range_check;
 mod reassociate;
 mod rotate;
 mod sccp;

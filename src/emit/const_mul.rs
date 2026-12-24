@@ -9,6 +9,7 @@
 use super::lines::LinedInst;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
+use crate::x86::reg::Reg;
 
 /// Whether `x * imm` has a two-cycle form that takes more instructions than `imul`.
 pub fn has_short_form(imm: i32) -> bool {
@@ -18,8 +19,36 @@ pub fn has_short_form(imm: i32) -> bool {
     let odd = factor >> factor.trailing_zeros();
     match odd {
         3 | 5 | 9 => odd != factor,
-        _ => (factor + 1).is_power_of_two() || (factor - 1).is_power_of_two(),
+        _ => {
+            (factor + 1).is_power_of_two()
+                || (factor - 1).is_power_of_two()
+                || two_leas(factor).is_some()
+        }
     }
+}
+
+/// A `lea` of `scale` 2, 4 or 8 on each side of `x`: how two of them make `x * factor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leas {
+    /// `y = x + x * first`, then `y + y * second`.
+    Product { first: u8, second: u8 },
+    /// `y = x + x * first`, then `x + y * second`.
+    Added { first: u8, second: u8 },
+}
+
+/// The two `lea`s that make `x * factor`, where there are such.
+fn two_leas(factor: u32) -> Option<Leas> {
+    const SCALES: [u8; 3] = [2, 4, 8];
+    SCALES.iter().find_map(|&first| {
+        SCALES.iter().find_map(|&second| {
+            let once = 1 + u32::from(first);
+            if factor == once * (1 + u32::from(second)) {
+                Some(Leas::Product { first, second })
+            } else {
+                (factor == 1 + once * u32::from(second)).then_some(Leas::Added { first, second })
+            }
+        })
+    })
 }
 
 /// Replaces `imul dst, src, imm` by `lea` where one does it, and where `latency_bound` is
@@ -73,15 +102,12 @@ fn expansion(inst: &MachInst) -> Option<Vec<MachInst>> {
             _ => vec![lea, shl(shift)],
         });
     }
-    if dst == src {
-        return None;
-    }
     let copy = MachInst::MovRR {
         size,
         dst: Operand::Reg(dst),
         src: Operand::Reg(src),
     };
-    if (factor + 1).is_power_of_two() {
+    if dst != src && (factor + 1).is_power_of_two() {
         let sub = MachInst::SubRR {
             size,
             dst: Operand::Reg(dst),
@@ -89,7 +115,7 @@ fn expansion(inst: &MachInst) -> Option<Vec<MachInst>> {
         };
         return Some(vec![copy, shl((factor + 1).trailing_zeros()), sub]);
     }
-    if (factor - 1).is_power_of_two() {
+    if dst != src && (factor - 1).is_power_of_two() {
         let add = MachInst::AddRR {
             size,
             dst: Operand::Reg(dst),
@@ -97,7 +123,20 @@ fn expansion(inst: &MachInst) -> Option<Vec<MachInst>> {
         };
         return Some(vec![copy, shl((factor - 1).trailing_zeros()), add]);
     }
-    None
+    let lea = |base: Reg, index: Reg, scale: u8| MachInst::Lea {
+        size,
+        dst: Operand::Reg(dst),
+        addr: Addr::new(Some(base), Some(index), scale, 0),
+    };
+    match two_leas(factor) {
+        Some(Leas::Product { first, second }) => {
+            Some(vec![lea(src, src, first), lea(dst, dst, second)])
+        }
+        Some(Leas::Added { first, second }) if dst != src => {
+            Some(vec![lea(src, src, first), lea(src, dst, second)])
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

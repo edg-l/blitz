@@ -1,0 +1,14 @@
+A range that starts above a constant starts at it.
+check: bash tests/fuzz/run_fuzz.sh 600 cond
+
+--- a/src/compile/range_check.rs
++++ b/src/compile/range_check.rs
+@@ -192,7 +192,7 @@
+     };
+     let end = match cc {
+         CondCode::Sge | CondCode::Uge => End::Low(k),
+-        CondCode::Sgt | CondCode::Ugt => End::Low(k + 1),
++        CondCode::Sgt | CondCode::Ugt => End::Low(k),
+         CondCode::Sle | CondCode::Ule => End::High(k),
+         CondCode::Slt | CondCode::Ult => End::High(k - 1),
+         _ => return None,

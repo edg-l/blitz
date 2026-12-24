@@ -593,6 +593,16 @@ pub enum MachInst {
         dst: Operand,
         addr: Addr,
     },
+    /// Sign-extend byte from memory to 64-bit register: `MOVSX r64, byte ptr [addr]`
+    MovsxBRM {
+        dst: Operand,
+        addr: Addr,
+    },
+    /// Sign-extend word from memory to 64-bit register: `MOVSX r64, word ptr [addr]`
+    MovsxWRM {
+        dst: Operand,
+        addr: Addr,
+    },
     /// Sign-extend word to 64-bit
     MovsxWR {
         dst: Operand,
@@ -856,6 +866,8 @@ impl MachInst {
             | MachInst::AluMI { addr, .. }
             | MachInst::MovzxBRM { addr, .. }
             | MachInst::MovzxWRM { addr, .. }
+            | MachInst::MovsxBRM { addr, .. }
+            | MachInst::MovsxWRM { addr, .. }
             | MachInst::MovsdRM { addr, .. }
             | MachInst::FloatRM { addr, .. }
             | MachInst::MovdquRM { addr, .. }
@@ -990,6 +1002,8 @@ impl MachInst {
             MachInst::Lea { dst, .. } => collect(&[dst]),
             MachInst::MovzxBRM { dst, .. } => collect(&[dst]),
             MachInst::MovzxWRM { dst, .. } => collect(&[dst]),
+            MachInst::MovsxBRM { dst, .. } => collect(&[dst]),
+            MachInst::MovsxWRM { dst, .. } => collect(&[dst]),
             MachInst::MovsdRM { dst, .. } => collect(&[dst]),
             MachInst::FloatRM { dst, .. } => collect(&[dst]),
             MachInst::MovdquRM { dst, .. } => collect(&[dst]),
@@ -1135,6 +1149,8 @@ impl MachInst {
             MachInst::Lea { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovzxBRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovzxWRM { dst: _, addr, .. } => addr_regs(addr),
+            MachInst::MovsxBRM { dst: _, addr, .. } => addr_regs(addr),
+            MachInst::MovsxWRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovsdRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::FloatRM { dst, addr, .. } => {
                 let mut regs = collect(&[dst]);
