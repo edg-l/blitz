@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-24)
+
+Fixes two cases of wrong code at `-O1` that 0.6.0 can produce, so upgrading is recommended. Functions can be called
+through a pointer, return two values, and take structs by value and `...` as the System V ABI has them. The generated
+code is as fast as that of 0.6.0 on the 40 benchmark programs.
 
 ### Breaking
 
