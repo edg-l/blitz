@@ -53,8 +53,7 @@ impl Encoder {
     /// MOV r, r/m  (load from memory).
     pub fn encode_mov_rm(&mut self, size: OpSize, dst: Reg, addr: &Addr) {
         let d = dst.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, d, idx, base);
+        self.emit_prefix_and_rex_mem(size, d, addr);
         self.emit_sized_opcode(size, 0x8B);
         self.emit_addr(d, addr);
     }
@@ -62,8 +61,7 @@ impl Encoder {
     /// MOV r/m, r  (store to memory).
     pub fn encode_mov_mr(&mut self, size: OpSize, addr: &Addr, src: Reg) {
         let s = src.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, s, idx, base);
+        self.emit_prefix_and_rex_mem(size, s, addr);
         self.emit_sized_opcode(size, 0x89);
         self.emit_addr(s, addr);
     }
@@ -73,8 +71,7 @@ impl Encoder {
     /// The immediate is sign-extended to the operand size, so a 64-bit store
     /// takes only what fits in `imm32`; the caller checks that.
     pub fn encode_mov_mi(&mut self, size: OpSize, addr: &Addr, imm: i32) {
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, 0, idx, base);
+        self.emit_prefix_and_rex_mem(size, 0, addr);
         self.emit_sized_opcode(size, 0xC7);
         self.emit_addr(0, addr);
         self.emit_imm(size, imm);
@@ -118,8 +115,7 @@ impl Encoder {
     pub fn encode_alu_mr(&mut self, op: AluOp, size: OpSize, addr: &Addr, src: Reg) {
         let opcode = op.mr_opcode();
         let s = src.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, s, idx, base);
+        self.emit_prefix_and_rex_mem(size, s, addr);
         self.emit_sized_opcode(size, opcode);
         self.emit_addr(s, addr);
     }
@@ -127,8 +123,7 @@ impl Encoder {
     /// XCHG r/m, r.
     pub fn encode_xchg_mr(&mut self, size: OpSize, addr: &Addr, reg: Reg) {
         let r = reg.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, r, idx, base);
+        self.emit_prefix_and_rex_mem(size, r, addr);
         self.emit_sized_opcode(size, 0x87);
         self.emit_addr(r, addr);
     }
@@ -136,11 +131,10 @@ impl Encoder {
     /// `LOCK op r/m, r` for the two-byte opcodes `0F opcode`: XADD and CMPXCHG.
     pub fn encode_locked_mr(&mut self, size: OpSize, opcode: u8, addr: &Addr, reg: Reg) {
         let r = reg.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
         // Legacy prefixes come in any order, but all of them before REX, which the
         // next call emits (Intel SDM volume 2, 2.1.1 and 2.2.1).
         self.emit_byte(0xF0);
-        self.emit_prefix_and_rex(size, r, idx, base);
+        self.emit_prefix_and_rex_mem(size, r, addr);
         self.emit_byte(0x0F);
         self.emit_sized_opcode(size, opcode);
         self.emit_addr(r, addr);
@@ -154,8 +148,7 @@ impl Encoder {
 
     /// `op r/m, imm`, sign-extended from eight bits where that holds the value.
     pub fn encode_alu_mi(&mut self, op: AluOp, size: OpSize, addr: &Addr, imm: i32) {
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, 0, idx, base);
+        self.emit_prefix_and_rex_mem(size, 0, addr);
         let short = Self::fits_i8(imm);
         self.emit_byte(match size {
             OpSize::S8 => 0x80,

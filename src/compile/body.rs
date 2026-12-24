@@ -9,7 +9,7 @@ use std::slice;
 use crate::disasm::objdump_disasm;
 use crate::emit::address_copies::forward_address_copies;
 use crate::emit::align::LoopSpan;
-use crate::emit::dead_inst::{dead_value_moves, extends_in_place, extensions_of_clear_bits};
+use crate::emit::dead_inst::{Exit, dead_value_moves, extends_in_place, extensions_of_clear_bits};
 use crate::emit::lines::{Place, SourceMap, places, push_row, start_row};
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
@@ -22,7 +22,7 @@ use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::{FrameLayout, frame_teardown, prologue};
+use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_reg};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::{trace, verify};
@@ -111,6 +111,13 @@ impl<'a> Body<'a> {
         self.func.blocks[self.layout_order[layout_pos]].id
     }
 
+    fn exit(&self) -> Exit {
+        Exit {
+            frame_pointer: self.frame.uses_frame_pointer,
+            returned: self.func.return_types.iter().map(return_reg).collect(),
+        }
+    }
+
     fn flatten(&self) -> Flat {
         let mut flat = Flat {
             insts: Vec::new(),
@@ -144,10 +151,10 @@ impl<'a> Body<'a> {
     /// would count as a use of a loaded register.
     pub(super) fn drop_dead_insts(&mut self) {
         let mut flat = self.flatten();
-        let frame_pointer = self.frame.uses_frame_pointer;
+        let exit = self.exit();
         let mut dead: BTreeSet<usize> = BTreeSet::new();
         if self.opts.enable_dead_insts {
-            dead = dead_value_moves(&flat.insts, &flat.labels, frame_pointer);
+            dead = dead_value_moves(&flat.insts, &flat.labels, exit);
             if !dead.is_empty() {
                 trace::fired("dead-inst");
             }
@@ -162,20 +169,14 @@ impl<'a> Body<'a> {
                 trace::fired("repeated-extension");
             }
             let before = dead.len();
-            forward_address_copies(
-                &mut flat.insts,
-                &flat.labels,
-                frame_pointer,
-                &extensions,
-                &mut dead,
-            );
+            forward_address_copies(&mut flat.insts, &flat.labels, exit, &extensions, &mut dead);
             if dead.len() > before {
                 trace::fired("address-copy");
             }
         }
         if self.opts.enable_mem_fold {
             let before = dead.len();
-            fold_memory_updates(&mut flat.insts, &flat.labels, frame_pointer, &mut dead);
+            fold_memory_updates(&mut flat.insts, &flat.labels, exit, &mut dead);
             if dead.len() > before {
                 trace::fired("mem-fold");
             }
@@ -474,13 +475,13 @@ impl<'a> Body<'a> {
                 copies.call_arg,
                 copies.entry,
                 copies.other,
-                find_waste(insts, labels, frame.uses_frame_pointer).len(),
+                find_waste(insts, labels, self.exit()).len(),
                 frame.frame_size,
                 self.slots.count(),
             );
         }
         if trace::enabled_for("waste", name) {
-            for found in find_waste(insts, labels, frame.uses_frame_pointer) {
+            for found in find_waste(insts, labels, self.exit()) {
                 let because = found.because_of.map_or(String::new(), |i| {
                     format!("  after {i}: {}", trace::disasm_one(&insts[i]))
                 });

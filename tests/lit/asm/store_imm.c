@@ -11,11 +11,25 @@ int store_consts(struct P *p, int n) {
   return p->x + n;
 }
 
+// The register would be dead only on the way round the loop.
+__attribute__((noinline)) void mark(char *p, int n, int step) {
+  for (int i = 0; i < n; i = i + step) {
+    p[i] = 1;
+  }
+}
+
 int main() {
   struct P q;
+  char marks[8];
+  mark(marks, 8, 2);
+  if (marks[6] != 1) {
+    return 1;
+  }
   return store_consts(&q, 39);
 }
 
+// CHECK-LABEL: # mark
+// CHECK: mov    BYTE PTR [{{[^]]+}}],0x1
 // CHECK-LABEL: # main
 // CHECK: mov    DWORD PTR [{{[^]]+}}],0x3
 // CHECK: mov    DWORD PTR [{{[^]]+}}],0x7

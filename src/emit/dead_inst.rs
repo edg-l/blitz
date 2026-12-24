@@ -30,7 +30,6 @@
 use crate::ir::call_conv::CallConv;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::{Reg, RegSet};
 
@@ -46,6 +45,26 @@ use crate::x86::reg::{Reg, RegSet};
 /// than any value, and its writes are structural. With the frame pointer
 /// omitted, which is the default, `RBP` is an ordinary allocatable register and
 /// excluding it only keeps dead code.
+/// What is read once control has left through a `ret`.
+#[derive(Clone, Copy)]
+pub struct Exit {
+    /// The epilogue restores RSP from RBP.
+    pub frame_pointer: bool,
+    /// The registers the function returns its value in.
+    pub returned: RegSet,
+}
+
+#[cfg(test)]
+impl Exit {
+    /// The way out of a function without a frame pointer that returns in `reg`.
+    pub fn returning(reg: Reg) -> Self {
+        Exit {
+            frame_pointer: false,
+            returned: [reg].into_iter().collect(),
+        }
+    }
+}
+
 fn is_pure_value_move(inst: &MachInst, frame_pointer: bool) -> bool {
     match inst {
         MachInst::MovRR {
@@ -100,11 +119,11 @@ fn is_pure_value_move(inst: &MachInst, frame_pointer: bool) -> bool {
 pub fn dead_value_moves(
     insts: &[MachInst],
     labels: &BTreeMap<LabelId, usize>,
-    frame_pointer: bool,
+    exit: Exit,
 ) -> BTreeSet<usize> {
     let mut dead: BTreeSet<usize> = BTreeSet::new();
     loop {
-        let found = dead_value_moves_round(insts, labels, &dead, frame_pointer);
+        let found = dead_value_moves_round(insts, labels, &dead, exit);
         if found.is_empty() {
             return dead;
         }
@@ -116,12 +135,12 @@ fn dead_value_moves_round(
     insts: &[MachInst],
     labels: &BTreeMap<LabelId, usize>,
     already: &BTreeSet<usize>,
-    frame_pointer: bool,
+    exit: Exit,
 ) -> BTreeSet<usize> {
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
 
-    let live_out = live_out_sets(insts, &blocks, &succs, already, frame_pointer);
+    let live_out = live_out_sets(insts, &blocks, &succs, already, exit);
 
     let mut found = BTreeSet::new();
     for (block, mut live) in blocks.into_iter().zip(live_out) {
@@ -130,7 +149,7 @@ fn dead_value_moves_round(
                 continue;
             }
             let defs = insts[i].defs();
-            if is_pure_value_move(&insts[i], frame_pointer)
+            if is_pure_value_move(&insts[i], exit.frame_pointer)
                 && defs.iter().all(|&r| !live.contains(r))
             {
                 found.insert(i);
@@ -404,7 +423,7 @@ pub(crate) fn live_out_sets(
     blocks: &[std::ops::Range<usize>],
     succs: &[Vec<usize>],
     already: &BTreeSet<usize>,
-    frame_pointer: bool,
+    exit: Exit,
 ) -> Vec<RegSet> {
     // Backward liveness over physical registers. A register is live at a point if
     // some path from there reads it before writing it, so successors are met with
@@ -433,7 +452,7 @@ pub(crate) fn live_out_sets(
         .zip(succs)
         .map(|(block, succs)| {
             if succs.is_empty() {
-                exit_live_out(insts, block, frame_pointer)
+                exit_live_out(insts, block, exit)
             } else {
                 RegSet::default()
             }
@@ -464,17 +483,8 @@ pub(crate) fn live_out_sets(
 /// already folded into its own addressing mode. They sit in loop bodies.
 ///
 /// A caller-saved register is not live either, for the plainer reason that the
-/// caller does not expect one back. What is left is the value being returned --
-/// both classes, since the instruction does not say which the function
-/// returns -- and `RSP`, which the epilogue reads.
-///
-/// `GPR_RETURN_REG2` and `XMM1` are *not* here, and that is the one entry with
-/// an obligation attached: they carry the second half of a two-register return,
-/// which `lower_terminator` never writes -- a `Ret` puts its value in `RAX` or
-/// `XMM0` and nothing else. A lowering that starts returning a pair has to add
-/// them, or a write to the second register on the way out reads as dead. They
-/// cost real deletions in the meantime: `RDX` is the scratch register a scaled
-/// index lands in.
+/// caller does not expect one back. What is left is the value being returned and
+/// `RSP`, which the epilogue reads.
 ///
 /// `RBP` joins them only while the frame pointer is in use, since that is what
 /// makes the epilogue read it.
@@ -483,21 +493,16 @@ pub(crate) fn live_out_sets(
 /// argument registers it reads in its `uses()`, but the callee also inherits
 /// every other register's value, a shape this does not model; being wrong in
 /// that direction only keeps instructions.
-fn exit_live_out(
-    insts: &[MachInst],
-    block: &std::ops::Range<usize>,
-    frame_pointer: bool,
-) -> RegSet {
+fn exit_live_out(insts: &[MachInst], block: &std::ops::Range<usize>, exit: Exit) -> RegSet {
     let last = block.end.checked_sub(1).and_then(|i| insts.get(i));
     if !matches!(last, Some(MachInst::Ret)) {
         let conv = CallConv::SysV;
         return conv.caller_saved().union(conv.callee_saved());
     }
-    let mut live: RegSet = [GPR_RETURN_REG, FP_RETURN_REG, Reg::RSP]
-        .into_iter()
-        .collect();
+    let mut live = exit.returned;
+    live.extend([Reg::RSP]);
     // `mov rsp, rbp; pop rbp` reads RBP; a plain `pop rbp` does not.
-    if frame_pointer {
+    if exit.frame_pointer {
         live.extend([Reg::RBP]);
     }
     live
@@ -558,7 +563,11 @@ mod tests {
     }
 
     fn dead_in(insts: &[MachInst], frame_pointer: bool) -> BTreeSet<usize> {
-        dead_value_moves(insts, &BTreeMap::new(), frame_pointer)
+        let exit = Exit {
+            frame_pointer,
+            ..Exit::returning(Reg::RAX)
+        };
+        dead_value_moves(insts, &BTreeMap::new(), exit)
     }
 
     /// The value a callee-saved register holds at a `ret` belongs to the caller,
@@ -576,7 +585,9 @@ mod tests {
     #[test]
     fn the_return_register_is_live_at_a_ret() {
         assert!(dead_in(&[lea(Reg::RAX), MachInst::Ret], false).is_empty());
-        assert!(dead_in(&[lea(Reg::XMM0), MachInst::Ret], false).is_empty());
+        let exit = Exit::returning(Reg::RCX);
+        let dead = dead_value_moves(&[lea(Reg::RAX), MachInst::Ret], &BTreeMap::new(), exit);
+        assert_eq!(dead, BTreeSet::from([0]));
     }
 
     /// A tail call reads the argument registers and leaves through the callee,

@@ -167,6 +167,18 @@ impl Encoder {
         (4..=7).contains(&reg)
     }
 
+    /// Emits the operand-size and REX prefixes of an instruction whose other operand is in
+    /// memory. `reg` alone can name a byte register: the address registers are read whole.
+    pub(super) fn emit_prefix_and_rex_mem(&mut self, size: OpSize, reg: u8, addr: &Addr) {
+        self.emit_size_prefix(size);
+        let (index, base) = Self::addr_regs(addr);
+        if size == OpSize::S8 && Self::needs_byte_rex(reg) {
+            self.emit_rex(false, reg, index, base);
+        } else {
+            self.maybe_emit_rex(size == OpSize::S64, reg, index, base);
+        }
+    }
+
     /// Emit operand-size prefix (0x66 for S16) followed by the appropriate
     /// REX prefix for `size`. This is the common preamble for nearly all
     /// general-purpose instruction encoders.

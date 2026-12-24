@@ -20,6 +20,15 @@ pub const GPR_RETURN_REG: Reg = Reg::RAX;
 pub const GPR_RETURN_REG2: Reg = Reg::RDX;
 pub const FP_RETURN_REG: Reg = Reg::XMM0;
 
+/// Returns the register a value of `ty` is returned in.
+pub fn return_reg(ty: &Type) -> Reg {
+    if ty.is_float() {
+        FP_RETURN_REG
+    } else {
+        GPR_RETURN_REG
+    }
+}
+
 /// The one register the compiler keeps for itself, never allocated to a value.
 ///
 /// Lowering already used R11 as a scratch in four places -- the three-address

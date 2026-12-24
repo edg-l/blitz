@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::emit::dead_inst::{extensions_of_clear_bits, live_out_sets};
+use crate::emit::dead_inst::{Exit, extensions_of_clear_bits, live_out_sets};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{LabelId, MachInst, Operand};
 use crate::x86::reg::{Reg, RegSet};
@@ -64,11 +64,11 @@ pub struct Finding {
 pub fn find_waste(
     insts: &[MachInst],
     labels: &BTreeMap<LabelId, usize>,
-    frame_pointer: bool,
+    exit: Exit,
 ) -> Vec<Finding> {
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
-    let live_out = live_out_sets(insts, &blocks, &succs, &BTreeSet::new(), frame_pointer);
+    let live_out = live_out_sets(insts, &blocks, &succs, &BTreeSet::new(), exit);
     let mut clear: BTreeSet<usize> = extensions_of_clear_bits(insts, labels);
 
     let mut found = Vec::new();
@@ -370,7 +370,7 @@ mod tests {
     fn kinds(insts: &[MachInst]) -> Vec<(usize, Waste)> {
         let mut insts = insts.to_vec();
         insts.push(MachInst::Ret);
-        find_waste(&insts, &BTreeMap::from([(1, 0)]), false)
+        find_waste(&insts, &BTreeMap::from([(1, 0)]), Exit::returning(Reg::RAX))
             .into_iter()
             .map(|f| (f.at, f.kind))
             .collect()

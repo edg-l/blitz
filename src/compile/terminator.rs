@@ -5,7 +5,7 @@ use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
 use crate::ir::source::Line;
 use crate::regalloc::Allocation;
-use crate::x86::abi::{FP_RETURN_REG, GPR_RETURN_REG};
+use crate::x86::abi::return_reg;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
@@ -99,11 +99,7 @@ fn return_value_move(
             ),
         )
     })?;
-    let abi_reg = if ty.is_float() {
-        FP_RETURN_REG
-    } else {
-        GPR_RETURN_REG
-    };
+    let abi_reg = return_reg(ty);
     if src == abi_reg {
         return Ok(None);
     }

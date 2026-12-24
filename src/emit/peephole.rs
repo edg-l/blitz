@@ -272,49 +272,6 @@ fn copy_add_to_lea(mov: &MachInst, add: &MachInst) -> Option<MachInst> {
     })
 }
 
-/// The single store that a constant materialized into a register and then
-/// stored is, if the register exists only to carry it there.
-///
-/// `mov rX, k; mov [addr], rX` writes the constant twice: once into a register
-/// and once into memory. x86 stores an immediate directly, so the pair is one
-/// instruction and one fewer register live across the store. The immediate is
-/// sign-extended to the operand size, so a 64-bit store takes only a constant
-/// that fits in `imm32`; a wider one still needs the register.
-///
-/// The register must die at the store -- anything reading it afterwards needs
-/// the value the `mov` put there -- and must not be part of the address, which
-/// the store reads before it writes.
-fn const_store_to_imm(mov: &MachInst, store: &MachInst, dead_after: bool) -> Option<MachInst> {
-    let MachInst::MovRI {
-        size: mov_size,
-        dst: Operand::Reg(r),
-        imm,
-    } = mov
-    else {
-        return None;
-    };
-    let MachInst::MovMR {
-        size,
-        addr,
-        src: Operand::Reg(src),
-    } = store
-    else {
-        return None;
-    };
-    if src != r || size != mov_size || matches!(r, Reg::RSP | Reg::RBP) || !dead_after {
-        return None;
-    }
-    if addr.base == Some(*r) || addr.index == Some(*r) {
-        return None;
-    }
-    let imm = i32::try_from(*imm).ok()?;
-    Some(MachInst::MovMI {
-        size: *size,
-        addr: addr.clone(),
-        imm,
-    })
-}
-
 /// Whether `inst` loads exactly the bytes a store of `size` to `addr` wrote:
 /// same width, same address expression.
 fn reloads_stored_bytes(inst: &MachInst, size: OpSize, addr: &Addr) -> bool {
@@ -366,9 +323,6 @@ fn push_inst(out: &mut Vec<LinedInst>, inst: MachInst, line: Line) {
 /// 9. `lea rX, [rY]` -> `mov rX, rY`.
 /// 10. `mov rD, rS; add rD, rT` -> `lea rD, [rS+rT]` when flags are dead, and
 ///     the same for `add rD, imm` / `sub rD, imm` / `add rD, rD` / `shl rD, 1`.
-/// 11. `mov rX, k; mov [addr], rX` -> `mov [addr], k` where nothing else reads
-///     the register the constant was materialized into.
-/// 12. `mov [addr], k; mov rY, [addr]` -> `mov [addr], k; mov rY, k`.
 ///
 /// `tail` is what the block's terminator lowered to, up to its first label: the
 /// phi copies on the outgoing edge and the branch itself. Only the forward scans
@@ -425,15 +379,6 @@ fn rewrite_pair(insts: &[MachInst], i: usize) -> Option<[Option<MachInst>; 2]> {
             copy_add_to_lea(first, second).map(|lea| [Some(lea), None])
         }
 
-        // 11. A constant stored from a register that carried it nowhere else.
-        MachInst::MovRI {
-            dst: Operand::Reg(r),
-            ..
-        } => {
-            let dead = reg_dead_from(insts, i + 2, *r);
-            const_store_to_imm(first, second, dead).map(|store| [Some(store), None])
-        }
-
         // 8. A reload of the bytes just stored, from a register.
         MachInst::MovMR { size, addr, src } if reloads_stored_bytes(second, *size, addr) => {
             let MachInst::MovRM { size, dst, .. } = second else {
@@ -443,21 +388,6 @@ fn rewrite_pair(insts: &[MachInst], i: usize) -> Option<[Option<MachInst>; 2]> {
                 size: *size,
                 dst: dst.clone(),
                 src: src.clone(),
-            };
-            Some([Some(first.clone()), Some(copy)])
-        }
-
-        // 12. The same through a stored immediate. At every size a `mov rY, k`
-        // writes the bytes of `rY` that a load of the stored bytes would: both
-        // zero-extend at 32 bits and both leave the upper bits alone below that.
-        MachInst::MovMI { size, addr, imm } if reloads_stored_bytes(second, *size, addr) => {
-            let MachInst::MovRM { size, dst, .. } = second else {
-                unreachable!("reloads_stored_bytes admits loads alone");
-            };
-            let copy = MachInst::MovRI {
-                size: *size,
-                dst: dst.clone(),
-                imm: i64::from(*imm),
             };
             Some([Some(first.clone()), Some(copy)])
         }
@@ -950,56 +880,6 @@ mod tests {
                 src: reg(Reg::RAX),
             }
         );
-    }
-
-    #[test]
-    fn store_load_forwarding_through_a_stored_immediate() {
-        use crate::x86::addr::Addr;
-        let addr = Addr::new(Some(Reg::RSP), None, 1, 8);
-        let insts = vec![
-            MachInst::MovMI {
-                size: OpSize::S32,
-                addr: addr.clone(),
-                imm: 11,
-            },
-            MachInst::MovRM {
-                size: OpSize::S32,
-                dst: reg(Reg::RCX),
-                addr,
-            },
-        ];
-        let out = peephole(insts, &[]);
-        assert_eq!(out.len(), 2);
-        assert!(matches!(out[0], MachInst::MovMI { imm: 11, .. }));
-        assert_eq!(
-            out[1],
-            MachInst::MovRI {
-                size: OpSize::S32,
-                dst: reg(Reg::RCX),
-                imm: 11,
-            }
-        );
-    }
-
-    #[test]
-    fn store_immediate_load_different_size_not_forwarded() {
-        use crate::x86::addr::Addr;
-        let addr = Addr::new(Some(Reg::RSP), None, 1, 0);
-        let insts = vec![
-            MachInst::MovMI {
-                size: OpSize::S32,
-                addr: addr.clone(),
-                imm: 7,
-            },
-            MachInst::MovRM {
-                size: OpSize::S64,
-                dst: reg(Reg::RCX),
-                addr,
-            },
-        ];
-        let out = peephole(insts, &[]);
-        assert_eq!(out.len(), 2);
-        assert!(matches!(out[1], MachInst::MovRM { .. }));
     }
 
     #[test]

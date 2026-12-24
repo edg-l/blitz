@@ -33,13 +33,17 @@
 //! `movsx d, [m]`. A 32-bit load keeps its own `mov`, which is the instruction a store is
 //! forwarded to at almost no cost.
 //!
+//! **A stored constant is the store's immediate.** `mov r, k; mov [m], r` is `mov [m], k`. A
+//! loop that stores a constant ends with the register dead only as the whole function shows.
+//!
 //! Only 32- and 64-bit accesses fold into arithmetic. A narrow one is a widening load, 32-bit
 //! arithmetic and a truncating store, whose flags are those of the wide result.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use crate::emit::dead_inst::live_out_sets;
+use crate::emit::dead_inst::{Exit, live_out_sets};
+use crate::emit::peephole::flags_dead_after;
 use crate::ir::vector::FloatOp;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, LabelId, MachInst, OpSize, Operand};
@@ -51,12 +55,12 @@ use crate::x86::reg::{Reg, RegSet};
 pub fn fold_memory_updates(
     insts: &mut [MachInst],
     labels: &BTreeMap<LabelId, usize>,
-    frame_pointer: bool,
+    exit: Exit,
     removed: &mut BTreeSet<usize>,
 ) {
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
-    let live_out = live_out_sets(insts, &blocks, &succs, removed, frame_pointer);
+    let live_out = live_out_sets(insts, &blocks, &succs, removed, exit);
     for (range, live_out) in blocks.into_iter().zip(live_out) {
         let mut block = Block {
             insts,
@@ -66,6 +70,7 @@ pub fn fold_memory_updates(
         };
         for at in block.range.clone() {
             block.fold_into_store(at);
+            block.fold_constant_into_store(at);
             block.fold_into_vector_load(at);
             block.fold_into_vector_store(at);
             block.fold_into_float(at);
@@ -227,6 +232,43 @@ impl Block<'_> {
         Some(())
     }
 
+    /// `mov r, k; mov [m], r` becomes `mov [m], k`.
+    ///
+    /// The immediate is sign-extended from 32 bits, so a wider constant keeps its register.
+    fn fold_constant_into_store(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let MachInst::MovMR {
+            size,
+            addr,
+            src: Operand::Reg(value),
+        } = &self.insts[at]
+        else {
+            return None;
+        };
+        if reads(addr, *value) || !self.dead_after(at, *value) {
+            return None;
+        }
+        let (set_at, inst) = self
+            .before(at)
+            .find(|(_, inst)| inst.defs().contains(value) || inst.uses().contains(value))?;
+        let (set_size, constant) = constant(inst)?;
+        let sets_flags = !leaves_flags(inst);
+        if set_size != *size
+            || sets_flags && !flags_dead_after(&self.insts[..self.range.end], set_at)
+        {
+            return None;
+        }
+        self.insts[at] = MachInst::MovMI {
+            size: *size,
+            addr: addr.clone(),
+            imm: i32::try_from(constant).ok()?,
+        };
+        self.removed.insert(set_at);
+        Some(())
+    }
+
     /// `movzx r, byte [m]; movsx d, r` becomes `movsx d, byte [m]`, and so for a word.
     fn fold_into_extension(&mut self, at: usize) -> Option<()> {
         if self.removed.contains(&at) {
@@ -355,6 +397,15 @@ fn plain_load(inst: &MachInst) -> Option<(Reg, OpSize, &Addr)> {
     }
 }
 
+/// The constant `inst` puts in a register, and how much of the register it writes.
+fn constant(inst: &MachInst) -> Option<(OpSize, i64)> {
+    match inst {
+        MachInst::MovRI { size, imm, .. } => Some((*size, *imm)),
+        MachInst::XorRR { size, dst, src } if dst == src => Some((*size, 0)),
+        _ => None,
+    }
+}
+
 /// `dst = dst op src` on an `f64`, or on an `f32` when the flag is false.
 fn scalar_float(inst: &MachInst) -> Option<(FloatOp, bool, Reg, Reg)> {
     let (op, double, dst, src) = match inst {
@@ -480,6 +531,13 @@ mod tests {
             src: Operand::Reg(src),
         }
     }
+    fn xor(dst: Reg, src: Reg) -> MachInst {
+        MachInst::XorRR {
+            size: S,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        }
+    }
     fn mov(dst: Reg, src: Reg) -> MachInst {
         MachInst::MovRR {
             size: S,
@@ -499,7 +557,12 @@ mod tests {
     fn fold(mut insts: Vec<MachInst>) -> Vec<MachInst> {
         insts.push(MachInst::Ret);
         let mut removed = BTreeSet::new();
-        fold_memory_updates(&mut insts, &BTreeMap::new(), false, &mut removed);
+        fold_memory_updates(
+            &mut insts,
+            &BTreeMap::new(),
+            Exit::returning(RAX),
+            &mut removed,
+        );
         insts.pop();
         insts
             .into_iter()
@@ -527,6 +590,43 @@ mod tests {
         };
         let insts = vec![wide_load, add(RCX, RSI), wide_store];
         assert_eq!(fold(insts.clone()), insts);
+    }
+
+    fn constant_store(size: OpSize, k: i64) -> Vec<MachInst> {
+        let mov = MachInst::MovRI {
+            size,
+            dst: Operand::Reg(RCX),
+            imm: k,
+        };
+        let store = MachInst::MovMR {
+            size,
+            addr: at(RDI),
+            src: Operand::Reg(RCX),
+        };
+        vec![mov, store]
+    }
+
+    #[test]
+    fn a_stored_constant_is_the_immediate() {
+        let stored = |size, imm| MachInst::MovMI {
+            size,
+            addr: at(RDI),
+            imm,
+        };
+        assert_eq!(fold(constant_store(S, 7)), [stored(S, 7)]);
+        assert_eq!(fold(vec![xor(RCX, RCX), store(RDI, RCX)]), [stored(S, 0)]);
+    }
+
+    #[test]
+    fn a_constant_read_again_or_too_wide_keeps_its_register() {
+        let wide = constant_store(OpSize::S64, 1 << 40);
+        assert_eq!(fold(wide.clone()), wide);
+        let mut read_after = constant_store(S, 7);
+        read_after.push(add(RAX, RCX));
+        assert_eq!(fold(read_after.clone()), read_after);
+        let mut read_between = constant_store(S, 7);
+        read_between.insert(1, add(RAX, RCX));
+        assert_eq!(fold(read_between.clone()), read_between);
     }
 
     #[test]

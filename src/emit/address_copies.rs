@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::emit::dead_inst::live_out_sets;
+use crate::emit::dead_inst::{Exit, live_out_sets};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
@@ -22,13 +22,13 @@ use crate::x86::reg::Reg;
 pub fn forward_address_copies(
     insts: &mut [MachInst],
     labels: &BTreeMap<LabelId, usize>,
-    frame_pointer: bool,
+    exit: Exit,
     extensions: &BTreeSet<usize>,
     removed: &mut BTreeSet<usize>,
 ) {
     let leaders = crate::verify::block_leaders(insts, labels);
     let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
-    let live_out = live_out_sets(insts, &blocks, &succs, removed, frame_pointer);
+    let live_out = live_out_sets(insts, &blocks, &succs, removed, exit);
     for (block, live_out) in blocks.into_iter().zip(live_out) {
         for at in block.clone() {
             if removed.contains(&at) {
@@ -140,7 +140,7 @@ mod tests {
         forward_address_copies(
             &mut insts,
             &BTreeMap::new(),
-            false,
+            Exit::returning(Reg::RAX),
             &extensions,
             &mut removed,
         );

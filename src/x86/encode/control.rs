@@ -6,8 +6,7 @@ impl Encoder {
     pub fn encode_lea(&mut self, size: OpSize, dst: Reg, addr: &Addr) {
         assert!(size != OpSize::S8, "LEA has no byte form");
         let d = dst.hw_enc();
-        let (idx, base) = Self::addr_regs(addr);
-        self.emit_prefix_and_rex(size, d, idx, base);
+        self.emit_prefix_and_rex_mem(size, d, addr);
         self.emit_byte(0x8D);
         self.emit_addr(d, addr);
     }

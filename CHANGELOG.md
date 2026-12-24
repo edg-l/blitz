@@ -18,6 +18,8 @@
 - Loops that turn integers into floats, or store `double`s beside `int`s, are done a vector at a time: 2.5 times faster
   over a long array. So are loops whose pointers step differently, such as `double* out` and `int* in`, where the bytes
   they reach are found apart on entry.
+- A constant stored in a loop is the store's immediate, a function that returns nothing keeps no value in `rax`, and byte
+  accesses are a byte shorter: optimized code shrinks by 0.6%.
 - Stack slots keep the alignment they ask for, and one of 16 bytes or more is always aligned to 16. More than 16 is a
   `BuildError::StackSlotAlign`. The alignment was ignored before.
 - `out[i + j]` in a loop over `j` that keeps `j` for something else steps no pointer: it is a fixed address plus the

@@ -32,6 +32,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [What `sieve` still pays: an index extended every round](#what-sieve-still-pays-an-index-extended-every-round)
 - [Integers to floats takes both halves of the vector](#integers-to-floats-takes-both-halves-of-the-vector)
 - [An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs](#an-address-the-counter-indexes-4-on-big_multiply-and-what-inc-before-shr-costs)
 - [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
@@ -3831,3 +3832,24 @@ already had answers it (`vectorize/ranges.rs`). `out[i] = (double)in[i] * 0.5`, 
 
 A test that wrote 4 bytes just before the call where the loop loads 16 read 31 cycles for 4 elements: a store that does
 not cover the load after it, not the check. Unsigned integers stay scalar: whether one is below 2^31 is not known this early.
+
+## What `sieve` still pays: an index extended every round
+
+`for (j = i * i; j < n; j = j + i) composite[j] = 1` was `movsxd; mov al, 1; mov [m], al; add; cmp; jl`, `x1.11` of
+clang. By hand over the whole kernel, millions of cycles:
+
+| the store loop | cycles |
+|---|---|
+| as it was | 13.21 |
+| the constant in the store | 12.43 |
+| no `movsxd`, the constant in a register set outside | 12.95 |
+| both | 11.48 |
+
+The constant is built. The fold asked whether the register dies within its block, and round a loop only the whole
+function shows that, so it moved to `emit::mem_fold`. Liveness at a `ret` now holds only the register the function
+returns in (`emit::dead_inst::Exit`): `rax` counted as read even in a `void` function. A byte access no longer takes a
+`rex` for its address. `read_numbers -2.5%`, `sieve -1.6%`, `blend_pixels -1.0%`, optimized code 0.6% smaller.
+
+The `movsxd` stays. `j + i` may pass 2^31 where `n` is above 2^30, and blitz's 32-bit addition wraps. gcc and clang drop
+it because C leaves signed overflow undefined, which the IR has no way to say. Whether it should is in the notes under
+"Waiting for Edgar".

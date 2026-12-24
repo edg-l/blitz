@@ -51,6 +51,10 @@ wrong.
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
   On `transpose` too: 1.33 cycles an element, 1.07 with two a round ([measured](MEASURED.md#transposes-column-walk-against-clang-the-jump-is-the-gap)).
+- **Signed overflow as undefined**, which C allows and gcc and clang use. blitz's additions wrap, so an `int` index
+  that is not the loop's own tested counter is extended to 64 bits every round. The IR would need an addition that
+  promises not to wrap, and tinyc would emit it for `int`. A program that overflows on purpose would change its answer.
+  Worth 7.6% on `sieve` by hand ([measured](MEASURED.md#what-sieve-still-pays-an-index-extended-every-round)).
 
 ## Roadmap
 
