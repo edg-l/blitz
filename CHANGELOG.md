@@ -24,9 +24,14 @@
 - tinyc: structs as parameters and results as the System V ABI and `ms_abi` have them, so they can cross to and from
   functions of another compiler.
 - tinyc: bit-fields, laid out as gcc has them and described to debuggers.
+- Variadic functions can be defined, for the System V ABI: a last parameter that is an `ArgType::Copy` of no bytes is the
+  address of the stack arguments that have no name.
+- tinyc: functions with `...`, whose `va_list` is gcc's and libc's, and functions and `extern` variables declared in
+  functions.
 
 ### Fixed
 
+- A call that passes other types than the function is defined with was inlined as if it passed those.
 - At `-O1`, a call with many arguments passed on the stack could get a wrong value: the pair of an addition's result and
   its flags was spilled as if it were one value, and read before it was written.
 

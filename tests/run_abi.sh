@@ -5,7 +5,7 @@
 #
 # Compiles the caller and the callee of every program gen_abi.py enumerates, SysV and
 # `ms_abi`, one with cc and the other with tinyc, both ways round and at both levels,
-# and runs them. Then the pairs in tests/abi/, whose callee only cc can compile. A
+# and runs them. Then the pairs in tests/abi/, some of whose callees only cc can compile. A
 # program compiled by one compiler agrees with itself whatever it does, which is all the
 # `abi` shape of run_fuzz.sh can see. tests/abi/probe.S is linked in between the two
 # halves, and checks each register that has to survive and overwrites each that need not.
@@ -52,7 +52,7 @@ if [ "${1:-}" = --one ]; then
     done
     for level in 0 1; do
         for half in main callee; do
-            grep -q va_start "$stem.$half.c" && continue
+            grep -q ms_va_start "$stem.$half.c" && continue
             other=$([ "$half" = main ] && echo callee || echo main)
             if ! "$TINYC" "$stem.$half.c" "-O$level" -c -o "$dir/$half.o" 2>"$dir/err"; then
                 echo "FAIL $name, $half at -O$level: $(tail -1 "$dir/err")"

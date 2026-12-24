@@ -9,8 +9,9 @@ use blitzgen::ir::function::Placement;
 use crate::ast::{
     CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, NakedFn, Program,
 };
+use crate::codegen::VA_LIST_TAG;
 use crate::error::TinyErr;
-use crate::layout::StructRegistry;
+use crate::layout::{MemberDecl, StructRegistry};
 use crate::lexer::{Span, SpannedToken, Token};
 use crate::typing::Typing;
 
@@ -58,8 +59,9 @@ enum Meaning {
     Type(CType),
     /// An enumeration constant.
     Constant(IntConst),
-    /// A `static` variable of a function, which is the global variable of this name.
-    Static(String),
+    /// In a function, the function or the variable outside of it of this name: what `extern`
+    /// declares, or a `static` variable.
+    Global(String),
     /// A variable or a function of this type.
     Declared(CType),
 }
@@ -86,12 +88,35 @@ impl Parser {
             function: String::new(),
             program: Program::default(),
         };
+        parser.declare_va_list()?;
         while !parser.at(Token::Eof) {
             if !parser.eat(Token::Semi) {
                 parser.parse_external_declaration()?;
             }
         }
         Ok(parser.program)
+    }
+
+    /// Declares `__builtin_va_list` as section 3.5.7 of the System V AMD64 ABI does.
+    fn declare_va_list(&mut self) -> Result<(), TinyErr> {
+        let address = || CType::Ptr(Box::new(CType::Void));
+        let member = |name: &str, ty| MemberDecl {
+            name: name.to_string(),
+            ty,
+            width: None,
+        };
+        let members = vec![
+            member("gp_offset", CType::UInt),
+            member("fp_offset", CType::UInt),
+            member("overflow_arg_area", address()),
+            member("reg_save_area", address()),
+        ];
+        let span = *self.span();
+        let structs = &mut self.program.structs;
+        structs.define(VA_LIST_TAG, members, false, span)?;
+        let list = CType::Array(Box::new(CType::Struct(VA_LIST_TAG.to_string())), 1);
+        self.declare("__builtin_va_list", Meaning::Type(list));
+        Ok(())
     }
 
     fn structs(&self) -> &StructRegistry {
@@ -110,6 +135,10 @@ impl Parser {
     fn typing<T>(&self, ask: impl FnOnce(Typing) -> T) -> T {
         let names = |name: &str| match self.meaning(name)? {
             Meaning::Declared(ty) => Some(ty.clone()),
+            Meaning::Global(global) => match self.scopes[0].get(global)? {
+                Meaning::Declared(ty) => Some(ty.clone()),
+                _ => None,
+            },
             _ => None,
         };
         ask(Typing {

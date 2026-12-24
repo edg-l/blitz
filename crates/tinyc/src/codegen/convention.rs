@@ -13,15 +13,27 @@ use super::structs::emit_struct_copy;
 use super::{FnCtx, err};
 
 /// The integer and the SSE registers that pass arguments (System V AMD64 ABI, section 3.2.3).
-const INT_REGS: usize = 6;
-const SSE_REGS: usize = 8;
+pub(super) const INT_REGS: usize = 6;
+pub(super) const SSE_REGS: usize = 8;
 
 /// Up to eight bytes of a struct, which one register holds.
 #[derive(Debug, Clone)]
 pub(super) struct Part {
     offset: u32,
     bytes: u32,
-    ty: Type,
+    pub(super) ty: Type,
+}
+
+impl Part {
+    /// A scalar, which is the only part it has.
+    pub(super) fn whole(ty: Type) -> Self {
+        let bytes = ty.byte_size().expect("a scalar has a size") as u32;
+        Part {
+            offset: 0,
+            bytes,
+            ty,
+        }
+    }
 }
 
 /// How an argument is passed.
@@ -53,6 +65,8 @@ pub(super) enum Returning {
 pub(super) struct Convention {
     pub(super) params: Vec<Passing>,
     pub(super) returning: Returning,
+    /// How many integer and SSE registers the parameters take.
+    pub(super) taken: (usize, usize),
 }
 
 impl Convention {
@@ -113,9 +127,11 @@ impl Convention {
                 },
             }
         });
+        let params = params.collect();
         Ok(Convention {
-            params: params.collect(),
+            params,
             returning,
+            taken: (ints, floats),
         })
     }
 
@@ -155,7 +171,7 @@ fn scalar(ty: &CType) -> Type {
 
 /// The registers' worth of parts a struct of type `ty` is passed in, or `None` if it is
 /// passed in memory.
-fn parts_of(ty: &CType, conv: CallConv, structs: &StructRegistry) -> Option<Vec<Part>> {
+pub(super) fn parts_of(ty: &CType, conv: CallConv, structs: &StructRegistry) -> Option<Vec<Part>> {
     let size = structs.size_of(ty);
     if conv == CallConv::Win64 {
         // One integer register, whatever the members are.
@@ -206,7 +222,7 @@ fn find_integers(ty: &CType, offset: u32, structs: &StructRegistry, found: &mut 
 }
 
 impl FnCtx<'_> {
-    fn at(&mut self, base: Value, offset: u32) -> Value {
+    pub(super) fn at(&mut self, base: Value, offset: u32) -> Value {
         if offset == 0 {
             return base;
         }

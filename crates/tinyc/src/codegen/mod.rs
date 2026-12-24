@@ -29,6 +29,8 @@ mod describe;
 mod instructions;
 use convention::Returning;
 use describe::SourceTypes;
+use variadic::Unnamed;
+pub(crate) use variadic::VA_LIST_TAG;
 mod initialize;
 use initialize::Statics;
 mod structs;
@@ -38,6 +40,7 @@ mod stmts;
 use stmts::compile_fn;
 mod expr;
 mod place;
+mod variadic;
 
 /// A global variable, as the code that uses it has to know it.
 pub(super) struct Global {
@@ -99,7 +102,8 @@ impl StringPool {
 }
 
 impl Codegen {
-    pub fn generate(program: Program, variables: Variables) -> Result<Codegen, TinyErr> {
+    /// Compiles `program`. `sse` says whether the target's functions may use SSE registers.
+    pub fn generate(program: Program, variables: Variables, sse: bool) -> Result<Codegen, TinyErr> {
         let struct_registry = program.structs;
         let mut source_types = (variables == Variables::Described).then(SourceTypes::default);
         let mut source_globals = Vec::new();
@@ -129,8 +133,7 @@ impl Codegen {
                 FunctionType {
                     ret: func.return_type.clone(),
                     params: param_types,
-                    // A definition with `...` is rejected in the parser.
-                    variadic: false,
+                    variadic: func.variadic,
                     conv: func.conv,
                 },
             );
@@ -231,6 +234,7 @@ impl Codegen {
                 declared,
                 &mut strings,
                 source_types.as_mut(),
+                sse,
             )?);
         }
         Ok(Codegen {
@@ -275,6 +279,8 @@ pub(super) struct FnCtx<'b> {
     pub(super) addressed_vars: HashSet<String>,
     pub(super) fn_return_type: CType,
     returning: Returning,
+    /// The arguments behind `...`, where the function takes some.
+    unnamed: Option<Unnamed>,
     /// Where a struct that is returned in memory goes.
     pub(super) result_address: Option<Value>,
     pub(super) fn_signatures: &'b HashMap<String, FunctionType>,
@@ -313,6 +319,7 @@ impl<'b> FnCtx<'b> {
             addressed_vars,
             fn_return_type,
             returning,
+            unnamed: None,
             result_address: None,
             fn_signatures: declared.functions,
             struct_registry: declared.structs,

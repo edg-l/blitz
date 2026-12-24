@@ -34,6 +34,10 @@ pub enum ArgType {
     ///
     /// The caller gives the address of what is copied, and the parameter is the address of
     /// the copy, which is the callee's to change. A multiple of 8, aligned to 8.
+    ///
+    /// A copy of no bytes is the address of the stack arguments behind it. That is how a
+    /// variadic function finds those it has no name for, with a parameter for each argument
+    /// register that is left ahead of it to find the others.
     Copy { bytes: u32 },
 }
 

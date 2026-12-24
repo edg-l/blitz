@@ -52,7 +52,7 @@ fn known_callee(egraph: &EGraph, op: &EffectfulOp) -> Option<String> {
 }
 
 /// Whether the call `op` is one that `callee` is declared for.
-fn agrees(op: &EffectfulOp, callee: &Function) -> bool {
+pub(super) fn agrees(op: &EffectfulOp, callee: &Function) -> bool {
     matches!(
         op,
         EffectfulOp::Call { arg_tys, ret_tys, conv, variadic: false, .. }

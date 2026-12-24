@@ -370,6 +370,7 @@ pub struct FnDef {
     pub name: String,
     pub return_type: CType,
     pub params: Vec<(CType, String)>,
+    pub variadic: bool,
     pub body: Vec<Stmt>,
     pub noinline: bool,
     pub conv: CallConv,
@@ -529,6 +530,11 @@ pub enum Expr {
     Call {
         callee: Box<SpannedExpr>,
         args: Vec<SpannedExpr>,
+    },
+    /// `__builtin_va_arg(list, ty)`.
+    VaArg {
+        list: Box<SpannedExpr>,
+        ty: CType,
     },
     Cast {
         ty: CType,

@@ -309,6 +309,7 @@ impl<'b> FnCtx<'b> {
             }
             Expr::BinOp { op, lhs, rhs } => self.compile_binop(*op, lhs, rhs),
             Expr::Call { callee, args } => self.compile_call(callee, args, span),
+            Expr::VaArg { list, ty } => self.compile_va_arg(list, ty, span),
             Expr::Cast { ty, expr } => {
                 let (val, from_ty) = self.compile_expr(expr)?;
                 let ty = ty.unqualified();
@@ -553,6 +554,9 @@ impl<'b> FnCtx<'b> {
         };
         let (address, function) = if let Some(name) = name {
             if let Some(result) = self.compile_atomic(name, args, call_span)? {
+                return Ok(result);
+            }
+            if let Some(result) = self.compile_va_call(name, args, call_span)? {
                 return Ok(result);
             }
             if let Some(result) = self.compile_instruction(name, args, call_span)? {

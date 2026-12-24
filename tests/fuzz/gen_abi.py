@@ -6,7 +6,7 @@ functions at random and had never once produced an odd number of *stack*
 arguments underneath a libc call, which is how a stack-misalignment segfault
 survived a corpus of 400 seeds a shape. The space is finite, so it gets walked:
 
-    parameter count 0..25  x  {int, double, mixed, structs}  x  {leaf, calls libc, busy}
+    parameter count 0..25  x  {int, double, mixed, structs}  x  {leaf, calls libc, busy, dots}
                            x  {SysV, ms_abi}  x  {by name, through a pointer}
 
 Each axis earns its place.
@@ -43,6 +43,9 @@ the one register property `verify.rs` says it does not check.
 
 The *busy* callee keeps more values live than there are registers a call may
 overwrite, so it has to use some of those it must give back.
+
+The *dots* callee names one to four of its parameters and takes the others through `...`,
+with `va_arg`. SysV only.
 
 *Convention* is the callee's. libc is SysV whatever the callee is, so an `ms_abi`
 callee that calls it also has to save what `printf` may overwrite and its own caller
@@ -115,7 +118,7 @@ STRUCTS = {
 # A kind of structs is where in the row of types its parameters start.
 STRUCT_KINDS = {"structs0": 0, "structs1": 5, "structs2": 10}
 KINDS = ("int", "double", "mixed", *STRUCT_KINDS)
-VARIANTS = ("leaf", "call", "busy")
+VARIANTS = ("leaf", "call", "busy", "dots")
 CONVENTIONS = {"": "", "_ms": "ms_abi"}
 WAYS = {"": False, "_ptr": True}
 
@@ -138,6 +141,14 @@ def param_types(kind, n):
         row[4:4], row[9:9] = ["int"], ["double"]
         return [row[(STRUCT_KINDS[kind] + 3 * n + i) % len(row)] for i in range(n)]
     return ["int" if i % 2 == 0 else "double" for i in range(n)]
+
+
+def signature(kind, n, variant):
+    """The types a declaration of the callee lists."""
+    tys = param_types(kind, n)
+    if variant == "dots":
+        tys = tys[: 1 + n % 4] + ["..."]
+    return ["int*"] * (kind in STRUCT_KINDS) + tys
 
 
 def result_type(kind, n):
@@ -216,10 +227,20 @@ def callee_source(kind, n, variant, attribute):
     ret = result_type(kind, n)
     by_struct = kind in STRUCT_KINDS
     params = ["int* wrong"] * by_struct + [f"{ty} p{i}" for i, ty in enumerate(tys)]
+    unnamed = []
+    if variant == "dots":
+        named = len(signature(kind, n, variant)) - 1
+        unnamed = list(enumerate(tys))[named - by_struct :]
+        last = params[named - 1].split()[-1]
+        params[named:] = ["..."]
     lines = ["extern int printf(char* fmt, ...);", *definitions(kind), ""]
     lines.append(f"__attribute__(({attribute})) {ret} callee({', '.join(params) or 'void'}) {{")
     if by_struct:
         lines += fill(ret, "result", RESULT)
+    if variant == "dots":
+        lines += ["    __builtin_va_list list;", f"    __builtin_va_start(list, {last});"]
+        lines += [f"    {ty} p{i} = __builtin_va_arg(list, {ty});" for i, ty in unnamed]
+        lines += ["    __builtin_va_end(list);"]
 
     def fail(code):
         return f"*wrong = {code}; return result;" if by_struct else f"return {code};"
@@ -243,20 +264,20 @@ def callee_source(kind, n, variant, attribute):
     return lines + [f"    return {'result' if by_struct else '0'};", "}"]
 
 
-def through_source(ret, tys, convention):
+def through_source(ret, tys, listed, convention):
     """The function that calls what its first argument points to."""
     pointer = f"__attribute__(({convention})) *f" if convention else "*f"
     params = "".join(f", {ty} p{i}" for i, ty in enumerate(tys))
     args = ", ".join(f"p{i}" for i in range(len(tys)))
     return [
-        f"__attribute__((noinline)) {ret} through({ret} ({pointer})({', '.join(tys) or 'void'}){params}) {{",
+        f"__attribute__((noinline)) {ret} through({ret} ({pointer})({', '.join(listed) or 'void'}){params}) {{",
         f"    return f({args});",
         "}",
         "",
     ]
 
 
-def caller_source(kind, n, convention, by_pointer):
+def caller_source(kind, n, variant, convention, by_pointer):
     tys = param_types(kind, n)
     ret = result_type(kind, n)
     by_struct = kind in STRUCT_KINDS
@@ -269,8 +290,9 @@ def caller_source(kind, n, convention, by_pointer):
     call = f"callee({args})"
     if by_pointer:
         call = f"through({', '.join(filter(None, ['callee', args]))})"
-    signature = ["int*"] * by_struct + tys
-    lines = through_source(ret, signature, convention) if by_pointer else []
+    passed = ["int*"] * by_struct + tys
+    listed = signature(kind, n, variant)
+    lines = through_source(ret, passed, listed, convention) if by_pointer else []
     lines += [
         f"__attribute__((noinline)) int hold({', '.join(held)}) {{",
     ]
@@ -306,7 +328,12 @@ def caller_source(kind, n, convention, by_pointer):
 
 def header(kind, n, variant, convention, by_pointer):
     out = [str(n), "0"] if variant == "call" else ["0"]
-    does = {"leaf": "is a leaf", "call": "calls printf", "busy": "needs many registers"}
+    does = {
+        "leaf": "is a leaf",
+        "call": "calls printf",
+        "busy": "needs many registers",
+        "dots": "takes `...`",
+    }
     lines = ["// EXIT: 0"]
     lines += [f"// OUTPUT: {o}" for o in out]
     return lines + [
@@ -335,7 +362,7 @@ def program(kind, n, variant, convention, by_pointer):
     if kind in STRUCT_KINDS:
         # tests/abi/probe.S writes the register it lost here, the result being a struct.
         main += ["int probe_lost;", "//STRUCTS"]
-    main += [prototype, ""] + caller_source(kind, n, convention, by_pointer)
+    main += [prototype, ""] + caller_source(kind, n, variant, convention, by_pointer)
     return header(kind, n, variant, convention, by_pointer), callee, main
 
 
@@ -361,6 +388,9 @@ def main():
             if kind == "mixed" and n < 2:
                 continue
             for variant, suffix, way in itertools.product(VARIANTS, CONVENTIONS, WAYS):
+                # It needs a parameter with a name.
+                if variant == "dots" and (suffix or n == 0 and kind not in STRUCT_KINDS):
+                    continue
                 stem = f"abi_n{n:02d}_{kind}_{variant}{suffix}{way}"
                 if args.only and stem != args.only:
                     continue

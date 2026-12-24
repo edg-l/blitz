@@ -16,12 +16,17 @@ pub(super) fn compile_fn(
     declared: Declared,
     strings: &mut super::StringPool,
     source_types: Option<&mut SourceTypes>,
+    sse: bool,
 ) -> Result<Function, TinyErr> {
     let signature = &declared.functions[&fn_def.name];
     let convention = Convention::new(signature, &signature.params, declared.structs, fn_def.span)?;
     let returns = convention.returning.types();
-    let mut builder =
-        FunctionBuilder::with_params(&fn_def.name, &convention.param_types(), &returns);
+    let mut param_types = convention.param_types();
+    let named = param_types.len();
+    if fn_def.variadic {
+        param_types.extend(convention.unnamed_types(sse));
+    }
+    let mut builder = FunctionBuilder::with_params(&fn_def.name, &param_types, &returns);
     // Debuggers show a function as starting where its body opens.
     builder.set_line(fn_def.body_span.line);
 
@@ -44,7 +49,11 @@ pub(super) fn compile_fn(
         ctx.builder.describe_return(ty);
     }
 
-    ctx.receive_params(&fn_def.params, &convention, &param_vals, fn_def.span)?;
+    let (named, unnamed) = param_vals.split_at(named);
+    ctx.receive_params(&fn_def.params, &convention, named, fn_def.span)?;
+    if fn_def.variadic {
+        ctx.save_unnamed(&convention, unnamed);
+    }
 
     compile_stmts(&mut ctx, &fn_def.body)?;
     ctx.finish_labels()?;

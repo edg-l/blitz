@@ -51,6 +51,7 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
                 walk_expr(arg, set);
             }
         }
+        Expr::VaArg { list, .. } => walk_expr(list, set),
         Expr::Cast { expr: inner, .. } => {
             walk_expr(inner, set);
         }

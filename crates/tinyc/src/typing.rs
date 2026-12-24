@@ -39,7 +39,7 @@ impl Typing<'_> {
                 UnaryOp::Neg | UnaryOp::BitNot => self.value(expr)?.promoted(),
             },
             Expr::BinOp { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
-            Expr::Cast { ty, .. } => ty.unqualified().clone(),
+            Expr::VaArg { ty, .. } | Expr::Cast { ty, .. } => ty.unqualified().clone(),
             Expr::Sizeof(_) => CType::ULong,
             Expr::CompoundLiteral { ty, .. } => ty.clone(),
             Expr::Ternary {

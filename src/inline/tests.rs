@@ -506,3 +506,20 @@ fn a_call_of_an_external_address_is_named() {
         "{calls:?}"
     );
 }
+
+/// A variadic function is called with more than it has parameters for, and a function
+/// without a prototype can be.
+#[test]
+fn a_call_that_passes_something_else_is_not_inlined() {
+    for args in [0, 2] {
+        let mut b = FunctionBuilder::new("main", &[Type::I64], &[Type::I64]);
+        let param = b.params()[0];
+        let results = b.call("with_slots", &vec![param; args], &[Type::I64]);
+        b.ret(Some(results[0]));
+        let mut functions = vec![build_with_slots(), b.finalize().expect("main finalize")];
+        inline_module(&mut functions, &inline_opts(), &BTreeSet::new());
+        let main = &functions[1].blocks;
+        let is_call = |op: &EffectfulOp| matches!(op, EffectfulOp::Call { .. });
+        assert!(main.iter().flat_map(|block| &block.ops).any(is_call));
+    }
+}

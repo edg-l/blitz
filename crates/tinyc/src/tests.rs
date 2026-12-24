@@ -664,7 +664,8 @@ fn test_pointer_param_deref_read() {
     // Instead use a test that verifies the codegen compiles correctly:
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
-    crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed).unwrap();
+    crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+        .unwrap();
 }
 
 #[test]
@@ -677,7 +678,8 @@ fn test_pointer_return_type() {
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
     let cg =
-        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed).unwrap();
+        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+            .unwrap();
     // Verify identity function was compiled (has 2 functions)
     assert_eq!(cg.functions.len(), 2);
 }
@@ -733,7 +735,8 @@ fn test_pointer_param_write_through() {
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
     let cg =
-        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed).unwrap();
+        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+            .unwrap();
     assert_eq!(cg.functions.len(), 2);
 }
 
@@ -1371,6 +1374,50 @@ fn test_bit_field_misuse_is_refused() {
     ] {
         let source = format!("struct s {{ {members} }}; int main() {{ {body} }}");
         assert!(compile_source(&source).is_err(), "{members} {body}");
+    }
+}
+
+#[test]
+fn test_variadic_misuse_is_refused() {
+    let list = "__builtin_va_list list;";
+    let start = "__builtin_va_start(list, n);";
+    for source in [
+        format!("int f(int n) {{ {list} {start} return n; }}"),
+        "int f(int n, ...) { int list; __builtin_va_start(list, n); return n; }".to_string(),
+        format!("int f(int n, ...) {{ {list} {start} return __builtin_va_arg(list, char); }}"),
+        format!("int f(int n, ...) {{ {list} {start} return __builtin_va_arg(list, float); }}"),
+        "__attribute__((ms_abi)) int f(int n, ...) { return n; }".to_string(),
+    ] {
+        assert!(compile_source(&source).is_err(), "{source}");
+    }
+}
+
+/// Without SSE registers there is nothing in them to save.
+#[test]
+fn test_variadic_function_without_sse() {
+    let source = "
+        int f(int n, ...) {
+            __builtin_va_list list;
+            __builtin_va_start(list, n);
+            return __builtin_va_arg(list, int);
+        }";
+    let opts = CompileOptions {
+        sse: false,
+        ..CompileOptions::o1()
+    };
+    compile_source_with_opts(source, &opts).expect("compiles");
+}
+
+#[test]
+fn test_misplaced_local_declarations_are_refused() {
+    for body in [
+        "extern int x = 3; return x;",
+        "int x = 1; { extern int x; return x; }",
+        "static int f(int); return f(1);",
+        "int f(int n) { return n; } return f(1);",
+    ] {
+        let source = format!("int main() {{ {body} }}");
+        assert!(compile_source(&source).is_err(), "{body}");
     }
 }
 

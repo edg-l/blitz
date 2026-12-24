@@ -624,12 +624,15 @@ impl Parser {
         while !self.at(Token::Semi) {
             let mut attributes = specifiers.attributes.clone();
             let declarator = self.parse_declarator(&specifiers.ty, &mut attributes)?;
-            let Declarator { name, ty, span, .. } = declarator;
-            let is_declared_only = ty.is_function() && specifiers.storage != Storage::Typedef;
-            if is_declared_only || specifiers.storage == Storage::Extern {
-                let msg = "a function or an extern variable is declared outside of functions";
-                return Err(TinyErr::at(span, msg));
+            let is_linked = declarator.ty.is_function() || specifiers.storage == Storage::Extern;
+            if is_linked && specifiers.storage != Storage::Typedef {
+                self.declare_linked(&declarator, &attributes, &specifiers)?;
+                if !self.eat(Token::Comma) {
+                    break;
+                }
+                continue;
             }
+            let Declarator { name, ty, span, .. } = declarator;
             if ty == CType::Void && specifiers.storage != Storage::Typedef {
                 let msg = format!("variable '{name}' has type void");
                 return Err(TinyErr::at(span, msg));
@@ -638,7 +641,7 @@ impl Parser {
                 Storage::Typedef => self.declare(&name, Meaning::Type(ty)),
                 Storage::Static => {
                     let global = format!("{name}.{}", self.unique());
-                    self.declare(&name, Meaning::Static(global.clone()));
+                    self.declare(&name, Meaning::Global(global.clone()));
                     self.scopes[0].insert(global.clone(), Meaning::Declared(ty.clone()));
                     let (ty, init) = self.parse_initialized(ty)?;
                     self.scopes[0].insert(global.clone(), Meaning::Declared(ty.clone()));
@@ -677,6 +680,58 @@ impl Parser {
         }
         self.expect(Token::Semi)?;
         Ok(decls)
+    }
+
+    /// A function or an `extern` variable that is declared in a function, which stands for the
+    /// one of that name outside of it (6.2.2p4).
+    fn declare_linked(
+        &mut self,
+        declarator: &Declarator,
+        attributes: &Attributes,
+        specifiers: &Specifiers,
+    ) -> Result<(), TinyErr> {
+        let Declarator { name, ty, span, .. } = declarator;
+        let (name, span) = (name.clone(), *span);
+        let error = |msg: String| Err(TinyErr::at(span, msg));
+        let of_function = attributes.noinline || attributes.naked;
+        if of_function || attributes.placement != Placement::default() {
+            return error("this attribute goes on a definition".into());
+        }
+        if self.at(Token::Assign) || self.at(Token::LBrace) {
+            return error(format!(
+                "'{name}' is only declared here, and cannot be defined"
+            ));
+        }
+        if let Some(Meaning::Declared(_)) = self.meaning(&name)
+            && !self.is_global(&name)
+        {
+            return error(format!("'{name}' is a local variable here"));
+        }
+        self.declare(&name, Meaning::Global(name.clone()));
+        let outside = Meaning::Declared(ty.clone());
+        self.scopes[0].entry(name.clone()).or_insert(outside);
+        if ty.is_function() {
+            if specifiers.thread_local || specifiers.storage == Storage::Static {
+                return error(format!("the function '{name}' can only be extern here"));
+            }
+            let declared = declared_function(declarator, span);
+            self.program.extern_decls.push(declared);
+        } else {
+            self.program.extern_globals.push(ExternGlobalVar {
+                name,
+                ty: ty.clone(),
+                thread_local: specifiers.thread_local,
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether `name` means what it does outside of functions.
+    fn is_global(&self, name: &str) -> bool {
+        self.scopes[1..]
+            .iter()
+            .all(|scope| !scope.contains_key(name))
     }
 
     /// A function, or a declaration outside of one.
@@ -767,10 +822,8 @@ impl Parser {
         span: Span,
     ) -> Result<(), TinyErr> {
         let declared = declared_function(&declarator, span);
-        // Only the caller's half is implemented. Naming the callee-side gap
-        // here beats compiling a body whose `...` arguments it cannot read.
-        if declared.ty.variadic {
-            let msg = "variadic function definitions are not supported";
+        if declared.ty.variadic && declared.ty.conv != CallConv::SysV && !attributes.naked {
+            let msg = "a function with '...' is defined for the System V convention only";
             return Err(TinyErr::at(span, msg));
         }
         if attributes.naked {
@@ -802,6 +855,7 @@ impl Parser {
             name: declarator.name,
             return_type: declared.ty.ret,
             params,
+            variadic: declared.ty.variadic,
             body,
             noinline: attributes.noinline,
             conv: declared.ty.conv,
@@ -816,7 +870,7 @@ impl Parser {
     pub(super) fn named(&self, name: String) -> Expr {
         match self.meaning(&name) {
             Some(Meaning::Constant(value)) => Expr::IntLit(value.clone()),
-            Some(Meaning::Static(global)) => Expr::Var(global.clone()),
+            Some(Meaning::Global(global)) => Expr::Var(global.clone()),
             _ => Expr::Var(name),
         }
     }

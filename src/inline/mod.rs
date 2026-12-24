@@ -15,7 +15,7 @@ use callgraph::{
     addresses_taken, build_call_graph, count_callers, is_recursive, should_inline,
     topological_order,
 };
-use direct::name_callees;
+use direct::{agrees, name_callees};
 use transform::inline_call_site;
 
 /// Inline function calls across a module, then eliminate dead functions.
@@ -78,7 +78,8 @@ pub fn inline_module(
                             continue; // self-recursion
                         }
                         let callee = &functions[callee_idx];
-                        if is_recursive(&callee.name, &call_graph) {
+                        // A call can pass more than the callee names, or less.
+                        if !agrees(op, callee) || is_recursive(&callee.name, &call_graph) {
                             continue;
                         }
                         let caller_count = count_callers(&callee.name, &call_graph);

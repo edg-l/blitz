@@ -277,6 +277,16 @@ impl Parser {
         }
     }
 
+    /// The rest of `__builtin_va_arg(list, type)`.
+    fn parse_va_arg(&mut self, span: Span) -> Result<SpannedExpr, TinyErr> {
+        self.expect(Token::LParen)?;
+        let list = Box::new(self.parse_assignment_expr()?);
+        self.expect(Token::Comma)?;
+        let ty = self.parse_type()?;
+        self.expect(Token::RParen)?;
+        Ok(SpannedExpr::new(Expr::VaArg { list, ty }, span))
+    }
+
     fn parse_primary(&mut self) -> Result<SpannedExpr, TinyErr> {
         let span = *self.span();
         match self.peek().clone() {
@@ -294,6 +304,9 @@ impl Parser {
             }
             Token::Ident(name) => {
                 self.advance();
+                if name == "__builtin_va_arg" {
+                    return self.parse_va_arg(span);
+                }
                 if let Some(order) = memory_order(&name) {
                     Ok(SpannedExpr::new(Expr::IntLit(IntConst::int(order)), span))
                 } else {

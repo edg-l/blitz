@@ -35,7 +35,7 @@ if [ "${1:-}" = --one ]; then
     for source in "${sources[@]}"; do
         unit="$work/$(basename "$source" .c)"
         units+=("$unit")
-        "$CC" -E -P -nostdinc '-D__builtin_expect(value, likely)=(value)' \
+        "$CC" -E -P -nostdinc '-D__builtin_expect(value, likely)=(value)' "-DOUTSIDE=\"$OUTSIDE\"" \
             -I "$HERE/include" -I "$HERE" -I "$OUTSIDE" "$source" \
             >"$unit.c" 2>"$work/said" || fail "does not preprocess"
     done

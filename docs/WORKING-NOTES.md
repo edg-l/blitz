@@ -115,9 +115,9 @@ where one target and one e-graph can do what gcc and clang do not.
 
 7. **Programs that are not ours.** `tests/run_outside.sh` checks what 16 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
-  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. More programs need what
-  tinyc lacks: variadic definitions and declarations inside functions. A `switch` is compares by
-  halves; a jump table is not there.
+  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. A `switch` is compares by
+  halves; a jump table is not there. *More programs*: lz4 (`313fa63`) and minimp3 (`0dd168c`) need packed structs,
+  `__builtin_unreachable`, `__builtin_memcpy` and counting zeros at either end of an integer, which the library lacks too.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
@@ -241,8 +241,7 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   list the colouring ran on, not off the result).
 - `static` functions kept in a separate compilation, because `ir::Function`
   carries no visibility.
-- tinyc, only where it blocks an experiment: `switch` and jump tables, variadic
-  definitions, SysV struct passing, `sizeof(expr)`.
+- tinyc, only where it blocks an experiment: jump tables, `ms_abi` functions with `...`.
 - DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
 - Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists.
 
