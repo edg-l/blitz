@@ -69,6 +69,23 @@ pub(super) struct Extreme {
     pub(super) lanes: Lanes,
     /// What one vector combines into it.
     pub(super) addend: ClassId,
+    /// The vector header's parameter for its positions, and those of the addend.
+    pub(super) position: Option<(usize, ClassId)>,
+}
+
+/// Values in lanes, and where the loop found them if it keeps that.
+pub(super) type Found = (ClassId, Option<ClassId>);
+
+impl Extreme {
+    /// The better of `a` and `b` lane by lane, and `a`, the earlier, where they are equal.
+    pub(super) fn better(&self, egraph: &mut EGraph, a: Found, b: Found) -> Found {
+        if let (Some(at_a), Some(at_b)) = (a.1, b.1) {
+            let (a, b) = ((a.0, at_a), (b.0, at_b));
+            let (value, at) = self.combine.with_positions(egraph, self.lanes, a, b);
+            return (value, Some(at));
+        }
+        (self.combine.in_lanes(egraph, self.lanes, a.0, b.0), None)
+    }
 }
 
 /// The test of the loop that goes in front.
@@ -124,7 +141,7 @@ impl<'a> Round<'a> {
         let (last, work) = self.body.ops.split_last()?;
         let mut ops = Vec::new();
         let mut now = params.to_vec();
-        let mut addends: Vec<Option<ClassId>> = vec![None; self.extremes.len()];
+        let mut addends: Vec<Option<Found>> = vec![None; self.extremes.len()];
         let mut uid = egraph.fresh_effect_uid();
         for _ in 0..copies {
             let mut names: BTreeMap<ClassId, ClassId> = BTreeMap::new();
@@ -144,12 +161,14 @@ impl<'a> Round<'a> {
                 ops.push(op);
             }
             for (extreme, joined) in self.extremes.iter().zip(&mut addends) {
-                let addend = rebuild(egraph, extreme.addend)?;
+                let value = rebuild(egraph, extreme.addend)?;
+                let at = match extreme.position {
+                    Some((_, at)) => Some(rebuild(egraph, at)?),
+                    None => None,
+                };
                 *joined = Some(match *joined {
-                    Some(so_far) => extreme
-                        .combine
-                        .in_lanes(egraph, extreme.lanes, so_far, addend),
-                    None => addend,
+                    Some(so_far) => extreme.better(egraph, so_far, (value, at)),
+                    None => (value, at),
                 });
             }
             let mut end = last.clone();
@@ -160,10 +179,13 @@ impl<'a> Round<'a> {
             now = args.class_ids().collect();
         }
         for (extreme, addend) in self.extremes.iter().zip(addends) {
-            let start = params[extreme.param];
-            now[extreme.param] = extreme
-                .combine
-                .in_lanes(egraph, extreme.lanes, start, addend?);
+            let place = extreme.position.map(|(param, _)| param);
+            let start = (params[extreme.param], place.map(|param| params[param]));
+            let (value, at) = extreme.better(egraph, start, addend?);
+            now[extreme.param] = value;
+            if let (Some(param), Some(at)) = (place, at) {
+                now[param] = at;
+            }
         }
         Some((ops, now))
     }
@@ -227,6 +249,41 @@ pub(super) fn in_front(
     func.blocks.push(wide_header);
     func.blocks.push(wide_body);
     Some(wide)
+}
+
+/// Enters the scalar loop at `scalar` from the block `preheader_idx`, past the vector loops,
+/// where the first of them, at `wide`, would run no round.
+///
+/// For a loop whose way out of the vectors costs more than a few scalar rounds.
+pub(super) fn skip_when_short(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    preheader_idx: usize,
+    (scalar, wide): (BlockId, BlockId),
+    test: &WideTest,
+) {
+    let arity = |id| {
+        let block = func.blocks.iter().find(|b| b.id == id);
+        block.expect("a loop header").param_types.len()
+    };
+    let scalar_arity = arity(scalar);
+    let preheader = &mut func.blocks[preheader_idx];
+    let line = preheader.end_line();
+    let Some(EffectfulOp::Jump { target, args }) = preheader.ops.last_mut() else {
+        unreachable!("the preheader enters the first vector loop");
+    };
+    assert_eq!(*target, wide, "the preheader enters the first vector loop");
+    let entry: Vec<ClassId> = args.class_ids().collect();
+    let cond = egraph.add_op(PureOp::Icmp(test.cc), &[entry[test.counter], test.bound]);
+    *preheader.ops.last_mut().expect("a jump") = EffectfulOp::Branch {
+        cond: EffOperand::Class(cond),
+        cc: test.cc,
+        bb_true: wide,
+        bb_false: scalar,
+        false_args: TermArgs::Classes(entry[..scalar_arity].to_vec()),
+        true_args: TermArgs::Classes(entry),
+        line,
+    };
 }
 
 #[cfg(test)]

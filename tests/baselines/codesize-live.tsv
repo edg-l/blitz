@@ -5,7 +5,7 @@ accum_pair.c	O1	301	1345	2	3	44	1
 array_stride.c	O0	343	2009	96	116	61	64
 array_stride.c	O1	248	1163	0	0	38	0
 best_position.c	O0	276	1466	78	90	44	47
-best_position.c	O1	58	259	0	0	13	2
+best_position.c	O1	187	823	0	0	31	2
 big_multiply.c	O0	507	2818	126	169	102	107
 big_multiply.c	O1	239	1170	2	2	40	2
 bitscan.c	O0	583	3621	179	213	91	95
@@ -45,7 +45,7 @@ hash_table.c	O1	91	415	3	4	11	6
 heat_grid.c	O0	506	2836	121	169	102	103
 heat_grid.c	O1	174	786	3	3	22	3
 histogram.c	O0	705	4351	211	245	109	114
-histogram.c	O1	200	914	0	0	40	1
+histogram.c	O1	293	1374	0	0	54	2
 int_divide.c	O0	357	2067	100	119	64	64
 int_divide.c	O1	120	548	0	0	25	0
 matmul_arg.c	O0	517	2891	133	173	101	106

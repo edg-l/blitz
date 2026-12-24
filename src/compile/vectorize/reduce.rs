@@ -32,6 +32,9 @@ pub(super) struct Reduction {
     /// of two. Applied once, to the folded total.
     pub(super) mask: Option<ClassId>,
     pub(super) kind: ReductionKind,
+    /// The header parameter that holds the counter of the step that last changed the total,
+    /// in a loop that also asks where its largest is.
+    pub(super) position: Option<usize>,
 }
 
 /// One operand a reduction's step combines into `p`, and whether a sum
@@ -104,6 +107,27 @@ impl Combine {
             }
         };
         Translator::vec(egraph, op, &[a, b])
+    }
+
+    /// The better of `a` and `b` lane by lane, each a value and its position, and `a` where
+    /// they are equal. For [`Combine::Pick`].
+    pub(super) fn with_positions(
+        self,
+        egraph: &mut EGraph,
+        lanes: Lanes,
+        a: (ClassId, ClassId),
+        b: (ClassId, ClassId),
+    ) -> (ClassId, ClassId) {
+        let Combine::Pick(cc) = self else {
+            unreachable!("{self:?} keeps no one value");
+        };
+        let (mask, holds) = compare_lanes(egraph, lanes, cc, b.0, a.0)
+            .expect("reductions_of admits only orders lanes have");
+        let (yes, no) = if holds { (b, a) } else { (a, b) };
+        (
+            blend(egraph, mask, yes.0, no.0),
+            blend(egraph, mask, yes.1, no.1),
+        )
     }
 
     /// `a` and `b` combined as scalars.
@@ -369,13 +393,57 @@ pub(super) fn masked_step_of(
     commutes.then_some((combine, terms, mask))
 }
 
+/// Whether the parameter `p` becomes the counter in the steps that change the total of `r`
+/// and is left alone in the others, given what it is on the back edge.
+///
+/// `p` then has the first position of the largest value. A loop that also takes an equal
+/// value has the last one, which the lanes do not keep.
+fn is_position_of(
+    egraph: &EGraph,
+    joins: &Joins,
+    counter: ClassId,
+    (r, total): (&Reduction, ClassId),
+    (p, back): (ClassId, ClassId),
+) -> bool {
+    let (Combine::Pick(order), &[value], Type::I32) = (r.combine, &r.terms[..], &r.ty) else {
+        return false;
+    };
+    let choice = single_node(egraph, joins.resolve(egraph, back));
+    let Some((&Op::Pure(PureOp::Select(cc)), &[flags, yes, no])) =
+        choice.map(|n| (&n.op, &n.children[..]))
+    else {
+        return false;
+    };
+    let test = single_node(egraph, flags);
+    let Some((Op::Pure(PureOp::Icmp(_)), &[a, b])) = test.map(|n| (&n.op, &n.children[..])) else {
+        return false;
+    };
+    let [yes, no, a, b] = [yes, no, a, b].map(|c| joins.resolve(egraph, c));
+    let moves = if (yes, no) == (counter, p) {
+        cc
+    } else if (yes, no) == (p, counter) {
+        cc.negated()
+    } else {
+        return false;
+    };
+    let better = if (a, b) == (value.class, total) {
+        Some(moves)
+    } else if (a, b) == (total, value.class) {
+        moves.swapped()
+    } else {
+        None
+    };
+    better == Some(order)
+}
+
 /// Every header parameter that is neither the counter nor carried unchanged,
-/// as a reduction, or why one is not.
+/// as a reduction or the position of one, or why one is neither.
 pub(super) fn reductions_of(
     func: &Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     joins: &Joins,
+    counter: ClassId,
 ) -> Result<Vec<Reduction>, String> {
     let header = &func.blocks[loop_info.header_idx];
     let ivs: BTreeSet<usize> = induction_vars(func, egraph, loop_info)
@@ -385,7 +453,8 @@ pub(super) fn reductions_of(
     let [latch] = loop_info.latches[..] else {
         return Err("more than one back edge".into());
     };
-    let mut out = Vec::new();
+    let mut out: Vec<Reduction> = Vec::new();
+    let mut others = Vec::new();
     for (param_idx, ty) in header.param_types.iter().enumerate() {
         if ivs.contains(&param_idx) {
             continue;
@@ -401,12 +470,8 @@ pub(super) fn reductions_of(
         } else if let Some((combine, terms, mask)) = masked_step_of(egraph, joins, p, back) {
             (combine, terms, Some(mask))
         } else {
-            let back = joins.resolve(egraph, back);
-            let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
-            return Err(format!(
-                "a recurrence by {}, which does not reassociate",
-                op.as_deref().unwrap_or("more than one operation")
-            ));
+            others.push((param_idx, p, back));
+            continue;
         };
         if !matches!(lanes, Lanes::I32x4 | Lanes::I64x2) {
             return Err("a reduction narrower than 32 bits".into());
@@ -458,20 +523,69 @@ pub(super) fn reductions_of(
             terms,
             mask,
             kind,
+            position: None,
         });
+    }
+    for (param_idx, p, back) in others {
+        let of = out.iter_mut().find(|r| {
+            let total = egraph.block_param_class(header.id, r.param_idx as u32);
+            let is_position = |total| is_position_of(egraph, joins, counter, (r, total), (p, back));
+            r.position.is_none() && total.is_some_and(is_position)
+        });
+        let Some(of) = of else {
+            let back = joins.resolve(egraph, back);
+            let op = single_node(egraph, back).map(|n| format!("{:?}", n.op));
+            return Err(format!(
+                "a recurrence by {}, which does not reassociate",
+                op.as_deref().unwrap_or("more than one operation")
+            ));
+        };
+        of.position = Some(param_idx);
     }
     Ok(out)
 }
 
-/// Every lane of `v` combined by `combine`, as a scalar of the lane type:
-/// fold the high half onto the low with a dword shuffle, until one lane holds
-/// it.
+/// Every lane of `v` combined by `combine`, as a scalar of the lane type.
 pub(super) fn horizontal(
     egraph: &mut EGraph,
     combine: Combine,
     lanes: Lanes,
     v: ClassId,
 ) -> ClassId {
+    let all = combined_lanes(egraph, combine, lanes, v);
+    Translator::vec(egraph, VecOp::Extract0(lanes), &[all])
+}
+
+/// The position of the best of `values`, whose positions are the lanes of `positions`: the
+/// one the fewest steps from `start`, counting down if `down`. The steps are compared and
+/// not the positions, which are in no order the lanes know where the counter wraps.
+pub(super) fn first_position(
+    egraph: &mut EGraph,
+    r: &Reduction,
+    (values, positions): (ClassId, ClassId),
+    start: ClassId,
+    down: bool,
+) -> ClassId {
+    let lanes = r.acc_lanes();
+    let best = combined_lanes(egraph, r.combine, lanes, values);
+    let found = Translator::vec(egraph, VecOp::Eq(lanes), &[values, best]);
+    let from = Translator::vec(egraph, VecOp::Splat(lanes), &[start]);
+    let ends = if down {
+        [from, positions]
+    } else {
+        [positions, from]
+    };
+    let steps = Translator::vec(egraph, VecOp::Sub(lanes), &ends);
+    let farthest = Translator::vec(egraph, VecOp::Const(lanes.splat_bits(-1)), &[]);
+    let steps = blend(egraph, found, steps, farthest);
+    let fewest = horizontal(egraph, Combine::Pick(CondCode::Ult), lanes, steps);
+    let onward = if down { PureOp::Sub } else { PureOp::Add };
+    egraph.add_op(onward, &[start, fewest])
+}
+
+/// Every lane of `v` combined by `combine`, in every lane: the high half folded onto the low
+/// with a dword shuffle, then the lanes of each half onto each other.
+fn combined_lanes(egraph: &mut EGraph, combine: Combine, lanes: Lanes, v: ClassId) -> ClassId {
     // `0x4E` swaps the two quadwords; `0xB1` swaps the dwords within each.
     let shuffles: &[u8] = match lanes {
         Lanes::I64x2 => &[0x4E],
@@ -485,5 +599,5 @@ pub(super) fn horizontal(
         let swapped = Translator::vec(egraph, VecOp::Shuffle32(imm), &[acc]);
         acc = combine.in_lanes(egraph, lanes, acc, swapped);
     }
-    Translator::vec(egraph, VecOp::Extract0(lanes), &[acc])
+    acc
 }

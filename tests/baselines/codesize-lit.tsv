@@ -807,7 +807,7 @@ optimization/vectorize_gather.c	O1	538	2317	0	0	79	8
 optimization/vectorize_lanes.c	O0	533	3038	131	167	106	110
 optimization/vectorize_lanes.c	O1	262	1188	0	0	50	3
 optimization/vectorize_min_max.c	O0	1063	5585	309	365	161	153
-optimization/vectorize_min_max.c	O1	867	3544	3	17	202	23
+optimization/vectorize_min_max.c	O1	996	4108	3	17	220	23
 optimization/vectorize_mul32.c	O0	348	1738	87	106	68	70
 optimization/vectorize_mul32.c	O1	190	849	0	0	36	1
 optimization/vectorize_outer.c	O0	855	4691	214	273	170	179
@@ -816,6 +816,8 @@ optimization/vectorize_outer_runtime.c	O0	1089	6194	283	358	210	207
 optimization/vectorize_outer_runtime.c	O1	449	1949	9	29	59	16
 optimization/vectorize_overlap.c	O0	702	3406	160	212	164	150
 optimization/vectorize_overlap.c	O1	568	2266	0	0	125	11
+optimization/vectorize_position.c	O0	504	2650	148	173	77	79
+optimization/vectorize_position.c	O1	383	1624	2	4	61	5
 optimization/vectorize_records.c	O0	768	3804	187	234	158	159
 optimization/vectorize_records.c	O1	364	1451	0	0	62	8
 optimization/vectorize_reduce_narrow_bitwise.c	O0	384	1772	100	118	74	70

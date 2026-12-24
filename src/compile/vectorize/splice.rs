@@ -15,7 +15,7 @@ use crate::ir::vector::{Lanes, VecOp};
 
 use super::group::{Group, store_effects};
 use super::ranges::{RangeCheck, unless_ranges_meet};
-use super::reduce::{Combine, Reduction, ReductionKind, horizontal};
+use super::reduce::{Combine, Reduction, ReductionKind, first_position, horizontal};
 use super::repeat::Extreme;
 use super::translate::{Placed, Translator};
 use super::{Counter, End, Plan, VecBound};
@@ -80,8 +80,8 @@ pub(super) struct Spliced {
 /// Put a vector loop between the preheader and the header.
 ///
 /// The vector header takes the scalar header's parameters, so its exit can
-/// hand every one back, then one accumulator per sum, then the induction
-/// vector if any expression reads the counter. A loop with sums leaves through
+/// hand every one back, then one accumulator per sum, then the positions of
+/// those that keep one, then the induction vector if any expression reads the counter. A loop with sums leaves through
 /// [`fold_on_exit`]'s block, which folds each accumulator into its scalar sum
 /// once: on the exit edge itself the fold would be computed in the vector
 /// header, every iteration.
@@ -104,7 +104,8 @@ pub(super) fn splice(
     let header_id = func.blocks[loop_info.header_idx].id;
     let mut param_types = func.blocks[loop_info.header_idx].param_types.clone();
     let scalar_arity = param_types.len();
-    param_types.extend(reductions.iter().map(|_| Type::V128));
+    let positions = reductions.iter().filter(|r| r.position.is_some());
+    param_types.extend(reductions.iter().chain(positions).map(|_| Type::V128));
     let vec_header_id = func.fresh_block_id();
     let vec_body_id = func.fresh_block_id();
     let mut vec_params = block_params(egraph, vec_header_id, &param_types);
@@ -153,8 +154,7 @@ pub(super) fn splice(
     let uniform = plan.uniform_loads.iter().map(|(at, load)| (*at, load));
     let uniform = place_uniform_loads(&mut tr, egraph, uniform)?;
     let vec_stores = store_effects(&mut tr, egraph, groups)?;
-    let (next_accs, extremes) =
-        next_totals(&mut tr, egraph, reductions, &vec_params, scalar_arity)?;
+    let (next_accs, extremes) = next_totals(&mut tr, egraph, plan, &vec_params, scalar_arity)?;
     if tr.widened {
         crate::trace::fired("vec-widened");
     }
@@ -292,39 +292,63 @@ pub(super) fn place_uniform_loads<'a>(
 }
 
 /// The value every accumulator starts at, which is its operation's identity in each lane.
+/// Behind them the positions, which say nothing before a value better than that is found.
 fn identities(egraph: &mut EGraph, reductions: &[Reduction]) -> Vec<ClassId> {
     let start = |r: &Reduction| {
         let lanes = r.acc_lanes();
         let identity = r.combine.identity(&lanes.lane_type());
         Translator::vec(egraph, VecOp::Const(lanes.splat_bits(identity)), &[])
     };
-    reductions.iter().map(start).collect()
+    let mut all: Vec<ClassId> = reductions.iter().map(start).collect();
+    for _ in reductions.iter().filter(|r| r.position.is_some()) {
+        all.push(Translator::vec(egraph, VecOp::Const(0), &[]));
+    }
+    all
 }
 
 /// Returns the accumulators after one vector, and those that hold a largest or smallest.
-/// They are the vector header's parameters `params` from `first` on.
+/// They are the vector header's parameters `params` from `first` on, and the positions the
+/// ones after.
 fn next_totals(
     tr: &mut Translator,
     egraph: &mut EGraph,
-    reductions: &[Reduction],
+    plan: &Plan,
     params: &[ClassId],
     first: usize,
 ) -> Result<(Vec<ClassId>, Vec<Extreme>), String> {
+    let reductions = &plan.reductions;
     let mut next = Vec::new();
+    let mut next_positions = Vec::new();
     let mut extremes = Vec::new();
     for (r, param) in reductions.iter().zip(first..) {
         let (combine, lanes) = (r.combine, r.acc_lanes());
         let addend = vector_addend(tr, egraph, r)?;
-        next.push(combine.in_lanes(egraph, lanes, params[param], addend));
-        if matches!(combine, Combine::Pick(_)) {
-            extremes.push(Extreme {
-                param,
-                combine,
-                lanes,
-                addend,
-            });
+        if !matches!(combine, Combine::Pick(_)) {
+            next.push(combine.in_lanes(egraph, lanes, params[param], addend));
+            continue;
         }
+        let position = match r.position {
+            Some(_) => {
+                let at = tr.of(egraph, plan.counter.class);
+                let param = first + reductions.len() + next_positions.len();
+                Some((param, at.ok_or("a position not in lanes")?))
+            }
+            None => None,
+        };
+        let extreme = Extreme {
+            param,
+            combine,
+            lanes,
+            addend,
+            position,
+        };
+        let so_far = (params[param], position.map(|(param, _)| params[param]));
+        let (value, at) = extreme.better(egraph, so_far, (addend, position.map(|(_, at)| at)));
+        next.push(value);
+        next_positions.extend(at);
+        extremes.push(extreme);
     }
+    next.extend(next_positions);
     Ok((next, extremes))
 }
 
@@ -491,6 +515,7 @@ fn fold_on_exit(
     let counter = &plan.counter;
     let params = block_params(egraph, id, types);
     let (scalars, accumulators) = params.split_at(entry.len());
+    let (accumulators, mut positions) = accumulators.split_at(plan.reductions.len());
     let mut to_scalar = scalars.to_vec();
     for (r, &acc) in plan.reductions.iter().zip(accumulators) {
         let total = horizontal(egraph, r.combine, r.acc_lanes(), acc);
@@ -499,6 +524,18 @@ fn fold_on_exit(
         } else {
             egraph.add_op(PureOp::Trunc(r.ty.clone()), &[total])
         };
+        if let (Some(param), Combine::Pick(cc)) = (r.position, r.combine) {
+            let (&at, rest) = positions.split_first().expect("a position each");
+            positions = rest;
+            let start = entry[counter.param_idx];
+            let place = first_position(egraph, r, (acc, at), start, counter.step < 0);
+            let better = egraph.add_op(PureOp::Icmp(cc), &[total, scalars[r.param_idx]]);
+            for (param, found) in [(r.param_idx, total), (param, place)] {
+                let arms = [better, found, scalars[param]];
+                to_scalar[param] = egraph.add_op(PureOp::Select(cc), &arms);
+            }
+            continue;
+        }
         let combined = r.combine.in_scalars(egraph, scalars[r.param_idx], total);
         let Some(mask) = r.mask else {
             to_scalar[r.param_idx] = combined;

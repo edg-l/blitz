@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Loops that keep the position of the largest or smallest beside it are vectorized.
 - A vector loop whose length is known only at run time does four vectors a round where it carries a total or
   loads and stores at most twice: 45% fewer cycles for a loop's largest and smallest. Such loops take more bytes.
 - Functions that call each other in tail position, as `even` and `odd` do, become one loop: 36% fewer cycles on

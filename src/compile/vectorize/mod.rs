@@ -244,6 +244,11 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     count
 }
 
+/// The fewest vectors a loop that keeps a position has to have. Folding the lanes into one
+/// position costs what about 14 scalar rounds do. A loop of unknown length asks for as many
+/// when it runs ([`repeat::skip_when_short`]).
+const MIN_VECTORS_FOR_POSITION: i64 = 4;
+
 /// The most a counter may step by.
 const MAX_STEP: i64 = 8;
 
@@ -610,7 +615,7 @@ fn vectorize_loop(
         joins,
         branch_store,
     } = body_of(func, egraph, loop_info, frame)?;
-    let reductions = reductions_of(func, egraph, loop_info, &joins)?;
+    let reductions = reductions_of(func, egraph, loop_info, &joins, counter.class)?;
     let lanes = lanes_for(&effects, &reductions)?;
     let per_vector = i64::from(lanes.count());
 
@@ -654,6 +659,11 @@ fn vectorize_loop(
     let accesses = effects.len() + lane_loads;
     let ops = accesses + reductions.len();
     let vectors = counter.vectors(per_vector, over_reads);
+    if vectors.is_some_and(|n| n < MIN_VECTORS_FOR_POSITION)
+        && reductions.iter().any(|r| r.position.is_some())
+    {
+        return Err("a position, which so few vectors do not pay for".into());
+    }
     let in_front = match (vectors, repeat::copies_in_front(accesses, reductions.len())) {
         (None, Some(copies)) => counter
             .vector_bound(copies * per_vector, over_reads)
@@ -708,8 +718,14 @@ fn vectorize_loop(
         crate::trace::fired("vec-branch-store");
     }
     let in_place = vectors.map_or(1, |n| repeat::copies(n, ops));
-    let (vec_headers, copies) =
-        several_a_round(func, egraph, edges.preheader_idx, &plan, &spliced, in_place);
+    let (vec_headers, copies) = several_a_round(
+        func,
+        egraph,
+        (edges.preheader_idx, header_id),
+        &plan,
+        &spliced,
+        in_place,
+    );
     // Every value the vector counter takes is one the scalar counter would have
     // taken. Its own test compares it with a bound computed from the limit, which
     // shows less, and the scalar loop now starts from it.
@@ -770,7 +786,7 @@ fn lanes_for(effects: &[EffectfulOp], reductions: &[Reduction]) -> Result<Lanes,
 fn several_a_round(
     func: &mut Function,
     egraph: &mut EGraph,
-    preheader_idx: usize,
+    (preheader_idx, header_id): (usize, BlockId),
     plan: &Plan,
     spliced: &Spliced,
     in_place: i64,
@@ -794,6 +810,10 @@ fn several_a_round(
         let wide = repeat::in_front(func, egraph, between, &spliced.extremes, &test, *per_round);
         if let Some(wide) = wide {
             crate::trace::fired("vec-repeat-runtime");
+            if plan.reductions.iter().any(|r| r.position.is_some()) {
+                let loops = (header_id, wide);
+                repeat::skip_when_short(func, egraph, preheader_idx, loops, &test);
+            }
             vec_headers.push(wide);
             copies = *per_round;
         }
@@ -848,6 +868,7 @@ fn count_shape(plan: &Plan, egraph: &EGraph, counter_in_lanes: bool) {
         ),
         ("vec-bitwise", reduces(&|r| !adds(r) && !picks(r))),
         ("vec-min-max", reduces(&picks)),
+        ("vec-position", reduces(&|r| r.position.is_some())),
         ("vec-masked", reduces(&|r| r.mask.is_some())),
         ("vec-branches", !plan.joins.is_empty()),
         ("vec-floats", stores_floats(&plan.groups, egraph)),

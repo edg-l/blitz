@@ -1,5 +1,6 @@
 // One comparison that chooses two values is made once: nothing that overwrites the
-// flags, such as the step of the loop's counter, goes between the two choices.
+// flags, such as the step of the loop's counter, goes between the two choices. The last
+// position of the largest, which `>=` finds, is not kept in lanes.
 
 // RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 0
@@ -20,7 +21,7 @@ __attribute__((noinline)) int best_position(int* v, int n) {
     int best = v[0];
     int at = 0;
     for (int i = 1; i < n; i = i + 1) {
-        if (v[i] > best) {
+        if (v[i] >= best) {
             best = v[i];
             at = i;
         }

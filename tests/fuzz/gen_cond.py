@@ -8,7 +8,8 @@ leaves the total alone is forgotten. So these vary: the element type; every
 comparison, against constants at, around and past the type's ends, another array and the
 counter; `if`, `if`/`else`, `else if` chains, nested `if`s, `&&` and `||`, and `?:`;
 one to three totals under add, subtract, and, or, xor, or keeping the largest or the
-smallest, spelled with the comparison either way round; right
+smallest, spelled with the comparison either way round; a largest or smallest kept with
+the counter where it was first or last found; counters running either way; right
 shifts, and short loops over an element's bits inside the loop; a condition or an arm that
 reads a value an earlier `if` chose; elements stored from a choice; lengths around a
 vector's; elements read once into a variable or again at each use, in the arms too; a
@@ -163,6 +164,27 @@ class Gen:
         def run(e):
             e[name] = self.combined(op, e[name], value[1](e))
         return [self.step(t, op, value[0])], run
+
+    def position(self, t):
+        """The total `t` kept with the counter where it was found, the first or the last
+        time, or something near the counter."""
+        r = self.r
+        value, name = self.value(), f"t{t}"
+        order = r.choice(([">", ">", ">="] if self.kind[t] == "max" else ["<", "<", "<="]))
+        turned = {">": "<", ">=": "<=", "<": ">", "<=": ">="}[order]
+        refused = {">": "<=", ">=": "<", "<": ">=", "<=": ">"}[order]
+        at, where = r.choice([("i", lambda i: i)] * 6 + [("i + 1", lambda i: i + 1), ("7 - i", lambda i: 7 - i)])
+
+        def run(e):
+            x = fit(self.sum, value[1](e))
+            if COMPARE[order](x, e[name]):
+                e[name], e["at"] = x, where(e["i"])
+        x = value[0]
+        return r.choice([
+            [f"if ({x} {order} {name}) {{", f"    {name} = {x};", f"    at = {at};", "}"],
+            [f"if ({name} {turned} {x}) {{", f"    at = {at};", f"    {name} = {x};", "}"],
+            [f"at = {x} {refused} {name} ? at : {at};", f"{name} = {x} {order} {name} ? {x} : {name};"],
+        ]), run
 
     def arm(self, targets, depth):
         """A sequence of statements for one side."""
@@ -395,7 +417,15 @@ class Gen:
             if r.random() < 0.25:
                 # After the choice of `c`, which its condition may read.
                 parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.reread(r.randrange(totals)))
-        if r.random() < 0.4:
+        searches = totals > 0 and r.random() < 0.2
+        if searches:
+            # Any other total is updated beside it and none reads it.
+            t = r.randrange(totals)
+            self.kind[t] = r.choice(["max", "min"])
+            parts = parts[:int(self.chosen)] + [self.position(t)]
+            parts += [self.update(o) for o in range(totals) if o != t]
+            stores = stores and r.random() < 0.3
+        if r.random() < (0.1 if searches else 0.4):
             parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.arm_stores())
             stores = stores and r.random() < 0.3
         if stores:
@@ -430,9 +460,10 @@ class Gen:
         # Mostly one the first elements beat.
         far = {"max": -9000 if self.sum == "int" else 0, "min": 9000}
         starts = [far[k] if k in far and r.random() < 0.7 else v for k, v in zip(self.kind, starts)]
-        e = {"s": s, "b": b, **{f"t{t}": v for t, v in enumerate(starts)}}
+        none, down = r.choice([-1, 0, 500]), r.random() < 0.2
+        e = {"s": s, "b": b, "at": none, **{f"t{t}": v for t, v in enumerate(starts)}}
         try:
-            for i in range(n):
+            for i in reversed(range(n)) if down else range(n):
                 e.update(i=i, v=a[i], w=w[i])
                 body[1](e)
         except Leave:
@@ -442,8 +473,10 @@ class Gen:
             check = (check * 31 + v) & 0xFFFFFFFF
 
         fmt = "%d" if self.sum == "int" else "%u"
-        expect = "".join(f"// OUTPUT: {e[f't{t}']}\n" for t in range(totals)) + f"// OUTPUT: {check}\n"
+        expect = "".join(f"// OUTPUT: {e[f't{t}']}\n" for t in range(totals))
+        expect += f"// OUTPUT: {e['at']}\n" * searches + f"// OUTPUT: {check}\n"
         out = [f'    printf("{fmt}\\n", t{t});' for t in range(totals)]
+        out += ['    printf("%d\\n", at);'] * searches
         limit = str(n) if r.random() < 0.5 else "n"
         ty = self.ty
         local = r.random() < 0.5
@@ -452,7 +485,9 @@ class Gen:
             lines += [f"    {ty} b[70];", "    for (int i = 0; i < 70; i = i + 1) {", "        b[i] = out[i];", "    }"]
             out += ["    for (int i = 0; i < 70; i = i + 1) {", "        out[i] = b[i];", "    }"]
         lines += [f"    {self.sum} t{t} = {v};" for t, v in enumerate(starts)]
-        lines.append(f"    for (int i = 0; i < {limit}; i = i + 1) {{")
+        lines += [f"    int at = {none};"] * searches
+        lines.append(f"    for (int i = {limit} - 1; i >= 0; i = i - 1) {{" if down else
+                     f"    for (int i = 0; i < {limit}; i = i + 1) {{")
         text = body[0]
         for name, array in ("v", "a"), ("w", "w0"):
             # How many of the uses read the array again. Where all do, nothing reads it first.

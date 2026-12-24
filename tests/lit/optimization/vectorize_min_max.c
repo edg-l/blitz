@@ -4,8 +4,8 @@
 // `largest` and `lowest` are the shapes the asm checks read. The rest are where lanes and
 // one element at a time could part company: unsigned order, a start no element beats, ends
 // of the type, a condition written the other way round, a choice among three, a largest
-// under a second condition, and two that must stay scalar, a position beside the largest
-// and a largest that is masked.
+// under a second condition, a position beside the largest, and one that must stay scalar,
+// a largest that is masked.
 
 // RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: -100 100
@@ -96,7 +96,7 @@ __attribute__((noinline)) int some(int* v, int* w, int n) {
 }
 
 // CHECK-LABEL: # position
-// CHECK-NOT: pcmpgtd
+// CHECK: pcmpgtd
 // CHECK: ret
 __attribute__((noinline)) int position(int* v, int n) {
     int best = v[0];

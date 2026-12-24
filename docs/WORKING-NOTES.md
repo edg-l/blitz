@@ -49,7 +49,7 @@ wrong.
 
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
-  which runs three rounds at a time.
+  which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
 
 ## Roadmap
 
@@ -126,8 +126,8 @@ where one target and one e-graph can do what gcc and clang do not.
   and two pointers that may overlap and move at different strides.
   Outer loops holding one inner loop are done too (`vectorize/outer.rs`),
   with the inner loop storing nothing and every load apart from every store, proved or
-  compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: the position of the largest, whose choice reads another total, and a largest of 64-bit
-  or floating-point values. An outer loop's chains still have
+  compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: the last position of the largest (`>=`), a position other than the
+  counter itself, and a largest of 64-bit or floating-point values. An outer loop's chains still have
   to be free of branches.
   Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
@@ -137,7 +137,7 @@ where one target and one e-graph can do what gcc and clang do not.
   integers or of one width to the other, and choices by a float where an integer of another width is stored.
   A narrow store computed from a wider value goes through lanes twice as wide (`vectorize/widen.rs`). Not there yet:
   the loop's counter, a `Select` or a reduction in the wide lanes, and values needing four times the width.
-  *First*: the position of the largest, by hand.
+  *First*: a largest of 64-bit or floating-point values, by hand.
 
 ### Small, each measured or seen once
 

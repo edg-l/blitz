@@ -103,6 +103,8 @@ when a loop is slower than its instructions explain, and add to it.
 - [Loop headers were aligned by accident](#loop-headers-were-aligned-by-accident)
 - [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
 - [Several vectors a round in a loop of unknown length: 45% on `min_max`](#several-vectors-a-round-in-a-loop-of-unknown-length-45-on-min_max)
+- [The position of the largest, in lanes: 67% on `best_position`](#the-position-of-the-largest-in-lanes-67-on-best_position)
+- [A search that leaves early runs one round a cycle: `early_exit`](#a-search-that-leaves-early-runs-one-round-a-cycle-early_exit)
 - [Return-tail duplication](#return-tail-duplication)
 
 **Registers, spills and copies**
@@ -2582,6 +2584,48 @@ Calls with few elements, in cycles for `a[i] = a[i] + b[i] * 4`:
 
 Combining every total that way, sums too, cost `accum_pair` 11 reloads and 0.8%. `compile::reassociate` does it for the sums that limit
 their loop.
+
+## The position of the largest, in lanes: 67% on `best_position`
+
+`if (v[i] > best) { best = v[i]; at = i; }` waits a compare and a `cmov` for the round before, 2 cycles a round. A lane
+each for the best and its position takes both from one compare. Each lane keeps the first of equal values. On the way out
+the lanes that hold the largest are asked which found it in the fewest steps from the start: steps and not positions, so a counter that runs down or
+past the sign needs no case of its own (`vectorize::reduce::first_position`).
+
+```
+cycles, millions   before 21.4   one vector a round 10.7 (by hand)   four 6.7   gcc 21.2   clang 14.3
+```
+
+clang branches in three rounds of four, which this kernel's data predicts well.
+
+The way out is about 40 instructions. Cycles a call by length:
+
+| elements | 1 | 3 | 5 | 8 | 12 | 17 | 24 | 33 | 64 |
+|---|---|---|---|---|---|---|---|---|---|
+| scalar | 5.4 | 6.4 | 8.5 | 13.0 | 19.7 | 26.8 | 37.2 | 51.3 | 109.9 |
+| vectors | 13.5 | 15.5 | 16.5 | 19.5 | 22.5 | 21.6 | 28.0 | 32.7 | 57.0 |
+| vectors from 16 elements | 6.5 | 7.4 | 9.5 | 13.9 | 21.5 | 22.7 | 28.5 | 32.9 | 56.4 |
+
+A loop that takes an equal value too (`>=`) has the last position. It stays scalar: a lane that found nothing cannot be told from one that found
+the lowest value there is.
+
+## A search that leaves early runs one round a cycle: `early_exit`
+
+`x1.51` against clang and `x0.62` against gcc. The scan is eight instructions a round, among them a register copy and a second counter
+that goes up with the first. By hand, millions of cycles:
+
+| form | cycles | |
+|---|---|---|
+| as it is | 49.69 | |
+| the element compared in memory | 48.73 | -1.9% |
+| one counter | 49.82 | +0.3% |
+| both | 48.61 | -2.2% |
+| both, two rounds a jump | 47.57 | -4.3% |
+| both, four rounds a jump | 36.22 | -27.1% |
+| clang, four rounds a jump | 35.82 | -27.9% |
+
+A taken jump each cycle is the limit, so three fewer instructions of eight gain 2%. What is left is copying a scalar loop's body, which is
+one of the decisions in the notes.
 
 ## If-conversion of value-only branches
 
