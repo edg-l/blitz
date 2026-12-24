@@ -60,8 +60,8 @@ pub(super) struct Translator<'a> {
     pub(super) memo: HashMap<ClassId, Option<ClassId>>,
     /// The same for values said over lanes twice as wide.
     pub(super) wide_memo: HashMap<ClassId, Option<VecPair>>,
-    /// The 64-bit floats beside 32-bit lanes.
-    pub(super) float_pairs: HashMap<ClassId, Option<VecPair>>,
+    /// The 64-bit elements beside 32-bit lanes.
+    pub(super) pairs: HashMap<ClassId, Option<VecPair>>,
     /// Whether some lane was computed at twice its width and packed.
     pub(super) widened: bool,
     /// Whether integer lanes were converted to floats.
@@ -202,6 +202,11 @@ impl Translator<'_> {
             return Some(Self::vec(egraph, VecOp::Const(lanes.splat_bits(k)), &[]));
         }
         if let Some(&(group, field)) = self.loads.get(&c) {
+            if self.groups[group].pair {
+                // The low dword of each 64-bit element.
+                let pair = self.whole_vectors(egraph, group, 2)?;
+                return Some(Self::vec(egraph, VecOp::Evens(lanes), &pair));
+            }
             return self.fields_of(egraph, group).map(|fields| fields[field]);
         }
         if self.same_in_every_lane(egraph, c) {

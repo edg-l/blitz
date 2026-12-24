@@ -289,9 +289,7 @@ pub(super) fn split_in_block(
             Op::Pseudo(PseudoOp::spill_load(slot, reg_class))
         }
     };
-    for (inst_idx, operand) in uses_of(scan.schedule, victim) {
-        plan.reload_use(victim, class, &reload, (scan.idx, inst_idx, operand));
-    }
+    plan.reload_runs(victim, class, &reload, scan.idx, scan.schedule);
 }
 
 /// Splits `victim` at its uses in every block, the terminators' among them.
@@ -337,9 +335,7 @@ pub(super) fn split_across_blocks(
         plan.end_range_at_last_reference(victim);
     }
     for (block_idx, sched) in schedules.iter().enumerate() {
-        for (inst_idx, operand) in uses_of(sched, victim) {
-            plan.reload_use(victim, class, &reload, (block_idx, inst_idx, operand));
-        }
+        plan.reload_runs(victim, class, &reload, block_idx, sched);
     }
 }
 

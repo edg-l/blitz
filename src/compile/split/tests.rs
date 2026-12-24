@@ -300,7 +300,7 @@ fn remat_emits_one_copy_per_use() {
 fn an_xmm_victim_uses_xmm_moves() {
     let mut f = Fixture::new(vec![vec![fconst(0, 1.0), addsd(1, 0, 0)]]);
     let plan = f.split_in_block(0, RegClass::XMM, SplitKind::SlotSpill);
-    assert_eq!(inserted(&plan, 0), [&XMM_STORE, &XMM_LOAD, &XMM_LOAD]);
+    assert_eq!(inserted(&plan, 0), [&XMM_STORE, &XMM_LOAD]);
 }
 
 /// A projection takes its value out of a register the pair still owns.
@@ -426,9 +426,9 @@ fn every_predecessor_of_a_parameter_shares_its_slot() {
 fn segments_are_in_final_coordinates() {
     let mut f = Fixture::new(vec![vec![iconst(0, 1), iconst(1, 2), proj0(2, 0)]]);
     let class = f.class_of(iconst_op(1));
-    let plan = f.split(|_, plan| {
+    let plan = f.split(|round, plan| {
         plan.store(0, 1, VReg(0), PseudoOp::SpillStore(0));
-        plan.reload_use(VReg(0), Some(class), &LOAD, (0, 2, 0));
+        plan.reload_runs(VReg(0), Some(class), &LOAD, 0, &round.req.schedules[0]);
     });
     let schedule = &f.apply(plan)[0];
     assert_eq!((&schedule[1].op, &schedule[3].op), (&STORE, &LOAD));
@@ -441,12 +441,29 @@ fn segments_are_in_final_coordinates() {
     assert_eq!((at(2), at(3), at(4)), (None, Some(reload), Some(reload)));
 }
 
+/// One load serves consecutive readers, and a gap between two of them ends its range.
+#[test]
+fn consecutive_uses_share_a_load() {
+    let uses = vec![
+        iconst(0, 1),
+        proj0(1, 0),
+        proj0(2, 0),
+        iconst(3, 2),
+        proj0(4, 0),
+    ];
+    let mut f = Fixture::new(vec![uses]);
+    let plan = f.split(|round, plan| {
+        plan.reload_runs(VReg(0), None, &LOAD, 0, &round.req.schedules[0]);
+    });
+    assert_eq!(spill_traffic(&f.apply(plan)[0]), [&LOAD, &LOAD]);
+}
+
 /// A reload may read the slot the store at the same point fills.
 #[test]
 fn a_store_goes_before_a_load_at_the_same_point() {
     let mut f = Fixture::new(vec![vec![iconst(0, 1), proj0(1, 0)]]);
-    let plan = f.split(|_, plan| {
-        plan.reload_use(VReg(0), None, &LOAD, (0, 1, 0));
+    let plan = f.split(|round, plan| {
+        plan.reload_runs(VReg(0), None, &LOAD, 0, &round.req.schedules[0]);
         plan.store(0, 1, VReg(0), PseudoOp::SpillStore(0));
     });
     assert_eq!(spill_traffic(&f.apply(plan)[0]), [&STORE, &LOAD]);

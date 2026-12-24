@@ -576,7 +576,7 @@ fn splice_outer(
         rebuild_memo: HashMap::new(),
         memo,
         wide_memo: HashMap::new(),
-        float_pairs: HashMap::new(),
+        pairs: HashMap::new(),
         widened: false,
         converted: false,
         effects: Vec::new(),

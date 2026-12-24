@@ -576,6 +576,10 @@ impl PlacedOp<'_> {
             SseOp::PsllI(lanes, imm) => return shift(SseShift::Left, lanes, imm),
             SseOp::PsrlI(lanes, imm) => return shift(SseShift::RightLogical, lanes, imm),
             SseOp::PsraI(lanes, imm) => return shift(SseShift::RightArith, lanes, imm),
+            SseOp::Const(0) => {
+                let src = dst.clone();
+                MachInst::PxorRR { dst, src }
+            }
             SseOp::Const(bits) => MachInst::MovdquConst { dst, bits },
             SseOp::Pshufd(imm) => MachInst::Pshufd {
                 dst,

@@ -552,7 +552,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3)
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3 + [self.paired])
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return
@@ -624,6 +624,55 @@ class Gen:
                 for i in range(N):
                     env["s"] ^= env[name][i] & 65535
                     env[name][i] &= WIDTH_MASK[ty]
+
+    def paired(self, ty, arrays, env, out):
+        """`w[i] = (long)(a[i + 1] - 2000) + 5000000000; b[i] = (int)w[i] & 4095;`: 64-bit elements
+        beside 32-bit ones, extended by sign or by zero and cut back.
+        """
+        if ty != "int":
+            self.statement(ty, arrays, env, out)
+            return
+        r = self.r
+        fit = lambda v: (v + 2**63) % 2**64 - 2**63
+        w, v = f"w{len(out)}", f"v{len(out)}"
+        count = r.choice([4, 5, 8, 13, N - 4])
+        end = r.choice([f"{count}", f"{count} + zero0"])
+        d, a = r.choice(arrays), r.choice(arrays)
+        oa, ow, od = (r.randrange(0, N - count + 1) for _ in range(3))
+        less, k = r.choice([0, 2000, 5000]), r.choice([1, -1, 77, 5000000000, -(2**40) + 3])
+        op = r.choice(["+", "-", "^", "&", "|"])
+        apply = {"+": lambda x, y: x + y, "-": lambda x, y: x - y, "^": lambda x, y: x ^ y,
+                 "&": lambda x, y: x & y, "|": lambda x, y: x | y}[op]
+        unsigned = r.random() < 0.3
+        narrow = f"(unsigned int)({a}[i + {oa}] - {less})" if unsigned else f"({a}[i + {oa}] - {less})"
+        constant = f"{k}" if k >= 0 else f"(0 - {-k})"
+        out.append(f"    long {w}[{N}];")
+        out.append(f"    long {v}[{N}];")
+        out.append(f"    for (int i = 0; i < {N}; i = i + 1) {{")
+        out.append(f"        {w}[i] = (long)i * 6000000001;")
+        out.append(f"        {v}[i] = 7 - (long)i * 4294967295;")
+        out.append("    }")
+        wide, other = [i * 6000000001 for i in range(N)], [7 - i * 4294967295 for i in range(N)]
+        back = r.choice(["none", "same", "other"])
+        out.append(f"    for (int i = 0; i < {end}; i = i + 1) {{")
+        out.append(f"        {w}[i + {ow}] = (long){narrow} {op} {constant};")
+        if back != "none":
+            source = w if back == "same" else v
+            at = ow if back == "same" else 0
+            out.append(f"        {d}[i + {od}] = (int){source}[i + {at}] & 4095;")
+        out.append("    }")
+        for i in range(count):
+            x = env[a][i + oa] - less
+            if unsigned:
+                x &= 2**32 - 1
+            wide[i + ow] = fit(apply(x, k))
+            if back != "none":
+                env[d][i + od] = (wide[i + ow] if back == "same" else other[i]) & 4095
+        out.append(f"    for (int i = 0; i < {N}; i = i + 1) {{")
+        out.append(f"        s = (s * 3 + (int)(({w}[i] ^ ({w}[i] >> 32)) & 65535)) & 65535;")
+        out.append("    }")
+        for x in wide:
+            env["s"] = (env["s"] * 3 + ((x ^ (x >> 32)) & 65535)) & 65535
 
     def statement(self, ty, arrays, env, out):
         r = self.r

@@ -20,7 +20,7 @@ use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::{live_before, pressures_only};
 use super::plan::{PlanBuilder, SlotSpilledParamInfo};
-use super::{ClassBudget, Round, call_args, uses_of};
+use super::{ClassBudget, Round, call_args};
 
 /// Plans a slot for every parameter that cannot keep a register.
 pub(super) fn route_to_slots(round: &Round, plan: &mut PlanBuilder) {
@@ -423,9 +423,11 @@ impl<'a> ParamRouter<'a> {
                 "'{}': {vreg:?} is a parameter of the block that defines it",
                 func.name,
             );
+            let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
             for &block in &self.uses(vreg).blocks {
                 if def_block != Some(block) {
-                    self.reload_runs(vreg, slot, block, plan);
+                    let schedule = &self.round.req.schedules[block];
+                    plan.reload_runs(vreg, Some(group.class), &load, block, schedule);
                 }
             }
             for &(block, pidx, block_idx) in &group.positions {
@@ -439,27 +441,6 @@ impl<'a> ParamRouter<'a> {
                 plan.put_param_in_slot((block, pidx), info);
             }
             plan.claim(vreg);
-        }
-    }
-
-    /// Reloads `vreg` once for each run of consecutive instructions that read it.
-    ///
-    /// One reload over such a run holds a register exactly where a reload per use
-    /// would. Over a gap it would hold one where nothing needs it, and the allocator
-    /// could only spill it again. A call ends a run, since surviving it takes a
-    /// callee-saved register.
-    fn reload_runs(&self, vreg: VReg, slot: i64, block: usize, plan: &mut PlanBuilder) {
-        let group = &self.groups[&vreg];
-        let schedule = &self.round.req.schedules[block];
-        let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
-        let mut run: Option<(VReg, usize)> = None;
-        for (inst, operand) in uses_of(schedule, vreg) {
-            let reload = match run {
-                Some((reload, last)) if inst <= last + 1 && !schedule[last].op.is_call() => reload,
-                _ => plan.reload(vreg, Some(group.class), &load, block, inst),
-            };
-            run = Some((reload, inst));
-            plan.rewrite((block, inst, operand), reload);
         }
     }
 }

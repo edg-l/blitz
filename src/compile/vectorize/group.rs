@@ -342,7 +342,7 @@ pub(super) fn store_effects(
         };
         if g.pair {
             let pair = tr
-                .float_pair(egraph, g.members[0].value)
+                .pair_of(egraph, g.members[0].value)
                 .ok_or("a stored value that is not lane-wise")?;
             out.extend(whole(tr, egraph, &pair)?);
             continue;

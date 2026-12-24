@@ -136,7 +136,7 @@ Source (C via tinyc)
     `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
     `widen.rs` a narrow store computed in lanes twice as wide and packed;
-    `halves.rs` 64-bit floats beside 32-bit lanes, a pair of vectors each;
+    `halves.rs` 64-bit elements beside 32-bit lanes, a pair of vectors each;
     `flatten.rs` a body's `if`s said as `Select`s, which become masks, and a store in
     an arm as one every lane makes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying

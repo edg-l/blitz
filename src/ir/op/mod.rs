@@ -895,7 +895,8 @@ impl Op {
     /// These ops take no operands and recompute their value from nothing, so a
     /// copy of one is as good as the original wherever it is placed. `Fconst`
     /// costs two instructions (`movabs` into the scratch GPR, then `movq` into
-    /// an XMM) and still qualifies.
+    /// an XMM) and still qualifies. A constant vector is loaded from memory, as a reload of
+    /// it would be, and needs no store.
     ///
     /// Cheapness is NOT the test, which is the mistake this predicate exists to
     /// prevent. `BlockParam`, `Param`, `CallResult` and `LoadResult` are leaves
@@ -908,6 +909,7 @@ impl Op {
             self,
             Op::Pure(PureOp::Iconst(_, _))
                 | Op::Pure(PureOp::Fconst(_, _))
+                | Op::Mach(MachOp::X86Sse(SseOp::Const(_)))
                 | Op::Pseudo(PseudoOp::StackAddr(_))
                 | Op::Pseudo(PseudoOp::GlobalAddr(_))
                 | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))

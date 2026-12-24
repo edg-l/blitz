@@ -32,6 +32,8 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
+- [`hash_mix`: the same instructions in 6.1 or 7.3 cycles](#hash_mix-the-same-instructions-in-61-or-73-cycles)
 - [What `sieve` still pays: an index extended every round](#what-sieve-still-pays-an-index-extended-every-round)
 - [Integers to floats takes both halves of the vector](#integers-to-floats-takes-both-halves-of-the-vector)
 - [An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs](#an-address-the-counter-indexes-4-on-big_multiply-and-what-inc-before-shr-costs)
@@ -1334,6 +1336,18 @@ cycles vs gcc -O2  x2.104 -> x2.103   (inside the band)
 
 Cost: one extra copy on 16 rows and one extra instruction on one program whose
 bytes fall anyway -- a longer reload range leaves coalescing slightly less room.
+
+**Values the splitter evicts for pressure** did not share until `hash_table`'s cleared arrays showed it: the zero vector was
+stored over a call and loaded before each of 12 stores in a row. They now go through the same `reload_runs` as routed
+parameters, and a constant vector is loaded again from `.rodata` (`pxor` for zero) where it had been stored to a slot.
+Changed programs: `reloads -18%`, `spills -64%`, `insts -0.5%`, `bytes -1.4%`. Sharing a scalar constant or an address as well
+gave the same loads and twice the added copies, so each reader still makes its own. The kernels are
+within noise except `sieve`.
+
+`sieve`, 10 to 11% slower, is placement: its instructions are the same and `pxor` is shorter than the load it replaced. By hand, with
+the scan loop 16 bytes into its line, the marking loop at 0, 16, 32 and 48 bytes takes 11.02, 11.12, 11.14 and 12.05M
+cycles, and it moved to 48. With the scan loop at 48, where it crosses into the next line, all four take 13.5 to 13.9M. The
+14-byte marking loop fits its line at 48, so why that costs 9% is not known.
 
 **Unbounded reuse is a different change and it fails outright**: it cost
 `regalloc/verify_register_sharing_xmm12.c` its compile, `xmm_overshoot=1` after
@@ -3853,3 +3867,39 @@ returns in (`emit::dead_inst::Exit`): `rax` counted as read even in a `void` fun
 The `movsxd` stays. `j + i` may pass 2^31 where `n` is above 2^30, and blitz's 32-bit addition wraps. gcc and clang drop
 it because C leaves signed overflow undefined, which the IR has no way to say. Whether it should is in the notes under
 "Waiting for Edgar".
+
+## 64-bit integers beside 32-bit ones: 3.8% on `hash_table`
+
+`hash_table` was `x1.07` of clang. By hand, millions of cycles, blitz 29.48, gcc 28.15, clang 27.67:
+
+| changed | cycles |
+|---|---|
+| `slot_of` without its two register copies | 29.70 |
+| `slot_of` as gcc or clang writes it | 30.73, 29.85 |
+| the array's address in the unused `rbp`, or remade by `lea`, not reloaded | 29.61, 29.47 |
+| the generator's two constants kept over the call | 28.92 |
+| `keys[i] = 0; values[i] = 0` as two loops | 29.43 |
+| the same four rounds at a time | 28.32 |
+
+The last is built: a 64-bit integer in a loop over 32-bit lanes is a pair of vectors, as a `double` was
+(`vectorize/halves.rs`). It loads, stores, extends by sign or zero, adds, subtracts and combines bits. `hash_table -3.8%`,
+no other kernel changes.
+
+Keeping the constants needs the caller to know which registers `slot_of` leaves alone, as gcc does (`-fipa-ra`). It is
+worth 1.9% here, under the bar, and no other kernel calls a small function it does not inline from a hot loop with
+constants to keep.
+
+## `hash_mix`: the same instructions in 6.1 or 7.3 cycles
+
+`x1.00` of gcc, `x1.08` of clang. The chain `xor, imul, shr, xor` bounds a round at 6 cycles. blitz takes 6.64, clang 6.12.
+Every shorter form written by hand was slower as first ordered: `n + (h & 1)` for `lea; test; cmovne` 7.09, without a copy
+7.09, with the load folded 7.09. Then 40 orders of each, cycles a round:
+
+| form | as written | best | median | worst |
+|---|---|---|---|---|
+| blitz's, with `cmovne` | 6.76 | 6.27 | 6.92 | 7.83 |
+| `n + (h & 1)` | 7.09 | 6.10 | 7.09 | 7.34 |
+
+So the gap is the position effect of "What the processor does that no manual says", and the forms are not worth
+separating until an order can be predicted. `call_in_pressure` and `funnel_mix` are the same case: an order worth 16% and
+10% exists for each, and which one it is cannot be told without running it.

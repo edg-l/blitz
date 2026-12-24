@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::{ClassVRegMap, VReg};
 use crate::ir::effectful::BlockId;
-use crate::ir::op::{ClassId, Op, PseudoOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, first_unused_vreg, slot_bytes};
@@ -14,7 +14,7 @@ use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
 use crate::x86::reg::RegClass;
 
-use super::ValueClass;
+use super::{ValueClass, uses_of};
 
 /// The block parameters that live in a frame slot, by block and parameter index.
 pub(in crate::compile) type BlockParamSlotMap = BTreeMap<(BlockId, u32), SlotSpilledParamInfo>;
@@ -175,17 +175,40 @@ impl<'a> PlanBuilder<'a> {
         });
     }
 
-    /// Gives the use of `source` at `(block, instruction, operand)` a reload of its
-    /// own.
-    pub(super) fn reload_use(
+    /// Produces `source` again with `op` in `block`, once for each run of consecutive
+    /// instructions of its `schedule` that read it.
+    ///
+    /// One reload over such a run holds a register exactly where a reload per use
+    /// would. Over a gap it would hold one where nothing needs it, and the allocator
+    /// could only spill it again. A call ends a run, since surviving it takes a
+    /// callee-saved register.
+    pub(super) fn reload_runs(
         &mut self,
         source: VReg,
         class: ValueClass,
         op: &Op,
-        at: (usize, usize, usize),
+        block: usize,
+        schedule: &[ScheduledInst],
     ) {
-        let reload = self.reload(source, class, op, at.0, at.1);
-        self.rewrite(at, reload);
+        // A register is cheaper to fill again than to copy.
+        let shared = !matches!(
+            op,
+            Op::Pure(PureOp::Iconst(..))
+                | Op::Pseudo(PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_))
+        );
+        let mut run: Option<(VReg, usize)> = None;
+        for (inst, operand) in uses_of(schedule, source) {
+            let reload = match run {
+                Some((reload, last))
+                    if shared && inst <= last + 1 && !schedule[last].op.is_call() =>
+                {
+                    reload
+                }
+                _ => self.reload(source, class, op, block, inst),
+            };
+            run = Some((reload, inst));
+            self.rewrite((block, inst, operand), reload);
+        }
     }
 
     pub(super) fn end_range_at_last_reference(&mut self, vreg: VReg) {

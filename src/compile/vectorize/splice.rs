@@ -128,6 +128,9 @@ pub(super) fn splice(
     if tr.converted {
         crate::trace::fired("vec-int-to-float");
     }
+    if tr.pairs.keys().any(|&c| egraph.class(c).ty == Type::I64) {
+        crate::trace::fired("vec-wide-integer");
+    }
     let induction = tr.induction;
     if induction.is_some() && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
@@ -274,7 +277,7 @@ fn translator<'a>(
         rebuild_memo: HashMap::new(),
         memo: HashMap::new(),
         wide_memo: HashMap::new(),
-        float_pairs: HashMap::new(),
+        pairs: HashMap::new(),
         widened: false,
         converted: false,
         effects: Vec::new(),

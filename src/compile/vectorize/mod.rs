@@ -51,6 +51,9 @@
 //! makes, so every element rounds the same. A sum of floats across iterations stays
 //! scalar, since another order would round it differently.
 //!
+//! 64-bit integers beside 32-bit lanes are a pair of vectors too, loaded, extended from 32
+//! bits, added, subtracted and combined bit by bit.
+//!
 //! A load from an address the loop does not move is read once and splatted.
 //!
 //! # Branches
