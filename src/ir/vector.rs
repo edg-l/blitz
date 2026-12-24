@@ -250,6 +250,8 @@ pub enum VecOp {
     Float(FloatOp, FloatLanes),
     /// All ones in each lane where the comparison holds, else zero.
     FloatCmp(FloatCmp, FloatLanes),
+    /// The signed 32-bit lanes as floats: all four of them, or the low two as 64-bit ones.
+    IntsToFloats(FloatLanes),
 }
 
 impl VecOp {
@@ -317,7 +319,8 @@ impl VecOp {
             | VecOp::Sar(..)
             | VecOp::SumBytes
             | VecOp::SumWordPairs
-            | VecOp::Shuffle32(_) => {
+            | VecOp::Shuffle32(_)
+            | VecOp::IntsToFloats(_) => {
                 expect(1);
                 all_v128();
                 Type::V128
@@ -385,6 +388,8 @@ pub enum SseOp {
     Float(FloatOp, FloatLanes),
     /// `cmpps`, `cmppd`.
     FloatCmp(FloatCmp, FloatLanes),
+    /// `cvtdq2ps`, `cvtdq2pd`; not two-address.
+    IntsToFloats(FloatLanes),
 }
 
 impl SseOp {
@@ -414,6 +419,7 @@ impl SseOp {
             | SseOp::PsrlI(..)
             | SseOp::PsraI(..)
             | SseOp::Pshufd(_)
+            | SseOp::IntsToFloats(_)
             | SseOp::FromGpr(_)
             | SseOp::ToGpr(_) => 1,
         }
@@ -425,7 +431,11 @@ impl SseOp {
     pub fn is_two_address(&self) -> bool {
         !matches!(
             self,
-            SseOp::Const(_) | SseOp::Pshufd(_) | SseOp::FromGpr(_) | SseOp::ToGpr(_)
+            SseOp::Const(_)
+                | SseOp::Pshufd(_)
+                | SseOp::IntsToFloats(_)
+                | SseOp::FromGpr(_)
+                | SseOp::ToGpr(_)
         )
     }
 
@@ -482,6 +492,8 @@ impl SseOp {
                 _ => (3.0, 0.5, 3.0),
             },
             SseOp::FloatCmp(..) => (1.0, 0.5, 4.0),
+            SseOp::IntsToFloats(FloatLanes::F32x4) => (3.0, 0.5, 3.0),
+            SseOp::IntsToFloats(FloatLanes::F64x2) => (4.0, 1.0, 4.0),
             SseOp::Psadbw => (3.0, 1.0, 4.0),
             SseOp::Pmaddwd | SseOp::Pmuludq => (3.0, 0.5, 4.0),
             SseOp::Punpckl(_) | SseOp::Punpckh(_) | SseOp::Shufps(_) | SseOp::Pack(_) => {
@@ -515,6 +527,7 @@ impl SseOp {
             SseOp::Pandn => "x86_pandn".into(),
             SseOp::Float(op, l) => format!("x86_{}{}", op.name(), l.suffix()),
             SseOp::FloatCmp(cmp, l) => format!("x86_cmp{}{}", cmp.predicate().1, l.suffix()),
+            SseOp::IntsToFloats(l) => format!("x86_cvtdq2{}", l.suffix()),
             SseOp::PsllI(l, n) => format!("x86_psll{}({n})", l.suffix()),
             SseOp::PsrlI(l, n) => format!("x86_psrl{}({n})", l.suffix()),
             SseOp::PsraI(l, n) => format!("x86_psra{}({n})", l.suffix()),
@@ -565,6 +578,7 @@ impl std::fmt::Display for VecOp {
             VecOp::SplatFloat(l) => write!(f, "vsplat.{l:?}"),
             VecOp::Float(op, l) => write!(f, "v{}.{l:?}", op.name()),
             VecOp::FloatCmp(cmp, l) => write!(f, "v{}.{l:?}", cmp.predicate().1),
+            VecOp::IntsToFloats(l) => write!(f, "vints_to_floats.{l:?}"),
             VecOp::Shuffle32(imm) => write!(f, "vshuffle32(0x{imm:02x})"),
             VecOp::Extract0(l) => write!(f, "vextract0.{l:?}"),
         }

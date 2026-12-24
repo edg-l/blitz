@@ -1,0 +1,14 @@
+An unsigned integer is converted as a signed one.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/compile/vectorize/halves.rs
++++ b/src/compile/vectorize/halves.rs
+@@ -33,7 +33,7 @@ fn converted_from(egraph: &EGraph, joins: &Joins, c: ClassId) -> Option<ClassId>
+         return Some(from);
+     }
+     let node = single_node(egraph, from)?;
+-    let signed = matches!(node.op, Op::Pure(PureOp::Sext(_)));
++    let signed = matches!(node.op, Op::Pure(PureOp::Sext(_) | PureOp::Zext(_)));
+     let narrow = joins.resolve(egraph, node.children[0]);
+     (signed && egraph.class(narrow).ty == Type::I32).then_some(narrow)
+ }

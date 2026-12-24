@@ -582,6 +582,11 @@ impl PlacedOp<'_> {
                 src: src()?,
                 imm,
             },
+            SseOp::IntsToFloats(to) => MachInst::IntsToFloats {
+                dst,
+                src: src()?,
+                to,
+            },
             SseOp::FromGpr(Lanes::I64x2) => MachInst::MovqToXmm { dst, src: src()? },
             SseOp::FromGpr(_) => MachInst::MovdToXmm { dst, src: src()? },
             SseOp::ToGpr(Lanes::I64x2) => MachInst::MovqFromXmm { dst, src: src()? },

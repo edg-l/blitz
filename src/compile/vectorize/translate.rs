@@ -15,7 +15,7 @@ use crate::compile::indvar::{is_invariant, rebuild_at_entry, single_node};
 
 use super::flatten::Joins;
 use super::group::{Group, deinterleave, join_lanes};
-use super::widen::WidePair;
+use super::widen::VecPair;
 
 /// An effect of a vector body, keyed by the position of the scalar effect it
 /// stands for and its place among that one's vector effects; sorting by the
@@ -59,9 +59,13 @@ pub(super) struct Translator<'a> {
     pub(super) rebuild_memo: HashMap<ClassId, Option<ClassId>>,
     pub(super) memo: HashMap<ClassId, Option<ClassId>>,
     /// The same for values said over lanes twice as wide.
-    pub(super) wide_memo: HashMap<ClassId, Option<WidePair>>,
+    pub(super) wide_memo: HashMap<ClassId, Option<VecPair>>,
+    /// The 64-bit floats beside 32-bit lanes.
+    pub(super) float_pairs: HashMap<ClassId, Option<VecPair>>,
     /// Whether some lane was computed at twice its width and packed.
     pub(super) widened: bool,
+    /// Whether integer lanes were converted to floats.
+    pub(super) converted: bool,
     /// The vector loads, each keyed by its group's position in the body and
     /// its place among the group's vectors.
     pub(super) effects: Vec<Placed>,
@@ -84,6 +88,60 @@ impl Translator<'_> {
         )
     }
 
+    /// Whether `c` is one value in every iteration a vector covers.
+    pub(super) fn same_in_every_lane(&mut self, egraph: &EGraph, c: ClassId) -> bool {
+        self.uniform.contains(&c)
+            || is_invariant(
+                egraph,
+                c,
+                self.param_steps,
+                self.loop_defined,
+                &mut self.invariant_cache,
+            )
+    }
+
+    /// Reads `count` whole vectors in memory order, at a load group's position.
+    pub(super) fn whole_vectors(
+        &mut self,
+        egraph: &mut EGraph,
+        group: usize,
+        count: usize,
+    ) -> Option<Vec<ClassId>> {
+        self.load_each(egraph, group, count, 16, Type::V128)
+    }
+
+    /// Reads `count` values of type `ty`, `apart` bytes from one another, at a load group's
+    /// position.
+    fn load_each(
+        &mut self,
+        egraph: &mut EGraph,
+        group: usize,
+        count: usize,
+        apart: i64,
+        ty: Type,
+    ) -> Option<Vec<ClassId>> {
+        let g = &self.groups[group];
+        let (position, start, line) = (g.position(), g.start, g.line());
+        let start = self.scalar(egraph, start)?;
+        let mut load = |j: usize| {
+            let addr = offset(egraph, start, apart * j as i64);
+            let uid = egraph.fresh_effect_uid();
+            let result = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
+            self.effects.push((
+                (position, j),
+                EffectfulOp::Load {
+                    addr: EffOperand::Class(addr),
+                    ty: ty.clone(),
+                    result: EffOperand::Class(result),
+                    within: None,
+                    line,
+                },
+            ));
+            result
+        };
+        Some((0..count).map(&mut load).collect())
+    }
+
     /// A load group's field vectors: its whole vectors read in memory order
     /// at the group's position, then de-interleaved. A gathered group is one
     /// vector, joined from a scalar load per lane.
@@ -92,40 +150,18 @@ impl Translator<'_> {
             return Some(done.clone());
         }
         let g = &self.groups[group];
-        let (count, position, start) = (g.fields, g.position(), g.start);
-        let (gathered, lanes, line) = (g.gathered, self.lanes, g.line());
-        let start = self.scalar(egraph, start)?;
-        let record = count as i64 * i64::from(lanes.lane_bits() / 8);
-        let (loads, apart, ty) = if gathered {
-            (lanes.count() as usize, record, lanes.lane_type())
-        } else {
-            (count, 16, Type::V128)
-        };
-        let loaded: Vec<ClassId> = (0..loads)
-            .map(|j| {
-                let addr = offset(egraph, start, apart * j as i64);
-                let uid = egraph.fresh_effect_uid();
-                let result = egraph.add_op(PseudoOp::LoadResult(uid, ty.clone()), &[]);
-                self.effects.push((
-                    (position, j),
-                    EffectfulOp::Load {
-                        addr: EffOperand::Class(addr),
-                        ty: ty.clone(),
-                        result: EffOperand::Class(result),
-                        within: None,
-                        line,
-                    },
-                ));
-                result
-            })
-            .collect();
+        let (count, gathered, lanes) = (g.fields, g.gathered, self.lanes);
         let fields = if gathered {
+            let record = count as i64 * i64::from(lanes.lane_bits() / 8);
+            let each = lanes.count() as usize;
+            let loaded = self.load_each(egraph, group, each, record, lanes.lane_type())?;
             let single: Vec<ClassId> = loaded
                 .iter()
                 .map(|&lane| Self::vec(egraph, VecOp::Insert0(lanes), &[lane]))
                 .collect();
             vec![join_lanes(egraph, lanes, &single)]
         } else {
+            let loaded = self.whole_vectors(egraph, group, count)?;
             deinterleave(egraph, lanes, loaded)
         };
         self.group_fields.insert(group, fields.clone());
@@ -168,15 +204,7 @@ impl Translator<'_> {
         if let Some(&(group, field)) = self.loads.get(&c) {
             return self.fields_of(egraph, group).map(|fields| fields[field]);
         }
-        if self.uniform.contains(&c)
-            || is_invariant(
-                egraph,
-                c,
-                self.param_steps,
-                self.loop_defined,
-                &mut self.invariant_cache,
-            )
-        {
+        if self.same_in_every_lane(egraph, c) {
             let scalar = self.scalar(egraph, c)?;
             let splat = floats.map_or(VecOp::Splat(lanes), VecOp::SplatFloat);
             return Some(Self::vec(egraph, splat, &[scalar]));
@@ -235,6 +263,11 @@ impl Translator<'_> {
             // narrower operand fails the width check on the recursion.
             Op::Pure(PureOp::Trunc(_) | PureOp::Sext(_) | PureOp::Zext(_)) => {
                 self.of(egraph, child(0))
+            }
+            Op::Pure(PureOp::IntToFloat(_)) if floats == Some(FloatLanes::F32x4) => {
+                let ints = self.before_conversion(egraph, c)?;
+                let convert = VecOp::IntsToFloats(FloatLanes::F32x4);
+                Some(Self::vec(egraph, convert, &[ints]))
             }
             Op::Pure(PureOp::Select(cc)) => {
                 let (mask, picks_first) = self.mask(egraph, cc, child(0))?;

@@ -10,12 +10,12 @@ use crate::egraph::EGraph;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::vector::{Lanes, VecOp};
 
-use crate::compile::indvar::{is_invariant, single_node};
+use crate::compile::indvar::single_node;
 
 use super::translate::Translator;
 
-/// The low and the high half of the lanes, each at twice the width.
-pub(super) type WidePair = [ClassId; 2];
+/// The low and the high half of the lanes, each a vector at twice the width.
+pub(super) type VecPair = [ClassId; 2];
 
 /// The lanes twice as wide as `lanes`, where [`VecOp::Pack`] narrows them back.
 fn twice(lanes: Lanes) -> Option<Lanes> {
@@ -60,7 +60,7 @@ impl Translator<'_> {
 
     /// The low bits of `c`, twice a lane of them, for each lane. `None` where `c` holds
     /// something they cannot be computed from.
-    fn wide(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<WidePair> {
+    fn wide(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<VecPair> {
         let c = self.joins.resolve(egraph, c);
         if let Some(&done) = self.wide_memo.get(&c) {
             return done;
@@ -70,7 +70,7 @@ impl Translator<'_> {
         result
     }
 
-    fn translate_wide(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<WidePair> {
+    fn translate_wide(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<VecPair> {
         let wide = twice(self.lanes)?;
         let ty = egraph.class(c).ty.clone();
         // The counter's vector holds a lane's worth of its bits and no more.
@@ -80,15 +80,7 @@ impl Translator<'_> {
         if let Some((k, _)) = egraph.get_constant(c) {
             return Some([Self::vec(egraph, VecOp::Const(wide.splat_bits(k)), &[]); 2]);
         }
-        if self.uniform.contains(&c)
-            || is_invariant(
-                egraph,
-                c,
-                self.param_steps,
-                self.loop_defined,
-                &mut self.invariant_cache,
-            )
-        {
+        if self.same_in_every_lane(egraph, c) {
             let scalar = self.scalar(egraph, c)?;
             return Some([Self::vec(egraph, VecOp::Splat(wide), &[scalar]); 2]);
         }
@@ -134,7 +126,7 @@ impl Translator<'_> {
         op: &Op,
         value: ClassId,
         by: ClassId,
-    ) -> Option<WidePair> {
+    ) -> Option<VecPair> {
         let wide = twice(self.lanes)?;
         let (by, _) = egraph.get_constant(by)?;
         let by = u8::try_from(by)
@@ -160,7 +152,7 @@ impl Translator<'_> {
 
     /// The lanes of `v` extended: interleaved with zeros, or with themselves and shifted
     /// down over the copy.
-    fn extended(&self, egraph: &mut EGraph, v: ClassId, wide: Lanes, signed: bool) -> WidePair {
+    fn extended(&self, egraph: &mut EGraph, v: ClassId, wide: Lanes, signed: bool) -> VecPair {
         let above = if signed {
             v
         } else {

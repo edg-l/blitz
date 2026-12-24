@@ -4,7 +4,7 @@
 //
 // `scale` is called with its pointers one element apart each way, in place, far
 // apart, and exactly a vector apart. `mixed` moves its pointers at different speeds,
-// so no one distance decides it and it stays scalar.
+// so no one distance decides it and the bytes each reaches are compared.
 
 // RUN: %tinyc %s --emit-asm 2>&1
 // CHECK-LABEL: # scale
@@ -16,7 +16,8 @@
 // CHECK-LABEL: # down
 // CHECK: movdqu
 // CHECK-LABEL: # mixed
-// CHECK-NOT: movdqu
+// CHECK: cmovae
+// CHECK: movdqu
 // CHECK-LABEL: # main
 // OUTPUT: 467410
 // OUTPUT: 702262
@@ -32,6 +33,8 @@
 // OUTPUT: 81832
 // OUTPUT: 81832
 // OUTPUT: 354567
+// OUTPUT: 914761
+// OUTPUT: 737203
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -60,6 +63,19 @@ __attribute__((noinline)) void down(int* d, int* s) {
 __attribute__((noinline)) void mixed(int* d, int* s, int n) {
     for (int i = 0; i < n; i = i + 1) {
         d[i] = s[i * 2];
+    }
+}
+
+// Every element adds one that the loop itself writes on the way, counting either way.
+__attribute__((noinline)) void add_fixed_down(int* d, int* s, int* fixed, int n) {
+    for (int i = n - 1; i >= 1; i = i - 1) {
+        d[i] = s[i] + *fixed;
+    }
+}
+
+__attribute__((noinline)) void add_fixed_up(int* d, int* s, int* fixed, int n) {
+    for (int i = 1; i < n; i = i + 1) {
+        d[i] = s[i] + *fixed;
     }
 }
 
@@ -100,6 +116,10 @@ int main(int argc, char** argv) {
     down(a + 1, a);
     show(a);
     mixed(a, a + 1, 20);
+    show(a);
+    add_fixed_down(a, a + 32, a + 7, 30);
+    show(a);
+    add_fixed_up(a, a + 32, a + 14, 30);
     show(a);
     return 0;
 }

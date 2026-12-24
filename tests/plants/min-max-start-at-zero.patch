@@ -1,5 +1,5 @@
 Lanes looking for the largest start at zero, which beats every negative element.
-check: bash tests/fuzz/run_fuzz.sh 600 cond
+check: bash tests/fuzz/run_fuzz.sh 1200 cond
 
 --- a/src/compile/vectorize/reduce.rs
 +++ b/src/compile/vectorize/reduce.rs

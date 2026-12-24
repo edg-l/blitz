@@ -1565,6 +1565,15 @@ fn int_to_float(x: i64, to: &Type) -> Value {
     }
 }
 
+/// The low signed 32-bit lanes of `v`, as many as `to` has, as floats.
+fn ints_to_floats(v: u128, to: FloatLanes) -> Value {
+    let ints = lanes_of(v, Lanes::I32x4).into_iter();
+    let floats = ints
+        .take(to.lanes().count() as usize)
+        .map(|x| to_bits(&int_to_float(signed(x, 32), &to.lane_type())) as u64);
+    from_lanes(floats, to.lanes())
+}
+
 fn float_to_int(arg: &Value, to: &Type) -> Option<Value> {
     let x = match arg {
         Value::F64(a) => f64::from_bits(*a),
@@ -1703,6 +1712,7 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
         }
         VecOp::Float(op, l) => two().map(|(a, b)| float_lanes(a, b, *l, *op)),
         VecOp::FloatCmp(cmp, l) => two().map(|(a, b)| float_mask(a, b, *l, *cmp)),
+        VecOp::IntsToFloats(l) => Some(ints_to_floats(vector(args, 0)?, *l)),
         VecOp::Eq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
         VecOp::Gt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
     }
@@ -1864,6 +1874,7 @@ fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
         SseOp::Pandn => two().map(|(a, b)| Value::Vec(!a & b)),
         SseOp::Float(op, l) => two().map(|(a, b)| float_lanes(a, b, *l, *op)),
         SseOp::FloatCmp(cmp, l) => two().map(|(a, b)| float_mask(a, b, *l, *cmp)),
+        SseOp::IntsToFloats(l) => Some(ints_to_floats(vector(args, 0)?, *l)),
         SseOp::Pcmpeq(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x == y)),
         SseOp::Pcmpgt(l) => two().map(|(a, b)| lane_mask(a, b, *l, |x, y| x > y)),
         SseOp::Punpckl(l) => two().map(|(a, b)| interleave(a, b, *l, false)),

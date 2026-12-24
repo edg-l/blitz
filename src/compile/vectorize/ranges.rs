@@ -1,5 +1,7 @@
-//! Whether an inner loop's load may read what the nest around it stores, asked of
-//! the addresses on entry to the nest.
+//! Whether two accesses may meet anywhere in a loop, asked of the addresses on entry to it.
+//!
+//! In a flat loop this is for accesses that step differently, as `out[i] = (double)in[i]`
+//! makes them: no one distance says whether they meet. The rest is about a nest.
 //!
 //! A nest run a vector of outer iterations at a time reads, for a later `j`, before
 //! an earlier `j` has stored. The inner loop's load moves with both counters, so no
@@ -19,7 +21,8 @@
 //! passes no end of an array that the program does not. Where a loop runs no
 //! iteration its ends mean nothing, and either answer is right: nothing is read.
 
-use crate::compile::indvar::single_node;
+use crate::compile::dependence::{Access, same_base};
+use crate::compile::indvar::{InductionVar, single_node};
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{ClassId, Op, PureOp};
@@ -28,7 +31,7 @@ use crate::ir::types::Type;
 use super::splice::{Entry, constant};
 use super::{Counter, End, Order};
 
-/// The first and the last value a counter takes.
+/// The values a counter takes, by the first and the last.
 #[derive(Clone)]
 pub(super) struct Span {
     counter: ClassId,
@@ -37,6 +40,8 @@ pub(super) struct Span {
     /// The last value is this much past `limit`.
     limit: End,
     past_limit: i64,
+    /// Whether the last value is the greatest.
+    rising: bool,
 }
 
 impl Span {
@@ -52,6 +57,7 @@ impl Span {
             first: counter.init,
             limit: counter.limit,
             past_limit: if counter.inclusive { 0 } else { -counter.step },
+            rising: counter.step > 0,
         })
     }
 
@@ -60,7 +66,7 @@ impl Span {
         is_linear_in(egraph, addr, self.counter)
     }
 
-    /// Returns the first and the last value, computed on entry to the nest.
+    /// Returns the least and the greatest value, computed on entry to the loop.
     fn ends(&self, egraph: &mut EGraph, entry: &Entry) -> Result<[ClassId; 2], String> {
         let first = entry.end(egraph, self.first, &self.ty)?;
         let last = match self.limit {
@@ -71,24 +77,67 @@ impl Span {
                 egraph.add_op(PureOp::Add, &[limit, by])
             }
         };
-        Ok([first, last])
+        Ok(if self.rising {
+            [first, last]
+        } else {
+            [last, first]
+        })
     }
 }
 
-/// An address, over the outer counter and perhaps the inner one, and how many bytes
-/// are read or written there.
+/// An address over the loop's counter, and how many bytes are read or written there.
 #[derive(Clone)]
 pub(super) struct Reach {
-    pub(super) addr: ClassId,
-    pub(super) bytes: i64,
+    addr: ClassId,
+    bytes: i64,
 }
 
-/// A load of the inner loop and a store of the nest that must not meet.
+impl Reach {
+    pub(super) fn of(access: &Access) -> Reach {
+        Reach {
+            addr: access.addr,
+            bytes: access.bytes,
+        }
+    }
+}
+
+/// Two accesses that must not meet. Neither address falls as the loop's counter rises.
 pub(super) struct RangeCheck {
-    pub(super) load: Reach,
-    pub(super) store: Reach,
-    pub(super) outer: Span,
-    pub(super) inner: Span,
+    /// The one that may move with the counter of a loop inside, too.
+    pub(super) first: Reach,
+    pub(super) second: Reach,
+    pub(super) counter: Span,
+    /// That loop's counter.
+    pub(super) inner: Option<Span>,
+}
+
+/// The most pairs of accesses compared on entry. Each is about a dozen instructions, which
+/// a short loop does not earn back.
+pub(super) const MAX_RANGE_CHECKS: usize = 4;
+
+/// Whether an access's address stays or rises where the counter's value rises.
+pub(super) fn rises(access: &Access, iv: &InductionVar) -> bool {
+    let step = access.per_iteration(iv);
+    step.is_some_and(|step| step * iv.step.signum() >= 0)
+}
+
+/// Returns the check that `a` and `b` of a flat loop are apart, or `None` where their
+/// addresses do not say which bytes they reach, or say that they meet.
+pub(super) fn apart_in(
+    egraph: &EGraph,
+    counter: &Counter,
+    iv: &InductionVar,
+    a: &Access,
+    b: &Access,
+) -> Option<RangeCheck> {
+    let span = Span::of(counter)?;
+    let known = |x: &Access| rises(x, iv) && span.moves_linearly(egraph, x.addr);
+    (known(a) && known(b) && !same_base(a, b, iv)).then(|| RangeCheck {
+        first: Reach::of(a),
+        second: Reach::of(b),
+        counter: span.clone(),
+        inner: None,
+    })
 }
 
 /// Whether `addr` is linear in `counter`, every other value in it held still.
@@ -129,8 +178,8 @@ fn degree(egraph: &EGraph, c: ClassId, counter: ClassId, depth: u32) -> Option<u
     }
 }
 
-/// Returns `never` where the bytes `check`'s load reads over the whole nest and those
-/// its store writes may meet, and `bound` where they are apart.
+/// Returns `never` where the bytes `check`'s two accesses reach over the whole loop may
+/// meet, and `bound` where they are apart.
 pub(super) fn unless_ranges_meet(
     egraph: &mut EGraph,
     check: &RangeCheck,
@@ -138,28 +187,37 @@ pub(super) fn unless_ranges_meet(
     never: ClassId,
     bound: ClassId,
 ) -> Result<ClassId, String> {
-    let outer = check.outer.ends(egraph, entry)?;
-    let inner = check.inner.ends(egraph, entry)?;
-    // An address does not fall as the outer counter rises, which `groups_of` and a
-    // uniform load both give.
-    let mut load_ends = Vec::new();
-    for (j, pick) in outer.into_iter().zip([CondCode::Ult, CondCode::Ugt]) {
-        let mut at = |k| {
-            let set = [(check.outer.counter, j), (check.inner.counter, k)];
-            entry.value_with(egraph, check.load.addr, &set)
+    let ends = check.counter.ends(egraph, entry)?;
+    let inner = match &check.inner {
+        Some(span) => Some((span.counter, span.ends(egraph, entry)?)),
+        None => None,
+    };
+    let mut first_ends = Vec::new();
+    for (j, pick) in ends.into_iter().zip([CondCode::Ult, CondCode::Ugt]) {
+        let mut at = |inner: &[(ClassId, ClassId)]| {
+            let set = [&[(check.counter.counter, j)], inner].concat();
+            entry.value_with(egraph, check.first.addr, &set)
         };
-        let (a, b) = (at(inner[0])?, at(inner[1])?);
-        load_ends.push(if a == b {
+        let (a, b) = match inner {
+            Some((counter, [least, greatest])) => {
+                (at(&[(counter, least)])?, at(&[(counter, greatest)])?)
+            }
+            None => {
+                let only = at(&[])?;
+                (only, only)
+            }
+        };
+        first_ends.push(if a == b {
             a
         } else {
             let flags = egraph.add_op(PureOp::Icmp(pick), &[a, b]);
             egraph.add_op(PureOp::Select(pick), &[flags, a, b])
         });
     }
-    let mut store_ends = Vec::new();
-    for j in outer {
-        let set = [(check.outer.counter, j)];
-        store_ends.push(entry.value_with(egraph, check.store.addr, &set)?);
+    let mut second_ends = Vec::new();
+    for j in ends {
+        let set = [(check.counter.counter, j)];
+        second_ends.push(entry.value_with(egraph, check.second.addr, &set)?);
     }
     // Apart where the last byte of one is below the first of the other.
     let mut above = |low: ClassId, high: ClassId, bytes: i64, otherwise: ClassId| {
@@ -168,12 +226,12 @@ pub(super) fn unless_ranges_meet(
         let flags = egraph.add_op(PureOp::Icmp(CondCode::Uge), &[low, end]);
         egraph.add_op(PureOp::Select(CondCode::Uge), &[flags, bound, otherwise])
     };
-    let load_above = above(load_ends[0], store_ends[1], check.store.bytes, never);
+    let first_above = above(first_ends[0], second_ends[1], check.second.bytes, never);
     Ok(above(
-        store_ends[0],
-        load_ends[1],
-        check.load.bytes,
-        load_above,
+        second_ends[0],
+        first_ends[1],
+        check.first.bytes,
+        first_above,
     ))
 }
 

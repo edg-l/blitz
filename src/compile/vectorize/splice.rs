@@ -110,53 +110,23 @@ pub(super) fn splice(
     let vec_body_id = func.fresh_block_id();
     let mut vec_params = block_params(egraph, vec_header_id, &param_types);
 
-    // A vector covers `L` elements from the lowest, and an address is the
-    // lowest one's: the counter itself counting up, `L - 1` below it counting
-    // down.
     let vec_i = vec_params[counter.param_idx];
-    let lowest = if counter.step > 0 {
-        vec_i
-    } else {
-        let back = constant(egraph, -(per_vector - 1), &counter.ty);
-        egraph.add_op(PureOp::Add, &[vec_i, back])
-    };
-    let substitution: BTreeMap<ClassId, ClassId> = (0..scalar_arity)
-        .filter_map(|idx| {
-            let vec = if idx == counter.param_idx {
-                lowest
-            } else {
-                vec_params[idx]
-            };
-            let scalar = egraph.block_param_class(header_id, idx as u32)?;
-            Some((scalar, vec))
-        })
-        .collect();
-    let mut tr = Translator {
-        lanes: *lanes,
-        counter: counter.class,
-        induction_param: (vec_header_id, param_types.len() as u32),
-        induction: None,
-        substitution,
-        uniform: BTreeSet::new(),
-        joins: &plan.joins,
-        groups,
-        loads: loaded_fields(egraph, groups),
-        group_fields: HashMap::new(),
-        param_steps: &plan.param_steps,
-        loop_defined: &plan.loop_defined,
-        invariant_cache: HashMap::new(),
-        rebuild_memo: HashMap::new(),
-        memo: HashMap::new(),
-        wide_memo: HashMap::new(),
-        widened: false,
-        effects: Vec::new(),
-    };
+    let mut tr = translator(
+        egraph,
+        plan,
+        header_id,
+        (vec_header_id, param_types.len() as u32),
+        &vec_params[..scalar_arity],
+    );
     let uniform = plan.uniform_loads.iter().map(|(at, load)| (*at, load));
     let uniform = place_uniform_loads(&mut tr, egraph, uniform)?;
     let vec_stores = store_effects(&mut tr, egraph, groups)?;
     let (next_accs, extremes) = next_totals(&mut tr, egraph, plan, &vec_params, scalar_arity)?;
     if tr.widened {
         crate::trace::fired("vec-widened");
+    }
+    if tr.converted {
+        crate::trace::fired("vec-int-to-float");
     }
     let induction = tr.induction;
     if induction.is_some() && counter.step.abs() != 1 {
@@ -173,7 +143,7 @@ pub(super) fn splice(
         loop_defined: &plan.loop_defined,
     };
     let bound_of = |egraph: &mut EGraph, bound: &VecBound| {
-        entry_bound(egraph, counter, bound, &entry, &plan.checks, &[])
+        entry_bound(egraph, counter, bound, &entry, &plan.checks, &plan.ranges)
     };
     let bound = bound_of(egraph, &plan.vec_bound)?;
     let in_front = plan.in_front.as_ref();
@@ -253,6 +223,62 @@ pub(super) fn splice(
         extremes,
         wide_bound,
     })
+}
+
+/// Returns what says the loop's values over lanes, from the vector header's parameters in
+/// place of the scalar header `header`'s. `induction_param` is the one an induction vector
+/// would be.
+fn translator<'a>(
+    egraph: &mut EGraph,
+    plan: &'a Plan,
+    header: BlockId,
+    induction_param: (BlockId, u32),
+    vec_params: &[ClassId],
+) -> Translator<'a> {
+    let counter = &plan.counter;
+    // A vector covers `L` elements from the lowest, and an address is the
+    // lowest one's: the counter itself counting up, `L - 1` below it counting
+    // down.
+    let vec_i = vec_params[counter.param_idx];
+    let lowest = if counter.step > 0 {
+        vec_i
+    } else {
+        let back = constant(egraph, -(plan.per_vector - 1), &counter.ty);
+        egraph.add_op(PureOp::Add, &[vec_i, back])
+    };
+    let substitution: BTreeMap<ClassId, ClassId> = (0..vec_params.len())
+        .filter_map(|idx| {
+            let vec = if idx == counter.param_idx {
+                lowest
+            } else {
+                vec_params[idx]
+            };
+            let scalar = egraph.block_param_class(header, idx as u32)?;
+            Some((scalar, vec))
+        })
+        .collect();
+    Translator {
+        lanes: plan.lanes,
+        counter: counter.class,
+        induction_param,
+        induction: None,
+        substitution,
+        uniform: BTreeSet::new(),
+        joins: &plan.joins,
+        groups: &plan.groups,
+        loads: loaded_fields(egraph, &plan.groups),
+        group_fields: HashMap::new(),
+        param_steps: &plan.param_steps,
+        loop_defined: &plan.loop_defined,
+        invariant_cache: HashMap::new(),
+        rebuild_memo: HashMap::new(),
+        memo: HashMap::new(),
+        wide_memo: HashMap::new(),
+        float_pairs: HashMap::new(),
+        widened: false,
+        converted: false,
+        effects: Vec::new(),
+    }
 }
 
 /// Rebuilds the loads every lane makes from one address, each a scalar load in

@@ -1,5 +1,5 @@
 The lane that found the largest latest is asked for its position.
-check: bash tests/fuzz/run_fuzz.sh 400 cond
+check: bash tests/fuzz/run_fuzz.sh 900 cond
 
 --- a/src/compile/vectorize/reduce.rs
 +++ b/src/compile/vectorize/reduce.rs

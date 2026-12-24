@@ -32,6 +32,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [Integers to floats takes both halves of the vector](#integers-to-floats-takes-both-halves-of-the-vector)
 - [An address the counter indexes: 4% on `big_multiply`, and what `inc` before `shr` costs](#an-address-the-counter-indexes-4-on-big_multiply-and-what-inc-before-shr-costs)
 - [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
@@ -3812,3 +3813,21 @@ more moved two arrays of `transpose` to 8 past a multiple of 16, and 16-byte acc
 to 880,000. Slots of 16 bytes or more now start at a multiple of 16, as the System V ABI says of arrays (section 3.1.2), and
 wide ones are placed first so that one word at most stays empty. An alignment over 16 is refused, since RSP has no more.
 `heat_grid` +2.1% for it: its loop starts at element 1, which the old layout happened to put on a multiple of 16.
+
+## Integers to floats takes both halves of the vector
+
+`xs[i] = (double)((i + seed) & 63)` filled at 2.95 cycles an element. Said over two 64-bit lanes it needs only the low
+two of four integer lanes: 1.58. Four integer lanes and two conversions, the second of `pshufd 0xee`: 1.06. So the loop
+runs in 32-bit lanes and a `double` is a pair of vectors (`vectorize/halves.rs`). `float_reduce` 60.2M to 53.8M cycles,
+gcc 53.3M. What is left there is the sums, which keep their order and wait on one addition each.
+
+`double* out, int* in` also step differently, so no distance between them says whether they meet. The range check nests
+already had answers it (`vectorize/ranges.rs`). `out[i] = (double)in[i] * 0.5`, cycles a call:
+
+| elements | 1 | 2 | 3 | 4 | 5 | 8 | 16 | 64 | 1000 |
+|---|---|---|---|---|---|---|---|---|---|
+| scalar | 5.9 | 8.1 | 9.2 | 10.3 | 11.5 | 15.9 | 28.1 | 107 | 1667 |
+| vectors | 9.9 | 11.1 | 13.2 | 11.3 | 13.5 | 13.8 | 18.9 | 49 | 662 |
+
+A test that wrote 4 bytes just before the call where the loop loads 16 read 31 cycles for 4 elements: a store that does
+not cover the load after it, not the check. Unsigned integers stay scalar: whether one is below 2^31 is not known this early.

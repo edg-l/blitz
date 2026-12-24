@@ -103,6 +103,19 @@ enum Relation {
     Unknown,
 }
 
+/// Whether the two addresses differ by the counter's part and a constant alone.
+pub(super) fn same_base(a: &Access, b: &Access, iv: &InductionVar) -> bool {
+    let (Some(fa), Some(fb)) = (&a.form, &b.form) else {
+        return false;
+    };
+    let invariant = |f: &Linear| {
+        let mut terms = f.terms.clone();
+        terms.remove(&iv.class);
+        terms
+    };
+    invariant(fa) == invariant(fb)
+}
+
 fn relation(
     a: &Access,
     b: &Access,
@@ -110,18 +123,7 @@ fn relation(
     alias: &AliasInfo,
     egraph: &EGraph,
 ) -> Relation {
-    let same_base = match (&a.form, &b.form) {
-        (Some(fa), Some(fb)) => {
-            let invariant = |f: &Linear| {
-                let mut terms = f.terms.clone();
-                terms.remove(&iv.class);
-                terms
-            };
-            invariant(fa) == invariant(fb)
-        }
-        _ => false,
-    };
-    if !same_base {
+    if !same_base(a, b, iv) {
         return if alias.may_alias(a.addr, b.addr, egraph) {
             Relation::Unknown
         } else {
@@ -228,17 +230,18 @@ impl Checks {
 
 /// What has to be asked on entry to the loop before `accesses`, given in body
 /// order, may run `window` iterations at a time, or the first pair that no answer
-/// would allow.
+/// would allow. `apart` is asked about a pair with no one distance to ask for.
 pub(super) fn overlap_checks(
     accesses: &[Access],
     iv: &InductionVar,
     window: i64,
     alias: &AliasInfo,
     egraph: &EGraph,
+    apart: &mut dyn FnMut(&Access, &Access) -> bool,
 ) -> Result<Vec<OverlapCheck>, Conflict> {
     let mut checks = Checks::default();
     let conflict = conflict_unless(accesses, iv, window, alias, egraph, &mut |a, b| {
-        checks.add(a, b, iv, window).is_some()
+        checks.add(a, b, iv, window).is_some() || apart(a, b)
     });
     match conflict {
         Some(conflict) => Err(conflict),
@@ -415,7 +418,15 @@ mod tests {
                 at(&mut egraph, base, per_iteration, constant, 4, is_store)
             })
             .collect();
-        let found = overlap_checks(&accesses, &iv, 4, &AliasInfo::new(), &egraph).ok()?;
+        let found = overlap_checks(
+            &accesses,
+            &iv,
+            4,
+            &AliasInfo::new(),
+            &egraph,
+            &mut |_, _| false,
+        )
+        .ok()?;
         Some(found.iter().map(|c| (c.low, c.high)).collect())
     }
 

@@ -52,7 +52,7 @@ use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 
 use super::flatten::Joins;
 use super::group::{Group, Member, group_moves, groups_of, store_effects};
-use super::ranges::{RangeCheck, Reach, Span};
+use super::ranges::{MAX_RANGE_CHECKS, RangeCheck, Reach, Span, rises};
 use super::splice::{
     Entry, NOT_ENTERED, block_params, constant, enter_instead, entry_bound, induction_start,
     loaded_fields, place_uniform_loads,
@@ -453,7 +453,7 @@ fn around_checks(
         .filter(|(p, _)| !body_range.contains(p))
         .map(|(_, a)| a.clone())
         .collect();
-    overlap_checks(&around, iv, per_vector, alias, egraph)
+    overlap_checks(&around, iv, per_vector, alias, egraph, &mut |_, _| false)
         .map_err(|conflict| format!("outside the inner loop, {conflict}"))
 }
 
@@ -477,19 +477,14 @@ fn range_checks(
             let (outer, inner) = spans
                 .clone()
                 .ok_or("a load that may read what the nest stores, over an unknown range")?;
-            let rises = |a: &Access| a.per_iteration(iv).is_some_and(|step| step >= 0);
-            if !rises(load) || !rises(store) || !inner.moves_linearly(egraph, load.addr) {
+            if !rises(load, iv) || !rises(store, iv) || !inner.moves_linearly(egraph, load.addr) {
                 return Err("a load in the inner loop that may read what the nest stores".into());
             }
-            let reach = |a: &Access| Reach {
-                addr: a.addr,
-                bytes: a.bytes,
-            };
             checks.push(RangeCheck {
-                load: reach(load),
-                store: reach(store),
-                outer,
-                inner,
+                first: Reach::of(load),
+                second: Reach::of(store),
+                counter: outer,
+                inner: Some(inner),
             });
         }
     }
@@ -498,10 +493,6 @@ fn range_checks(
     }
     Ok(checks)
 }
-
-/// The most pairs of accesses compared on entry to a nest. Each is about a dozen
-/// instructions, which a short nest does not earn back.
-const MAX_RANGE_CHECKS: usize = 4;
 
 /// What the analysis of a nest settled, for [`splice_outer`].
 struct Shape {
@@ -585,7 +576,9 @@ fn splice_outer(
         rebuild_memo: HashMap::new(),
         memo,
         wide_memo: HashMap::new(),
+        float_pairs: HashMap::new(),
         widened: false,
+        converted: false,
         effects: Vec::new(),
     };
 

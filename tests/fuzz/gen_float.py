@@ -7,7 +7,9 @@ meets a NaN or zeros of both signs, where a choice between two values becomes `m
 inputs hold NaNs, infinities and both zeros; every comparison is made with its operands
 either way; a condition chooses values, clamps, stores and integers; and the pointers a
 kernel takes point into one buffer, near each other or apart. Some kernels work on a
-local copy of what they write, which nothing else can see.
+local copy of what they write, which nothing else can see. Some convert integers, read and
+written by the same loop, and some read every second element, so that a kernel's pointers
+step differently.
 
 Free of undefined behavior by construction: every index stays inside the buffer, the bits
 of a float are read with `memcpy`, and nothing converts a float to an integer. Which NaN an
@@ -65,6 +67,12 @@ class Gen:
         """A value: mostly one already computed where there is one, since lanes load
         nothing under a branch."""
         r = self.r
+        if self.ints and r.random() < 0.35:
+            return self.converted()
+        if r.random() < 0.06:
+            p, d = r.choice("bc"), r.choice([0, 0, 1])
+            self.meets = True
+            return f"{p}[2 * i + {d}]", lambda e: e["buf"][e[p] + 2 * e["i"] + d]
         pick = r.random()
         if names and r.random() < 0.6:
             pick = r.choice([0.1, 0.8, 0.95])
@@ -77,7 +85,8 @@ class Gen:
                 j = r.randrange(FEW)
                 return f"few[{j}]", lambda e: e["few"][j]
             if r.random() < 0.1:
-                return f"{p}[{d + 1}]", lambda e: e["buf"][e[p] + d + 1]
+                self.meets, at = True, r.choice([d + 1, r.randrange(24)])
+                return f"{p}[{at}]", lambda e: e["buf"][e[p] + at]
             text = f"{p}[i{f' + {d}' if d > 0 else f' - {-d}' if d else ''}]"
             return text, lambda e: e["buf"][e[p] + e["i"] + d]
         if pick < 0.9:
@@ -86,6 +95,27 @@ class Gen:
         x = 0.0 if self.zeros else r.choice([0.0, 0.0, 1.0, 0.5, 100.0, 3.25, 0.1])
         x, text = self.fit(x), self.literal(x)
         return text, lambda e: x
+
+    def converted(self):
+        """An integer as a float: read, or computed from the counter."""
+        r = self.r
+        k, d = r.randrange(-9, 10), r.choice([0, 0, 1])
+        text, f = r.choice([
+            (f"g[i + {d}]", lambda e: e["g"][e["i"] + d]),
+            (f"(g[i] + i * {k})", lambda e: e["g"][e["i"]] + e["i"] * k),
+            (f"(i * {k} - 7)", lambda e: e["i"] * k - 7),
+        ])
+        if r.random() < 0.2:
+            text = f"(long){text}"
+        return f"({self.type}){text}", lambda e: self.fit(float(f(e)))
+
+    def count_up(self):
+        k = self.r.randrange(1, 90)
+
+        def run(e):
+            i = e["i"]
+            e["g"][i] = (e["g"][i] + i * k) & 65535
+        return [f"g[i] = (g[i] + i * {k}) & 65535;"], run
 
     def value(self, names, depth=2):
         r = self.r
@@ -182,8 +212,10 @@ class Gen:
         parts += [self.store(names) for _ in range(r.randrange(1, 3))]
         if r.random() < 0.2:
             parts.append(self.count(names))
+        if self.ints and r.random() < 0.4:
+            parts.insert(r.randrange(len(parts) + 1), self.count_up())
         lo, n = r.randrange(1, 4), r.randrange(4, 70)
-        down = r.random() < 0.15
+        down = r.random() < (0.35 if self.meets else 0.15)
         head = (f"for (int i = n - 1; i >= {lo}; i = i - 1) {{" if down
                 else f"for (int i = {lo}; i < n; i = i + 1) {{")
 
@@ -225,10 +257,12 @@ class Gen:
         self.type = r.choice(["float", "float", "double"])
         word = "unsigned int" if self.type == "float" else "unsigned long"
         mark = "int" if self.type == "float" else "long"
-        self.rounds, self.own = 0, r.random() < 0.3
+        # Whether an access steps unlike the stores, which only near pointers put to the test.
+        self.meets = False
+        self.rounds, self.own, self.ints = 0, r.random() < 0.3, r.random() < 0.35
         self.zeros = r.random() < 0.25  # mostly zeros of both signs, which compare equal
         lines, run, n = self.nest() if r.random() < 0.2 else self.flat()
-        near = r.random() < 0.3
+        near = r.random() < (0.7 if self.meets else 0.3)
         base = r.randrange(0, 40)
         at = [base + r.randrange(0, 12) for _ in "abc"] if near else r.sample([0, 76, 152], 3)
         special = {"zero / zero": math.nan, "1.0 / zero": math.inf, "0.0 - 1.0 / zero": -math.inf,
@@ -243,7 +277,10 @@ class Gen:
                 text = r.choice(["zero", "0.0 * (zero - 1.0)"])
             buf[i] = special[text]
             setup.append(f"    buf[{i}] = {text};")
-        e = {"buf": buf, "mark": [0] * 80, **dict(zip("abc", at))}
+        # Up to nearly 2^31, which a float rounds.
+        spread, shift = r.randrange(1, 4000), r.randrange(4000)
+        ints = [((i * spread + shift) % 4001 - 2000) * 1000003 for i in range(80)]
+        e = {"buf": buf, "mark": [0] * 80, "g": ints, **dict(zip("abc", at))}
         given = []
         for name in "km":
             text = r.choice([*special, "2.5", "0.0 - 3.0", "7.0", "7.0"])
@@ -265,22 +302,24 @@ class Gen:
         mask = (1 << 64) - 1
         for x in buf:
             chk = (chk * 31 + self.bits(x)) & mask
-        for x in e["mark"]:
+        for x in e["mark"] + e["g"]:
             chk = (chk * 31 + x) & mask
         T = self.type
         out = [f"// OUTPUT: {chk}", "// EXIT: 0", "", "extern int printf(char* fmt, ...);",
                "extern void* memcpy(void* to, void* from, unsigned long bytes);", "",
-               f"__attribute__((noinline)) void kernel({T}* {'to' if self.own else 'a'}, {T}* b, {T}* c, {mark}* mark, int n, int rounds, {T} k, {T} m) {{"]
+               f"__attribute__((noinline)) void kernel({T}* {'to' if self.own else 'a'}, {T}* b, {T}* c, {mark}* mark, int* g, int n, int rounds, {T} k, {T} m) {{"]
         out += ["    " + x for x in lines] + ["}", "",
                 f"__attribute__((noinline)) unsigned long bits({T} x) {{", f"    {word} w = 7;",
                 "    if (x == x) {", f"        memcpy(&w, &x, {4 if T == 'float' else 8});", "    }",
                 "    return w;", "}", "", "int main(int argc, char** argv) {", f"    {T} buf[{BUFFER}];",
-                f"    {mark} mark[80];", "    double zero = argc - 1;",
-                "    for (int i = 0; i < 80; i = i + 1) {", "        mark[i] = 0;", "    }"]
-        out += setup + [f"    kernel(&buf[{at[0]}], &buf[{at[1]}], &buf[{at[2]}], &mark[0], {n}, {self.rounds}, {given[0]}, {given[1]});",
+                f"    {mark} mark[80];", "    int g[80];", "    double zero = argc - 1;",
+                "    for (int i = 0; i < 80; i = i + 1) {", "        mark[i] = 0;",
+                f"        g[i] = ((i * {spread} + {shift}) % 4001 - 2000) * 1000003;", "    }"]
+        out += setup + [f"    kernel(&buf[{at[0]}], &buf[{at[1]}], &buf[{at[2]}], &mark[0], &g[0], {n}, {self.rounds}, {given[0]}, {given[1]});",
                         "    unsigned long chk = 0;",
                         f"    for (int i = 0; i < {BUFFER}; i = i + 1) {{", "        chk = chk * 31 + bits(buf[i]);", "    }",
                         "    for (int i = 0; i < 80; i = i + 1) {", "        chk = chk * 31 + (unsigned long)mark[i];", "    }",
+                        "    for (int i = 0; i < 80; i = i + 1) {", "        chk = chk * 31 + (unsigned long)g[i];", "    }",
                         '    printf("%lu\\n", chk);', "    return 0;", "}"]
         return "\n".join(out) + "\n"
 

@@ -136,14 +136,15 @@ Source (C via tinyc)
     `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
     `widen.rs` a narrow store computed in lanes twice as wide and packed;
+    `halves.rs` 64-bit floats beside 32-bit lanes, a pair of vectors each;
     `flatten.rs` a body's `if`s said as `Select`s, which become masks, and a store in
     an arm as one every lane makes;
     `outer.rs` a loop holding one inner loop, its values uniform or varying
-    across lanes; `ranges.rs` whether such a nest reads what it writes, asked on entry): a loop whose body is a
+    across lanes; `ranges.rs` whether the bytes two accesses reach are apart, asked on entry): a loop whose body is a
     straight line, or branches around values and stores, storing `a[i] = f(...)` and reducing `p = p op g`,
     every value lane-wise in the store's width (counter, invariants,
     constants, loads; add, sub, mul, and/or/xor, shifts, truncation,
-    extension, float add, sub, mul and div, and a choice by a compare), with accesses grouped into records (fields of one stride,
+    extension, float add, sub, mul and div, 32-bit integers to floats, and a choice by a compare), with accesses grouped into records (fields of one stride,
     de-interleaved by even/odd lane picks) or gathered a lane at a time, becomes a
     `V128` loop **spliced in front of** the original, which is then the scalar
     tail -- why the tail is free, why a short trip count needs no case, and why

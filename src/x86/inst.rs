@@ -660,6 +660,12 @@ pub enum MachInst {
         src: Operand,
         imm: u8,
     },
+    /// `cvtdq2ps`, or `cvtdq2pd` of the low two lanes.
+    IntsToFloats {
+        dst: Operand,
+        src: Operand,
+        to: FloatLanes,
+    },
     /// `movd xmm, r32`: the low 32 bits into lane 0, the rest zeroed.
     MovdToXmm {
         dst: Operand,
@@ -978,6 +984,7 @@ impl MachInst {
             MachInst::SseRR { dst, .. }
             | MachInst::SseShiftI { dst, .. }
             | MachInst::Pshufd { dst, .. }
+            | MachInst::IntsToFloats { dst, .. }
             | MachInst::MovdToXmm { dst, .. }
             | MachInst::MovdFromXmm { dst, .. }
             | MachInst::MovdquConst { dst, .. } => collect(&[dst]),
@@ -1114,6 +1121,7 @@ impl MachInst {
             MachInst::SseRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::SseShiftI { dst, .. } => collect(&[dst]),
             MachInst::Pshufd { src, .. }
+            | MachInst::IntsToFloats { src, .. }
             | MachInst::MovdToXmm { src, .. }
             | MachInst::MovdFromXmm { src, .. } => collect(&[src]),
             MachInst::MovdquConst { .. } => Vec::new(),

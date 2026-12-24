@@ -13,6 +13,7 @@ use crate::ir::vector::{Lanes, VecOp};
 use crate::compile::dependence::Access;
 use crate::compile::indvar::InductionVar;
 
+use super::halves::takes_a_pair;
 use super::translate::{Placed, Translator, lane_of, offset};
 
 /// Accesses of one base at one stride whose offsets fit inside one stride: a
@@ -28,6 +29,9 @@ pub(super) struct Group {
     /// Whether its one load is made a lane at a time, for a stride no interleave
     /// covers.
     pub(super) gathered: bool,
+    /// Whether its elements are twice as wide as the loop's lanes, which makes them a pair of
+    /// vectors. Such a group has one field.
+    pub(super) pair: bool,
     /// The lowest member's address, where the group's vectors start.
     pub(super) start: ClassId,
     pub(super) members: Vec<Member>,
@@ -89,7 +93,7 @@ pub(super) fn groups_of(
     scalar: &dyn Fn(usize) -> bool,
     may_gather: bool,
 ) -> Result<Vec<Group>, String> {
-    let elem = i64::from(lanes.lane_bits() / 8);
+    let lane = i64::from(lanes.lane_bits() / 8);
     // The interleaves the lane permutations reach: halving by even and odd
     // lanes, as many times as a vector has lanes to halve.
     let max_fields = match lanes {
@@ -106,9 +110,11 @@ pub(super) fn groups_of(
             EffectfulOp::Store { val, ty, .. } => (true, val.class(), ty),
             _ => unreachable!("`body_of` admits only loads and stores"),
         };
-        if Lanes::holding(ty) != Some(lanes) || scalar(position) {
+        let pair = takes_a_pair(ty, lanes);
+        if !(pair || Lanes::holding(ty) == Some(lanes)) || scalar(position) {
             continue;
         }
+        let elem = if pair { 2 * lane } else { lane };
         let kind = if is_store { "store" } else { "load" };
         let access = &accesses[position];
         let form = access
@@ -144,10 +150,16 @@ pub(super) fn groups_of(
                 is_store,
                 fields,
                 gathered: false,
+                pair,
                 start: access.addr,
                 members: vec![member],
             });
             continue;
+        }
+        if pair {
+            return Err(format!(
+                "a {kind} stepping {step} bytes, of elements twice as wide as {lanes:?} lanes"
+            ));
         }
         let interleaves = fields <= max_fields && fields.is_power_of_two();
         if may_gather
@@ -160,6 +172,7 @@ pub(super) fn groups_of(
                 is_store,
                 fields,
                 gathered: true,
+                pair,
                 start: access.addr,
                 members: vec![member],
             });
@@ -191,14 +204,15 @@ pub(super) fn groups_of(
         for (k, member) in &mut members {
             let offset = k
                 .checked_sub(low)
-                .filter(|offset| *offset < step && offset % elem == 0)
+                .filter(|offset| *offset < step && offset % lane == 0)
                 .ok_or("accesses of one stream that are not fields of one record")?;
-            member.field = (offset / elem) as usize;
+            member.field = (offset / lane) as usize;
         }
         groups.push(Group {
             is_store,
-            fields: (step / elem) as usize,
+            fields: (step / lane) as usize,
             gathered: false,
+            pair: false,
             start,
             members: members.into_iter().map(|(_, m)| m).collect(),
         });
@@ -310,6 +324,29 @@ pub(super) fn store_effects(
     let lanes = tr.lanes;
     let mut out = Vec::new();
     for g in groups.iter().filter(|g| g.is_store) {
+        let store = |addr, val, ty, line| EffectfulOp::Store {
+            addr: EffOperand::Class(addr),
+            val: EffOperand::Class(val),
+            ty,
+            line,
+        };
+        let whole = |tr: &mut Translator, egraph: &mut EGraph, vectors: &[ClassId]| {
+            let start = tr
+                .scalar(egraph, g.start)
+                .ok_or("an address not in the header's terms")?;
+            let stores = vectors.iter().enumerate().map(|(j, &v)| {
+                let addr = offset(egraph, start, 16 * j as i64);
+                ((g.position(), j), store(addr, v, Type::V128, g.line()))
+            });
+            Ok::<_, String>(stores.collect::<Vec<Placed>>())
+        };
+        if g.pair {
+            let pair = tr
+                .float_pair(egraph, g.members[0].value)
+                .ok_or("a stored value that is not lane-wise")?;
+            out.extend(whole(tr, egraph, &pair)?);
+            continue;
+        }
         let mut values = Vec::new();
         for m in &g.members {
             let val = tr
@@ -320,25 +357,14 @@ pub(super) fn store_effects(
                 .ok_or("an address not in the header's terms")?;
             values.push((m, val, addr));
         }
-        let store = |addr, val, ty, line| EffectfulOp::Store {
-            addr: EffOperand::Class(addr),
-            val: EffOperand::Class(val),
-            ty,
-            line,
-        };
         if g.fields == 1 || g.is_whole() {
             // Whole vectors: the fields interleaved back into memory order.
             let mut fields = vec![values[0].1; g.fields];
             for &(m, val, _) in &values {
                 fields[m.field] = val;
             }
-            let start = tr
-                .scalar(egraph, g.start)
-                .ok_or("an address not in the header's terms")?;
-            for (j, v) in interleave(egraph, lanes, fields).into_iter().enumerate() {
-                let addr = offset(egraph, start, 16 * j as i64);
-                out.push(((g.position(), j), store(addr, v, Type::V128, g.line())));
-            }
+            let vectors = interleave(egraph, lanes, fields);
+            out.extend(whole(tr, egraph, &vectors)?);
         } else {
             // Some fields alone: each lane to its own record, in place.
             let record = (g.fields as i64) * i64::from(lanes.lane_bits() / 8);

@@ -522,6 +522,9 @@ impl Encoder {
                 dst,
                 imm,
             } => self.encode_sse_shift_imm(*op, *lanes, reg(dst), *imm),
+            MachInst::IntsToFloats { dst, src, to } => {
+                self.encode_ints_to_floats(reg(dst), reg(src), *to);
+            }
             MachInst::Pshufd { dst, src, imm } => self.encode_pshufd(reg(dst), reg(src), *imm),
             MachInst::MovdToXmm { dst, src } => self.encode_movd_to_xmm(reg(dst), reg(src)),
             MachInst::MovdFromXmm { dst, src } => self.encode_movd_from_xmm(reg(dst), reg(src)),

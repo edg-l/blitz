@@ -3,14 +3,12 @@ check: bash tests/fuzz/run_fuzz.sh 300 cond
 
 --- a/src/compile/vectorize/repeat.rs
 +++ b/src/compile/vectorize/repeat.rs
-@@ -146,9 +146,7 @@ impl<'a> Round<'a> {
-             for (extreme, joined) in self.extremes.iter().zip(&mut addends) {
-                 let addend = rebuild(egraph, extreme.addend)?;
+@@ -167,7 +167,7 @@ impl<'a> Round<'a> {
+                     None => None,
+                 };
                  *joined = Some(match *joined {
--                    Some(so_far) => extreme
--                        .combine
--                        .in_lanes(egraph, extreme.lanes, so_far, addend),
-+                    Some(_) => addend,
-                     None => addend,
+-                    Some(so_far) => extreme.better(egraph, so_far, (value, at)),
++                    Some(_) => (value, at),
+                     None => (value, at),
                  });
              }

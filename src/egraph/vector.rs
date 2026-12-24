@@ -342,6 +342,7 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::SplatFloat(FloatLanes::F64x2) => one(SseOp::Pshufd(0x44)),
         VecOp::Float(op, l) => two(SseOp::Float(op, l)),
         VecOp::FloatCmp(cmp, l) => two(SseOp::FloatCmp(cmp, l)),
+        VecOp::IntsToFloats(l) => one(SseOp::IntsToFloats(l)),
         VecOp::Extract0(l) => one(SseOp::ToGpr(l)),
         VecOp::Insert0(l @ (Lanes::I32x4 | Lanes::I64x2)) => one(SseOp::FromGpr(l)),
         _ => None,

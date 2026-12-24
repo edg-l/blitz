@@ -46,7 +46,8 @@
 //! value exactly a lane wide, or extended from one that is. Any other is computed in
 //! lanes twice as wide and packed ([`widen`]). A division refuses the loop.
 //!
-//! Floats are computed in lanes of their own type, each operation the one the scalar loop
+//! Floats are computed in lanes of their own type, those of 64 bits a pair of vectors at a
+//! time where the loop makes them from 32-bit integers ([`halves`]), each operation the one the scalar loop
 //! makes, so every element rounds the same. A sum of floats across iterations stays
 //! scalar, since another order would round it differently.
 //!
@@ -99,7 +100,8 @@
 //! Two pointers a caller passed may name one array, and then a vector's worth of
 //! iterations at a time can load what an earlier one was about to store. How far
 //! apart they are settles it, so the preheader asks ([`OverlapCheck`]) and picks
-//! between the vector loop's bound and one its first test fails. The scalar loop
+//! between the vector loop's bound and one its first test fails. Two that step differently
+//! have no one distance, and are asked whether the bytes they reach are apart ([`ranges`]). The scalar loop
 //! is there already, which leaves no second version of anything to emit.
 //!
 //! # A loop holding a loop
@@ -134,6 +136,7 @@ use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
 mod flatten;
 mod group;
+mod halves;
 mod outer;
 mod ranges;
 mod reduce;
@@ -144,6 +147,8 @@ mod widen;
 
 use flatten::{Body, Frame, Joins, body_of};
 use group::{Group, group_moves, groups_of};
+use halves::{converts, takes_a_pair};
+use ranges::{MAX_RANGE_CHECKS, RangeCheck, apart_in};
 use reduce::{Reduction, ReductionKind, reductions_of};
 use repeat::WideTest;
 use splice::{Spliced, splice};
@@ -499,6 +504,7 @@ struct Plan {
     in_front: Option<(i64, VecBound)>,
     /// What must not hold on entry for the vector loop to run at all.
     checks: Vec<OverlapCheck>,
+    ranges: Vec<RangeCheck>,
     joins: Joins,
     /// The loads every lane makes from one address, each with its place in the body.
     uniform_loads: Vec<(usize, EffectfulOp)>,
@@ -616,9 +622,6 @@ fn vectorize_loop(
         branch_store,
     } = body_of(func, egraph, loop_info, frame)?;
     let reductions = reductions_of(func, egraph, loop_info, &joins, counter.class)?;
-    let lanes = lanes_for(&effects, &reductions)?;
-    let per_vector = i64::from(lanes.count());
-
     let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
         .into_iter()
@@ -630,6 +633,12 @@ fn vectorize_loop(
         step: counter.step,
     };
     let mut inv_cache = HashMap::new();
+    let lanes = lanes_for(&effects, &reductions, &mut |value| {
+        converts(egraph, &joins, value, &mut |c| {
+            !is_invariant(egraph, c, &param_steps, &loop_defined, &mut inv_cache)
+        })
+    })?;
+    let per_vector = i64::from(lanes.count());
     let accesses = accesses_of(egraph, &effects, &counter, &mut |leaf| {
         leaf == counter.class
             || is_invariant(egraph, leaf, &param_steps, &loop_defined, &mut inv_cache)
@@ -647,7 +656,15 @@ fn vectorize_loop(
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
-    let checks = overlap_checks(&accesses, &iv, per_vector, &frame.alias, egraph)
+    let mut ranges = Vec::new();
+    let mut apart = |a: &Access, b: &Access| {
+        let check =
+            apart_in(egraph, &counter, &iv, a, b).filter(|_| ranges.len() < MAX_RANGE_CHECKS);
+        let settled = check.is_some();
+        ranges.extend(check);
+        settled
+    };
+    let checks = overlap_checks(&accesses, &iv, per_vector, &frame.alias, egraph, &mut apart)
         .map_err(|conflict| conflict.to_string())?;
 
     // A group that reads past its last member reads into the record after the
@@ -656,7 +673,8 @@ fn vectorize_loop(
     let over_reads = groups.iter().any(Group::over_reads);
     let vec_bound = counter.vector_bound(per_vector, over_reads)?;
     let lane_loads = gathers * lanes.count() as usize;
-    let accesses = effects.len() + lane_loads;
+    let pairs = groups.iter().filter(|g| g.pair).count();
+    let accesses = effects.len() + lane_loads + pairs;
     let ops = accesses + reductions.len();
     let vectors = counter.vectors(per_vector, over_reads);
     if vectors.is_some_and(|n| n < MIN_VECTORS_FOR_POSITION)
@@ -696,6 +714,7 @@ fn vectorize_loop(
         vec_bound,
         in_front,
         checks,
+        ranges,
         joins,
         uniform_loads: (0..effects.len())
             .filter(|&at| uniform(at))
@@ -752,23 +771,42 @@ fn vectorize_loop(
 }
 
 /// The lanes the body of a loop is said in: one vector has to cover the same rounds for
-/// every store and every reduction.
-fn lanes_for(effects: &[EffectfulOp], reductions: &[Reduction]) -> Result<Lanes, String> {
-    let store_lanes: Vec<Lanes> = effects
+/// every store and every reduction. A 64-bit float stored beside 32-bit lanes, or computed
+/// from them as `converts` says, takes two vectors.
+fn lanes_for(
+    effects: &[EffectfulOp],
+    reductions: &[Reduction],
+    converts: &mut dyn FnMut(ClassId) -> bool,
+) -> Result<Lanes, String> {
+    let stores: Vec<(&Type, ClassId)> = effects
         .iter()
         .filter_map(|op| match op {
-            EffectfulOp::Store { ty, .. } => Lanes::holding(ty),
+            EffectfulOp::Store { ty, val, .. } => Some((ty, val.class())),
             _ => None,
         })
+        .filter(|(ty, _)| Lanes::holding(ty).is_some())
         .collect();
-    if store_lanes.is_empty() && reductions.is_empty() {
+    if stores.is_empty() && reductions.is_empty() {
         return Err("the body neither stores nor reduces".into());
     }
-    let per_vectors: BTreeSet<u32> = store_lanes
-        .iter()
-        .map(|l| l.count())
+    let (paired, others): (Vec<_>, Vec<_>) = stores
+        .into_iter()
+        .partition(|(ty, _)| takes_a_pair(ty, Lanes::I32x4));
+    let mut per_vectors: BTreeSet<u32> = others
+        .into_iter()
+        .filter_map(|(ty, _)| Lanes::holding(ty))
+        .map(Lanes::count)
         .chain(reductions.iter().map(Reduction::per_vector))
         .collect();
+    let narrow = Lanes::I32x4.count();
+    if !paired.is_empty() && !per_vectors.contains(&narrow) {
+        let converts = paired.iter().any(|&(_, value)| converts(value));
+        per_vectors.insert(if converts {
+            narrow
+        } else {
+            Lanes::I64x2.count()
+        });
+    }
     let [per_vector] = per_vectors.into_iter().collect::<Vec<_>>()[..] else {
         return Err(
             "stores or reductions of different widths, which no one vector step covers".into(),
@@ -844,6 +882,7 @@ fn count_shape(plan: &Plan, egraph: &EGraph, counter_in_lanes: bool) {
     let cases = [
         ("vec-constant-length", counter.range().is_some()),
         ("vec-overlap-check", !plan.checks.is_empty()),
+        ("vec-range-check", !plan.ranges.is_empty()),
         ("vec-runtime-end", matches!(counter.limit, End::Value(_))),
         ("vec-runtime-start", matches!(counter.init, End::Value(_))),
         ("vec-count-down", counter.step < 0),

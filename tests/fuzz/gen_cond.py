@@ -551,17 +551,27 @@ class Gen:
         top = 1 << (BITS[self.ty] - 1)
         k1, k2, k3 = (r.randrange(1, 60) | 1 for _ in range(3))
         # Small values, with one in eight at an end of the type, the lowest and the highest in turn,
-        # and one at zero or just below it, where a sign is decided.
+        # and one at zero or just below it, where a sign is decided. Or all on one side of zero,
+        # which is where a largest or smallest that starts at zero is wrong.
+        extreme = [k for k in self.kind if k in ("max", "min")]
+        one_sign = r.random() < (0.25 if extreme else 0.1)
+        below = r.random() < {"max": 0.8, "min": 0.2}.get(extreme[0] if extreme else None, 0.5)
+        least = ((-130 if below else 5) if one_sign else -50) if signed(self.ty) else 0
         def cell(i, k):
+            if one_sign:
+                return fit(self.ty, (i * k + k3) % 120 + least)
             if i % 8 == k % 8:
                 return fit(self.ty, top - (i // 8 & 1))
             if i % 8 == (k + 3) % 8:
                 return fit(self.ty, 0 - (i // 8 & 1))
-            return fit(self.ty, (i * k + k3) % 120 - (50 if signed(self.ty) else 0))
+            return fit(self.ty, (i * k + k3) % 120 + least)
         def fill(name, k):
-            low = "- 50" if signed(self.ty) else "+ 0"
+            low = f"- {-least}" if least < 0 else f"+ {least}"
             end = f"({self.ty})({'2147483648u' if BITS[self.ty] == 32 else top} - (i / 8 & 1))"
-            return [f"    {name}[i] = (i * {k} + {k3}) % 120 {low};",
+            small = f"    {name}[i] = (i * {k} + {k3}) % 120 {low};"
+            if one_sign:
+                return [small]
+            return [small,
                     f"    if (i % 8 == {k % 8}) {{", f"        {name}[i] = {end};", "    }",
                     f"    if (i % 8 == {(k + 3) % 8}) {{", f"        {name}[i] = ({self.ty})(0 - (i / 8 & 1));", "    }"]
         a, w, b = [cell(i, k1) for i in range(70)], [cell(i, k2) for i in range(70)], list(range(70))

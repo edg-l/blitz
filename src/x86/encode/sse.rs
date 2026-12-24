@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::vector::FloatLanes;
 
 impl Encoder {
     // ── SSE FP helpers ────────────────────────────────────────────────────
@@ -123,6 +124,20 @@ impl Encoder {
     pub fn encode_pshufd(&mut self, dst: Reg, src: Reg, imm: u8) {
         self.encode_sse_rr(0x66, 0x70, dst, src);
         self.emit_byte(imm);
+    }
+
+    /// `cvtdq2ps xmm, xmm`: `0F 5B /r`. `cvtdq2pd xmm, xmm`: `F3 0F E6 /r`.
+    pub fn encode_ints_to_floats(&mut self, dst: Reg, src: Reg, to: FloatLanes) {
+        match to {
+            FloatLanes::F64x2 => self.encode_sse_rr(0xF3, 0xE6, dst, src),
+            FloatLanes::F32x4 => {
+                let (d, s) = (dst.hw_enc(), src.hw_enc());
+                self.maybe_emit_rex(false, d, 0, s);
+                self.emit_byte(0x0F);
+                self.emit_byte(0x5B);
+                self.emit_modrm(0b11, d, s);
+            }
+        }
     }
 
     /// `movd xmm, r32`: `66 0F 6E /r`, reg = xmm, rm = gpr.
