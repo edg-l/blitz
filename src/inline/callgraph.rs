@@ -34,33 +34,94 @@ pub fn addresses_taken(func: &Function) -> BTreeSet<&String> {
     .collect()
 }
 
-/// Returns true if `name` is reachable from itself in the call graph (direct or mutual recursion).
-pub fn is_recursive(name: &str, call_graph: &BTreeMap<String, BTreeSet<String>>) -> bool {
-    let mut visited = BTreeSet::new();
-    let mut stack = Vec::new();
+/// What the inliner asks of a call graph about each function, found once for all of them.
+pub struct CallFacts {
+    recursive: BTreeSet<String>,
+    callers: BTreeMap<String, usize>,
+}
 
-    // Start from callees of `name`.
-    if let Some(callees) = call_graph.get(name) {
-        for c in callees {
-            stack.push(c.as_str());
+impl CallFacts {
+    pub fn new(call_graph: &BTreeMap<String, BTreeSet<String>>) -> CallFacts {
+        let mut recursive: BTreeSet<String> = mutually_recursive(call_graph)
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut callers = BTreeMap::new();
+        for (caller, callees) in call_graph {
+            for callee in callees {
+                if callee == caller {
+                    recursive.insert(caller.clone());
+                } else {
+                    *callers.entry(callee.clone()).or_insert(0) += 1;
+                }
+            }
         }
+        CallFacts { recursive, callers }
     }
 
-    while let Some(current) = stack.pop() {
-        if current == name {
-            return true;
-        }
-        if !visited.insert(current) {
+    /// Whether `name` calls itself, directly or through others.
+    pub fn is_recursive(&self, name: &str) -> bool {
+        self.recursive.contains(name)
+    }
+
+    /// How many functions other than `name` call it.
+    pub fn caller_count(&self, name: &str) -> usize {
+        self.callers.get(name).copied().unwrap_or(0)
+    }
+}
+
+/// The groups of two functions or more that each call all the others, directly or not: the
+/// strongly connected components of the graph, by Kosaraju's algorithm.
+pub fn mutually_recursive(
+    call_graph: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<BTreeSet<String>> {
+    let callees = |name: &str| call_graph.get(name).into_iter().flatten();
+    // Each function after those it leads to, but for the ways back in a cycle.
+    let mut finished: Vec<&str> = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in call_graph.keys() {
+        if !seen.insert(name) {
             continue;
         }
-        if let Some(callees) = call_graph.get(current) {
-            for c in callees {
-                stack.push(c.as_str());
+        let mut path = vec![(name.as_str(), callees(name))];
+        while let Some((at, rest)) = path.last_mut() {
+            match rest.next() {
+                Some(callee) if seen.insert(callee) => path.push((callee, callees(callee))),
+                Some(_) => {}
+                None => {
+                    finished.push(at);
+                    path.pop();
+                }
             }
         }
     }
 
-    false
+    let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (caller, callees) in call_graph {
+        for callee in callees {
+            callers.entry(callee).or_default().push(caller);
+        }
+    }
+    let mut groups = Vec::new();
+    for name in finished.into_iter().rev() {
+        if !seen.remove(name) {
+            continue;
+        }
+        let mut group = BTreeSet::from([name.to_string()]);
+        let mut work = vec![name];
+        while let Some(at) = work.pop() {
+            for &caller in callers.get(at).into_iter().flatten() {
+                if seen.remove(caller) {
+                    group.insert(caller.to_string());
+                    work.push(caller);
+                }
+            }
+        }
+        if group.len() > 1 {
+            groups.push(group);
+        }
+    }
+    groups
 }
 
 /// Compute a weighted cost for inlining a callee function.
@@ -166,14 +227,6 @@ fn effectful_op_cost(op: &EffectfulOp) -> u32 {
     }
 }
 
-/// Count how many distinct functions call `callee_name` (excluding self-calls).
-pub fn count_callers(callee_name: &str, call_graph: &BTreeMap<String, BTreeSet<String>>) -> usize {
-    call_graph
-        .iter()
-        .filter(|(caller, callees)| *caller != callee_name && callees.contains(callee_name))
-        .count()
-}
-
 /// Compute a bottom-up order for inlining: callees before callers.
 /// Functions in recursive SCCs are appended at the end.
 pub fn topological_order(
@@ -233,11 +286,13 @@ pub fn topological_order(
     }
 
     // Append any remaining functions (in SCCs / recursive)
-    for name in all_functions {
-        if !result.contains(name) {
-            result.push(name.clone());
-        }
-    }
+    let ordered: BTreeSet<String> = result.iter().cloned().collect();
+    result.extend(
+        all_functions
+            .iter()
+            .filter(|name| !ordered.contains(*name))
+            .cloned(),
+    );
 
     result
 }

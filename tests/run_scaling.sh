@@ -13,8 +13,10 @@
 #           too many values. Doubling the block does not: the rounds have a limit, and it is
 #           reached at both sizes. What a block costs depends on which values are in use
 #           together, so this adds up six programs.
+#   calls   300 functions that each call the next and one farther on, and 600. Finds a
+#           module pass that walks the whole call graph again for each function.
 #
-# Both flaws give right code and pass every other check. Counting instructions makes the
+# These flaws give right code and pass every other check. Counting instructions makes the
 # answer the same on a busy machine, and a ratio needs no baseline.
 #
 # Env: TINYC.
@@ -66,6 +68,21 @@ print(f'int main() {{\n    printf("%ld\\n", {total});\n    return 0;\n}}')
 PY
 }
 
+calls() {
+    python3 - "$1" <<'PY'
+import sys
+count = int(sys.argv[1])
+print("extern int printf(char* fmt, ...);")
+for f in range(count + 8):
+    print(f"int f{f}(int a);")
+for f in range(count):
+    print(f"__attribute__((noinline)) int f{f}(int a) {{ return f{f + 1}(a) ^ f{f + 7}(a + 1); }}")
+for f in range(count, count + 8):
+    print(f"__attribute__((noinline)) int f{f}(int a) {{ return a + {f}; }}")
+print(f'int main() {{\n    printf("%d\\n", f{count}(3));\n    return 0;\n}}')
+PY
+}
+
 # cost <shape> <setting> <seeds>: the instructions to compile one program for each seed.
 cost() {
     local seed total=0 count
@@ -99,4 +116,5 @@ PY
 status=0
 compare loops 100 200 1 2.3 "something is rebuilt per loop" || status=1
 compare blocks 10 1 6 7 "something is redone for each overfull point" || status=1
+compare calls 300 600 1 2.3 "the call graph is walked again for each function" || status=1
 exit $status

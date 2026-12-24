@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- Compile time grew with the square of the number of functions in a module.
 - A call with many arguments failed to compile when it passed values on the stack that it, or another call, also passes in
   registers.
 

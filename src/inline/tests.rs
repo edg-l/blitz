@@ -1,10 +1,10 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::CompileOptions;
 use crate::inline::callgraph::{
-    build_call_graph, count_callers, inline_cost, is_recursive, should_inline, topological_order,
+    CallFacts, build_call_graph, inline_cost, mutually_recursive, should_inline, topological_order,
 };
 use crate::inline::inline_module;
 use crate::inline::transform::inline_call_site;
@@ -105,7 +105,7 @@ fn test_recursive_detection_direct() {
     let rec_fn = b.finalize().expect("rec finalize");
 
     let graph = build_call_graph(&[rec_fn]);
-    assert!(is_recursive("rec", &graph));
+    assert!(CallFacts::new(&graph).is_recursive("rec"));
 }
 
 #[test]
@@ -124,8 +124,47 @@ fn test_recursive_detection_mutual() {
     let fn_b = bb.finalize().unwrap();
 
     let graph = build_call_graph(&[fn_a, fn_b]);
-    assert!(is_recursive("a", &graph));
-    assert!(is_recursive("b", &graph));
+    assert!(CallFacts::new(&graph).is_recursive("a"));
+    assert!(CallFacts::new(&graph).is_recursive("b"));
+}
+
+#[test]
+fn mutual_recursion_is_calls_that_lead_back() {
+    let name = |i: u32| format!("f{i}");
+    for seed in 0..300u32 {
+        // A graph of 8 functions, with one to three calls in each that a multiply picks.
+        let call = |i: u32, k: u32| (seed * 31 + i * 7 + k * 13).wrapping_mul(2_654_435_761) >> 28;
+        let calls = |i: u32| {
+            (0..1 + seed % 3)
+                .map(move |k| call(i, k))
+                .filter(|&to| to < 8)
+        };
+        let graph: BTreeMap<String, BTreeSet<String>> = (0..8)
+            .map(|i| (name(i), calls(i).map(name).collect()))
+            .collect();
+
+        let leads_to = |from: &String| {
+            let mut reached = graph[from].clone();
+            for _ in 0..8 {
+                let next: Vec<_> = reached.iter().flat_map(|at| &graph[at]).cloned().collect();
+                reached.extend(next);
+            }
+            reached
+        };
+        let expected: BTreeSet<BTreeSet<String>> = graph
+            .keys()
+            .map(|at| {
+                let back = |to: &String| to == at || leads_to(to).contains(at);
+                let mut group = leads_to(at);
+                group.insert(at.clone());
+                group.into_iter().filter(back).collect::<BTreeSet<_>>()
+            })
+            .filter(|group| group.len() > 1)
+            .collect();
+        let found = mutually_recursive(&graph);
+        assert_eq!(found.len(), expected.len(), "seed {seed}");
+        assert_eq!(BTreeSet::from_iter(found), expected, "seed {seed}");
+    }
 }
 
 #[test]
@@ -133,8 +172,8 @@ fn test_non_recursive_not_detected() {
     let caller = build_caller_of_leaf();
     let leaf = build_leaf();
     let graph = build_call_graph(&[caller, leaf]);
-    assert!(!is_recursive("main", &graph));
-    assert!(!is_recursive("leaf", &graph));
+    assert!(!CallFacts::new(&graph).is_recursive("main"));
+    assert!(!CallFacts::new(&graph).is_recursive("leaf"));
 }
 
 // ── should_inline tests ──────────────────────────────────────────────────
@@ -418,7 +457,7 @@ fn test_count_callers_single() {
     let caller = build_caller_of_leaf();
     let leaf = build_leaf();
     let graph = build_call_graph(&[caller, leaf]);
-    assert_eq!(count_callers("leaf", &graph), 1);
+    assert_eq!(CallFacts::new(&graph).caller_count("leaf"), 1);
 }
 
 #[test]
@@ -432,7 +471,7 @@ fn test_count_callers_multiple() {
     let caller2 = b.finalize().unwrap();
 
     let graph = build_call_graph(&[caller1, caller2, leaf]);
-    assert_eq!(count_callers("leaf", &graph), 2);
+    assert_eq!(CallFacts::new(&graph).caller_count("leaf"), 2);
 }
 
 #[test]

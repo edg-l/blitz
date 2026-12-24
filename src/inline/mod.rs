@@ -11,10 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::compile::CompileOptions;
 use crate::ir::function::{Function, Linkage};
 
-use callgraph::{
-    addresses_taken, build_call_graph, count_callers, is_recursive, should_inline,
-    topological_order,
-};
+use callgraph::{CallFacts, addresses_taken, build_call_graph, should_inline, topological_order};
 use direct::{agrees, name_callees};
 use transform::inline_call_site;
 
@@ -33,6 +30,7 @@ pub fn inline_module(
     }
 
     let mut call_graph = build_call_graph(functions);
+    let mut facts = CallFacts::new(&call_graph);
     let all_names: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
     let order = topological_order(&call_graph, &all_names);
 
@@ -61,10 +59,12 @@ pub fn inline_module(
 
             // What was inlined last may be handed the function it is to call.
             let named = name_callees(functions, caller_idx, &func_names);
-            call_graph
-                .entry(func_name.clone())
-                .or_default()
-                .extend(named);
+            let calls = call_graph.entry(func_name.clone()).or_default();
+            let known = calls.len();
+            calls.extend(named);
+            if calls.len() > known {
+                facts = CallFacts::new(&call_graph);
+            }
 
             // Scan blocks for a Call op to inline.
             let mut found = None;
@@ -79,10 +79,10 @@ pub fn inline_module(
                         }
                         let callee = &functions[callee_idx];
                         // A call can pass more than the callee names, or less.
-                        if !agrees(op, callee) || is_recursive(&callee.name, &call_graph) {
+                        if !agrees(op, callee) || facts.is_recursive(&callee.name) {
                             continue;
                         }
-                        let caller_count = count_callers(&callee.name, &call_graph);
+                        let caller_count = facts.caller_count(&callee.name);
                         if should_inline(callee, caller_count, opts) {
                             found = Some((block_idx, op_idx, callee_idx));
                             break;
