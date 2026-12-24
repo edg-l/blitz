@@ -119,6 +119,18 @@ where one target and one e-graph can do what gcc and clang do not.
   tinyc lacks: structs as results and struct parameters by the real convention, then bit-fields. A `switch` is
   compares by halves; a jump table is not there.
 
+  **Structs by the real convention**, the next step for tinyc. A struct of up to 16 bytes comes back in two of RAX, RDX,
+  XMM0 and XMM1, a larger one through a hidden pointer; as an argument it takes registers only when all of it fits, and
+  is on the stack otherwise. tinyc passes a pointer to a copy and refuses such `extern` functions. The backend lacks:
+  - Two results. `EffectfulOp::Ret` takes a list. A call's second result is an instruction of its own right behind the
+    call, as a division's projections are: the scheduler keeps the two together, and the first result has to stay out
+    of the second's register (`result_avoids_clobbers`, and its counterpart in `regalloc/fast.rs`).
+  - An argument that is on the stack whatever registers are free, which `CallConv::assign_args` has to be told.
+  - Inlining and tail calls of functions with two results (`should_inline` refuses them now).
+
+  *First*: two results in the IR alone, checked by unit tests at both levels. Then the classification in tinyc, with
+  structs of every mix of integers and floats added to `gen_abi.py`, so that `run_abi.sh` compares them with cc.
+
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
   (`overlap_checks`) when both move at one speed, records are access groups, any
