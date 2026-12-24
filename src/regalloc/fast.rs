@@ -658,6 +658,14 @@ fn load_operands(
     let mut committed: BTreeSet<Reg> = BTreeSet::new();
     let mut operands: Vec<VReg> = Vec::with_capacity(inst.operands.len());
     for (idx, &op) in inst.operands.iter().enumerate() {
+        // A call can pass one value many times over, and moves it to each place from
+        // wherever it is.
+        if let Some(earlier) = inst.operands[..idx].iter().position(|&v| v == op)
+            && calls
+        {
+            operands.push(operands[earlier]);
+            continue;
+        }
         // Flags stay where the comparison left them. Nothing this pass inserts
         // between a comparison and its consumer writes EFLAGS: a spill load and
         // a spill store are both `mov`, which does not.

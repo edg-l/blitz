@@ -176,23 +176,22 @@ impl Units {
         self.of.insert(inst.dst, u);
     }
 
-    /// Counts the components of an address among what the access reads, which it does when
-    /// lowering folds the address into it.
+    /// Counts the components of a load's or store's address among what the access reads, which
+    /// it does when lowering folds the address into it.
     fn read_folded_addresses(&mut self, block: &Block) {
-        let address = |r: &VReg| {
-            let inst = block.insts.iter().find(|i| i.dst == *r)?;
-            matches!(inst.op, Op::Pure(PureOp::Addr { .. })).then_some(&inst.operands)
-        };
-        for unit in self.all.iter_mut().filter(|u| u.effect.is_some()) {
-            let components: Vec<VReg> = unit
-                .reads
-                .iter()
-                .filter_map(address)
-                .flatten()
-                .copied()
-                .filter(|v| v.0 != u32::MAX)
-                .collect();
-            unit.reads.extend(components);
+        for unit in &mut self.all {
+            let op = unit.effect.map(|k| &block.effectful[k]);
+            let Some(EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. }) = op else {
+                continue;
+            };
+            let made_by = |v| block.insts.iter().find(|i| i.dst == v);
+            let Some(address) = addr.vreg().and_then(made_by) else {
+                continue;
+            };
+            if matches!(address.op, Op::Pure(PureOp::Addr { .. })) {
+                let components = address.operands.iter().filter(|v| v.0 != u32::MAX);
+                unit.reads.extend(components);
+            }
         }
     }
 

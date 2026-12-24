@@ -277,8 +277,8 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 /// Populate effectful-op operands directly onto barrier instructions in the schedule.
 ///
 /// For Load: addr VReg, then Addr children, on the existing `LoadResult`.
-/// For Call with results: arg VRegs in ABI order, the VReg of the callee's address if
-/// that is a value, then Addr children, on the existing `CallResult`.
+/// For Call with results: arg VRegs in ABI order, then the VReg of the callee's address if
+/// that is a value, on the existing `CallResult`.
 /// For void Call: inserts a `VoidCallBarrier` with the same VRegs.
 /// For Store: inserts a `StoreBarrier` with addr, val, then Addr children.
 /// For Sync: as a Call, on the `SyncResult` or a `SyncBarrier`.
@@ -290,8 +290,8 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 ///
 /// `role_operand_count` names how many leading operands carry a role: the
 /// address of a Load, the address and value of a Store, the arguments of a Call
-/// in ABI order and then the address it calls. Anything after them (the children of a folded `Addr`) is there
-/// only to keep liveness honest.
+/// in ABI order and then the address it calls. Anything after them is an operand of the `Addr`
+/// that made a load's or store's address, there only to keep liveness honest.
 ///
 /// This order is never disturbed, because lowering cannot work out from a set of
 /// VRegs which one is the address. The splitter rewrites operands by index and
@@ -349,18 +349,21 @@ pub(super) fn populate_effectful_operands(
     );
 
     for (barrier_k, op) in non_term_ops.iter().enumerate() {
-        // The folded `Addr` children a role operand needs kept alive, appended
-        // after the roles. Roles stay at their own index; only these trailing
-        // liveness operands are deduped.
-        let append_addr_children = |roles: Vec<VReg>| -> Vec<VReg> {
-            let mut vregs = roles.clone();
-            for role in &roles {
-                if let Some(children) = addr_children.get(role) {
-                    for &child in children {
-                        if !vregs.contains(&child) {
-                            vregs.push(child);
-                        }
-                    }
+        // The operands of the `Addr` behind the address of a load or store, which lowering
+        // reads in its place where it can. They come after the roles, which stay at their
+        // own index, and without duplicates.
+        let append_addr_children = |mut vregs: Vec<VReg>| -> Vec<VReg> {
+            let (EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. }) = op else {
+                return vregs;
+            };
+            for &child in addr
+                .vreg()
+                .and_then(|v| addr_children.get(&v))
+                .into_iter()
+                .flatten()
+            {
+                if !vregs.contains(&child) {
+                    vregs.push(child);
                 }
             }
             vregs

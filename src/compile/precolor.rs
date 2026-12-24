@@ -57,10 +57,10 @@ pub(super) fn assign_param_vregs_from_map(
 /// register-position arguments of the same call still need theirs, and so does the
 /// address of a callee that is a value.
 ///
-/// A VReg used at both kinds of position is excluded rather than handled: it has
-/// to be in a register at the call that wants it there, and one answer per VReg
-/// is what both allocators can act on. Nothing in the generated or saved corpora
-/// hits that case, and being conservative there costs only the pressure relief.
+/// A VReg used at both kinds of position is excluded: it has to be in a register at
+/// the call that wants it there, and one answer per VReg is what both allocators can
+/// act on. Where a call has too many of those, [`super::call_args`] gives them a second
+/// name for the stack.
 ///
 /// Stated here, from the CFG's own `EffOperand` VRegs and `assign_args`, because
 /// this is where the ABI positions of a call are already known. Deriving it in

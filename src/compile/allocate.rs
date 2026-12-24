@@ -21,6 +21,7 @@ use crate::{trace, verify};
 
 use super::CompileError;
 use super::barrier::terminator_uses;
+use super::call_args::split_stack_arguments;
 use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_params};
 use super::latency::latency_bound_blocks;
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
@@ -103,6 +104,7 @@ pub(super) fn allocate(st: &mut FnState) -> Result<Allocated, CompileError> {
         cfg_succs: cfg::successor_indices(func),
         loop_depths: cfg::compute_loop_depths(func, &st.schedules),
     };
+    split_stack_arguments(st, &mut fixed.call_args);
     let latency_bound = if st.opts.enable_const_mul {
         latency_bound_blocks(st)
     } else {
