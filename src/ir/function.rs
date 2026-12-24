@@ -22,6 +22,17 @@ pub struct StackSlotData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StackSlot(pub u32);
 
+/// Which object files can name a function or a global.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Linkage {
+    /// All that it is linked with.
+    #[default]
+    Global,
+    /// The one that defines it, as with C's `static`. Another can have its own of the same
+    /// name. A function that nothing in the module leads to is not emitted.
+    Local,
+}
+
 /// Where a function or a global goes in the object file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
@@ -165,6 +176,7 @@ pub struct Function {
     pub machine_code: Vec<Arc<MachineCode>>,
     /// If true, the inliner should never inline this function.
     pub noinline: bool,
+    pub linkage: Linkage,
     /// Where it goes in the object file.
     pub placement: Placement,
     /// Next available BlockId for inserting new blocks (e.g. LICM preheaders).
@@ -210,6 +222,7 @@ impl Function {
             stack_slots: Vec::new(),
             machine_code: Vec::new(),
             noinline: false,
+            linkage: Linkage::default(),
             placement: Placement::default(),
             next_block_id: 0,
             source: FunctionSource::default(),

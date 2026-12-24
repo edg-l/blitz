@@ -181,12 +181,14 @@ impl<'a> Layout<'a> {
 mod tests {
     use super::*;
     use crate::emit::lines::SourceMap;
+    use crate::ir::function::Linkage;
 
     fn function(name: &str, offset: usize, size: usize, placement: Placement) -> FunctionInfo {
         FunctionInfo {
             name: name.into(),
             offset,
             size,
+            linkage: Linkage::default(),
             placement,
             unwind: None,
             source: SourceMap::default(),

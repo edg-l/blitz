@@ -12,3 +12,5 @@ siphash https://github.com/veorq/SipHash 32d067603b93b47828700880649198e0bfbbcff
 tiny-aes https://github.com/kokke/tiny-AES-c 23856752fbd139da0b8ca6e471a13d5bcc99a08d
 tinyexpr https://github.com/codeplea/tinyexpr ba2e32bbcc2d1e644a7e132d24c2f542821cabe0
 tweetnacl https://github.com/dominictarr/tweetnacl dc70db6d4c0659294c1bbb374166382945b73c1b
+stb https://github.com/nothings/stb 21866938dc8288aec83f31bb02e655a0d3847cd7
+zlib https://github.com/madler/zlib 99623ef7097352da7993ba614161fd6a311e046e

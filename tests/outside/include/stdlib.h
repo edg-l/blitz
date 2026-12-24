@@ -7,3 +7,4 @@ void free(void *memory);
 int abs(int value);
 void exit(int status);
 double strtod(const char *text, char **end);
+long strtol(const char *text, char **end, int base);

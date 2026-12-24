@@ -3,7 +3,7 @@ use crate::initializer::Item;
 use crate::layout::StructRegistry;
 use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
-use blitzgen::ir::function::Placement;
+use blitzgen::ir::function::{Linkage, Placement};
 use blitzgen::ir::types::Type;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -335,6 +335,7 @@ pub struct GlobalVar {
     pub declared_in: Option<(String, String)>,
     pub ty: CType,
     pub init: Option<Vec<Item>>,
+    pub linkage: Linkage,
     pub placement: Placement,
     pub thread_local: bool,
     pub span: Span,
@@ -362,6 +363,7 @@ pub struct NakedFn {
     pub name: String,
     /// The text of its `asm` statements, a line each.
     pub text: String,
+    pub linkage: Linkage,
     pub placement: Placement,
     pub span: Span,
 }
@@ -373,6 +375,7 @@ pub struct FnDef {
     pub variadic: bool,
     pub body: Vec<Stmt>,
     pub noinline: bool,
+    pub linkage: Linkage,
     pub conv: CallConv,
     pub placement: Placement,
     pub span: Span,
@@ -601,6 +604,8 @@ pub enum BinOp {
 
 #[derive(Debug, Clone, Copy)]
 pub enum UnaryOp {
+    /// Only promotes its operand (6.5.3.3p2).
+    Plus,
     Neg,
     Not,
     BitNot,

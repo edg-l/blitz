@@ -110,7 +110,7 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** `tests/run_outside.sh` checks what 18 of them print, not how fast. Every number above
+7. **Programs that are not ours.** `tests/run_outside.sh` checks what 20 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
   enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. A `switch` is compares by
   halves; a jump table is not there.

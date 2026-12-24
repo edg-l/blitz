@@ -4,16 +4,17 @@ use crate::x86::encode::{Reloc, RelocKind};
 
 use super::debug_info::{DebugFields, DebugInfo, DebugSection, DebugTarget, debug_info};
 use super::elf::{
-    ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, R_X86_64_32,
-    R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF64, R_X86_64_GOTTPOFF, R_X86_64_PC32, R_X86_64_PLT32,
-    R_X86_64_TPOFF32, RelocationTable, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_TLS, SHF_WRITE,
-    SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STT_NOTYPE,
-    STT_OBJECT, STT_TLS, StringTable, SymbolTable,
+    ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, Elf64Sym,
+    R_X86_64_32, R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF64, R_X86_64_GOTTPOFF, R_X86_64_PC32,
+    R_X86_64_PLT32, R_X86_64_TPOFF32, RelocationTable, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK,
+    SHF_TLS, SHF_WRITE, SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB,
+    SHT_SYMTAB, STB_GLOBAL, STB_LOCAL, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS, StringTable,
+    SymbolTable,
 };
 use super::lines::{SourceMap, debug_line};
 use super::placement::{Contents, Layout, PlacedSection};
 use super::unwind::{UnwindTable, eh_frame};
-use crate::ir::function::Placement;
+use crate::ir::function::{Linkage, Placement};
 use crate::ir::source::{Line, ModuleSource};
 
 fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
@@ -35,6 +36,7 @@ pub struct FunctionInfo {
     /// Where it is in [`ObjectFile::code`].
     pub offset: usize,
     pub size: usize,
+    pub linkage: Linkage,
     pub placement: Placement,
     /// How to leave the function from each of its instructions. None when nobody knows, and
     /// a debugger then finds no caller.
@@ -58,6 +60,7 @@ pub struct GlobalAddress {
 pub struct GlobalInfo {
     pub name: String,
     pub size: usize,
+    pub linkage: Linkage,
     pub placement: Placement,
     /// Whether every thread has its own, which code finds with
     /// [`thread_local_addr`](crate::ir::builder::FunctionBuilder::thread_local_addr).
@@ -77,7 +80,7 @@ pub struct ObjectFile {
     pub functions: Vec<FunctionInfo>,
     /// Global variable definitions
     pub globals: Vec<GlobalInfo>,
-    /// Read-only data, such as string literals.
+    /// Read-only data, such as string literals. All of it is [`Linkage::Local`], whatever it says.
     pub rodata: Vec<GlobalInfo>,
     /// What it was compiled from. With it, the object has debug sections.
     pub module_source: Option<ModuleSource>,
@@ -302,6 +305,7 @@ impl ObjectFile {
     pub fn append_code(
         &mut self,
         name: &str,
+        linkage: Linkage,
         placement: Placement,
         code: Vec<u8>,
         relocations: Vec<Reloc>,
@@ -314,6 +318,7 @@ impl ObjectFile {
                 name: name.to_string(),
                 offset: 0,
                 size: code.len(),
+                linkage,
                 placement,
                 unwind: None,
                 source,
@@ -398,28 +403,52 @@ impl ObjectFile {
             symtab.add_section(debug.line);
             symtab.add_section(debug.ranges);
         }
-        for global in &layout.rodata {
-            let (section, offset) = (placed[global.section], global.offset as u64);
-            let GlobalInfo { name, size, .. } = global.item;
-            let index = symtab.add_local_object(names.add(name), section, offset, *size as u64);
-            indices.insert(name, index);
-        }
-        for func in &layout.functions {
-            let (section, offset) = (placed[func.section], func.offset as u64);
-            let FunctionInfo { name, size, .. } = func.item;
-            indices.insert(name, symtab.len() as u32);
-            symtab.add_function(names.add(name), section, offset, *size as u64);
-        }
-        for global in &layout.globals {
-            let (section, offset) = (placed[global.section], global.offset as u64);
-            let GlobalInfo { name, size, .. } = global.item;
-            indices.insert(name, symtab.len() as u32);
-            let kind = if global.item.thread_local {
-                STT_TLS
-            } else {
-                STT_OBJECT
-            };
-            symtab.add_object(names.add(name), kind, section, offset, *size as u64);
+        let constants = layout.rodata.iter().map(|constant| {
+            let GlobalInfo { name, size, .. } = constant.item;
+            (
+                name,
+                Linkage::Local,
+                STT_OBJECT,
+                constant.section,
+                constant.offset,
+                *size,
+            )
+        });
+        let functions = layout.functions.iter().map(|func| {
+            let FunctionInfo {
+                name,
+                size,
+                linkage,
+                ..
+            } = func.item;
+            (name, *linkage, STT_FUNC, func.section, func.offset, *size)
+        });
+        let globals = layout.globals.iter().map(|global| {
+            let GlobalInfo {
+                name,
+                size,
+                linkage,
+                thread_local,
+                ..
+            } = global.item;
+            let kind = if *thread_local { STT_TLS } else { STT_OBJECT };
+            (name, *linkage, kind, global.section, global.offset, *size)
+        });
+        let defined: Vec<_> = constants.chain(functions).chain(globals).collect();
+        // The local ones of a symbol table come first.
+        for (linkage, binding) in [(Linkage::Local, STB_LOCAL), (Linkage::Global, STB_GLOBAL)] {
+            for (name, _, kind, section, offset, size) in defined.iter().filter(|d| d.1 == linkage)
+            {
+                let index = symtab.add_defined(Elf64Sym {
+                    st_name: names.add(name),
+                    st_info: (binding << 4) | kind,
+                    st_other: 0,
+                    st_shndx: placed[*section],
+                    st_value: *offset as u64,
+                    st_size: *size as u64,
+                });
+                indices.insert(name, index);
+            }
         }
         // What the code or the data names and nothing here defines is for the linker to find.
         let in_code = self.relocations.iter().map(|reloc| {
@@ -522,6 +551,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
+                linkage: Linkage::default(),
                 placement: Placement::default(),
                 unwind: Some(UnwindTable {
                     conv: CallConv::SysV,
@@ -630,6 +660,7 @@ mod tests {
                 name: "add_two".into(),
                 offset: 0,
                 size,
+                linkage: Linkage::default(),
                 placement: Placement::default(),
                 unwind: Some(UnwindTable {
                     conv: CallConv::SysV,
@@ -750,6 +781,7 @@ mod tests {
                 name: "call_printf".into(),
                 offset: 0,
                 size: 6,
+                linkage: Linkage::default(),
                 placement: Placement::default(),
                 unwind: Some(UnwindTable {
                     conv: CallConv::SysV,

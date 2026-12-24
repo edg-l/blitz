@@ -15,6 +15,7 @@ mod typing;
 pub use error::TinyErr;
 
 use blitzgen::compile::{CompileOptions, OptLevel};
+use blitzgen::ir::function::Linkage;
 use blitzgen::ir::source::{Line, ModuleSource};
 use codegen::{Codegen, Variables};
 
@@ -83,27 +84,40 @@ fn backend(
     cg: Codegen,
     opts: &CompileOptions,
 ) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
-    // Assembly can call a function that nothing else here does.
+    let mut functions = cg.functions;
+    let mut assembled = Vec::new();
+    for naked in cg.naked_functions {
+        let code = assembler::assemble(Some(&naked.name), &naked.text).map_err(|msg| TinyErr {
+            line: naked.span.line,
+            col: naked.span.col,
+            msg,
+        })?;
+        // The backend does not see what the assembly leads to, which this keeps.
+        for func in &mut functions {
+            if code
+                .relocations
+                .iter()
+                .any(|reloc| reloc.symbol == func.name)
+            {
+                func.linkage = Linkage::Global;
+            }
+        }
+        assembled.push((naked, code));
+    }
     let opts = CompileOptions {
-        whole_program: opts.whole_program && cg.naked_functions.is_empty(),
+        whole_program: opts.whole_program && assembled.is_empty(),
         ..opts.clone()
     };
     let mut object =
-        blitzgen::compile::compile_module_with_globals(cg.functions, &opts, cg.globals, cg.rodata)?;
-    for naked in cg.naked_functions {
-        let assembled =
-            assembler::assemble(Some(&naked.name), &naked.text).map_err(|msg| TinyErr {
-                line: naked.span.line,
-                col: naked.span.col,
-                msg,
-            })?;
-        let line = Line::new(naked.span.line);
+        blitzgen::compile::compile_module_with_globals(functions, &opts, cg.globals, cg.rodata)?;
+    for (naked, code) in assembled {
         object.append_code(
             &naked.name,
+            naked.linkage,
             naked.placement,
-            assembled.code,
-            assembled.relocations,
-            line,
+            code.code,
+            code.relocations,
+            Line::new(naked.span.line),
         );
     }
     Ok(object)

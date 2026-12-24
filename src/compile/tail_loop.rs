@@ -79,6 +79,7 @@ fn behind_new_entry(func: &Function, egraph: &EGraph) -> (Function, BlockId) {
         func.return_types.clone(),
     );
     looped.noinline = func.noinline;
+    looped.linkage = func.linkage;
     looped.conv = func.conv;
     looped.placement = func.placement.clone();
     let entry = looped.fresh_block_id();

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `Function`, `FunctionInfo` and `GlobalInfo` have a new field, `linkage`, and `ObjectFile::append_code` a parameter for it.
+- `SymbolTable::add_defined` replaces `add_local_object`, `add_function` and `add_object`.
+
+### Added
+
+- Functions and variables that only their own object file sees: `Linkage::Local`. A local function that nothing leads to
+  is left out of the object.
+- tinyc: `static` functions and variables are local to their file, and unary `+`. It compiles zlib and stb_image.
+
+### Changed
+
+- At `-O1`, a value computed as an address no longer keeps its operands in registers up to a call that takes it or a store
+  that writes it.
+
+### Fixed
+
+- A call with many arguments failed to compile when it passed values on the stack that it, or another call, also passes in
+  registers.
+
 ## 0.7.0 (2026-12-24)
 
 Fixes two cases of wrong code at `-O1` that 0.6.0 can produce, so upgrading is recommended. Functions can be called

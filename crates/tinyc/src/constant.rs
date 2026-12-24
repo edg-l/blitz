@@ -142,6 +142,7 @@ fn unary(op: UnaryOp, value: &Constant) -> Option<Constant> {
     let value = value.convert(&value.ty().promoted());
     Some(match (op, &value) {
         (UnaryOp::Not, _) => Constant::Int(IntConst::int((!value.is_true()).into())),
+        (UnaryOp::Plus, _) => value,
         (UnaryOp::Neg, Constant::Float(v, ty)) => Constant::Float(-v, ty.clone()),
         (UnaryOp::Neg, Constant::Int(v)) => Constant::Int(wrap(v.bits.wrapping_neg(), &v.ty)),
         (UnaryOp::BitNot, Constant::Int(v)) => Constant::Int(wrap(!v.bits, &v.ty)),

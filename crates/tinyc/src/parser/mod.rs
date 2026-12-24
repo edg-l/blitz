@@ -1,10 +1,10 @@
 //! From tokens to a syntax tree. What a name means decides how C is read, so the parser
 //! keeps the scopes: which names are types, and which are constants.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use blitzgen::ir::call_conv::CallConv;
-use blitzgen::ir::function::Placement;
+use blitzgen::ir::function::{Linkage, Placement};
 
 use crate::ast::{
     CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, NakedFn, Program,
@@ -75,6 +75,8 @@ pub struct Parser {
     scopes: Vec<HashMap<String, Meaning>>,
     /// Numbers the structs, unions and static variables that need a name of their own.
     next_unique: usize,
+    /// The functions and variables declared `static` outside of functions.
+    local: HashSet<String>,
     /// The function whose body is being parsed.
     function: String,
     program: Program,
@@ -87,6 +89,7 @@ impl Parser {
             pos: 0,
             scopes: vec![HashMap::new()],
             next_unique: 0,
+            local: HashSet::new(),
             function: String::new(),
             program: Program::default(),
         };

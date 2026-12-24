@@ -660,6 +660,7 @@ impl Parser {
                         declared_in: Some((self.function.clone(), name)),
                         ty,
                         init,
+                        linkage: Linkage::Local,
                         placement: attributes.placement,
                         thread_local: specifiers.thread_local,
                         span,
@@ -755,6 +756,9 @@ impl Parser {
             } else {
                 let ty = declarator.ty.clone();
                 self.declare(&declarator.name, Meaning::Declared(ty));
+                if specifiers.storage == Storage::Static {
+                    self.local.insert(declarator.name.clone());
+                }
                 if !declarator.ty.is_function() {
                     self.finish_global(declarator, attributes, &specifiers)?;
                 } else if specifiers.thread_local {
@@ -812,6 +816,7 @@ impl Parser {
             return Err(TinyErr::at(span, msg));
         }
         self.program.global_vars.push(GlobalVar {
+            linkage: self.linkage(&name),
             name,
             declared_in: None,
             ty,
@@ -838,6 +843,7 @@ impl Parser {
         if attributes.naked {
             let text = self.parse_asm_block()?;
             self.program.naked_functions.push(NakedFn {
+                linkage: self.linkage(&declarator.name),
                 name: declarator.name,
                 text,
                 placement: attributes.placement,
@@ -861,6 +867,7 @@ impl Parser {
             parser.parse_block()
         })?;
         self.program.functions.push(FnDef {
+            linkage: self.linkage(&declarator.name),
             name: declarator.name,
             return_type: declared.ty.ret,
             params,
@@ -873,6 +880,16 @@ impl Parser {
             body_span,
         });
         Ok(())
+    }
+
+    /// The linkage of the definition of `name` outside of functions. One declaration that says
+    /// `static` is enough: those after it need not repeat it (6.2.2p5).
+    fn linkage(&self, name: &str) -> Linkage {
+        if self.local.contains(name) {
+            Linkage::Local
+        } else {
+            Linkage::Global
+        }
     }
 
     /// What `name` is in an expression.

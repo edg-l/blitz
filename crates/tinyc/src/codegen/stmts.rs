@@ -66,6 +66,7 @@ pub(super) fn compile_fn(
         .finalize()
         .map_err(|e| err(fn_def.span, e.to_string()))?;
     func.noinline = fn_def.noinline;
+    func.linkage = fn_def.linkage;
     func.conv = fn_def.conv;
     func.placement = fn_def.placement.clone();
     Ok(func)

@@ -204,6 +204,13 @@ impl Parser {
         self.parse_expr_bp(BP_UNARY)
     }
 
+    /// The operator that the parser is at, and its operand.
+    fn parse_operand(&mut self, op: UnaryOp, span: Span) -> Result<SpannedExpr, TinyErr> {
+        self.advance();
+        let expr = Box::new(self.parse_expr_bp(BP_UNARY)?);
+        Ok(SpannedExpr::new(Expr::UnaryOp { op, expr }, span))
+    }
+
     fn parse_prefix(&mut self) -> Result<SpannedExpr, TinyErr> {
         let span = *self.span();
         match self.peek().clone() {
@@ -217,61 +224,12 @@ impl Parser {
                 let expr = self.parse_expr_bp(BP_UNARY)?;
                 Ok(SpannedExpr::new(Expr::PreDecrement(Box::new(expr)), span))
             }
-            Token::Minus => {
-                self.advance();
-                let expr = self.parse_expr_bp(BP_UNARY)?;
-                Ok(SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::Neg,
-                        expr: Box::new(expr),
-                    },
-                    span,
-                ))
-            }
-            Token::Bang => {
-                self.advance();
-                let expr = self.parse_expr_bp(BP_UNARY)?;
-                Ok(SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::Not,
-                        expr: Box::new(expr),
-                    },
-                    span,
-                ))
-            }
-            Token::Tilde => {
-                self.advance();
-                let expr = self.parse_expr_bp(BP_UNARY)?;
-                Ok(SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::BitNot,
-                        expr: Box::new(expr),
-                    },
-                    span,
-                ))
-            }
-            Token::Star => {
-                self.advance();
-                let expr = self.parse_expr_bp(BP_UNARY)?;
-                Ok(SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(expr),
-                    },
-                    span,
-                ))
-            }
-            Token::Amp => {
-                self.advance();
-                let expr = self.parse_expr_bp(BP_UNARY)?;
-                Ok(SpannedExpr::new(
-                    Expr::UnaryOp {
-                        op: UnaryOp::AddrOf,
-                        expr: Box::new(expr),
-                    },
-                    span,
-                ))
-            }
+            Token::Plus => self.parse_operand(UnaryOp::Plus, span),
+            Token::Minus => self.parse_operand(UnaryOp::Neg, span),
+            Token::Bang => self.parse_operand(UnaryOp::Not, span),
+            Token::Tilde => self.parse_operand(UnaryOp::BitNot, span),
+            Token::Star => self.parse_operand(UnaryOp::Deref, span),
+            Token::Amp => self.parse_operand(UnaryOp::AddrOf, span),
             Token::Sizeof => self.parse_sizeof(span),
             _ => self.parse_primary(),
         }

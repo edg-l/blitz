@@ -203,6 +203,7 @@ impl Codegen {
             globals.push(GlobalInfo {
                 name: gvar.name.clone(),
                 size,
+                linkage: gvar.linkage,
                 placement: Placement {
                     align: align.max(gvar.placement.align),
                     ..gvar.placement.clone()

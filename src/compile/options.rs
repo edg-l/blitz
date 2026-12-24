@@ -162,11 +162,8 @@ pub struct CompileOptions {
     /// definition it holds is the one another object needs at link time. Only
     /// the driver knows, and only when it is producing an executable from this
     /// module alone -- with `-c`, or with a second input file, an unreferenced
-    /// non-`static` definition must survive or the object is unlinkable.
-    ///
-    /// Note that C linkage is not modelled: `ir::Function` carries no
-    /// visibility, so a `static` helper is indistinguishable from an
-    /// externally-visible one and is kept too.
+    /// definition must survive or the object is unlinkable, unless it is
+    /// [`Linkage::Local`](crate::ir::function::Linkage).
     pub whole_program: bool,
     /// Turn a tail call to this same function into a jump to the top of its own
     /// body. Off at `-O0`: the recursion's frames are what a debugger walks.

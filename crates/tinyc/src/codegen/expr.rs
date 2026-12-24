@@ -271,6 +271,7 @@ impl<'b> FnCtx<'b> {
             Expr::UnaryOp { op, expr } => {
                 let (val, ty) = self.compile_expr(expr)?;
                 match op {
+                    UnaryOp::Plus => Ok(self.emit_promote(val, &ty)),
                     UnaryOp::Neg => {
                         if ty.is_float() {
                             // Use -0.0 (not +0.0) so fsub(-0.0, x) is IEEE-correct

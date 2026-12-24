@@ -11,7 +11,7 @@ use crate::inline::transform::inline_call_site;
 use crate::ir::builder::{Arg, FunctionBuilder};
 use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::{Callee, EffectfulOp};
-use crate::ir::function::Function;
+use crate::ir::function::{Function, Linkage};
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -310,6 +310,30 @@ fn test_inline_module_eliminates_dead() {
     let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     assert!(names.contains(&"main"), "main should be kept");
     assert!(!names.contains(&"leaf"), "leaf should be eliminated");
+}
+
+/// Another object can call a global function, and none can call a local one.
+#[test]
+fn a_local_function_goes_when_nothing_leads_to_it() {
+    let named = |name: &str, linkage| {
+        let mut func = build_leaf();
+        func.name = name.into();
+        func.linkage = linkage;
+        func
+    };
+    let mut functions = vec![
+        build_caller_of_leaf(),
+        named("leaf", Linkage::Local),
+        named("for_others", Linkage::Global),
+        named("in_a_table", Linkage::Local),
+    ];
+    inline_module(
+        &mut functions,
+        &inline_opts(),
+        &BTreeSet::from(["in_a_table"]),
+    );
+    let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["main", "for_others", "in_a_table"]);
 }
 
 /// A linker script can lead to a function that nothing here calls.

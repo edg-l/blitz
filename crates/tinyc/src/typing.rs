@@ -36,7 +36,7 @@ impl Typing<'_> {
                 UnaryOp::Deref => self.target_of(expr)?,
                 UnaryOp::AddrOf => CType::Ptr(Box::new(self.of(expr)?)),
                 UnaryOp::Not => CType::Int,
-                UnaryOp::Neg | UnaryOp::BitNot => self.value(expr)?.promoted(),
+                UnaryOp::Plus | UnaryOp::Neg | UnaryOp::BitNot => self.value(expr)?.promoted(),
             },
             Expr::BinOp { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
             Expr::VaArg { ty, .. } | Expr::Cast { ty, .. } => ty.unqualified().clone(),

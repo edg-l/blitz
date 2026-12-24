@@ -9,7 +9,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::CompileOptions;
-use crate::ir::function::Function;
+use crate::ir::function::{Function, Linkage};
 
 use callgraph::{
     addresses_taken, build_call_graph, count_callers, is_recursive, should_inline,
@@ -20,9 +20,9 @@ use transform::inline_call_site;
 
 /// Inline function calls across a module, then eliminate dead functions.
 ///
-/// Dead function elimination needs `opts.whole_program`: a definition nothing
-/// here calls may still be the one another object links against. It keeps the functions
-/// `in_data` names, whose addresses the module's data holds.
+/// A function is dead that is [`Linkage::Local`], or any but `main` with `opts.whole_program`,
+/// and that nothing leads to. Those `in_data` names, whose addresses the module's data holds,
+/// are kept.
 pub fn inline_module(
     functions: &mut Vec<Function>,
     opts: &CompileOptions,
@@ -104,48 +104,42 @@ pub fn inline_module(
         }
     }
 
-    if opts.whole_program {
-        eliminate_dead_functions(functions, in_data);
-    }
+    eliminate_dead_functions(functions, opts.whole_program, in_data);
 }
 
-/// Removes functions that nothing reachable from "main" calls or takes the address of.
-fn eliminate_dead_functions(functions: &mut Vec<Function>, in_data: &BTreeSet<&str>) {
+/// Removes the functions that nothing leads to: no call and no address in a function that is
+/// kept, nor the module's data.
+fn eliminate_dead_functions(
+    functions: &mut Vec<Function>,
+    whole_program: bool,
+    in_data: &BTreeSet<&str>,
+) {
+    // Another object can name each function that is not local. In a whole program there is
+    // none, and only the start of the program calls into this one.
+    let only_main = whole_program && functions.iter().any(|f| f.name == "main");
+    // A linker script or the ends of a section can lead to what has one of its own.
+    let is_root = |f: &Function| {
+        f.name == "main" && only_main
+            || f.linkage == Linkage::Global && !only_main
+            || f.placement.section.is_some()
+            || in_data.contains(f.name.as_str())
+    };
+    if functions.iter().all(is_root) {
+        return;
+    }
+
     let mut leads_to = build_call_graph(functions);
     for func in functions.iter() {
         let reached = leads_to.entry(func.name.clone()).or_default();
         reached.extend(addresses_taken(func).into_iter().cloned());
     }
-    let func_names: BTreeSet<String> = functions.iter().map(|f| f.name.clone()).collect();
-
-    // The reachability root. Without a definition of it the BFS reaches
-    // nothing and every function in the module looks dead.
-    if !func_names.contains("main") {
-        return;
-    }
-
-    // BFS from "main", from what the data can lead to, and from what has a section of its
-    // own, which a linker script or the ends of that section can lead to.
-    let mut reachable = BTreeSet::new();
-    let roots = functions
-        .iter()
-        .filter(|f| f.placement.section.is_some() || in_data.contains(f.name.as_str()));
+    let roots = functions.iter().filter(|f| is_root(f));
     let mut worklist: Vec<_> = roots.map(|f| f.name.clone()).collect();
-    worklist.push("main".to_string());
-
+    let mut reachable = BTreeSet::new();
     while let Some(name) = worklist.pop() {
-        if !reachable.insert(name.clone()) {
-            continue;
-        }
-        if let Some(callees) = leads_to.get(&name) {
-            for callee in callees {
-                if !reachable.contains(callee) {
-                    worklist.push(callee.clone());
-                }
-            }
+        if reachable.insert(name.clone()) {
+            worklist.extend(leads_to.get(&name).into_iter().flatten().cloned());
         }
     }
-
-    // Keep functions that are reachable or not defined in this module (externs).
-    functions.retain(|f| reachable.contains(&f.name) || !func_names.contains(&f.name));
+    functions.retain(|f| reachable.contains(&f.name));
 }

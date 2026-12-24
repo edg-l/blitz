@@ -42,7 +42,7 @@ hash_mix.c	O0	422	2547	125	152	71	75
 hash_mix.c	O1	141	679	1	3	21	1
 hash_table.c	O0	421	2381	112	131	75	80
 hash_table.c	O1	111	538	3	5	11	5
-heat_grid.c	O0	506	2836	121	169	102	103
+heat_grid.c	O0	502	2820	121	167	100	103
 heat_grid.c	O1	235	1121	3	4	20	0
 histogram.c	O0	702	4345	211	245	106	114
 histogram.c	O1	281	1372	0	0	43	1
@@ -62,7 +62,7 @@ particles.c	O0	529	3026	140	169	92	95
 particles.c	O1	175	737	2	2	35	2
 pointer_chase.c	O0	285	1599	75	90	55	58
 pointer_chase.c	O1	115	562	0	0	20	0
-queens.c	O0	270	1301	60	88	66	66
+queens.c	O0	267	1288	60	86	65	65
 queens.c	O1	68	301	0	0	18	1
 read_numbers.c	O0	620	3438	168	199	104	111
 read_numbers.c	O1	131	455	0	0	19	1

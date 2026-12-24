@@ -427,10 +427,14 @@ can call a handler: put its `global_addr` in the interrupt table. With SSE on, o
 something saves all 16 XMM registers.
 
 What cannot be written as IR, such as the switch to 64-bit mode, goes in as machine code:
-`ObjectFile::append_code(name, placement, code, relocations, line)` adds it as a function of
+`ObjectFile::append_code(name, linkage, placement, code, relocations, line)` adds it as a function of
 the module.
 blitz has no assembler, so the code comes from one (`crates/tinyc/src/assembler.rs` runs `as`).
-With such a function, leave `whole_program` off: blitz does not see what it calls.
+With such a function, leave `whole_program` off, and what it calls `Linkage::Global`: blitz does
+not see that something leads there.
+
+`Function::linkage` and `GlobalInfo::linkage` are `Linkage::Local` for what only this object may
+name, as C's `static` has it. A local function that is inlined everywhere is not emitted.
 
 A `Placement` says where a function or a global goes: `Function::placement` and
 `GlobalInfo::placement` have the section, if not the usual one, and the least alignment. A

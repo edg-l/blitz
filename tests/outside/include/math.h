@@ -20,3 +20,5 @@ double sinh(double x);
 double sqrt(double x);
 double tan(double x);
 double tanh(double x);
+double frexp(double x, int *exponent);
+double ldexp(double x, int exponent);

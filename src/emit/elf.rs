@@ -243,46 +243,19 @@ impl SymbolTable {
         self.first_global = self.symbols.len() as u32;
     }
 
-    /// Add a local object symbol. Inserts before first_global and increments it.
-    /// Returns the symbol index.
-    pub fn add_local_object(&mut self, name_idx: u32, section: u16, offset: u64, size: u64) -> u32 {
-        let sym = Elf64Sym {
-            st_name: name_idx,
-            st_info: (STB_LOCAL << 4) | STT_OBJECT,
-            st_other: 0,
-            st_shndx: section,
-            st_value: offset,
-            st_size: size,
-        };
-        let idx = self.first_global as usize;
-        self.symbols.insert(idx, sym);
-        self.first_global += 1;
-        idx as u32
-    }
-
-    pub fn add_function(&mut self, name_idx: u32, text_section: u16, offset: u64, size: u64) {
-        let sym = Elf64Sym {
-            st_name: name_idx,
-            st_info: (STB_GLOBAL << 4) | STT_FUNC,
-            st_other: 0,
-            st_shndx: text_section,
-            st_value: offset,
-            st_size: size,
-        };
-        self.symbols.push(sym);
-    }
-
-    /// Adds a global variable, whose `kind` is `STT_OBJECT` or `STT_TLS`.
-    pub fn add_object(&mut self, name_idx: u32, kind: u8, section: u16, offset: u64, size: u64) {
-        let sym = Elf64Sym {
-            st_name: name_idx,
-            st_info: (STB_GLOBAL << 4) | kind,
-            st_other: 0,
-            st_shndx: section,
-            st_value: offset,
-            st_size: size,
-        };
-        self.symbols.push(sym);
+    /// Adds the symbol of something the file defines and returns its index. The local ones go
+    /// before the first global one.
+    pub fn add_defined(&mut self, symbol: Elf64Sym) -> u32 {
+        let index = self.symbols.len() as u32;
+        if symbol.st_info >> 4 == STB_LOCAL {
+            debug_assert_eq!(
+                index, self.first_global,
+                "a local symbol behind a global one"
+            );
+            self.first_global += 1;
+        }
+        self.symbols.push(symbol);
+        index
     }
 
     /// Adds a symbol defined elsewhere, whose `kind` is `STT_NOTYPE` or `STT_TLS`.

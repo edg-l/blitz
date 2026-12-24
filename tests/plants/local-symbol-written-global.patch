@@ -1,0 +1,14 @@
+A symbol of one file is written so that others see it.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/emit/object.rs
++++ b/src/emit/object.rs
+@@ -436,7 +436,7 @@ impl ObjectFile {
+         });
+         let defined: Vec<_> = constants.chain(functions).chain(globals).collect();
+         // The local ones of a symbol table come first.
+-        for (linkage, binding) in [(Linkage::Local, STB_LOCAL), (Linkage::Global, STB_GLOBAL)] {
++        for (linkage, binding) in [(Linkage::Local, STB_GLOBAL), (Linkage::Global, STB_GLOBAL)] {
+             for (name, _, kind, section, offset, size) in defined.iter().filter(|d| d.1 == linkage)
+             {
+                 let index = symtab.add_defined(Elf64Sym {
