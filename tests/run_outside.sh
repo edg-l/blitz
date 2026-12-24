@@ -9,8 +9,9 @@
 # names into OUTSIDE (default ~/.cache/blitz-outside). Without them there is nothing to
 # check, which the harness says and passes.
 #
-# Each `tests/outside/<name>.c` includes the files it needs of them and is the whole
-# program. Both compilers get the same preprocessed text.
+# Each `tests/outside/<name>.c` includes the files it needs of them. Those that cannot be
+# together in one it names on a `// WITH:` line, and each is compiled by itself. Both
+# compilers get the same preprocessed text.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/tests/lib.sh"
@@ -27,20 +28,32 @@ if [ "${1:-}" = --one ]; then
         head -3 "$work/said"
         exit 0
     }
-    "$CC" -E -P -nostdinc '-D__builtin_expect(value, likely)=(value)' -I "$HERE/include" -I "$HERE" -I "$OUTSIDE" "$file" \
-        >"$work/$name.c" 2>"$work/said" || fail "does not preprocess"
-    "$CC" -O1 -w "$work/$name.c" -o "$work/cc" 2>"$work/said" || fail "$CC refuses it"
-    limited 60 "$work/cc" 1 2 >"$work/expected"
+    # The driver, and the files that its `// WITH:` line names.
+    sources=("$file")
+    for source in $(sed -n 's|^// WITH: ||p' "$file"); do sources+=("$OUTSIDE/$source"); done
+    units=()
+    for source in "${sources[@]}"; do
+        unit="$work/$(basename "$source" .c)"
+        units+=("$unit")
+        "$CC" -E -P -nostdinc '-D__builtin_expect(value, likely)=(value)' \
+            -I "$HERE/include" -I "$HERE" -I "$OUTSIDE" "$source" \
+            >"$unit.c" 2>"$work/said" || fail "does not preprocess"
+    done
+    "$CC" -O1 -w "${units[@]/%/.c}" -o "$work/expects" -lm 2>"$work/said" || fail "$CC refuses it"
+    limited 60 "$work/expects" 1 2 >"$work/expected"
     wanted=$?
     for level in -O0 -O1; do
-        limited 120 "$TINYC" "$work/$name.c" "$level" -o "$work/blitz" >"$work/said" 2>&1 \
-            || fail "$level does not compile"
+        for unit in "${units[@]}"; do
+            limited 120 "$TINYC" "$unit.c" "$level" -c -o "$unit.o" >"$work/said" 2>&1 \
+                || fail "$level does not compile"
+        done
+        "$CC" -no-pie "${units[@]/%/.o}" -o "$work/blitz" -lm 2>"$work/said" || fail "$level does not link"
         limited 60 "$work/blitz" 1 2 >"$work/found"
         got=$?
         [ $got -eq $wanted ] || fail "$level exits with $got, not $wanted"
         diff "$work/expected" "$work/found" >"$work/said" || fail "$level prints something else"
     done
-    echo "ok   $name ($(wc -l <"$work/$name.c") lines)"
+    echo "ok   $name ($(cat "${units[@]/%/.c}" | wc -l) lines)"
     exit 0
 fi
 

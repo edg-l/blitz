@@ -526,7 +526,9 @@ fn encoded_size(insts: &[MachInst]) -> usize {
 /// `call` pushed for the callee to return past this function.
 fn teardown_before(inst: &MachInst, frame: &FrameLayout) -> Vec<MachInst> {
     match inst {
-        MachInst::Ret | MachInst::TailCallDirect { .. } => frame_teardown(frame),
+        MachInst::Ret | MachInst::TailCallDirect { .. } | MachInst::TailCallIndirect { .. } => {
+            frame_teardown(frame)
+        }
         _ => Vec::new(),
     }
 }

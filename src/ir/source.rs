@@ -115,6 +115,14 @@ pub enum SourceType {
         members: Vec<Member>,
     },
     Volatile(SourceTypeId),
+    /// A function, which a pointer can point to.
+    Function {
+        /// None when it returns nothing.
+        ret: Option<SourceTypeId>,
+        params: Vec<SourceTypeId>,
+        /// Whether `...` follows the parameters.
+        variadic: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

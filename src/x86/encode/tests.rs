@@ -246,6 +246,15 @@ fn call_indirect() {
 }
 
 #[test]
+fn jmp_indirect() {
+    // jmp rax: FF E0; jmp r10: 41 FF E2 (`as` and `objdump` agree)
+    let mut e = Encoder::new();
+    e.encode_jmp_indirect(Reg::RAX);
+    e.encode_jmp_indirect(Reg::R10);
+    assert_eq!(e.buf, [0xFF, 0xE0, 0x41, 0xFF, 0xE2]);
+}
+
+#[test]
 fn call_indirect_r11() {
     // call r11  →  REX.B(41) + FF /2  ModRM(mod11, /2, rm3) = 0xD3
     let mut e = enc();

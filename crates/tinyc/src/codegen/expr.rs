@@ -3,7 +3,7 @@ use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::types::Type;
 
-use crate::ast::{BinOp, CType, Expr, IntConst, SpannedExpr, UnaryOp};
+use crate::ast::{BinOp, CType, Expr, FunctionType, IntConst, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
@@ -253,10 +253,10 @@ impl<'b> FnCtx<'b> {
                 let addr = self.builder.global_addr(&label);
                 Ok((addr, CType::Ptr(Box::new(CType::Char))))
             }
-            Expr::Var(name) if self.names_function(name) => Ok(self.function_address(name)),
             Expr::Var(_)
             | Expr::Index { .. }
             | Expr::FieldAccess { .. }
+            | Expr::CompoundLiteral { .. }
             | Expr::UnaryOp {
                 op: UnaryOp::Deref, ..
             } => {
@@ -308,7 +308,7 @@ impl<'b> FnCtx<'b> {
                 }
             }
             Expr::BinOp { op, lhs, rhs } => self.compile_binop(*op, lhs, rhs),
-            Expr::Call { name, args } => self.compile_call(name, args, span),
+            Expr::Call { callee, args } => self.compile_call(callee, args, span),
             Expr::Cast { ty, expr } => {
                 let (val, from_ty) = self.compile_expr(expr)?;
                 let ty = ty.unqualified();
@@ -539,63 +539,98 @@ impl<'b> FnCtx<'b> {
         }
     }
 
+    /// A call of a named function, of the function a value points to (C17, section 6.5.2.2),
+    /// or of what is built in.
     fn compile_call(
         &mut self,
-        name: &str,
+        callee: &SpannedExpr,
         args: &[SpannedExpr],
         call_span: Span,
     ) -> Result<(Value, CType), TinyErr> {
-        if let Some(result) = self.compile_atomic(name, args, call_span)? {
-            return Ok(result);
-        }
-        if let Some(result) = self.compile_instruction(name, args, call_span)? {
-            return Ok(result);
-        }
-        let (ret_type, param_types, variadic, conv) = self
-            .fn_signatures
-            .get(name)
-            .map(|sig| (sig.ret.clone(), sig.params.clone(), sig.variadic, sig.conv))
-            .ok_or_else(|| err(call_span, format!("undefined function '{name}'")))?;
-
-        if variadic {
-            if args.len() < param_types.len() {
-                return Err(err(
-                    call_span,
-                    format!(
-                        "function '{}' expects at least {} argument(s), got {}",
-                        name,
-                        param_types.len(),
-                        args.len()
-                    ),
-                ));
+        let name = match &callee.expr {
+            Expr::Var(name) if !self.names_variable(name) => Some(name),
+            _ => None,
+        };
+        let (address, function) = if let Some(name) = name {
+            if let Some(result) = self.compile_atomic(name, args, call_span)? {
+                return Ok(result);
             }
-        } else if args.len() != param_types.len() {
-            return Err(err(
-                call_span,
-                format!(
-                    "function '{}' expects {} argument(s), got {}",
-                    name,
-                    param_types.len(),
-                    args.len()
-                ),
-            ));
-        }
+            if let Some(result) = self.compile_instruction(name, args, call_span)? {
+                return Ok(result);
+            }
+            let function = self.fn_signatures.get(name).cloned();
+            let msg = || err(call_span, format!("undefined function '{name}'"));
+            (None, function.ok_or_else(msg)?)
+        } else {
+            let (address, ty) = self.compile_expr(callee)?;
+            let pointee = if ty.is_pointer() { ty.pointee() } else { &ty };
+            let CType::Function(function) = pointee else {
+                return Err(err(call_span, format!("{ty:?} is not a function")));
+            };
+            (Some(address), (**function).clone())
+        };
+        let arg_vals = self.compile_args(&function, args, call_span)?;
 
+        let FunctionType {
+            ret,
+            variadic,
+            conv,
+            ..
+        } = function;
+        let ret_ir_tys: Vec<Type> = ret.to_ir_type().into_iter().collect();
+        let results = match (address, name) {
+            (None, Some(name)) => {
+                self.builder
+                    .call_with(name, &arg_vals, &ret_ir_tys, conv, variadic)
+            }
+            (Some(address), _) => {
+                self.builder
+                    .call_value(address, &arg_vals, &ret_ir_tys, conv, variadic)
+            }
+            (None, None) => unreachable!("a callee has a name or an address"),
+        };
+        if ret == CType::Void {
+            let dummy = self.builder.iconst(0, Type::I32);
+            return Ok((dummy, CType::Int));
+        }
+        match results.first() {
+            Some(&result) => Ok((result, ret)),
+            None => Err(err(call_span, format!("a function returns {ret:?}"))),
+        }
+    }
+
+    /// The arguments of a call of `function`, converted to its parameters' types.
+    fn compile_args(
+        &mut self,
+        function: &FunctionType,
+        args: &[SpannedExpr],
+        call_span: Span,
+    ) -> Result<Vec<Value>, TinyErr> {
+        let expected = function.params.len();
+        let fits = if function.variadic {
+            args.len() >= expected
+        } else {
+            args.len() == expected
+        };
+        if !fits {
+            let least = if function.variadic { "at least " } else { "" };
+            let msg = format!(
+                "this function expects {least}{expected} argument(s), got {}",
+                args.len()
+            );
+            return Err(err(call_span, msg));
+        }
         let mut arg_vals: Vec<Value> = Vec::new();
         for (i, arg_expr) in args.iter().enumerate() {
             // Past the declared parameters there is no type to convert to, so
             // C17 6.5.2.2p7's default argument promotions apply instead: the
             // integer promotions, and `float` to `double`. An array has already
             // decayed at parse time.
-            let Some(param_ty) = param_types.get(i) else {
+            let Some(param_ty) = function.params.get(i) else {
                 let (arg_val, arg_ty) = self.compile_expr(arg_expr)?;
                 if arg_ty.is_struct() {
-                    return Err(err(
-                        call_span,
-                        format!(
-                            "passing a struct through '{name}''s variadic tail is not supported"
-                        ),
-                    ));
+                    let msg = "passing a struct where the function has '...' is not supported";
+                    return Err(err(call_span, msg));
                 }
                 let (arg_val, arg_ty) = self.emit_promote(arg_val, &arg_ty);
                 let promoted = if arg_ty == CType::Float {
@@ -626,17 +661,7 @@ impl<'b> FnCtx<'b> {
             }
         }
 
-        let ret_ir_tys: Vec<Type> = ret_type.to_ir_type().map(|t| vec![t]).unwrap_or_default();
-        let results = self
-            .builder
-            .call_with(name, &arg_vals, &ret_ir_tys, conv, variadic);
-
-        if ret_type == CType::Void {
-            let dummy = self.builder.iconst(0, Type::I32);
-            Ok((dummy, CType::Int))
-        } else {
-            Ok((results[0], ret_type))
-        }
+        Ok(arg_vals)
     }
 
     fn compile_ternary(

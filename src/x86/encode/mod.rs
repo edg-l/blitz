@@ -510,6 +510,7 @@ impl Encoder {
             // only place that has the frame layout -- see `compile::mod`'s encode
             // loop, which treats this the same way it treats `Ret`.
             MachInst::TailCallDirect { target, .. } => self.encode_jmp_direct(target),
+            MachInst::TailCallIndirect { target, .. } => self.encode_jmp_indirect(reg(target)),
             MachInst::Jcc { cc, target } => self.encode_jcc(*cc, *target),
             MachInst::Setcc { cc, dst } => self.encode_setcc(*cc, reg(dst)),
             MachInst::SbbSelf { size, dst } => self.encode_sbb_rr(*size, reg(dst), reg(dst)),

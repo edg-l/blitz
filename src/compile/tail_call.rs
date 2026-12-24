@@ -32,8 +32,8 @@ pub(super) enum TailCall {
     SelfEntry(LabelId),
     /// The callee will build its own frame, so this one comes down first. The
     /// epilogue runs, leaving RSP on the return address the original `call`
-    /// pushed, and the jump goes to the symbol, so the callee returns straight
-    /// past this function.
+    /// pushed, and the jump goes to the callee, which returns straight past this
+    /// function.
     Other,
 }
 
@@ -57,7 +57,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     let [
         ..,
         EffectfulOp::Call {
-            func: callee,
+            callee,
             args,
             arg_tys,
             ret_tys,
@@ -76,7 +76,7 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     if *conv != func.conv {
         return None;
     }
-    let is_self = *callee == func.name;
+    let is_self = callee.symbol() == Some(&func.name);
     // The callee's return has to be this function's return. A `long` returned
     // where an `int` is declared would leave the caller reading a register
     // nobody narrowed.

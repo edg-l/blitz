@@ -7,7 +7,7 @@ use smallvec::smallvec;
 use crate::egraph::algebraic::{fold_constants, mask_to_type};
 use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs, Within};
+use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, SyncOp, TermArgs, Within};
 use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotData};
 use crate::ir::instruction::Instruction;
 use crate::ir::layout::Layout;
@@ -931,6 +931,32 @@ impl FunctionBuilder {
         conv: CallConv,
         variadic: bool,
     ) -> Vec<Value> {
+        let callee = Callee::Symbol(func.to_string());
+        self.push_call(callee, args, ret_tys, conv, variadic)
+    }
+
+    /// `call_with`, for the function whose address `address` is, as
+    /// [`global_addr`](Self::global_addr) of its name gives it.
+    pub fn call_value(
+        &mut self,
+        address: Value,
+        args: &[Value],
+        ret_tys: &[Type],
+        conv: CallConv,
+        variadic: bool,
+    ) -> Vec<Value> {
+        let callee = Callee::Value(EffOperand::Class(address.0));
+        self.push_call(callee, args, ret_tys, conv, variadic)
+    }
+
+    fn push_call(
+        &mut self,
+        callee: Callee,
+        args: &[Value],
+        ret_tys: &[Type],
+        conv: CallConv,
+        variadic: bool,
+    ) -> Vec<Value> {
         // Pre-compute UIDs for CallResult nodes before any closures capture &mut self.
         let uid_base = self.next_uid;
         self.next_uid += ret_tys.len() as u32;
@@ -961,7 +987,7 @@ impl FunctionBuilder {
         let block = self.current_block_mut();
         block.ops.push(EffectfulOp::Call {
             line,
-            func: func.to_string(),
+            callee,
             args: args.iter().map(|v| EffOperand::Class(v.0)).collect(),
             arg_tys,
             ret_tys: ret_tys.to_vec(),

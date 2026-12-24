@@ -527,6 +527,12 @@ pub enum MachInst {
         /// The argument registers, as for [`MachInst::CallDirect`].
         reads: Vec<Reg>,
     },
+    /// [`MachInst::TailCallDirect`], to the address `target` holds. The epilogue restores the
+    /// callee-saved registers before the jump, so `target` is none of them.
+    TailCallIndirect {
+        target: Operand,
+        reads: Vec<Reg>,
+    },
     Jcc {
         cc: CondCode,
         target: LabelId,
@@ -1108,6 +1114,7 @@ impl MachInst {
             MachInst::Ret
             | MachInst::Jmp { .. }
             | MachInst::TailCallDirect { .. }
+            | MachInst::TailCallIndirect { .. }
             | MachInst::Jcc { .. }
             | MachInst::Nop { .. } => Vec::new(),
         }
@@ -1288,7 +1295,8 @@ impl MachInst {
             MachInst::CallDirect { reads, .. } | MachInst::TailCallDirect { reads, .. } => {
                 reads.clone()
             }
-            MachInst::CallIndirect { target, reads, .. } => {
+            MachInst::CallIndirect { target, reads, .. }
+            | MachInst::TailCallIndirect { target, reads } => {
                 let mut v = collect(&[target]);
                 v.extend(reads.iter().copied());
                 v

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `EffectfulOp::Call` has `callee`, a `Callee`, instead of `func`: a function's name or a value that holds its address.
+- `SourceType` has a new variant, `Function`, and `MachInst` one, `TailCallIndirect`. `setup_call_args` takes the address
+  to call, if it has to be moved out of the way of the arguments.
+
+### Added
+
+- Calls through a pointer: `FunctionBuilder::call_value`. One at the end of a function is a jump. One whose address turns
+  out to be that of a known function is a call of that function, which can be inlined.
+- tinyc: pointers to functions and to arrays, with C's full declarators, and compound literals. It compiles CoreMark
+  and tinyexpr.
+
 ## 0.6.0 (2026-12-24)
 
 Fixes wrong code at `-O1` that every earlier version can produce, so upgrading is recommended. Interrupt handlers and

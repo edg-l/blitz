@@ -22,7 +22,7 @@ use crate::stress::mix;
 use crate::trace;
 
 use super::flags_remat::writes_flags;
-use super::late_reads::{self, LateReads};
+use super::late_reads::LateReads;
 use super::order::BlockGroups;
 
 /// One block, as the order is decided from it.
@@ -117,7 +117,7 @@ impl Units {
             of: BTreeMap::new(),
         };
         for (k, op) in block.effectful.iter().enumerate() {
-            let reads = late_reads::operands(op);
+            let reads = op.reads();
             units.all.push(Unit {
                 effect: Some(k),
                 reads: reads.iter().flat_map(|o| o.role_vregs()).collect(),

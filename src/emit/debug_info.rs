@@ -94,6 +94,7 @@ const DW_AT_DATA_MEMBER_LOCATION: u8 = 0x38;
 const DW_AT_DECL_FILE: u8 = 0x3a;
 const DW_AT_DECL_LINE: u8 = 0x3b;
 const DW_AT_ENCODING: u8 = 0x3e;
+const DW_AT_PROTOTYPED: u8 = 0x27;
 const DW_AT_EXTERNAL: u8 = 0x3f;
 const DW_AT_FRAME_BASE: u8 = 0x40;
 const DW_AT_TYPE: u8 = 0x49;
@@ -109,7 +110,9 @@ const DW_TAG_MEMBER: u8 = 0x0d;
 const DW_TAG_POINTER_TYPE: u8 = 0x0f;
 const DW_TAG_COMPILE_UNIT: u8 = 0x11;
 const DW_TAG_STRUCTURE_TYPE: u8 = 0x13;
+const DW_TAG_SUBROUTINE_TYPE: u8 = 0x15;
 const DW_TAG_UNION_TYPE: u8 = 0x17;
+const DW_TAG_UNSPECIFIED_PARAMETERS: u8 = 0x18;
 const DW_TAG_INLINED_SUBROUTINE: u8 = 0x1d;
 const DW_TAG_SUBRANGE_TYPE: u8 = 0x21;
 const DW_TAG_BASE_TYPE: u8 = 0x24;
@@ -361,6 +364,24 @@ fn write_types(entries: &mut Entries, types: &[SourceType]) {
             }
             SourceType::Volatile(ty) => {
                 entries.leaf(DW_TAG_VOLATILE_TYPE, vec![(DW_AT_TYPE, Value::Type(*ty))])
+            }
+            SourceType::Function {
+                ret,
+                params,
+                variadic,
+            } => {
+                let mut attributes = vec![(DW_AT_PROTOTYPED, Value::Flag)];
+                attributes.extend(ret.map(|ty| (DW_AT_TYPE, Value::Type(ty))));
+                let at = entries.open(DW_TAG_SUBROUTINE_TYPE, attributes);
+                for &param in params {
+                    let ty = vec![(DW_AT_TYPE, Value::Type(param))];
+                    entries.leaf(DW_TAG_FORMAL_PARAMETER, ty);
+                }
+                if *variadic {
+                    entries.leaf(DW_TAG_UNSPECIFIED_PARAMETERS, Vec::new());
+                }
+                entries.close();
+                at
             }
             SourceType::Array { element, count } => {
                 let element = vec![(DW_AT_TYPE, Value::Type(*element))];

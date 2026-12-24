@@ -35,6 +35,7 @@ pub(crate) enum Designator {
 }
 
 /// A value and the scalar or struct it initializes.
+#[derive(Clone)]
 pub struct Item {
     pub offset: u32,
     pub ty: CType,

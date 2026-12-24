@@ -102,10 +102,19 @@ impl Encoder {
 
     pub fn encode_call_indirect(&mut self, target: Reg) {
         // FF /2
+        self.emit_to_address_in(target, 2);
+    }
+
+    pub fn encode_jmp_indirect(&mut self, target: Reg) {
+        // FF /4
+        self.emit_to_address_in(target, 4);
+    }
+
+    fn emit_to_address_in(&mut self, target: Reg, opcode_extension: u8) {
         let t = target.hw_enc();
         self.maybe_emit_rex(false, 0, 0, t);
         self.emit_byte(0xFF);
-        self.emit_modrm(0b11, 2, t);
+        self.emit_modrm(0b11, opcode_extension, t);
     }
 
     // ── RET ───────────────────────────────────────────────────────────────

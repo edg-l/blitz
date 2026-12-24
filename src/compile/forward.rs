@@ -219,7 +219,7 @@ mod tests {
     use crate::egraph::enode::ENode;
     use crate::ir::call_conv::CallConv;
     use crate::ir::condcode::CondCode;
-    use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
+    use crate::ir::effectful::{Callee, EffOperand, EffectfulOp, TermArgs};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::Op;
     use crate::ir::op::PureOp;
@@ -305,7 +305,7 @@ mod tests {
         let mut func = make_func_with_block(vec![
             store(s0, val42, Type::I64),
             EffectfulOp::Call {
-                func: "foo".to_string(),
+                callee: Callee::Symbol("foo".to_string()),
                 args: vec![],
                 arg_tys: vec![],
                 ret_tys: vec![],

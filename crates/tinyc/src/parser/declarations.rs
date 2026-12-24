@@ -30,13 +30,13 @@ struct Specifiers {
     attributes: Attributes,
 }
 
-/// One name a declaration declares.
+/// What a declaration declares, or the type an abstract declarator names.
 struct Declarator {
+    /// Empty when it is abstract.
     name: String,
-    /// What a function returns, or the type of anything else.
     ty: CType,
-    /// The parameters of a function, and whether `...` follows them.
-    params: Option<(Vec<ParsedParam>, bool)>,
+    /// The parameters with their names, when `ty` is a function.
+    params: Vec<ParsedParam>,
     span: Span,
 }
 
@@ -143,8 +143,17 @@ impl Parser {
         if specifiers.storage != Storage::Default {
             return Err(TinyErr::at(span, "a storage class has no place here"));
         }
-        let ty = self.parse_pointers(specifiers.ty)?;
-        self.parse_array_dims(ty)
+        let mut attributes = specifiers.attributes;
+        let declarator = self.parse_any_declarator(specifiers.ty, &mut attributes)?;
+        if !declarator.name.is_empty() {
+            return Err(TinyErr::at(
+                declarator.span,
+                "a type has no name of its own here",
+            ));
+        }
+        let mut ty = declarator.ty;
+        attributes.apply_conv(&mut ty, span)?;
+        Ok(ty)
     }
 
     fn parse_specifiers(&mut self) -> Result<Specifiers, TinyErr> {
@@ -265,31 +274,114 @@ impl Parser {
         }
     }
 
+    /// A declarator that has to have a name, of an object or a function whose declaration
+    /// says `base` (C17, section 6.7.6).
     fn parse_declarator(
         &mut self,
         base: &CType,
         attributes: &mut Attributes,
     ) -> Result<Declarator, TinyErr> {
-        let span = *self.span();
-        let ty = self.parse_pointers(base.clone())?;
+        let mut declarator = self.parse_any_declarator(base.clone(), attributes)?;
+        if declarator.name.is_empty() {
+            let msg = format!("expected identifier, got {:?}", self.peek());
+            return Err(TinyErr::at(*self.span(), msg));
+        }
         self.parse_attributes(attributes)?;
-        if self.at(Token::LParen) {
-            let msg = "pointers to functions and to arrays are not supported";
+        attributes.apply_conv(&mut declarator.ty, declarator.span)?;
+        Ok(declarator)
+    }
+
+    /// A declarator with or without a name (6.7.6, 6.7.7).
+    ///
+    /// It reads from the inside out: in `*(*f)(int)`, what is behind the parentheses says
+    /// what `*f` is, so that is read first.
+    fn parse_any_declarator(
+        &mut self,
+        base: CType,
+        attributes: &mut Attributes,
+    ) -> Result<Declarator, TinyErr> {
+        let span = *self.span();
+        let ty = self.parse_pointers(base)?;
+        self.parse_attributes(attributes)?;
+        if !self.opens_declarator() {
+            let name = match self.peek().clone() {
+                Token::Ident(name) => {
+                    self.advance();
+                    name
+                }
+                _ => String::new(),
+            };
+            let (ty, params) = self.parse_suffix(ty)?;
+            return Ok(Declarator {
+                name,
+                ty,
+                params,
+                span,
+            });
+        }
+        self.advance();
+        let inside = self.pos;
+        self.skip_to_closing()?;
+        let (mut ty, params) = self.parse_suffix(ty)?;
+        let behind = self.pos;
+        self.pos = inside;
+        let mut of_inner = Attributes::default();
+        self.parse_attributes(&mut of_inner)?;
+        of_inner.apply_conv(&mut ty, span)?;
+        let mut inner = self.parse_any_declarator(ty, attributes)?;
+        self.expect(Token::RParen)?;
+        self.pos = behind;
+        // In `(f)(int)` they are behind the parentheses.
+        if inner.ty.is_function() && inner.params.is_empty() {
+            inner.params = params;
+        }
+        Ok(inner)
+    }
+
+    /// Whether the next token is a parenthesis around a part of a declarator, and not the one
+    /// of a parameter list, which begins with a type or is empty.
+    fn opens_declarator(&self) -> bool {
+        let inside = self.peek_second();
+        self.at(Token::LParen) && *inside != Token::RParen && !self.starts_type(inside)
+    }
+
+    /// Skips the rest of what a parenthesis opened, and the one that closes it.
+    fn skip_to_closing(&mut self) -> Result<(), TinyErr> {
+        let span = *self.span();
+        let mut open = 1;
+        while open > 0 {
+            match self.advance().token {
+                Token::LParen => open += 1,
+                Token::RParen => open -= 1,
+                Token::Eof => return Err(TinyErr::at(span, "a parenthesis is not closed")),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The parameters or the array lengths behind a name, which make a function or an array
+    /// of `ty`.
+    fn parse_suffix(&mut self, ty: CType) -> Result<(CType, Vec<ParsedParam>), TinyErr> {
+        let span = *self.span();
+        if !self.at(Token::LParen) {
+            if self.at(Token::LBracket) && ty.is_function() {
+                return Err(TinyErr::at(span, "an array cannot hold functions"));
+            }
+            return Ok((self.parse_array_dims(ty)?, Vec::new()));
+        }
+        if ty.is_function() || ty.is_array() {
+            let msg = "a function cannot return a function or an array";
             return Err(TinyErr::at(span, msg));
         }
-        let name = self.expect_ident("identifier")?;
-        let (ty, params) = if self.at(Token::LParen) {
-            (ty, Some(self.parse_param_list()?))
-        } else {
-            (self.parse_array_dims(ty)?, None)
+        let (params, variadic) = self.parse_param_list()?;
+        let function = FunctionType {
+            ret: ty.unqualified().clone(),
+            params: params.iter().map(|param| param.ty.clone()).collect(),
+            variadic,
+            conv: CallConv::default(),
         };
-        self.parse_attributes(attributes)?;
-        Ok(Declarator {
-            name,
-            ty,
-            params,
-            span,
-        })
+        Ok((CType::Function(Box::new(function)), params))
     }
 
     /// `struct` or `union`, a tag, members, or both of the last two (6.7.2.1).
@@ -321,7 +413,7 @@ impl Parser {
             if self.at(Token::Colon) {
                 return Err(TinyErr::at(*self.span(), "bit-fields are not supported"));
             }
-            if declarator.params.is_some() {
+            if declarator.ty.is_function() {
                 return Err(TinyErr::at(
                     declarator.span,
                     "a member cannot be a function",
@@ -368,7 +460,7 @@ impl Parser {
 
     /// Parse a parenthesized parameter list (6.7.6.3): `(void)` for none,
     /// otherwise types each with an optional name, and an optional trailing
-    /// `...`. An array parameter is adjusted to a pointer. Returns the
+    /// `...`. An array or a function is adjusted to a pointer. Returns the
     /// parameters and whether the list ends in `...`.
     fn parse_param_list(&mut self) -> Result<(Vec<ParsedParam>, bool), TinyErr> {
         self.expect(Token::LParen)?;
@@ -401,23 +493,15 @@ impl Parser {
     }
 
     fn parse_param(&mut self, span: Span) -> Result<ParsedParam, TinyErr> {
-        let base = self.parse_specifiers()?.ty;
-        let ty = self.parse_pointers(base)?;
+        let specifiers = self.parse_specifiers()?;
+        let mut attributes = specifiers.attributes;
+        let declarator = self.parse_any_declarator(specifiers.ty, &mut attributes)?;
+        let name = Some(declarator.name).filter(|name| !name.is_empty());
+        let mut ty = declarator.ty.decay();
+        attributes.apply_conv(&mut ty, span)?;
         if ty == CType::Void {
             return Err(TinyErr::at(span, "a parameter cannot have type void"));
         }
-        if self.at(Token::LParen) {
-            let msg = "pointers to functions and to arrays are not supported";
-            return Err(TinyErr::at(span, msg));
-        }
-        let name = match self.peek().clone() {
-            Token::Ident(name) => {
-                self.advance();
-                Some(name)
-            }
-            _ => None,
-        };
-        let ty = self.parse_array_dims(ty)?.decay();
         if ty.is_volatile() {
             let msg = format!("volatile parameter {name:?} is not supported");
             return Err(TinyErr::at(span, msg));
@@ -433,16 +517,35 @@ impl Parser {
             return Ok((ty, None));
         }
         let init = self.parse_initializer()?;
+        let (ty, items) = self.initialized(ty, &init, span)?;
+        Ok((ty, Some(items)))
+    }
+
+    /// The braces of a compound literal of type `ty`, behind the parentheses (6.5.2.5).
+    pub(super) fn parse_compound_literal(&mut self, ty: CType) -> Result<Expr, TinyErr> {
+        let span = *self.span();
+        let init = self.parse_initializer()?;
+        let (ty, init) = self.initialized(ty, &init, span)?;
+        Ok(Expr::CompoundLiteral { ty, init })
+    }
+
+    /// What `init` puts where in an object of type `ty`, and the type with its length.
+    fn initialized(
+        &self,
+        ty: CType,
+        init: &Initializer,
+        span: Span,
+    ) -> Result<(CType, Vec<Item>), TinyErr> {
         self.structs().check_complete(&ty, span)?;
         let flattened = self.typing(|typing| {
             let is_struct = |expr: &SpannedExpr| typing.of(expr).is_some_and(|ty| ty.is_struct());
-            flatten(&ty, &init, typing.structs, &is_struct)
+            flatten(&ty, init, typing.structs, &is_struct)
         })?;
         let ty = match ty {
             CType::Array(elem, 0) => CType::Array(elem, flattened.length),
             ty => ty,
         };
-        Ok((ty, Some(flattened.items)))
+        Ok((ty, flattened.items))
     }
 
     fn parse_initializer(&mut self) -> Result<Initializer, TinyErr> {
@@ -495,7 +598,8 @@ impl Parser {
             let mut attributes = specifiers.attributes.clone();
             let declarator = self.parse_declarator(&specifiers.ty, &mut attributes)?;
             let Declarator { name, ty, span, .. } = declarator;
-            if declarator.params.is_some() || specifiers.storage == Storage::Extern {
+            let is_declared_only = ty.is_function() && specifiers.storage != Storage::Typedef;
+            if is_declared_only || specifiers.storage == Storage::Extern {
                 let msg = "a function or an extern variable is declared outside of functions";
                 return Err(TinyErr::at(span, msg));
             }
@@ -508,9 +612,9 @@ impl Parser {
                 Storage::Static => {
                     let global = format!("{name}.{}", self.unique());
                     self.declare(&name, Meaning::Static(global.clone()));
-                    self.scopes[0].insert(global.clone(), Meaning::Variable(ty.clone()));
+                    self.scopes[0].insert(global.clone(), Meaning::Declared(ty.clone()));
                     let (ty, init) = self.parse_initialized(ty)?;
-                    self.scopes[0].insert(global.clone(), Meaning::Variable(ty.clone()));
+                    self.scopes[0].insert(global.clone(), Meaning::Declared(ty.clone()));
                     self.structs().check_complete(&ty, span)?;
                     self.program.global_vars.push(GlobalVar {
                         name: global,
@@ -524,9 +628,9 @@ impl Parser {
                 }
                 _ => {
                     // In scope from here, its own initializer included (6.2.1p7).
-                    self.declare(&name, Meaning::Variable(ty.clone()));
+                    self.declare(&name, Meaning::Declared(ty.clone()));
                     let (ty, init) = self.parse_initialized(ty)?;
-                    self.declare(&name, Meaning::Variable(ty.clone()));
+                    self.declare(&name, Meaning::Declared(ty.clone()));
                     self.structs().check_complete(&ty, span)?;
                     if let CType::Array(_, 0) = ty {
                         let msg = format!("the array '{name}' has no length");
@@ -556,20 +660,11 @@ impl Parser {
             let mut attributes = specifiers.attributes.clone();
             let declarator = self.parse_declarator(&specifiers.ty, &mut attributes)?;
             if specifiers.storage == Storage::Typedef {
-                if declarator.params.is_some() {
-                    let msg = "a type of functions is not supported";
-                    return Err(TinyErr::at(declarator.span, msg));
-                }
                 self.declare(&declarator.name, Meaning::Type(declarator.ty));
             } else {
                 let ty = declarator.ty.clone();
-                let meaning = if declarator.params.is_some() {
-                    Meaning::Function(ty)
-                } else {
-                    Meaning::Variable(ty)
-                };
-                self.declare(&declarator.name, meaning);
-                if declarator.params.is_none() {
+                self.declare(&declarator.name, Meaning::Declared(ty));
+                if !declarator.ty.is_function() {
                     self.finish_global(declarator, attributes, &specifiers)?;
                 } else if specifiers.thread_local {
                     return Err(TinyErr::at(start, "a function cannot be thread-local"));
@@ -581,7 +676,7 @@ impl Parser {
                         let msg = "this attribute goes on the function's definition";
                         return Err(TinyErr::at(start, msg));
                     }
-                    let declared = declared_function(&declarator, &attributes, start);
+                    let declared = declared_function(&declarator, start);
                     self.program.extern_decls.push(declared);
                 }
             }
@@ -601,12 +696,12 @@ impl Parser {
         specifiers: &Specifiers,
     ) -> Result<(), TinyErr> {
         let Declarator { name, ty, span, .. } = declarator;
-        if attributes.noinline || attributes.naked || attributes.conv.is_some() {
+        if attributes.noinline || attributes.naked {
             let msg = "this attribute cannot be applied to a global variable";
             return Err(TinyErr::at(span, msg));
         }
         let (ty, init) = self.parse_initialized(ty)?;
-        self.declare(&name, Meaning::Variable(ty.clone()));
+        self.declare(&name, Meaning::Declared(ty.clone()));
         let thread_local = specifiers.thread_local;
         if specifiers.storage == Storage::Extern && init.is_none() {
             if attributes.placement != Placement::default() {
@@ -644,10 +739,10 @@ impl Parser {
         attributes: Attributes,
         span: Span,
     ) -> Result<(), TinyErr> {
-        let declared = declared_function(&declarator, &attributes, span);
+        let declared = declared_function(&declarator, span);
         // Only the caller's half is implemented. Naming the callee-side gap
         // here beats compiling a body whose `...` arguments it cannot read.
-        if declared.variadic {
+        if declared.ty.variadic {
             let msg = "variadic function definitions are not supported";
             return Err(TinyErr::at(span, msg));
         }
@@ -663,7 +758,7 @@ impl Parser {
             return Ok(());
         }
         let mut params = Vec::new();
-        for param in declarator.params.into_iter().flat_map(|(params, _)| params) {
+        for param in declarator.params {
             let msg = "a parameter of a function definition needs a name";
             let name = param.name.ok_or_else(|| TinyErr::at(param.span, msg))?;
             params.push((param.ty, name));
@@ -672,17 +767,17 @@ impl Parser {
         self.function.clone_from(&declarator.name);
         let body = self.in_scope(|parser| {
             for (ty, name) in &params {
-                parser.declare(name, Meaning::Variable(ty.clone()));
+                parser.declare(name, Meaning::Declared(ty.clone()));
             }
             parser.parse_block()
         })?;
         self.program.functions.push(FnDef {
             name: declarator.name,
-            return_type: declarator.ty,
+            return_type: declared.ty.ret,
             params,
             body,
             noinline: attributes.noinline,
-            conv: declared.conv,
+            conv: declared.ty.conv,
             placement: attributes.placement,
             span,
             body_span,
@@ -718,15 +813,13 @@ impl Parser {
     }
 }
 
-/// What the callers of a function need to know of it.
-fn declared_function(declarator: &Declarator, attributes: &Attributes, span: Span) -> ExternDecl {
-    let (params, variadic) = declarator.params.as_ref().expect("it is a function");
+fn declared_function(declarator: &Declarator, span: Span) -> ExternDecl {
+    let CType::Function(ty) = &declarator.ty else {
+        unreachable!("'{}' is a function", declarator.name);
+    };
     ExternDecl {
         name: declarator.name.clone(),
-        return_type: declarator.ty.clone(),
-        params: params.iter().map(|param| param.ty.clone()).collect(),
-        variadic: *variadic,
-        conv: attributes.conv_with(params.len()),
+        ty: (**ty).clone(),
         span,
     }
 }

@@ -209,6 +209,7 @@ Source (C via tinyc)
   - `global_liveness.rs` -- Cross-block liveness for multi-block functions
 - `src/x86/` -- x86-64 encoding: registers, ABI, addressing modes, instruction encoding
 - `src/inline/` -- Function inlining pass
+  - `direct.rs` -- A call of a value that is known to be a function's address is made a call of that function first
 - `src/emit/` -- Machine-level passes and ELF emission
   - `peephole.rs` -- Per-block peephole over the lowered instructions
   - `const_mul.rs` -- `imul` by a constant as `lea`, or as `mov; shl; sub` in a latency-bound loop (`BLITZ_PASSES=-const-mul`)

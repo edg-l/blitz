@@ -1,3 +1,5 @@
+use smallvec::{SmallVec, smallvec};
+
 use super::machine_code::AsmOp;
 use super::source::Line;
 use crate::egraph::extract::VReg;
@@ -9,6 +11,47 @@ use crate::x86::inst::AluOp;
 
 pub type Symbol = String;
 pub type BlockId = u32;
+
+/// What a call calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Callee {
+    /// The function of this name.
+    Symbol(Symbol),
+    /// The function whose address this value is.
+    Value(EffOperand),
+}
+
+impl Callee {
+    pub fn symbol(&self) -> Option<&Symbol> {
+        match self {
+            Callee::Symbol(name) => Some(name),
+            Callee::Value(_) => None,
+        }
+    }
+
+    pub fn value(&self) -> Option<&EffOperand> {
+        match self {
+            Callee::Symbol(_) => None,
+            Callee::Value(address) => Some(address),
+        }
+    }
+
+    pub fn value_mut(&mut self) -> Option<&mut EffOperand> {
+        match self {
+            Callee::Symbol(_) => None,
+            Callee::Value(address) => Some(address),
+        }
+    }
+}
+
+impl std::fmt::Display for Callee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Callee::Symbol(name) => write!(f, "{name}"),
+            Callee::Value(address) => write!(f, "*{:?}", address.class()),
+        }
+    }
+}
 
 /// One block argument after linearization has chosen its storage.
 ///
@@ -397,13 +440,13 @@ pub enum EffectfulOp {
         line: Line,
     },
 
-    /// Call a named function with the given argument e-classes.
+    /// Call a function with the given argument e-classes.
     /// `arg_tys` lists the types of the arguments (determines ABI register assignment).
     /// `ret_tys` lists the types of the return values.
     /// `results` holds the e-graph ClassIds of the `Op::CallResult` nodes that
     /// represent the return values in the pure-op world (one per ret_ty).
     Call {
-        func: Symbol,
+        callee: Callee,
         args: Vec<EffOperand>,
         arg_tys: Vec<Type>,
         ret_tys: Vec<Type>,
@@ -466,8 +509,18 @@ impl EffectfulOp {
                 args.iter().map(EffOperand::class).for_each(&mut f);
                 result.iter().map(EffOperand::class).for_each(&mut f);
             }
-            EffectfulOp::Call { args, results, .. } => {
+            EffectfulOp::Call {
+                callee,
+                args,
+                results,
+                ..
+            } => {
                 args.iter().map(EffOperand::class).for_each(&mut f);
+                callee
+                    .value()
+                    .map(EffOperand::class)
+                    .into_iter()
+                    .for_each(&mut f);
                 results.iter().map(EffOperand::class).for_each(&mut f);
             }
             EffectfulOp::Branch {
@@ -510,8 +563,15 @@ impl EffectfulOp {
                     .map(EffOperand::class_mut)
                     .for_each(&mut f);
             }
-            EffectfulOp::Call { args, results, .. } => {
+            EffectfulOp::Call {
+                callee,
+                args,
+                results,
+                ..
+            } => {
                 args.iter_mut().map(EffOperand::class_mut).for_each(&mut f);
+                let address = callee.value_mut().map(EffOperand::class_mut);
+                address.into_iter().for_each(&mut f);
                 results
                     .iter_mut()
                     .map(EffOperand::class_mut)
@@ -533,6 +593,23 @@ impl EffectfulOp {
                 if let Some(v) = val {
                     f(v.class_mut());
                 }
+            }
+        }
+    }
+
+    /// The values a load, a store, a call or a [`SyncOp`] reads, in the order of its roles: an
+    /// address before what is stored there, and a call's arguments before the address it calls.
+    /// Empty for a terminator.
+    ///
+    /// Exhaustive for the reason [`Self::for_each_class_id`] is.
+    pub fn reads(&self) -> SmallVec<[&EffOperand; 4]> {
+        match self {
+            EffectfulOp::Load { addr, .. } => smallvec![addr],
+            EffectfulOp::Store { addr, val, .. } => smallvec![addr, val],
+            EffectfulOp::Sync { args, .. } => args.iter().collect(),
+            EffectfulOp::Call { callee, args, .. } => args.iter().chain(callee.value()).collect(),
+            EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
+                smallvec![]
             }
         }
     }

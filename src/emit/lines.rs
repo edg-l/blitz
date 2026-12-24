@@ -106,6 +106,7 @@ fn acts(inst: &MachInst) -> bool {
                 | MachInst::Jcc { .. }
                 | MachInst::Ret
                 | MachInst::TailCallDirect { .. }
+                | MachInst::TailCallIndirect { .. }
         )
 }
 

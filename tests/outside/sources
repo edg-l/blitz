@@ -1,4 +1,5 @@
 # The programs tests/run_outside.sh compiles: a name, where it is from, and the commit.
+coremark https://github.com/eembc/coremark 96a71e474305e2ba177bcc5427a46f5429582bc8
 crypto-algorithms https://github.com/B-Con/crypto-algorithms cfbde48414baacf51fc7c74f275190881f037d32
 fastlz https://github.com/ariya/FastLZ b1342dabcf5257ab303743c9332fe75e9147a011
 heatshrink https://github.com/atomicobject/heatshrink 7d419e1fa4830d0b919b9b6a91fe2fb786cf3280
@@ -7,4 +8,5 @@ monocypher https://github.com/LoupVaillant/Monocypher 00264d3760640524f3a542d5f1
 qoi https://github.com/phoboslab/qoi ffb2d2cb74a1de60819b21b939f7209aa53e91c1
 siphash https://github.com/veorq/SipHash 32d067603b93b47828700880649198e0bfbbcffa
 tiny-aes https://github.com/kokke/tiny-AES-c 23856752fbd139da0b8ca6e471a13d5bcc99a08d
+tinyexpr https://github.com/codeplea/tinyexpr ba2e32bbcc2d1e644a7e132d24c2f542821cabe0
 tweetnacl https://github.com/dominictarr/tweetnacl dc70db6d4c0659294c1bbb374166382945b73c1b

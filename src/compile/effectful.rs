@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use crate::egraph::extract::VReg;
 use crate::ir::Type;
-use crate::ir::effectful::{EffOperand, EffectfulOp, FoldedBase, SyncOp};
+use crate::ir::effectful::{Callee, EffOperand, EffectfulOp, FoldedBase, Symbol, SyncOp};
 use crate::ir::machine_code::AsmOp;
 use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
-    ArgLoc, ArgSrc, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR, sequentialize_copies,
-    setup_call_args,
+    ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, FP_RETURN_REG, GPR_RETURN_REG, SCRATCH_GPR,
+    sequentialize_copies, setup_call_args,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, MachInst, OpSize, Operand};
@@ -53,6 +53,28 @@ struct Site<'a> {
     op: &'a EffectfulOp,
     at: SchedulePos,
     schedule: &'a [ScheduledInst],
+}
+
+/// What a call instruction names.
+#[derive(Clone, Copy)]
+enum CallTarget<'a> {
+    Symbol(&'a Symbol),
+    /// The register that holds the callee's address before the arguments are set up, and the
+    /// one that holds it at the call.
+    Address {
+        from: Reg,
+        at_call: Reg,
+    },
+}
+
+impl CallTarget<'_> {
+    /// The copy to make along with those of the arguments.
+    fn copy(self) -> Option<(Reg, Reg)> {
+        match self {
+            CallTarget::Symbol(_) => None,
+            CallTarget::Address { from, at_call } => Some((from, at_call)),
+        }
+    }
 }
 
 /// Lowers a load, store or call. `at` is where the barrier is that stands for it.
@@ -319,7 +341,7 @@ impl Site<'_> {
 
     fn call(&self, tail_call: Option<TailCall>) -> Result<Vec<MachInst>, CompileError> {
         let EffectfulOp::Call {
-            func: callee,
+            callee,
             arg_tys,
             ret_tys,
             conv,
@@ -330,8 +352,27 @@ impl Site<'_> {
             return Err(self.error("not a call"));
         };
         let locs = conv.assign_args(arg_tys);
-        let mut insts =
-            setup_call_args(*conv, arg_tys, &self.argument_sources(&locs)?, SCRATCH_GPR);
+        // The setup writes the registers of the arguments, and those a variadic callee is told
+        // of its arguments in. The epilogue before a tail call restores the callee-saved ones.
+        let is_overwritten = |reg: Reg| {
+            locs.contains(&ArgLoc::Reg(reg))
+                || tail_call.is_some() && !conv.caller_saved().contains(reg)
+                || *variadic && (reg == Reg::RAX || conv.int_args().contains(&reg))
+        };
+        let target = match callee {
+            Callee::Symbol(name) => CallTarget::Symbol(name),
+            Callee::Value(_) => {
+                let from = self.role_reg(locs.len(), "the address it calls")?;
+                let at_call = if is_overwritten(from) {
+                    CALLEE_GPR
+                } else {
+                    from
+                };
+                CallTarget::Address { from, at_call }
+            }
+        };
+        let sources = self.argument_sources(&locs)?;
+        let mut insts = setup_call_args(*conv, arg_tys, &sources, target.copy(), SCRATCH_GPR);
         let mut reads: Vec<Reg> = locs
             .iter()
             .filter_map(|l| match l {
@@ -354,9 +395,15 @@ impl Site<'_> {
                 return Ok(insts);
             }
             Some(TailCall::Other) => {
-                insts.push(MachInst::TailCallDirect {
-                    target: callee.clone(),
-                    reads,
+                insts.push(match target {
+                    CallTarget::Symbol(name) => MachInst::TailCallDirect {
+                        target: name.clone(),
+                        reads,
+                    },
+                    CallTarget::Address { at_call, .. } => MachInst::TailCallIndirect {
+                        target: Operand::Reg(at_call),
+                        reads,
+                    },
                 });
                 return Ok(insts);
             }
@@ -366,10 +413,17 @@ impl Site<'_> {
         if *variadic {
             insts.extend(self.variadic_setup(*conv, &locs, &mut reads));
         }
-        insts.push(MachInst::CallDirect {
-            target: callee.clone(),
-            conv: *conv,
-            reads,
+        insts.push(match target {
+            CallTarget::Symbol(name) => MachInst::CallDirect {
+                target: name.clone(),
+                conv: *conv,
+                reads,
+            },
+            CallTarget::Address { at_call, .. } => MachInst::CallIndirect {
+                target: Operand::Reg(at_call),
+                conv: *conv,
+                reads,
+            },
         });
 
         let stack_bytes = conv.stack_arg_bytes(arg_tys);

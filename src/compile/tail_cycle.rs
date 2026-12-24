@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::inline::callgraph::build_call_graph;
 use crate::inline::transform::inline_tail_call;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
 use crate::trace;
 
@@ -104,8 +104,9 @@ fn next_call(func: &Function, cycle: &BTreeSet<String>) -> Option<(usize, String
     blocks
         .flat_map(|(b, block)| block.ops.iter().map(move |op| (b, op)))
         .find_map(|(b, op)| match op {
-            EffectfulOp::Call { func: callee, .. } if cycle.contains(callee) => {
-                Some((b, callee.clone()))
+            EffectfulOp::Call { callee, .. } => {
+                let name = callee.symbol().filter(|name| cycle.contains(*name))?;
+                Some((b, name.clone()))
             }
             _ => None,
         })
@@ -117,7 +118,7 @@ fn is_tail_call(func: &Function, block: usize, callee: &Function) -> bool {
     let [
         ..,
         EffectfulOp::Call {
-            func: name,
+            callee: Callee::Symbol(name),
             arg_tys,
             ret_tys,
             results,

@@ -1,4 +1,5 @@
 pub mod callgraph;
+mod direct;
 pub mod remap;
 pub mod transform;
 
@@ -14,6 +15,7 @@ use callgraph::{
     addresses_taken, build_call_graph, count_callers, is_recursive, should_inline,
     topological_order,
 };
+use direct::name_callees;
 use transform::inline_call_site;
 
 /// Inline function calls across a module, then eliminate dead functions.
@@ -30,7 +32,7 @@ pub fn inline_module(
         return;
     }
 
-    let call_graph = build_call_graph(functions);
+    let mut call_graph = build_call_graph(functions);
     let all_names: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
     let order = topological_order(&call_graph, &all_names);
 
@@ -57,12 +59,20 @@ pub fn inline_module(
             }
             rescan += 1;
 
+            // What was inlined last may be handed the function it is to call.
+            let named = name_callees(functions, caller_idx, &func_names);
+            call_graph
+                .entry(func_name.clone())
+                .or_default()
+                .extend(named);
+
             // Scan blocks for a Call op to inline.
             let mut found = None;
             for (block_idx, block) in functions[caller_idx].blocks.iter().enumerate() {
                 for (op_idx, op) in block.ops.iter().enumerate() {
-                    if let crate::ir::effectful::EffectfulOp::Call { func, .. } = op
-                        && let Some(&callee_idx) = func_names.get(func)
+                    if let crate::ir::effectful::EffectfulOp::Call { callee, .. } = op
+                        && let Some(&callee_idx) =
+                            callee.symbol().and_then(|name| func_names.get(name))
                     {
                         if callee_idx == caller_idx {
                             continue; // self-recursion

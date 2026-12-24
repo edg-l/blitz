@@ -1,0 +1,15 @@
+The address to call stays in a register that an argument is moved to.
+check: bash tests/run_abi.sh
+
+--- a/src/compile/effectful.rs
++++ b/src/compile/effectful.rs
+@@ -355,8 +355,7 @@ impl Site<'_> {
+         // The setup writes the registers of the arguments, and those a variadic callee is told
+         // of its arguments in. The epilogue before a tail call restores the callee-saved ones.
+         let is_overwritten = |reg: Reg| {
+-            locs.contains(&ArgLoc::Reg(reg))
+-                || tail_call.is_some() && !conv.caller_saved().contains(reg)
++            tail_call.is_some() && !conv.caller_saved().contains(reg)
+                 || *variadic && (reg == Reg::RAX || conv.int_args().contains(&reg))
+         };
+         let target = match callee {

@@ -22,9 +22,20 @@ pub enum CType {
     Ptr(Box<CType>),
     Struct(String),
     Array(Box<CType>, usize),
+    Function(Box<FunctionType>),
     /// A volatile scalar. Only an object has this type, as a declaration or a
     /// pointer's target: reading it yields the unqualified type (C17 6.3.2.1p2).
     Volatile(Box<CType>),
+}
+
+/// What the callers of a function have to know of it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FunctionType {
+    pub ret: CType,
+    pub params: Vec<CType>,
+    /// Declared with a trailing `...`, for whose arguments there is no type to convert to.
+    pub variadic: bool,
+    pub conv: CallConv,
 }
 
 impl CType {
@@ -52,7 +63,7 @@ impl CType {
             CType::Double => Some(Type::F64),
             CType::Ptr(_) => Some(Type::I64),
             CType::Struct(_) => None,
-            CType::Array(_, _) => None,
+            CType::Array(_, _) | CType::Function(_) => None,
         }
     }
 
@@ -66,12 +77,16 @@ impl CType {
             CType::Long | CType::ULong | CType::Double | CType::Ptr(_) => 64,
             CType::Struct(_) => panic!("use StructRegistry::byte_size()"),
             CType::Array(_, _) => panic!("use array_total_byte_size()"),
+            CType::Function(_) => panic!("a function has no size"),
         }
     }
 
     /// The width of a scalar, and `None` for anything else.
     pub fn bit_width_if_scalar(&self) -> Option<u32> {
-        let is_scalar = !matches!(self, CType::Void | CType::Struct(_) | CType::Array(..));
+        let is_scalar = !matches!(
+            self,
+            CType::Void | CType::Struct(_) | CType::Array(..) | CType::Function(_)
+        );
         is_scalar.then(|| self.bit_width())
     }
 
@@ -99,6 +114,7 @@ impl CType {
                 | CType::Ptr(_)
                 | CType::Struct(_)
                 | CType::Array(_, _)
+                | CType::Function(_)
                 | CType::Volatile(_)
         )
     }
@@ -122,6 +138,10 @@ impl CType {
         matches!(self, CType::Array(_, _))
     }
 
+    pub fn is_function(&self) -> bool {
+        matches!(self, CType::Function(_))
+    }
+
     pub fn array_element(&self) -> &CType {
         match self {
             CType::Array(elem, _) => elem,
@@ -136,10 +156,12 @@ impl CType {
         }
     }
 
-    /// Array-to-pointer decay: Array(elem, _) -> Ptr(elem), non-array unchanged.
+    /// The type of the value of an expression of this type: an array gives a pointer to its
+    /// first element and a function a pointer to itself (C17 6.3.2.1p3-4).
     pub fn decay(&self) -> CType {
         match self {
             CType::Array(elem, _) => CType::Ptr(elem.clone()),
+            CType::Function(_) => CType::Ptr(Box::new(self.clone())),
             other => other.clone(),
         }
     }
@@ -183,6 +205,7 @@ impl CType {
             CType::Double => panic!("rank() called on double type"),
             CType::Struct(_) => panic!("rank() called on struct type"),
             CType::Array(_, _) => panic!("rank() called on array type"),
+            CType::Function(_) => panic!("rank() called on function type"),
         }
     }
 
@@ -302,12 +325,7 @@ impl IntConst {
 
 pub struct ExternDecl {
     pub name: String,
-    pub return_type: CType,
-    pub params: Vec<CType>,
-    /// Declared with a trailing `...`. Only the caller's half is supported:
-    /// defining a variadic function is a parse error.
-    pub variadic: bool,
-    pub conv: CallConv,
+    pub ty: FunctionType,
     pub span: Span,
 }
 
@@ -507,8 +525,9 @@ pub enum Expr {
         op: UnaryOp,
         expr: Box<SpannedExpr>,
     },
+    /// A call of a function, or of what the compiler has built in under a function's name.
     Call {
-        name: String,
+        callee: Box<SpannedExpr>,
         args: Vec<SpannedExpr>,
     },
     Cast {
@@ -516,6 +535,11 @@ pub enum Expr {
         expr: Box<SpannedExpr>,
     },
     Sizeof(CType),
+    /// `(type){...}`: an object of its own with what is in the braces (C17 6.5.2.5).
+    CompoundLiteral {
+        ty: CType,
+        init: Vec<Item>,
+    },
     Index {
         base: Box<SpannedExpr>,
         index: Box<SpannedExpr>,

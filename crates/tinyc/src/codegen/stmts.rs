@@ -5,7 +5,7 @@ use blitzgen::ir::function::{Function, StackSlot};
 use blitzgen::ir::types::Type;
 
 use crate::addr_analysis::find_addressed_vars;
-use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
+use crate::ast::{CType, FnDef, FunctionType, SpannedExpr, Stmt};
 use crate::error::TinyErr;
 use crate::layout::StructRegistry;
 
@@ -15,7 +15,7 @@ use super::{FnCtx, Global, LoopContext, err};
 
 pub(super) fn compile_fn(
     fn_def: &FnDef,
-    fn_sigs: &HashMap<String, super::FnSig>,
+    fn_sigs: &HashMap<String, FunctionType>,
     struct_registry: &StructRegistry,
     global_types: &HashMap<String, Global>,
     strings: &mut super::StringPool,

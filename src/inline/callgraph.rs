@@ -13,8 +13,8 @@ pub fn build_call_graph(functions: &[Function]) -> BTreeMap<String, BTreeSet<Str
         callees.extend(func.machine_code_symbols().cloned());
         for block in &func.blocks {
             for op in &block.ops {
-                if let EffectfulOp::Call { func: callee, .. } = op {
-                    callees.insert(callee.clone());
+                if let EffectfulOp::Call { callee, .. } = op {
+                    callees.extend(callee.symbol().cloned());
                 }
             }
         }

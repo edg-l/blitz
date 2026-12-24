@@ -172,17 +172,12 @@ fn collect_consumed_class_ids(
     for block in &func.blocks {
         for op in &block.ops {
             match op {
-                EffectfulOp::Load { addr, .. } => {
-                    // addr is an input; result is an output (not seeded)
-                    seeds.push(addr.class());
-                }
-                EffectfulOp::Store { addr, val, .. } => {
-                    seeds.push(addr.class());
-                    seeds.push(val.class());
-                }
-                EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
-                    // args are inputs; results are outputs (not seeded)
-                    seeds.extend(args.iter().map(EffOperand::class));
+                // What they produce is not seeded.
+                EffectfulOp::Load { .. }
+                | EffectfulOp::Store { .. }
+                | EffectfulOp::Sync { .. }
+                | EffectfulOp::Call { .. } => {
+                    seeds.extend(op.reads().into_iter().map(EffOperand::class));
                 }
                 EffectfulOp::Branch {
                     cond,
@@ -302,9 +297,9 @@ pub(super) fn pure_functions(functions: &[Function]) -> BTreeSet<String> {
             }
             let impure = func.blocks.iter().flat_map(|b| &b.ops).any(|op| match op {
                 EffectfulOp::Store { .. } | EffectfulOp::Sync { .. } => true,
-                EffectfulOp::Call { func: callee, .. } => {
-                    !defined.contains(callee.as_str()) || !pure.contains(callee.as_str())
-                }
+                EffectfulOp::Call { callee, .. } => callee
+                    .symbol()
+                    .is_none_or(|name| !defined.contains(name.as_str()) || !pure.contains(name)),
                 EffectfulOp::Load { .. }
                 | EffectfulOp::Branch { .. }
                 | EffectfulOp::Jump { .. }
@@ -370,14 +365,12 @@ pub(super) fn eliminate_dead_pure_calls(
     for (bi, block) in func.blocks.iter().enumerate() {
         for (oi, op) in block.ops.iter().enumerate() {
             let EffectfulOp::Call {
-                func: callee,
-                results,
-                ..
+                callee, results, ..
             } = op
             else {
                 continue;
             };
-            if !pure.contains(callee.as_str()) {
+            if callee.symbol().is_none_or(|name| !pure.contains(name)) {
                 continue;
             }
             if results

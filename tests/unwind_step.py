@@ -48,6 +48,13 @@ def interrupted(frame):
     return {"pc": words[0], "rsp": words[3], **{r: register(frame, r) for r in EVERY}}
 
 
+def target(frame, operand):
+    """The address that a call with this operand goes to: `0x401000 <f>` or `*%rcx`."""
+    if operand.startswith("*%"):
+        return register(frame, operand[2:])
+    return int(operand, 16)
+
+
 def own_sections():
     """The address ranges of the program's sections, except for the linker's own code. A
     line of a library's section ends in the library's name."""
@@ -99,7 +106,7 @@ def main():
                 break  # Out of main.
             calls.pop()
         elif words[0] == "call":
-            if not is_own(int(words[1], 16)):
+            if not is_own(target(frame, words[1])):
                 gdb.execute("nexti", to_string=True)
                 continue
             after = {"pc": pc + inst["length"], "rsp": register(frame, "rsp")}

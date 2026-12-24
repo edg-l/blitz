@@ -16,7 +16,7 @@ pub(super) struct SourceTypes {
 }
 
 impl SourceTypes {
-    /// The id of an object type, which is described with all it is made of.
+    /// The id of the type of an object or a function, which is described with all it is made of.
     pub(super) fn id(&mut self, ty: &CType, structs: &StructRegistry) -> SourceTypeId {
         if let Some(&id) = self.ids.get(ty) {
             return id;
@@ -50,6 +50,18 @@ impl SourceTypes {
                 return SourceType::Array {
                     element: self.id(element, structs),
                     count: *count as u32,
+                };
+            }
+            CType::Function(function) => {
+                let ret = Some(&function.ret).filter(|ret| **ret != CType::Void);
+                return SourceType::Function {
+                    ret: ret.map(|ret| self.id(ret, structs)),
+                    params: function
+                        .params
+                        .iter()
+                        .map(|param| self.id(param, structs))
+                        .collect(),
+                    variadic: function.variadic,
                 };
             }
             CType::Volatile(ty) => return SourceType::Volatile(self.id(ty, structs)),

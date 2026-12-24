@@ -54,7 +54,8 @@ pub(super) fn assign_param_vregs_from_map(
 /// push's source from memory when the allocator left the value in a slot -- so
 /// such a value needs no register at the call, which is what lets a call with
 /// more arguments than the machine has registers be allocated at all. The
-/// register-position arguments of the same call still need theirs.
+/// register-position arguments of the same call still need theirs, and so does the
+/// address of a callee that is a value.
 ///
 /// A VReg used at both kinds of position is excluded rather than handled: it has
 /// to be in a register at the call that wants it there, and one answer per VReg
@@ -71,6 +72,7 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
     for block in &func.blocks {
         for op in &block.ops {
             let EffectfulOp::Call {
+                callee,
                 args,
                 arg_tys,
                 conv,
@@ -79,6 +81,7 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
             else {
                 continue;
             };
+            in_reg.extend(callee.value().and_then(EffOperand::vreg));
             for (arg, loc) in args.iter().zip(conv.assign_args(arg_tys).iter()) {
                 if let Some(vreg) = arg.vreg() {
                     match loc {
@@ -224,6 +227,7 @@ pub(super) fn add_call_precolors_for_block(
 mod tests {
     use super::*;
     use crate::ir::call_conv::CallConv;
+    use crate::ir::effectful::Callee;
     use crate::ir::op::ClassId;
     use crate::ir::source::Line;
     use crate::ir::types::Type;
@@ -239,7 +243,7 @@ mod tests {
     /// One call, `arg_tys` integers unless `float_ret`, results in VReg 100.
     fn call(arg_count: u32, float_ret: bool) -> EffectfulOp {
         EffectfulOp::Call {
-            func: "callee".to_string(),
+            callee: Callee::Symbol("callee".to_string()),
             args: (0..arg_count).map(operand).collect(),
             arg_tys: vec![Type::I64; arg_count as usize],
             ret_tys: vec![if float_ret { Type::F64 } else { Type::I64 }],

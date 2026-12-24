@@ -1,7 +1,7 @@
 use crate::egraph::extract::{ClassVRegMap, ExtractionResult};
 use crate::egraph::unionfind::UnionFind;
 use crate::ir::call_conv::CallConv;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -282,14 +282,18 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             names.list(result.iter().map(|r| r.class()))
         ),
         EffectfulOp::Call {
-            func,
+            callee,
             args,
             results,
             conv,
             ..
         } => format!(
-            "call{} {func}({}) -> [{}]",
+            "call{} {}({}) -> [{}]",
             conv_name(*conv, " "),
+            match callee {
+                Callee::Symbol(name) => name.clone(),
+                Callee::Value(address) => format!("*{}", names.name(address.class())),
+            },
             names.list(args.iter().map(|a| a.class())),
             names.list(results.iter().map(|r| r.class()))
         ),

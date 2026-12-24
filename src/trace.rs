@@ -561,6 +561,7 @@ pub fn classify_copies(
             MachInst::CallDirect { .. }
                 | MachInst::CallIndirect { .. }
                 | MachInst::TailCallDirect { .. }
+                | MachInst::TailCallIndirect { .. }
         )
     };
     let is_arg_reg = |r: crate::x86::reg::Reg| {

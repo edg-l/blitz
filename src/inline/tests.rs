@@ -9,7 +9,8 @@ use crate::inline::callgraph::{
 use crate::inline::inline_module;
 use crate::inline::transform::inline_call_site;
 use crate::ir::builder::FunctionBuilder;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::call_conv::CallConv;
+use crate::ir::effectful::{Callee, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -461,4 +462,56 @@ fn test_single_caller_always_inlined() {
     assert!(should_inline(&callee, 1, &opts));
     // With multiple callers, should NOT inline (exceeds both thresholds)
     assert!(!should_inline(&callee, 2, &opts));
+}
+
+/// A caller of the address of `callee`, which passes one argument of type `arg`.
+fn call_of_address(callee: &str, arg: Type, conv: CallConv) -> Function {
+    let mut b = FunctionBuilder::new("main", &[], &[Type::I64]);
+    let address = b.global_addr(callee);
+    let arg = b.iconst(5, arg);
+    let results = b.call_value(address, &[arg], &[Type::I64], conv, false);
+    b.ret(Some(results[0]));
+    b.finalize().expect("caller finalize")
+}
+
+/// What `main` still calls once the module is inlined.
+fn calls_of_main(functions: Vec<Function>) -> Vec<Callee> {
+    let mut functions = functions;
+    inline_module(&mut functions, &inline_opts(), &BTreeSet::new());
+    let main = functions.iter().find(|f| f.name == "main").expect("main");
+    main.blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .filter_map(|op| match op {
+            EffectfulOp::Call { callee, .. } => Some(callee.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_call_of_a_known_address_is_inlined() {
+    let main = call_of_address("with_slots", Type::I64, CallConv::SysV);
+    assert!(calls_of_main(vec![build_with_slots(), main]).is_empty());
+}
+
+#[test]
+fn a_call_that_disagrees_with_the_function_stays_a_call_of_the_address() {
+    for main in [
+        call_of_address("with_slots", Type::I32, CallConv::SysV),
+        call_of_address("with_slots", Type::I64, CallConv::Win64),
+    ] {
+        let calls = calls_of_main(vec![build_with_slots(), main]);
+        assert!(matches!(calls[..], [Callee::Value(_)]), "{calls:?}");
+    }
+}
+
+#[test]
+fn a_call_of_an_external_address_is_named() {
+    let main = call_of_address("elsewhere", Type::I64, CallConv::SysV);
+    let calls = calls_of_main(vec![main]);
+    assert!(
+        matches!(&calls[..], [Callee::Symbol(name)] if name == "elsewhere"),
+        "{calls:?}"
+    );
 }

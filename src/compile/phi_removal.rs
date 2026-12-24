@@ -322,8 +322,14 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
                     addr.uncommit();
                     val.uncommit();
                 }
-                EffectfulOp::Call { args, results, .. } => args
+                EffectfulOp::Call {
+                    callee,
+                    args,
+                    results,
+                    ..
+                } => args
                     .iter_mut()
+                    .chain(callee.value_mut())
                     .chain(results.iter_mut())
                     .for_each(EffOperand::uncommit),
                 EffectfulOp::Sync { args, result, .. } => args
@@ -455,7 +461,7 @@ mod tests {
     use crate::egraph::extract::{ClassVRegMap, VRegInst};
     use crate::ir::Type;
     use crate::ir::call_conv::CallConv;
-    use crate::ir::effectful::Symbol;
+    use crate::ir::effectful::Callee;
     use crate::ir::function::BasicBlock;
     use crate::ir::source::Line;
     use crate::test_utils::{function, ret};
@@ -497,7 +503,7 @@ mod tests {
 
     fn call(results: usize) -> EffectfulOp {
         EffectfulOp::Call {
-            func: Symbol::from("g"),
+            callee: Callee::Symbol("g".to_string()),
             args: vec![],
             arg_tys: vec![],
             ret_tys: vec![Type::I64; results],

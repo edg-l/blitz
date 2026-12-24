@@ -44,6 +44,10 @@ pub fn return_reg(ty: &Type) -> Reg {
 /// reserved alongside it.
 pub const SCRATCH_GPR: Reg = Reg::R11;
 
+/// Where the address of a callee goes when it is in a register that the call's arguments
+/// overwrite. No convention passes an argument there or has it preserved.
+pub const CALLEE_GPR: Reg = Reg::R10;
+
 /// Every register a value can cross a call in, or be lost in.
 const ALL_BUT_RSP: RegSet = RegSet::of(&ALL_REGS).difference(RegSet::of(&[Reg::RSP]));
 
@@ -807,6 +811,8 @@ pub enum ArgSrc {
 /// Returns a `Vec<MachInst>` that should be emitted immediately before the
 /// CALL instruction.  Stack arguments are pushed right-to-left.
 ///
+/// `address` is a copy to make with those of the arguments, of the address to call.
+///
 /// A register-position argument given as [`ArgSrc::Mem`] is a bug in the caller
 /// rather than a shape to handle: the allocator is what decides where a value
 /// lives, and it is told that those positions need a register.
@@ -814,6 +820,7 @@ pub fn setup_call_args(
     conv: CallConv,
     arg_types: &[Type],
     arg_srcs: &[ArgSrc],
+    address: Option<(Reg, Reg)>,
     temp: Reg,
 ) -> Vec<MachInst> {
     assert_eq!(arg_types.len(), arg_srcs.len());
@@ -919,8 +926,10 @@ pub fn setup_call_args(
             let ArgSrc::Reg(src) = *src else {
                 panic!("setup_call_args: register-position argument for {dst:?} is in memory")
             };
-            if src != dst { Some((src, dst)) } else { None }
+            Some((src, dst))
         })
+        .chain(address)
+        .filter(|(src, dst)| src != dst)
         .collect();
 
     // Sequentialize register copies to handle cycles.

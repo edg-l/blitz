@@ -113,10 +113,10 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** `tests/run_outside.sh` checks what 14 of them print, not how fast. Every number above
+7. **Programs that are not ours.** `tests/run_outside.sh` checks what 16 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
-  enough with an argument, against gcc and clang, as a ranking of its own. More programs need what tinyc lacks: pointers
-  to functions first (tinyexpr, CoreMark), then bit-fields, compound literals and structs as results. A `switch` is
+  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. More programs need what
+  tinyc lacks: structs as results and struct parameters by the real convention, then bit-fields. A `switch` is
   compares by halves; a jump table is not there.
 
 8. **Vectorizer: what is left.** Legality is one rule

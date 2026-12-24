@@ -3,21 +3,15 @@
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
 use crate::layout::StructRegistry;
 
-/// What an identifier in an expression names.
-pub(crate) enum Named {
-    Variable(CType),
-    /// A function, which returns this.
-    Function(CType),
-}
-
 pub(crate) struct Typing<'a> {
     pub(crate) structs: &'a StructRegistry,
-    pub(crate) names: &'a dyn Fn(&str) -> Option<Named>,
+    /// The type of the variable or the function of a name.
+    pub(crate) names: &'a dyn Fn(&str) -> Option<CType>,
 }
 
 impl Typing<'_> {
-    /// The type of the object `expr` designates, or of its value. An array is not turned
-    /// into a pointer, which is how `sizeof` sees it (C17, section 6.3.2.1p3). Returns
+    /// The type of the object or function `expr` designates, or of its value. Neither an array
+    /// nor a function is turned into a pointer, which is how `sizeof` sees it (C17, section 6.3.2.1p3). Returns
     /// `None` for what does not type, and for what the compiler has built in.
     pub(crate) fn of(&self, expr: &SpannedExpr) -> Option<CType> {
         Some(match &expr.expr {
@@ -25,13 +19,10 @@ impl Typing<'_> {
             Expr::FloatLit(_, true) => CType::Float,
             Expr::FloatLit(_, false) => CType::Double,
             Expr::StringLit(bytes) => CType::Array(Box::new(CType::Char), bytes.len() + 1),
-            Expr::Var(name) => match (self.names)(name)? {
-                Named::Variable(ty) => ty,
-                Named::Function(_) => CType::Ptr(Box::new(CType::Void)),
-            },
-            Expr::Call { name, .. } => match (self.names)(name)? {
-                Named::Function(ret) => ret,
-                Named::Variable(_) => return None,
+            Expr::Var(name) => (self.names)(name)?,
+            Expr::Call { callee, .. } => match self.target_of(callee)? {
+                CType::Function(ty) => ty.ret,
+                _ => return None,
             },
             Expr::Index { base, .. } => self.target_of(base)?,
             Expr::FieldAccess { expr, field } => {
@@ -49,6 +40,7 @@ impl Typing<'_> {
             Expr::BinOp { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
             Expr::Cast { ty, .. } => ty.unqualified().clone(),
             Expr::Sizeof(_) => CType::ULong,
+            Expr::CompoundLiteral { ty, .. } => ty.clone(),
             Expr::Ternary {
                 then_expr,
                 else_expr,
@@ -69,7 +61,7 @@ impl Typing<'_> {
         })
     }
 
-    /// The type of the value of `expr`, which is never an array and has no qualifier.
+    /// The type of the value of `expr`, which is never an array or a function and has no qualifier.
     fn value(&self, expr: &SpannedExpr) -> Option<CType> {
         Some(self.of(expr)?.decay().unqualified().clone())
     }

@@ -45,7 +45,8 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
         Expr::UnaryOp { expr: inner, .. } => {
             walk_expr(inner, set);
         }
-        Expr::Call { args, .. } => {
+        Expr::Call { callee, args } => {
+            walk_expr(callee, set);
             for arg in args {
                 walk_expr(arg, set);
             }
@@ -54,6 +55,11 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
             walk_expr(inner, set);
         }
         Expr::Sizeof(_) => {}
+        Expr::CompoundLiteral { init, .. } => {
+            for item in init {
+                walk_expr(&item.value, set);
+            }
+        }
         Expr::Index { base, index } => {
             walk_expr(base, set);
             walk_expr(index, set);

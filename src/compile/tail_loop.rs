@@ -13,7 +13,7 @@
 
 use crate::egraph::egraph::EGraph;
 use crate::inline::remap::RemapContext;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, PureOp};
 use crate::trace;
@@ -49,7 +49,7 @@ fn is_self_tail_call(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> b
     let [
         ..,
         EffectfulOp::Call {
-            func: callee,
+            callee: Callee::Symbol(callee),
             arg_tys,
             results,
             variadic: false,

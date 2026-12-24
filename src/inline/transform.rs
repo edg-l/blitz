@@ -16,15 +16,11 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
     let mut ids = BTreeSet::new();
     for op in ops {
         match op {
-            EffectfulOp::Load { addr, .. } => {
-                ids.insert(addr.class());
-            }
-            EffectfulOp::Store { addr, val, .. } => {
-                ids.insert(addr.class());
-                ids.insert(val.class());
-            }
-            EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => {
-                ids.extend(args.iter().map(EffOperand::class));
+            EffectfulOp::Load { .. }
+            | EffectfulOp::Store { .. }
+            | EffectfulOp::Sync { .. }
+            | EffectfulOp::Call { .. } => {
+                ids.extend(op.reads().into_iter().map(EffOperand::class));
             }
             EffectfulOp::Branch {
                 cond,

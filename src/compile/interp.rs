@@ -36,7 +36,7 @@ use super::cfg::{DomOrder, compute_idom, compute_rpo};
 use crate::egraph::EGraph;
 use crate::egraph::egraph::NodeHasher;
 use crate::ir::condcode::CondCode;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
@@ -96,7 +96,8 @@ struct Outcome {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Event {
-    callee: String,
+    /// Its address, which [`symbol_address`] gives for a named function.
+    callee: u64,
     args: Vec<Value>,
     /// Digest of the memory the callee could read.
     memory: u64,
@@ -269,13 +270,18 @@ fn show(v: &Value) -> String {
     }
 }
 
+/// Where the function or the variable `name` is taken to be.
+fn symbol_address(name: &str) -> u64 {
+    GLOBAL_REGION + ((digest(&name) % (1 << 14)) << 30)
+}
+
 fn difference(want: &Outcome, got: &Outcome) -> String {
     for (i, (w, g)) in want.calls.iter().zip(&got.calls).enumerate() {
         if w != g {
             let line = |e: &Event| {
                 let args: Vec<String> = e.args.iter().map(show).collect();
                 format!(
-                    "{}({}) seeing memory {:x}",
+                    "{:#x}({}) seeing memory {:x}",
                     e.callee,
                     args.join(", "),
                     e.memory
@@ -635,7 +641,7 @@ impl<'a> Run<'a> {
                         ..
                     } => self.sync(*op, args, ty, result.as_ref())?,
                     EffectfulOp::Call {
-                        func: callee,
+                        callee,
                         args,
                         ret_tys,
                         results,
@@ -645,6 +651,18 @@ impl<'a> Run<'a> {
                         for a in args {
                             vals.push(self.need(a.class(), "a call's argument")?);
                         }
+                        let callee = match callee {
+                            Callee::Symbol(name) => symbol_address(name),
+                            Callee::Value(address) => {
+                                match self.need(address.class(), "the address a call goes to")? {
+                                    Value::Int(address) => address,
+                                    other => {
+                                        let why = format!("a call to {other:?}");
+                                        return Err(Stop::Wrong(why));
+                                    }
+                                }
+                            }
+                        };
                         self.call(callee, vals);
                         let n = self.calls.len();
                         for (i, (r, ty)) in results.iter().zip(ret_tys).enumerate() {
@@ -807,7 +825,7 @@ impl<'a> Run<'a> {
         self.hopeless.clear();
     }
 
-    fn call(&mut self, callee: &str, args: Vec<Value>) {
+    fn call(&mut self, callee: u64, args: Vec<Value>) {
         // Everything outside the stack, and the slots it was handed.
         let mut handed: Vec<(u64, u64)> = args
             .iter()
@@ -843,7 +861,7 @@ impl<'a> Run<'a> {
             }
         }
         self.calls.push(Event {
-            callee: callee.to_string(),
+            callee,
             args,
             memory: digest(&seen),
         });
@@ -1093,9 +1111,9 @@ impl<'a> Run<'a> {
             // Defined where the instruction runs.
             Op::Pseudo(PseudoOp::LoadResult(..) | PseudoOp::CallResult(..)) => None,
             Op::Pseudo(PseudoOp::StackAddr(slot)) => Some(Value::Int(self.shape.slot_base(*slot))),
-            Op::Pseudo(PseudoOp::GlobalAddr(name) | PseudoOp::ThreadLocalAddr(name, _)) => Some(
-                Value::Int(GLOBAL_REGION + ((digest(name) % (1 << 14)) << 30)),
-            ),
+            Op::Pseudo(PseudoOp::GlobalAddr(name) | PseudoOp::ThreadLocalAddr(name, _)) => {
+                Some(Value::Int(symbol_address(name)))
+            }
             op => {
                 let mut vals = Vec::with_capacity(node.children.len());
                 let mut widths = Vec::with_capacity(node.children.len());

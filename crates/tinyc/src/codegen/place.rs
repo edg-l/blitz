@@ -17,7 +17,7 @@ use super::{FnCtx, err};
 pub(super) enum Place {
     /// A scalar local whose address is never taken, held as an SSA variable.
     Local(Variable, CType),
-    /// An object in memory: a stack slot, a global, or anything reached
+    /// A function, or an object in memory: a stack slot, a global, or anything reached
     /// through a pointer. For a member of a struct, where in the struct it is.
     Memory(Value, CType, Option<Within>),
     /// A volatile scalar in memory, with its unqualified type.
@@ -76,6 +76,9 @@ impl<'b> FnCtx<'b> {
                         None => self.builder.global_addr(name),
                     };
                     Ok(Place::memory(address, &global.ty))
+                } else if let Some(function) = self.fn_signatures.get(name) {
+                    let ty = CType::Function(Box::new(function.clone()));
+                    Ok(Place::memory(self.builder.global_addr(name), &ty))
                 } else {
                     Err(err(span, format!("undefined variable '{name}'")))
                 }
@@ -119,26 +122,21 @@ impl<'b> FnCtx<'b> {
                 let pointee = self.pointee_of(&ptr_ty, inner.span, "operand of unary '*'")?;
                 Ok(Place::memory(ptr, &pointee))
             }
+            Expr::CompoundLiteral { ty, init } => {
+                let addr = self.compile_compound_literal(ty, init)?;
+                Ok(Place::memory(addr, ty))
+            }
             _ => Err(err(span, "expression is not an lvalue")),
         }
     }
 
-    /// Whether `name` is a function here, and no variable hides it.
-    pub(super) fn names_function(&self, name: &str) -> bool {
-        let is_variable = self.stack_slots.contains_key(name)
+    pub(super) fn names_variable(&self, name: &str) -> bool {
+        self.stack_slots.contains_key(name)
             || self.locals.contains_key(name)
-            || self.global_types.contains_key(name);
-        !is_variable && self.fn_signatures.contains_key(name)
+            || self.global_types.contains_key(name)
     }
 
-    /// The address of a function, which its name is where it is not called (C17 6.3.2.1p4).
-    /// There are no pointers to functions, so it has the type `void*`.
-    pub(super) fn function_address(&mut self, name: &str) -> (Value, CType) {
-        let address = self.builder.global_addr(name);
-        (address, CType::Ptr(Box::new(CType::Void)))
-    }
-
-    /// The type `ptr_ty` points to, which must be an object type.
+    /// The type `ptr_ty` points to, which must be an object or a function type.
     fn pointee_of(&self, ptr_ty: &CType, span: Span, what: &str) -> Result<CType, TinyErr> {
         match ptr_ty {
             CType::Ptr(inner) if **inner == CType::Void => {
@@ -150,12 +148,12 @@ impl<'b> FnCtx<'b> {
     }
 
     /// The value of a place, as an rvalue: an array decays to a pointer to its
-    /// first element and a struct is its address (C17 6.3.2.1p2-3); anything
+    /// first element, a function to a pointer to it and a struct is its address (C17 6.3.2.1p2-4); anything
     /// else is loaded.
     pub(super) fn load_place(&mut self, place: Place) -> (Value, CType) {
         match place {
             Place::Local(var, ty) => (self.builder.use_var(var), ty),
-            Place::Memory(addr, ty, _) if ty.is_array() => (addr, ty.decay()),
+            Place::Memory(addr, ty, _) if ty.is_array() || ty.is_function() => (addr, ty.decay()),
             Place::Memory(addr, ty, _) if ty.is_struct() => (addr, ty),
             place @ (Place::Memory(..) | Place::Volatile(..)) => {
                 let val = self.read_scalar(&place);
@@ -207,11 +205,6 @@ impl<'b> FnCtx<'b> {
         &mut self,
         inner: &SpannedExpr,
     ) -> Result<(Value, CType), TinyErr> {
-        if let Expr::Var(name) = &inner.expr
-            && self.names_function(name)
-        {
-            return Ok(self.function_address(name));
-        }
         match self.compile_place(inner)? {
             Place::Memory(addr, ty, _) => Ok((addr, CType::Ptr(Box::new(ty)))),
             Place::Volatile(addr, ty) => {
@@ -237,8 +230,8 @@ impl<'b> FnCtx<'b> {
     ) -> Result<(Value, CType), TinyErr> {
         let place = self.compile_place(target)?;
         let target_ty = place.ty().clone();
-        if target_ty.is_array() {
-            return Err(err(span, "array type is not assignable"));
+        if target_ty.is_array() || target_ty.is_function() {
+            return Err(err(span, "an array or a function is not assignable"));
         }
         if let CType::Struct(name) = &target_ty {
             let Place::Memory(dst, ..) = place else {
@@ -281,10 +274,10 @@ impl<'b> FnCtx<'b> {
     ) -> Result<(Value, CType), TinyErr> {
         let place = self.compile_place(target)?;
         let ty = place.ty().clone();
-        if ty.is_struct() || ty.is_array() {
+        if ty.is_struct() || ty.is_array() || ty.is_function() {
             return Err(err(
                 target.span,
-                "cannot increment or decrement a struct or array",
+                "cannot increment or decrement a struct, an array or a function",
             ));
         }
         let old = self.read_scalar(&place);

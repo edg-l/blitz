@@ -238,7 +238,7 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
         for op in &block.ops {
             match op {
                 EffectfulOp::Call {
-                    func: callee,
+                    callee,
                     conv: CallConv::Interrupt { .. },
                     ..
                 } => {
@@ -246,7 +246,7 @@ fn check_abi(func: &Function) -> Result<(), CompileError> {
                     return Err(error(why).in_block(block.id));
                 }
                 EffectfulOp::Call {
-                    func: callee,
+                    callee,
                     arg_tys,
                     ret_tys,
                     ..

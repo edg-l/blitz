@@ -116,6 +116,7 @@ impl StructRegistry {
     pub fn check_complete(&self, ty: &CType, span: Span) -> Result<(), TinyErr> {
         match ty {
             CType::Void => Err(TinyErr::at(span, "an object cannot have type void")),
+            CType::Function(_) => Err(TinyErr::at(span, "a function is not an object")),
             CType::Array(elem, _) => self.check_complete(elem, span),
             CType::Struct(name) if self.get(name).is_none() => {
                 Err(TinyErr::at(span, format!("unknown struct '{name}'")))

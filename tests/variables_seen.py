@@ -49,14 +49,16 @@ def text(value, lowest, follow=True):
 
 
 def kind(ty):
-    """A type by what it is and not by the names a `typedef` or an `enum` gives it, which
-    tinyc does not describe."""
+    """A type by what it is and not by the names a `typedef` or an `enum` gives it. Those
+    and `const` tinyc does not describe."""
     ty = ty.strip_typedefs()
     if ty.code == gdb.TYPE_CODE_ARRAY:
         return f"{kind(ty.target())} [{ty.range()[1] + 1}]"
     if ty.code == gdb.TYPE_CODE_PTR:
         return f"{kind(ty.target())} *"
-    return "enum" if is_enum(ty) else str(ty)
+    if ty.code == gdb.TYPE_CODE_FUNC:
+        return f"{kind(ty.target())} ({', '.join(kind(field.type) for field in ty.fields())})"
+    return "enum" if is_enum(ty) else str(ty).removeprefix("const ")
 
 
 def is_enum(ty):

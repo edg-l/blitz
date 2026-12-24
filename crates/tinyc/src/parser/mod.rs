@@ -7,12 +7,12 @@ use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::Placement;
 
 use crate::ast::{
-    CType, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, IntConst, NakedFn, Program,
+    CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, NakedFn, Program,
 };
 use crate::error::TinyErr;
 use crate::layout::StructRegistry;
 use crate::lexer::{Span, SpannedToken, Token};
-use crate::typing::{Named, Typing};
+use crate::typing::Typing;
 
 mod asm;
 mod declarations;
@@ -29,14 +29,25 @@ struct Attributes {
 }
 
 impl Attributes {
-    /// The calling convention of a function with `params` parameters. As in gcc, the
-    /// second one of an interrupt handler is the error code.
-    fn conv_with(&self, params: usize) -> CallConv {
-        match self.conv.unwrap_or_default() {
-            CallConv::Interrupt { .. } => CallConv::Interrupt {
-                error_code: params > 1,
-            },
-            conv => conv,
+    /// Gives `ty`, a function or a pointer to one, the calling convention that is named, if
+    /// one is.
+    fn apply_conv(&self, ty: &mut CType, span: Span) -> Result<(), TinyErr> {
+        let Some(conv) = self.conv else {
+            return Ok(());
+        };
+        match ty {
+            CType::Function(function) => {
+                function.conv = match conv {
+                    // As in gcc, the second parameter of a handler is the error code.
+                    CallConv::Interrupt { .. } => CallConv::Interrupt {
+                        error_code: function.params.len() > 1,
+                    },
+                    conv => conv,
+                };
+                Ok(())
+            }
+            CType::Ptr(target) => self.apply_conv(target, span),
+            _ => Err(TinyErr::at(span, "this attribute goes on a function")),
         }
     }
 }
@@ -49,9 +60,8 @@ enum Meaning {
     Constant(IntConst),
     /// A `static` variable of a function, which is the global variable of this name.
     Static(String),
-    Variable(CType),
-    /// A function, which returns this.
-    Function(CType),
+    /// A variable or a function of this type.
+    Declared(CType),
 }
 
 pub struct Parser {
@@ -99,8 +109,7 @@ impl Parser {
 
     fn typing<T>(&self, ask: impl FnOnce(Typing) -> T) -> T {
         let names = |name: &str| match self.meaning(name)? {
-            Meaning::Variable(ty) => Some(Named::Variable(ty.clone())),
-            Meaning::Function(ret) => Some(Named::Function(ret.clone())),
+            Meaning::Declared(ty) => Some(ty.clone()),
             _ => None,
         };
         ask(Typing {

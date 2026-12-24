@@ -96,14 +96,19 @@ impl Parser {
             let span = *self.span();
             let left = Box::new(lhs);
             let expr = match self.peek() {
-                Token::LBracket
+                Token::LParen
+                | Token::LBracket
                 | Token::Dot
                 | Token::Arrow
                 | Token::Increment
                 | Token::Decrement
                     if BP_POSTFIX > min_bp =>
                 {
-                    self.parse_postfix(left, span)?
+                    // A call is on the line of what it calls.
+                    let of_call = matches!(self.peek(), Token::LParen).then_some(left.span);
+                    let expr = self.parse_postfix(left, span)?;
+                    lhs = SpannedExpr::new(expr, of_call.unwrap_or(span));
+                    continue;
                 }
                 // Taken at the assignment level too, since an
                 // assignment-expression includes a conditional-expression.
@@ -158,6 +163,17 @@ impl Parser {
     /// Parses the postfix operator the parser stands at, applied to `base`.
     fn parse_postfix(&mut self, base: Box<SpannedExpr>, span: Span) -> Result<Expr, TinyErr> {
         Ok(match self.advance().token.clone() {
+            Token::LParen => {
+                let mut args = Vec::new();
+                while !self.at(Token::RParen) {
+                    args.push(self.parse_assignment_expr()?);
+                    if !self.eat(Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Token::RParen)?;
+                Expr::Call { callee: base, args }
+            }
             Token::LBracket => {
                 let index = Box::new(self.parse_expr()?);
                 self.expect(Token::RBracket)?;
@@ -278,21 +294,7 @@ impl Parser {
             }
             Token::Ident(name) => {
                 self.advance();
-                // Check for function call
-                if self.at(Token::LParen) {
-                    self.advance();
-                    let mut args = Vec::new();
-                    while !self.at(Token::RParen) {
-                        args.push(self.parse_assignment_expr()?);
-                        if self.at(Token::Comma) {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    self.expect(Token::RParen)?;
-                    Ok(SpannedExpr::new(Expr::Call { name, args }, span))
-                } else if let Some(order) = memory_order(&name) {
+                if let Some(order) = memory_order(&name) {
                     Ok(SpannedExpr::new(Expr::IntLit(IntConst::int(order)), span))
                 } else {
                     Ok(SpannedExpr::new(self.named(name), span))
@@ -304,6 +306,10 @@ impl Parser {
                     self.advance(); // consume '('
                     let ty = self.parse_type()?;
                     self.expect(Token::RParen)?;
+                    if self.at(Token::LBrace) {
+                        let literal = self.parse_compound_literal(ty)?;
+                        return Ok(SpannedExpr::new(literal, span));
+                    }
                     let expr = self.parse_expr_bp(BP_UNARY)?;
                     Ok(SpannedExpr::new(
                         Expr::Cast {

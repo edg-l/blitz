@@ -265,7 +265,7 @@ impl Verifier<'_> {
                 }
             }
             EffectfulOp::Call {
-                func,
+                callee,
                 args,
                 arg_tys,
                 ret_tys,
@@ -274,23 +274,26 @@ impl Verifier<'_> {
             } => {
                 if args.len() != arg_tys.len() {
                     self.error(format!(
-                        "{at}: Call '{func}' has {} args but {} arg types",
+                        "{at}: Call '{callee}' has {} args but {} arg types",
                         args.len(),
                         arg_tys.len()
                     ));
                 }
                 if results.len() != ret_tys.len() {
                     self.error(format!(
-                        "{at}: Call '{func}' has {} results but {} return types",
+                        "{at}: Call '{callee}' has {} results but {} return types",
                         results.len(),
                         ret_tys.len()
                     ));
                 }
                 for (i, arg) in args.iter().enumerate() {
-                    self.check_class(arg.class(), &format!("{at}: Call '{func}' arg {i}"));
+                    self.check_class(arg.class(), &format!("{at}: Call '{callee}' arg {i}"));
+                }
+                if let Some(address) = callee.value() {
+                    self.check_class(address.class(), &format!("{at}: Call '{callee}' address"));
                 }
                 for (i, res) in results.iter().enumerate() {
-                    self.check_class(res.class(), &format!("{at}: Call '{func}' result {i}"));
+                    self.check_class(res.class(), &format!("{at}: Call '{callee}' result {i}"));
                 }
             }
             EffectfulOp::Branch {
@@ -390,7 +393,7 @@ mod tests {
     use crate::test_utils::{jump, ret, ret_value};
 
     use crate::ir::builder::FunctionBuilder;
-    use crate::ir::effectful::{EffOperand, EffectfulOp};
+    use crate::ir::effectful::{Callee, EffOperand, EffectfulOp};
     use crate::ir::function::BasicBlock;
     use crate::ir::op::{Op, PureOp};
     use crate::regalloc::interference::VRegSet;
@@ -652,7 +655,7 @@ mod tests {
     fn detects_call_arity_mismatch() {
         let (mut func, egraph) = simple_function();
         let call = EffectfulOp::Call {
-            func: "g".to_string(),
+            callee: Callee::Symbol("g".to_string()),
             args: vec![EffOperand::Class(ClassId(0)), EffOperand::Class(ClassId(0))],
             arg_tys: vec![Type::I64],
             ret_tys: vec![],
@@ -1130,6 +1133,7 @@ pub(crate) fn block_leaders(insts: &[MachInst], labels: &BTreeMap<u32, usize>) -
                 | MachInst::Jcc { .. }
                 | MachInst::Ret
                 | MachInst::TailCallDirect { .. }
+                | MachInst::TailCallIndirect { .. }
         ) && i + 1 < insts.len()
         {
             set.insert(i + 1);
@@ -1172,7 +1176,8 @@ pub(crate) fn build_cfg(
                 }
             }
             // Control does not come back from either, so neither falls through.
-            MachInst::Ret | MachInst::TailCallDirect { .. } => {}
+            MachInst::Ret | MachInst::TailCallDirect { .. } | MachInst::TailCallIndirect { .. } => {
+            }
             _ => {
                 if b + 1 < blocks.len() {
                     succs[b].push(b + 1);

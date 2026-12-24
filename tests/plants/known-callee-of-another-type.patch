@@ -1,0 +1,13 @@
+A call of an address is made one by name whatever its types and convention.
+unit: inline::tests
+
+--- a/src/inline/direct.rs
++++ b/src/inline/direct.rs
+@@ -26,6 +26,7 @@ pub(super) fn name_callees(
+         };
+         if let Some(&index) = defined.get(&name)
+             && !agrees(op, &functions[index])
++            && false
+         {
+             continue;
+         }

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use blitzgen::emit::object::GlobalInfo;
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
-use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::function::{Function, Placement, StackSlot};
@@ -10,7 +9,7 @@ use blitzgen::ir::op::TlsModel;
 use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
-use crate::ast::{CType, NakedFn, Program};
+use crate::ast::{CType, FunctionType, NakedFn, Program};
 use crate::error::TinyErr;
 use crate::layout::StructRegistry;
 use crate::lexer::Span;
@@ -76,18 +75,6 @@ pub(super) struct StringPool {
     pub(super) next: usize,
 }
 
-/// A callee's declared interface, as the call site needs to see it.
-///
-/// A named struct rather than a tuple because the third field changes what the
-/// first two mean: past `params.len()` a variadic call has no declared type to
-/// convert to, and the default argument promotions apply instead.
-pub(super) struct FnSig {
-    pub(super) ret: CType,
-    pub(super) params: Vec<CType>,
-    pub(super) variadic: bool,
-    pub(super) conv: CallConv,
-}
-
 impl StringPool {
     /// The symbol of the string `bytes`, which is kept once with a null behind it.
     pub(super) fn label(&mut self, bytes: &[u8]) -> String {
@@ -116,13 +103,13 @@ impl Codegen {
         let mut source_globals = Vec::new();
 
         // Pre-scan all function signatures before codegen.
-        let mut fn_signatures: HashMap<String, FnSig> = HashMap::new();
+        let mut fn_signatures: HashMap<String, FunctionType> = HashMap::new();
 
         // Register extern declarations so they are callable with type-checking.
         for ext in &program.extern_decls {
             // Code of another compiler would look for a struct elsewhere.
             let is_defined = program.functions.iter().any(|func| func.name == ext.name);
-            for param_ty in &ext.params {
+            for param_ty in &ext.ty.params {
                 if param_ty.is_struct() && !is_defined {
                     return Err(err(
                         ext.span,
@@ -133,15 +120,7 @@ impl Codegen {
                     ));
                 }
             }
-            fn_signatures.insert(
-                ext.name.clone(),
-                FnSig {
-                    ret: ext.return_type.clone(),
-                    params: ext.params.clone(),
-                    variadic: ext.variadic,
-                    conv: ext.conv,
-                },
-            );
+            fn_signatures.insert(ext.name.clone(), ext.ty.clone());
         }
 
         for func in &program.functions {
@@ -165,7 +144,7 @@ impl Codegen {
             let param_types: Vec<CType> = func.params.iter().map(|(ty, _)| ty.clone()).collect();
             fn_signatures.insert(
                 func.name.clone(),
-                FnSig {
+                FunctionType {
                     ret: func.return_type.clone(),
                     params: param_types,
                     // A definition with `...` is rejected in the parser.
@@ -293,7 +272,7 @@ pub(super) struct FnCtx<'b> {
     pub(super) stack_slots: HashMap<String, (StackSlot, CType)>,
     pub(super) addressed_vars: HashSet<String>,
     pub(super) fn_return_type: CType,
-    pub(super) fn_signatures: &'b HashMap<String, FnSig>,
+    pub(super) fn_signatures: &'b HashMap<String, FunctionType>,
     pub(super) struct_registry: &'b StructRegistry,
     pub(super) global_types: &'b HashMap<String, Global>,
     pub(super) loop_stack: Vec<LoopContext>,
@@ -313,7 +292,7 @@ impl<'b> FnCtx<'b> {
     fn new(
         builder: &'b mut FunctionBuilder,
         fn_return_type: CType,
-        fn_signatures: &'b HashMap<String, FnSig>,
+        fn_signatures: &'b HashMap<String, FunctionType>,
         addressed_vars: HashSet<String>,
         struct_registry: &'b StructRegistry,
         global_types: &'b HashMap<String, Global>,

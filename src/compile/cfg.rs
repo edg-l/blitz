@@ -641,10 +641,20 @@ pub(super) fn commit_effectful_vregs(
                     .map(|(i, arg)| (format!("{op:?} operand {i}"), arg))
                     .chain(result.iter_mut().map(|r| (format!("{op:?} result"), r)))
                     .collect(),
-                EffectfulOp::Call { args, results, .. } => args
+                EffectfulOp::Call {
+                    callee,
+                    args,
+                    results,
+                    ..
+                } => args
                     .iter_mut()
                     .enumerate()
                     .map(|(i, arg)| (format!("Call argument {i}"), arg))
+                    .chain(
+                        callee
+                            .value_mut()
+                            .map(|address| ("Call address".to_string(), address)),
+                    )
                     .chain(
                         results
                             .iter_mut()

@@ -103,7 +103,7 @@ mod tests {
     use crate::ir::source::Line;
     use crate::test_utils::{load, ret, store};
 
-    use crate::ir::effectful::EffectfulOp;
+    use crate::ir::effectful::{Callee, EffectfulOp};
     use crate::ir::function::{BasicBlock, Function};
     use crate::ir::op::{PseudoOp, PureOp};
     use crate::ir::types::Type;
@@ -214,7 +214,7 @@ mod tests {
         let mut func = make_func(vec![
             store(s0, a, Type::I64),
             EffectfulOp::Call {
-                func: "foo".to_string(),
+                callee: Callee::Symbol("foo".to_string()),
                 args: vec![],
                 arg_tys: vec![],
                 ret_tys: vec![],

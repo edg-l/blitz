@@ -29,7 +29,7 @@ impl LateReads {
     ) -> Self {
         let mut reads = Self::default();
         for (barrier, op) in effectful.iter().enumerate() {
-            for vreg in operands(op).into_iter().flat_map(EffOperand::role_vregs) {
+            for vreg in op.reads().into_iter().flat_map(EffOperand::role_vregs) {
                 reads.last_barrier.insert(vreg, barrier);
             }
         }
@@ -41,7 +41,7 @@ impl LateReads {
         }
         for op in effectful {
             if let Some(reader) = reads.folds_into(op, &insts) {
-                for vreg in operands(op).into_iter().flat_map(EffOperand::role_vregs) {
+                for vreg in op.reads().into_iter().flat_map(EffOperand::role_vregs) {
                     reads.insts.entry(vreg).or_default().push(reader);
                 }
             }
@@ -85,16 +85,6 @@ impl LateReads {
         };
         let (op, ..) = insts.iter().find(|(_, dst, _)| dst == reader)?;
         op.is_scalar_float_arithmetic().then_some(*reader)
-    }
-}
-
-/// What an effectful op reads.
-pub(super) fn operands(op: &EffectfulOp) -> Vec<&EffOperand> {
-    match op {
-        EffectfulOp::Load { addr, .. } => vec![addr],
-        EffectfulOp::Store { addr, val, .. } => vec![addr, val],
-        EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => args.iter().collect(),
-        EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => vec![],
     }
 }
 

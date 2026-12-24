@@ -7,7 +7,7 @@ use blitzgen::ir::builder::Value;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::types::Type;
 
-use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
+use crate::ast::{BinOp, CType, Expr, FunctionType, SpannedExpr, UnaryOp};
 use crate::constant::{Constant, evaluate};
 use crate::error::TinyErr;
 use crate::initializer::Item;
@@ -15,7 +15,7 @@ use crate::layout::StructRegistry;
 use crate::lexer::Span;
 
 use super::structs::emit_struct_copy;
-use super::{FnCtx, FnSig, Global, StringPool, err};
+use super::{FnCtx, Global, StringPool, err};
 
 /// The most bytes that are set to zero without a loop.
 const INLINE_ZEROS: u32 = 128;
@@ -87,6 +87,21 @@ impl FnCtx<'_> {
             self.locals.insert(name.to_string(), var);
             self.local_types.insert(name.to_string(), ty.clone());
         }
+    }
+
+    /// Makes the object of a compound literal and returns its address. There is one for each
+    /// place in the source, which every evaluation sets anew.
+    pub(super) fn compile_compound_literal(
+        &mut self,
+        ty: &CType,
+        items: &[Item],
+    ) -> Result<Value, TinyErr> {
+        let size = self.struct_registry.size_of(ty);
+        let alignment = self.struct_registry.alignment_of(ty);
+        let slot = self.builder.create_stack_slot(size, alignment);
+        let addr = self.builder.stack_addr(slot);
+        self.initialize_object(addr, ty, items)?;
+        Ok(addr)
     }
 
     fn zero_of(&mut self, ty: &CType) -> Value {
@@ -189,14 +204,14 @@ pub(super) struct Statics<'a> {
     pub(super) structs: &'a StructRegistry,
     pub(super) strings: &'a mut StringPool,
     pub(super) globals: &'a HashMap<String, Global>,
-    pub(super) functions: &'a HashMap<String, FnSig>,
+    pub(super) functions: &'a HashMap<String, FunctionType>,
 }
 
 /// An address the linker knows: a symbol and an offset from it.
 struct Address {
     symbol: String,
     addend: i64,
-    /// The type of the object there.
+    /// The type of the object or the function there.
     object: CType,
 }
 
@@ -239,11 +254,6 @@ impl Statics<'_> {
                 addend: 0,
                 object: CType::Char,
             },
-            Expr::Var(name) if self.functions.contains_key(name) => Address {
-                symbol: name.clone(),
-                addend: 0,
-                object: CType::Void,
-            },
             Expr::Cast { ty, expr } if ty.is_pointer() => Address {
                 object: ty.pointee().clone(),
                 ..self.pointer(expr)?
@@ -251,10 +261,7 @@ impl Statics<'_> {
             Expr::UnaryOp {
                 op: UnaryOp::AddrOf,
                 expr,
-            } => match &expr.expr {
-                Expr::Var(name) if self.functions.contains_key(name) => self.pointer(expr)?,
-                _ => self.object(expr)?,
-            },
+            } => self.object(expr)?,
             Expr::BinOp {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
@@ -263,23 +270,31 @@ impl Statics<'_> {
                 let base = self.pointer(lhs)?;
                 self.step(base, rhs, if matches!(op, BinOp::Add) { 1 } else { -1 })?
             }
-            // An array's value is the address of its first element.
+            // An array's value is the address of its first element, and a function's its own.
             _ => {
-                let array = self.object(expr)?;
-                let CType::Array(element, _) = array.object else {
+                let whole = self.object(expr)?;
+                let CType::Ptr(object) = whole.object.decay() else {
                     return None;
                 };
+                if !whole.object.is_array() && !whole.object.is_function() {
+                    return None;
+                }
                 Address {
-                    object: *element,
-                    ..array
+                    object: *object,
+                    ..whole
                 }
             }
         })
     }
 
-    /// Where the object `expr` designates is.
+    /// Where the object or the function `expr` designates is.
     fn object(&mut self, expr: &SpannedExpr) -> Option<Address> {
         Some(match &expr.expr {
+            Expr::Var(name) if let Some(function) = self.functions.get(name) => Address {
+                symbol: name.clone(),
+                addend: 0,
+                object: CType::Function(Box::new(function.clone())),
+            },
             Expr::Var(name) => {
                 // Each thread has its own, at an address of its own.
                 let global = self

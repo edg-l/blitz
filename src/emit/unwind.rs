@@ -141,7 +141,7 @@ impl UnwindRecorder {
                 dst: Operand::Reg(Reg::RBP),
             } if self.now.cfa.reg == Reg::RBP => self.find_cfa_by(Reg::RSP, end),
             // Control has left, and what follows is another block of the body.
-            MachInst::Ret | MachInst::TailCallDirect { .. } => {
+            MachInst::Ret | MachInst::TailCallDirect { .. } | MachInst::TailCallIndirect { .. } => {
                 self.now.depth = self.body.depth;
                 self.set_cfa(self.body.cfa, end);
             }

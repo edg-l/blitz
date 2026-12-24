@@ -125,11 +125,11 @@ pub(super) fn build_barrier_maps(
                     mark(&mut vreg_to_arg, arg.class(), barrier_k);
                 }
             }
-            EffectfulOp::Call { args, results, .. } => {
+            EffectfulOp::Call { results, .. } => {
                 for &result_cid in results {
                     mark(&mut vreg_to_result, result_cid.class(), barrier_k);
                 }
-                for arg in args {
+                for arg in op.reads() {
                     mark(&mut vreg_to_arg, arg.class(), barrier_k);
                 }
             }
@@ -260,7 +260,7 @@ pub(crate) fn role_operand_count(op: &EffectfulOp) -> usize {
     match op {
         EffectfulOp::Load { addr, .. } => address_role_count(addr),
         EffectfulOp::Store { addr, .. } => address_role_count(addr) + 1,
-        EffectfulOp::Sync { args, .. } | EffectfulOp::Call { args, .. } => args.len(),
+        EffectfulOp::Sync { .. } | EffectfulOp::Call { .. } => op.reads().len(),
         EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
     }
 }
@@ -277,9 +277,9 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 /// Populate effectful-op operands directly onto barrier instructions in the schedule.
 ///
 /// For Load: addr VReg, then Addr children, on the existing `LoadResult`.
-/// For Call with results: arg VRegs in ABI order, then Addr children, on the
-/// existing `CallResult`.
-/// For void Call: inserts a `VoidCallBarrier` with the arg VRegs.
+/// For Call with results: arg VRegs in ABI order, the VReg of the callee's address if
+/// that is a value, then Addr children, on the existing `CallResult`.
+/// For void Call: inserts a `VoidCallBarrier` with the same VRegs.
 /// For Store: inserts a `StoreBarrier` with addr, val, then Addr children.
 /// For Sync: as a Call, on the `SyncResult` or a `SyncBarrier`.
 ///
@@ -290,7 +290,7 @@ pub(crate) fn address_role_count(addr: &EffOperand) -> usize {
 ///
 /// `role_operand_count` names how many leading operands carry a role: the
 /// address of a Load, the address and value of a Store, the arguments of a Call
-/// in ABI order. Anything after them (the children of a folded `Addr`) is there
+/// in ABI order and then the address it calls. Anything after them (the children of a folded `Addr`) is there
 /// only to keep liveness honest.
 ///
 /// This order is never disturbed, because lowering cannot work out from a set of
@@ -333,7 +333,7 @@ pub(super) fn populate_effectful_operands(
     // arguments, a fence or a load from a fixed frame address (a folded stack slot, no index).
     debug_assert!(
         non_term_ops.iter().all(|op| role_operand_count(op) > 0
-            || matches!(op, EffectfulOp::Call { args, .. } if args.is_empty())
+            || matches!(op, EffectfulOp::Call { .. })
             || matches!(
                 op,
                 EffectfulOp::Sync { op, .. } if op.operand_count() == 0
@@ -460,14 +460,9 @@ fn operands_and_carrier(op: &EffectfulOp) -> Option<(Vec<&EffOperand>, Carrier<'
         EffectfulOp::Store { addr, val, .. } => {
             Some((vec![addr, val], Carrier::Marker(PseudoOp::StoreBarrier)))
         }
-        EffectfulOp::Call {
-            args,
-            results,
-            conv,
-            ..
-        } => {
+        EffectfulOp::Call { results, conv, .. } => {
             let marker = PseudoOp::VoidCallBarrier(*conv);
-            Some((args.iter().collect(), carrier(results.first(), marker)))
+            Some((op.reads().into_vec(), carrier(results.first(), marker)))
         }
         EffectfulOp::Sync {
             op, args, result, ..
@@ -727,7 +722,7 @@ pub(crate) fn terminator_uses(schedules: &[Vec<ScheduledInst>]) -> Vec<VRegSet> 
 mod tests {
     use super::*;
     use crate::ir::call_conv::CallConv;
-    use crate::ir::effectful::Symbol;
+    use crate::ir::effectful::Callee;
     use crate::ir::types::Type;
     use crate::test_utils::{inst, ret};
 
@@ -782,7 +777,7 @@ mod tests {
         );
         assert_eq!(
             role_operand_count(&EffectfulOp::Call {
-                func: Symbol::from("g"),
+                callee: Callee::Symbol("g".to_string()),
                 args: vec![committed(0), committed(1), committed(2)],
                 arg_tys: vec![Type::I64; 3],
                 ret_tys: vec![],
@@ -851,7 +846,7 @@ mod tests {
         let schedule = populate(
             vec![],
             &[EffectfulOp::Call {
-                func: Symbol::from("g"),
+                callee: Callee::Symbol("g".to_string()),
                 args: vec![],
                 arg_tys: vec![],
                 ret_tys: vec![],
@@ -879,7 +874,7 @@ mod tests {
                 ),
             ],
             &[EffectfulOp::Call {
-                func: Symbol::from("g"),
+                callee: Callee::Symbol("g".to_string()),
                 args: vec![committed(1), committed(0)],
                 arg_tys: vec![Type::I64; 2],
                 ret_tys: vec![Type::I64],
