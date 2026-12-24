@@ -1,3 +1,4 @@
+pub mod address_copies;
 pub mod align;
 pub mod const_mul;
 pub mod dead_inst;

@@ -7,8 +7,9 @@ use std::ops::Range;
 use std::slice;
 
 use crate::disasm::objdump_disasm;
+use crate::emit::address_copies::forward_address_copies;
 use crate::emit::align::LoopSpan;
-use crate::emit::dead_inst::{dead_value_moves, redundant_extensions};
+use crate::emit::dead_inst::{dead_value_moves, extends_in_place, extensions_of_clear_bits};
 use crate::emit::lines::{Place, SourceMap, places, push_row, start_row};
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
@@ -150,11 +151,27 @@ impl<'a> Body<'a> {
             if !dead.is_empty() {
                 trace::fired("dead-inst");
             }
-            let extensions = redundant_extensions(&flat.insts, &flat.labels);
-            if !extensions.is_empty() {
+            let extensions = extensions_of_clear_bits(&flat.insts, &flat.labels);
+            let before = dead.len();
+            dead.extend(
+                extensions
+                    .iter()
+                    .filter(|&&i| extends_in_place(&flat.insts[i])),
+            );
+            if dead.len() > before {
                 trace::fired("repeated-extension");
             }
-            dead.extend(extensions);
+            let before = dead.len();
+            forward_address_copies(
+                &mut flat.insts,
+                &flat.labels,
+                frame_pointer,
+                &extensions,
+                &mut dead,
+            );
+            if dead.len() > before {
+                trace::fired("address-copy");
+            }
         }
         if self.opts.enable_mem_fold {
             let before = dead.len();

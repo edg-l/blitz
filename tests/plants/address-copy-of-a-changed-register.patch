@@ -1,0 +1,14 @@
+An address reads the register it was copied from after that one changed.
+check: bash tests/fuzz/run_fuzz.sh 900 index
+
+--- a/src/emit/address_copies.rs
++++ b/src/emit/address_copies.rs
+@@ -81,7 +81,7 @@
+         if insts[i].uses().contains(&copy) {
+             let mut renamed = insts[i].clone();
+             rename(renamed.addr_mut()?, copy, source);
+-            if source_written || renamed.uses().contains(&copy) {
++            if renamed.uses().contains(&copy) {
+                 return None;
+             }
+             found.push(i);

@@ -22,6 +22,7 @@ when a loop is slower than its instructions explain, and add to it.
 - Four arithmetic operations leave in one cycle and a fifth waits for the next, so one redundant `movzx` took a
   byte-compare loop from 1 cycle a round to 2: [A step added in four parts hid the counter](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - Removing one register copy took a loop from 4.02 cycles a round to 5.99, and three `nop`s took it back: [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
+- Two copies cost nothing apart and 17% together, where the second is one more than the loop's groups hold: [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
 **Finding bugs**
@@ -30,6 +31,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 **E-graph, rules and cost**
 
+- [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - [Division by a constant: 12.8% on `struct_fields`](#division-by-a-constant-128-on-struct_fields)
 - [Upper bounds beside the known bits, and a swap worth 6.5%](#upper-bounds-beside-the-known-bits-and-a-swap-worth-65)
@@ -55,6 +57,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [The previous round's value added last: 31% on `nested_carried`, 35% on a vector sum](#the-previous-rounds-value-added-last-31-on-nested_carried-35-on-a-vector-sum)
 - [A step added in four parts hid the counter: 10.2% on `struct_fields`](#a-step-added-in-four-parts-hid-the-counter-102-on-struct_fields)
 - [A multiple of the counter as a running sum](#a-multiple-of-the-counter-as-a-running-sum)
+- [`transpose`'s column walk against clang: the jump is the gap](#transposes-column-walk-against-clang-the-jump-is-the-gap)
 - [A preheader with one entry passes its values through](#a-preheader-with-one-entry-passes-its-values-through)
 - [Loop strength reduction](#loop-strength-reduction)
 - [A stored value carried to the next iteration's load](#a-stored-value-carried-to-the-next-iterations-load)
@@ -3694,3 +3697,67 @@ gives them, and never a name.
 that is 25%, and level with gcc. Everywhere, it gave `struct_fields` 9% and cost `blend_pixels` 10% and `clamp` 3%, so the
 rule for the other two-instruction forms stands: only where the chain is what a round waits for. `x * 7` stays
 `mov; shl; sub`: as two `lea`s `call_in_pressure` lost 15%.
+
+## `transpose`'s column walk against clang: the jump is the gap
+
+`b[j * 32 + i] += a[i * 32 + j]` is most of `transpose`, `x1.18` of clang and `x0.96` of gcc. The walk on its own, in cycles
+an element:
+
+```
+blitz: load, add to memory, two steps, compare, jump   1.33
+the steps as `add`, or moved ahead of the store        1.32 to 1.33
+one counter with a scaled index                        1.29
+load, add, store as three instructions                 1.49
+two elements a round, which is clang's loop            1.07
+four elements a round                                  1.08
+```
+
+No form of one element a round comes near two. What two save is a jump and two steps an element, and four save nothing more.
+Unrolling a scalar loop makes code larger, so it waits for a decision.
+
+## An index costs no instruction: 15% on `histogram`, 7% on three others
+
+`histogram` was `x1.14` of clang, whose loop does two elements a round. Ours did `b = (v >> 3) & 63; if (b > 40) b -= 40;
+hist[b]++` with two instructions more than needed. By hand, in cycles an element:
+
+```
+blitz as it was: `mov ecx, edx` for the counter, `movsxd` for b   2.60
+without the counter's copy                                       2.60
+`mov eax, eax` or `mov ecx, eax` in place of `movsxd`            2.60
+without either                                                   2.15
+clang's loop, two elements a round                               2.30
+```
+
+Three things were missing, none of them about this loop:
+
+- **What a value can be after two ways meet** (`compile::ranges`). `b - 40` is in 1..=23 where `b > 40`, and `b` in 0..=40
+  on the other way, so the sign extension is a zero extension. The answer holds at a block and is not written into the
+  e-graph: if a rule later finds the merged value equal to one computed above the branch, its bound would be wrong there.
+- **Which registers have a clear upper half, over every way into a block** (`emit::dead_inst`). It was known along
+  fallthroughs only, and nothing was known at the top of a loop.
+- **A copy that only addresses read** (`emit::address_copies`). An index is widened before it is scaled. With the upper
+  half clear that is a copy, and the address can read the register copied.
+
+Over the 40 kernels, against the commit before:
+
+```
+histogram -15.0%   array_stride -7.2%   sieve -7.0%   hash_mix -6.6%   sort_search -4.7%   read_numbers -4.6%
+hash_table -3.8%   clamp -2.4%   transpose -2.1%
+big_multiply +16.9%   funnel_mix +7.7%   pointer_chase +4.4%   mixed_width +3.7%   geomean -0.6%
+-O1 code that changed: copies -9.0%, instructions -1.8%
+```
+
+**The four losses are one `mov` fewer** and nothing else. `big_multiply`'s loop, in cycles a round:
+
+```
+with the counter's copy                          2.76
+without it                                       3.20
+without it, a `nop` at the top                   2.75
+without it, `inc` right after its last read      2.83
+without it, `inc` last                           2.85
+```
+
+`funnel_mix` takes 6.8 with the copy, 7.3 with `inc` right after its last read and 8.1 to 8.4 with it in any of twelve later
+places. **Moving every counter's step there** was tried over all 40 kernels as a pass on finished code: `big_multiply` -9.0%,
+`mixed_width` -6.8%, `state_machine` -2.3%, `hash_mix` +6.9%, geomean -0.3%. Not kept. It is the third rule of its kind that
+helps some loops and hurts others, and a machine model is what could tell them apart.

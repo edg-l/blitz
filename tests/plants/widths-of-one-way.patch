@@ -1,0 +1,18 @@
+A register is as narrow as one way into a block leaves it.
+check: bash tests/fuzz/run_fuzz.sh 900 cond
+
+--- a/src/emit/dead_inst.rs
++++ b/src/emit/dead_inst.rs
+@@ -337,10 +337,8 @@
+     let mut all = ends.next()?.clone();
+     for end in ends {
+         all.retain(|reg, bits| {
+-            end.get(reg).is_some_and(|&other| {
+-                *bits = other.max(*bits);
+-                true
+-            })
++            *bits = end.get(reg).map_or(*bits, |&other| other.max(*bits));
++            true
+         });
+     }
+     Some(all)

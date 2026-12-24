@@ -160,6 +160,41 @@ class Gen:
             lines += ["} else {", f"    {name} = {name} ^ ({self.sum})({no[0]});"]
         return lines + ["}"], run
 
+    def merged(self, t):
+        """A small value that one side of a branch changes, read as an index is once both sides
+        have met. What it can be there is what each way in proves. The changed one may be a
+        long cut short, which leaves its register's upper half set."""
+        r = self.r
+        x, by, name, q = self.element(), r.randrange(1, 9), f"t{t}", f"q{t}"
+        mask, end = r.choice([15, 63, 255]), r.choice([3, 9, 12])
+        less = end + r.choice([-2, 0, 1, 2, 5])
+        k = r.choice([2, 3, 7, 8, 10, 100])
+        divided = lambda a, d: abs(a) // d * (1 if a >= 0 else -1)
+        text, change = r.choice([
+            (f"{q} - {less}", lambda v, e: v - less),
+            (f"{q} - {less}", lambda v, e: v - less),
+            (f"(int)((long){x[0]} * 1103515245)", lambda v, e: fit("int", x[1](e) * 1103515245)),
+        ])
+        read, f = r.choice([
+            (f"{q} / {k}", lambda v: divided(v, k)),
+            (f"{q} % {k}", lambda v: v - divided(v, k) * k),
+            (f"((long){q} * 5 >> 3)", lambda v: v * 5 >> 3),
+            (f"((long)(unsigned int){q} * 5 >> 3)", lambda v: (v & 0xFFFFFFFF) * 5 >> 3),
+        ])
+
+        def run(e):
+            v = x[1](e) & mask
+            if v > end:
+                e[name] = fit(self.sum, e[name] ^ (1000 // ((e["i"] & 7) + by)))
+                v = change(v, e)
+            e[name] = fit(self.sum, e[name] ^ f(v))
+        return [f"int {q} = (int){x[0]} & {mask};",
+                f"if ({q} > {end}) {{",
+                f"    {name} = {name} ^ ({self.sum})(1000 / ((i & 7) + {by}));",
+                f"    {q} = {text};",
+                "}",
+                f"{name} = {name} ^ ({self.sum})({read});"], run
+
     def condition(self):
         if self.r.random() < 0.12:
             return self.in_range()
@@ -482,6 +517,8 @@ class Gen:
                 parts.append(self.near_miss())
             if r.random() < 0.4:
                 parts.append(self.ranged(r.randrange(totals)))
+            if r.random() < 0.3:
+                parts.append(self.merged(r.randrange(totals)))
             if r.random() < 0.25:
                 # After the choice of `c`, which its condition may read.
                 parts.insert(r.randrange(int(self.chosen), len(parts) + 1), self.reread(r.randrange(totals)))

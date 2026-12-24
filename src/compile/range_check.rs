@@ -26,6 +26,7 @@ use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
 use super::cfg::predecessor_indices;
+use super::ranges::Range;
 
 /// Joins every such pair of branches. Returns whether any changed.
 pub(super) fn run_range_checks(func: &mut Function, egraph: &mut EGraph) -> bool {
@@ -160,11 +161,19 @@ pub(super) struct Bound {
 }
 
 impl Bound {
-    /// Whether a value of type `ty` inside it is never negative when read as signed.
-    pub(super) fn non_negative(&self, ty: &Type) -> bool {
+    /// The values of type `ty` inside it, read as signed, or `None` where they are not one range.
+    pub(super) fn range(&self, ty: &Type) -> Option<Range> {
+        let whole = Range::whole(ty);
+        let negative = 1i128 << ty.bit_width();
         match self.end {
-            End::Low(low) => self.signed && low >= 0,
-            End::High(high) => !self.signed && high >> (ty.bit_width() - 1) == 0,
+            End::Low(low) if self.signed => Some(Range { low, ..whole }),
+            End::High(high) if self.signed => Some(Range { high, ..whole }),
+            End::High(high) if high <= whole.high => Some(Range { low: 0, high }),
+            End::Low(low) if low > whole.high => Some(Range {
+                low: low - negative,
+                high: -1,
+            }),
+            _ => None,
         }
     }
 }

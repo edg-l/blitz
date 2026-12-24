@@ -15,6 +15,8 @@
 
 ### Changed
 
+- An index known to be small and positive, also one that two branches merge, costs no instruction of its own: 15% fewer
+  cycles filling a histogram, 7% on three other loops, and 9% fewer register copies in the code that changed.
 - Below a branch that proves a value not negative, dividing it by a constant and widening it take no sign fix: 5% fewer
   cycles writing decimal numbers.
 - `FunctionBuilder` folds integer arithmetic on two constants, so loops and range checks with negative constants are

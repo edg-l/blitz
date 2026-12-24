@@ -5,13 +5,16 @@
 //! B: branch v > 9 -> body, out         body: v / 10              =>  zext(v) * m >> s
 //! ```
 //!
+//! What is known of a value in a block is [`super::ranges`]' answer.
+//!
 //! A signed division by a constant corrects its result for a negative dividend, which costs a
 //! shift and a subtraction, and a sign extension is an operation where a zero extension is a
 //! copy that costs nothing.
 //!
-//! The two sides are different values where `v` is negative, so they are not merged. The unsigned one is a class of its own, and the readers are pointed at it. That
-//! needs every block that computes the signed one to lie below such a branch. A value also
-//! computed elsewhere is left alone, since both would be computed.
+//! The two sides are different values where `v` is negative, so they are not merged. The
+//! unsigned one is a class of its own, and the readers are pointed at it. That needs the proof
+//! in every block that computes the signed one. A value also computed elsewhere is left alone,
+//! since both would be computed.
 //!
 //! Runs after the loop passes, which read an index as the sign extension it is written as.
 
@@ -20,15 +23,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::egraph::divide::{quotient_up_to, remainder_up_to};
 use crate::egraph::known_bits::type_mask;
 use crate::egraph::{EGraph, ENode};
-use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::ir::types::Type;
 
-use super::cfg::{DomOrder, collect_block_roots, compute_idom, compute_rpo, predecessor_indices};
+use super::cfg::collect_block_roots;
 use super::indvar::single_node;
 use super::licm::ExtraRoots;
-use super::range_check::bound;
+use super::ranges::Ranges;
 
 /// Makes every such value unsigned. Returns whether there was one.
 ///
@@ -38,16 +40,7 @@ pub(super) fn run_branch_facts(
     egraph: &mut EGraph,
     hoisted: &ExtraRoots,
 ) -> bool {
-    let proved = non_negative_from(func, egraph);
-    if proved.is_empty() {
-        return false;
-    }
-    let below = DomOrder::new(&compute_idom(func, &compute_rpo(func)));
-    let holds = |x: ClassId, block: usize| {
-        let from = proved.get(&x);
-        from.is_some_and(|from| from.iter().any(|&b| below.dominates(b, block)))
-    };
-
+    let mut ranges = Ranges::new(func, egraph);
     let mut unsigned: BTreeMap<ClassId, Option<Unsigned>> = BTreeMap::new();
     for (b, block) in func.blocks.iter().enumerate() {
         let mut work = collect_block_roots(block, egraph);
@@ -61,7 +54,7 @@ pub(super) fn run_branch_facts(
             let form = single_node(egraph, c).and_then(|node| unsigned_form(egraph, node));
             if let Some((x, form)) = form {
                 let each = unsigned.entry(c).or_insert(Some(form));
-                if !holds(x, b) {
+                if ranges.at(egraph, x, b).low < 0 {
                     *each = None;
                 }
             }
@@ -84,34 +77,6 @@ pub(super) fn run_branch_facts(
         }
     }
     true
-}
-
-/// The blocks from which on each value is known not to be negative.
-///
-/// A block says so where the one way into it is one side of a branch on the value.
-fn non_negative_from(func: &Function, egraph: &EGraph) -> BTreeMap<ClassId, Vec<usize>> {
-    let mut proved: BTreeMap<ClassId, Vec<usize>> = BTreeMap::new();
-    for (b, preds) in predecessor_indices(func).iter().enumerate() {
-        let &[from] = preds.as_slice() else {
-            continue;
-        };
-        let Some(EffectfulOp::Branch {
-            bb_true, bb_false, ..
-        }) = func.blocks[from].ops.last()
-        else {
-            continue;
-        };
-        if bb_true == bb_false {
-            continue;
-        }
-        let taken = *bb_true == func.blocks[b].id;
-        if let Some((x, bound)) = bound(func, egraph, from, taken)
-            && bound.non_negative(&egraph.class(x).ty)
-        {
-            proved.entry(x).or_default().push(b);
-        }
-    }
-    proved
 }
 
 /// The operation that gives a signed one's result while its operand is not negative.

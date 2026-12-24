@@ -1,0 +1,14 @@
+A join is in the range of the last way into it.
+check: bash tests/fuzz/run_fuzz.sh 900 cond
+
+--- a/src/compile/ranges.rs
++++ b/src/compile/ranges.rs
+@@ -188,7 +188,7 @@
+             {
+                 passed = passed.and(range);
+             }
+-            all = Some(all.map_or(passed, |all| all.or(passed)));
++            all = Some(all.map_or(passed, |_| passed));
+         }
+         all
+     }

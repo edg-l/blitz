@@ -151,7 +151,7 @@ fn dead_value_moves_round(
 ///
 /// A 32-bit destination clears the upper half (Intel SDM vol. 1, 3.4.1.1). `cmov`
 /// and the shifts by `cl` are left out: they are the forms with a case that writes
-/// nothing, and no kernel needs them.
+/// nothing, and no kernel needs them. So is a shift by a constant 0.
 fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
     let (dst, bits) = match inst {
         MachInst::MovzxBR { dst, .. } | MachInst::MovzxBRM { dst, .. } => (dst, 8),
@@ -236,6 +236,21 @@ fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
             dst,
             ..
         }
+        | MachInst::ShlRI {
+            size: OpSize::S32,
+            dst,
+            imm: 1..32,
+        }
+        | MachInst::ShrRI {
+            size: OpSize::S32,
+            dst,
+            imm: 1..32,
+        }
+        | MachInst::SarRI {
+            size: OpSize::S32,
+            dst,
+            imm: 1..32,
+        }
         | MachInst::Inc {
             size: OpSize::S32,
             dst,
@@ -264,33 +279,80 @@ fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
     }
 }
 
-/// Indices into `insts` of zero extensions of a register onto itself that clear
-/// bits already clear.
+/// Whether `inst` extends a register onto itself.
 ///
 /// A byte load is `movzx`, because the plain form would leave the upper bits
 /// alone. The extension of its result is a node of its own and lowers to a second
 /// `movzx`.
-pub fn redundant_extensions(
-    insts: &[MachInst],
-    labels: &BTreeMap<LabelId, usize>,
-) -> BTreeSet<usize> {
-    let mut found = extensions_of_clear_bits(insts, labels);
-    found.retain(|&i| match &insts[i] {
+pub fn extends_in_place(inst: &MachInst) -> bool {
+    match inst {
         MachInst::MovzxBR { dst, src }
         | MachInst::MovzxWR { dst, src }
         | MachInst::MovRR { dst, src, .. } => dst == src,
         _ => false,
-    });
-    found
+    }
+}
+
+/// How many low bits of a register can be set, for the registers known to have the rest clear.
+type Widths = BTreeMap<Reg, u32>;
+
+/// Takes `width` over `inst`. Returns whether `inst` is a zero extension that clears only bits
+/// already clear.
+fn widths_after(width: &mut Widths, inst: &MachInst) -> bool {
+    let def = zero_extended_def(inst);
+    let source = match inst {
+        MachInst::MovzxBR { src, .. }
+        | MachInst::MovzxWR { src, .. }
+        | MachInst::MovRR {
+            size: OpSize::S32,
+            src,
+            ..
+        } => Some(src),
+        _ => None,
+    };
+    let known = match source {
+        Some(Operand::Reg(r)) => width.get(r).copied(),
+        _ => None,
+    };
+    if let (Some((reg, bits)), Some(known)) = (def, known)
+        && known <= bits
+    {
+        // The copy holds what the source does, which may be narrower than the width it was
+        // extended from.
+        width.insert(reg, known);
+        return true;
+    }
+    for reg in inst.defs() {
+        width.remove(&reg);
+    }
+    width.extend(def);
+    false
+}
+
+/// What holds however a block is entered: the registers narrow at the end of every way in, as
+/// wide as the widest. A way in not walked yet says nothing against it, and with none walked
+/// there is no answer.
+fn widths_on_entry(ends: &[Option<Widths>], preds: &[usize]) -> Option<Widths> {
+    let mut ends = preds.iter().filter_map(|&p| ends[p].as_ref());
+    let mut all = ends.next()?.clone();
+    for end in ends {
+        all.retain(|reg, bits| {
+            end.get(reg).is_some_and(|&other| {
+                *bits = other.max(*bits);
+                true
+            })
+        });
+    }
+    Some(all)
 }
 
 /// Indices into `insts` of zero extensions, onto the same register or another,
 /// whose source has those bits clear already.
 ///
-/// The load and the extension are often in different blocks of the CFG with
-/// nothing but a fallthrough between them. A block entered only from the one laid
-/// out before it therefore starts with what that one established, and any other
-/// with nothing.
+/// The value and its extension are often in different blocks: a loop's index is extended where
+/// it is read and stepped at the bottom, and the arms of an `if` write what is extended after
+/// it. The widths are walked over every way into a block until they settle. They start from
+/// "narrow unless a way in says otherwise", which is what lets a loop keep its own.
 pub(crate) fn extensions_of_clear_bits(
     insts: &[MachInst],
     labels: &BTreeMap<LabelId, usize>,
@@ -303,44 +365,34 @@ pub(crate) fn extensions_of_clear_bits(
             preds[succ].push(block);
         }
     }
+    // The caller enters the first block too, and says nothing of any register.
+    let on_entry = |ends: &[Option<Widths>], block: usize| match block {
+        0 => Some(Widths::new()),
+        _ => widths_on_entry(ends, &preds[block]),
+    };
+
+    let mut ends: Vec<Option<Widths>> = vec![None; blocks.len()];
+    let mut work: BTreeSet<usize> = (0..blocks.len()).collect();
+    while let Some(block) = work.pop_first() {
+        // It is walked once a way into it is.
+        let Some(mut width) = on_entry(&ends, block) else {
+            continue;
+        };
+        for i in blocks[block].clone() {
+            widths_after(&mut width, &insts[i]);
+        }
+        if ends[block].as_ref() != Some(&width) {
+            ends[block] = Some(width);
+            work.extend(&succs[block]);
+        }
+    }
 
     let mut found = BTreeSet::new();
-    let mut width: BTreeMap<Reg, u32> = BTreeMap::new();
     for (block, range) in blocks.into_iter().enumerate() {
-        if block == 0 || preds[block] != [block - 1] {
-            width.clear();
-        }
-        for i in range {
-            let inst = &insts[i];
-            let def = zero_extended_def(inst);
-            let source = match inst {
-                MachInst::MovzxBR { src, .. }
-                | MachInst::MovzxWR { src, .. }
-                | MachInst::MovRR {
-                    size: OpSize::S32,
-                    src,
-                    ..
-                } => Some(src),
-                _ => None,
-            };
-            let known = match source {
-                Some(Operand::Reg(r)) => width.get(r).copied(),
-                _ => None,
-            };
-            if let (Some((reg, bits)), Some(known)) = (def, known)
-                && known <= bits
-            {
-                found.insert(i);
-                // The copy holds what the source does, which may be narrower than
-                // the width it was extended from.
-                width.insert(reg, known);
-                continue;
-            }
-            for reg in inst.defs() {
-                width.remove(&reg);
-            }
-            width.extend(def);
-        }
+        let Some(mut width) = on_entry(&ends, block) else {
+            continue;
+        };
+        found.extend(range.filter(|&i| widths_after(&mut width, &insts[i])));
     }
     found
 }
@@ -487,12 +539,22 @@ mod tests {
         let back = MachInst::Jmp { target: 1 };
         let run = |insts: &[&MachInst], label_at: usize| {
             let insts: Vec<MachInst> = insts.iter().map(|&i| i.clone()).collect();
-            redundant_extensions(&insts, &BTreeMap::from([(1, label_at)]))
+            let mut found = extensions_of_clear_bits(&insts, &BTreeMap::from([(1, label_at)]));
+            found.retain(|&i| extends_in_place(&insts[i]));
+            found
         };
         let ret = MachInst::Ret;
         assert_eq!(run(&[&load, &extend, &ret], 1), BTreeSet::from([1]));
-        assert_eq!(run(&[&load, &extend, &back], 1), BTreeSet::new());
         assert_eq!(run(&[&load, &add, &extend, &ret], 0), BTreeSet::new());
+        // The way back passes what the extension leaves, and `add` leaves 32 bits.
+        assert_eq!(run(&[&load, &extend, &back], 1), BTreeSet::from([1]));
+        assert_eq!(run(&[&load, &extend, &add, &back], 1), BTreeSet::new());
+        let wide = MachInst::MovRR {
+            size: OpSize::S32,
+            dst: rax(),
+            src: rax(),
+        };
+        assert_eq!(run(&[&load, &wide, &add, &back], 1), BTreeSet::from([1]));
     }
 
     fn dead_in(insts: &[MachInst], frame_pointer: bool) -> BTreeSet<usize> {

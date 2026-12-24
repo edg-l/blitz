@@ -66,6 +66,7 @@ mod precolor;
 pub(crate) mod pressure;
 pub mod program_point;
 mod range_check;
+mod ranges;
 mod reassociate;
 mod rotate;
 mod sccp;

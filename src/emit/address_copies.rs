@@ -1,0 +1,177 @@
+//! A copy that only addresses read is not made: they read the register it copies.
+//!
+//! `mov ecx, edx; mov eax, [rsp + rcx*4]` is `mov eax, [rsp + rdx*4]` where the upper half of
+//! `rdx` is clear. An index is widened to 64 bits before it is scaled, and which registers hold
+//! a 32-bit value with nothing above it is known only once every instruction is chosen, so the
+//! allocator sees a new value there and not a copy.
+//!
+//! **What must hold**, all within the block: each reader has the copy in its address and
+//! nowhere else, and the register copied is not written while the copy is still read.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::emit::dead_inst::live_out_sets;
+use crate::x86::addr::Addr;
+use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
+use crate::x86::reg::Reg;
+
+/// Points addresses past the copies they read and adds those copies to `removed`. Indices
+/// already in `removed` are treated as absent.
+///
+/// `extensions` are the zero extensions that clear only bits already clear, which are copies.
+pub fn forward_address_copies(
+    insts: &mut [MachInst],
+    labels: &BTreeMap<LabelId, usize>,
+    frame_pointer: bool,
+    extensions: &BTreeSet<usize>,
+    removed: &mut BTreeSet<usize>,
+) {
+    let leaders = crate::verify::block_leaders(insts, labels);
+    let (blocks, succs) = crate::verify::build_cfg(insts, labels, &leaders);
+    let live_out = live_out_sets(insts, &blocks, &succs, removed, frame_pointer);
+    for (block, live_out) in blocks.into_iter().zip(live_out) {
+        for at in block.clone() {
+            if removed.contains(&at) {
+                continue;
+            }
+            let Some((copy, source)) = copied(&insts[at], extensions.contains(&at)) else {
+                continue;
+            };
+            let rest = (at + 1..block.end).filter(|i| !removed.contains(i));
+            if let Some(readers) = readers(insts, rest, copy, source, live_out.contains(copy)) {
+                for i in readers {
+                    let addr = insts[i].addr_mut().expect("the reader has an address");
+                    rename(addr, copy, source);
+                }
+                removed.insert(at);
+            }
+        }
+    }
+}
+
+/// The register `inst` writes and the one it copies whole.
+fn copied(inst: &MachInst, extends_clear: bool) -> Option<(Reg, Reg)> {
+    let (dst, src) = match inst {
+        MachInst::MovRR { size, dst, src } if *size == OpSize::S64 || extends_clear => (dst, src),
+        MachInst::MovzxBR { dst, src } | MachInst::MovzxWR { dst, src } if extends_clear => {
+            (dst, src)
+        }
+        _ => return None,
+    };
+    match (dst, src) {
+        // No address has RSP for its index.
+        (Operand::Reg(dst), Operand::Reg(src)) if dst != src && *src != Reg::RSP => {
+            Some((*dst, *src))
+        }
+        _ => None,
+    }
+}
+
+/// The instructions among `rest` that read `copy`, if each could read `source` in its place.
+fn readers(
+    insts: &[MachInst],
+    rest: impl Iterator<Item = usize>,
+    copy: Reg,
+    source: Reg,
+    live_out: bool,
+) -> Option<Vec<usize>> {
+    let mut found = Vec::new();
+    let mut source_written = false;
+    for i in rest {
+        if insts[i].uses().contains(&copy) {
+            let mut renamed = insts[i].clone();
+            rename(renamed.addr_mut()?, copy, source);
+            if source_written || renamed.uses().contains(&copy) {
+                return None;
+            }
+            found.push(i);
+        }
+        let defs = insts[i].defs();
+        if defs.contains(&copy) {
+            return Some(found);
+        }
+        source_written |= defs.contains(&source);
+    }
+    (!live_out).then_some(found)
+}
+
+fn rename(addr: &mut Addr, from: Reg, to: Reg) {
+    for reg in [&mut addr.base, &mut addr.index] {
+        if *reg == Some(from) {
+            *reg = Some(to);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Reg::{RAX, RCX, RDI, RDX};
+
+    fn copy() -> MachInst {
+        MachInst::MovRR {
+            size: OpSize::S32,
+            dst: Operand::Reg(RCX),
+            src: Operand::Reg(RDX),
+        }
+    }
+
+    fn load(dst: Reg, index: Reg) -> MachInst {
+        MachInst::MovRM {
+            size: OpSize::S32,
+            dst: Operand::Reg(dst),
+            addr: Addr::new(Some(RDI), Some(index), 4, 0),
+        }
+    }
+
+    fn step(reg: Reg) -> MachInst {
+        MachInst::Inc {
+            size: OpSize::S32,
+            dst: Operand::Reg(reg),
+        }
+    }
+
+    /// What is left of `insts` and a `ret`, with instruction 0 a copy if `extends_clear`.
+    fn forward(insts: &[MachInst], extends_clear: bool) -> Vec<MachInst> {
+        let mut insts = insts.to_vec();
+        insts.push(MachInst::Ret);
+        let extensions = extends_clear.then_some(0).into_iter().collect();
+        let mut removed = BTreeSet::new();
+        forward_address_copies(
+            &mut insts,
+            &BTreeMap::new(),
+            false,
+            &extensions,
+            &mut removed,
+        );
+        let left = insts.into_iter().enumerate();
+        left.filter(|(i, inst)| !removed.contains(i) && *inst != MachInst::Ret)
+            .map(|(_, inst)| inst)
+            .collect()
+    }
+
+    #[test]
+    fn an_index_reads_the_register_it_was_copied_from() {
+        let insts = [copy(), load(RAX, RCX), step(RDX)];
+        assert_eq!(forward(&insts, true), [load(RAX, RDX), step(RDX)]);
+        assert_eq!(forward(&insts, false), insts);
+    }
+
+    #[test]
+    fn the_copy_stays_where_its_source_changes_first() {
+        let insts = [copy(), step(RDX), load(RAX, RCX)];
+        assert_eq!(forward(&insts, true), insts);
+    }
+
+    #[test]
+    fn the_copy_stays_where_something_else_reads_it() {
+        let insts = [copy(), load(RAX, RCX), step(RCX)];
+        assert_eq!(forward(&insts, true), insts);
+    }
+
+    #[test]
+    fn a_load_over_its_own_index_ends_the_copy() {
+        let insts = [copy(), load(RCX, RCX), step(RCX)];
+        assert_eq!(forward(&insts, true), [load(RCX, RDX), step(RCX)]);
+    }
+}

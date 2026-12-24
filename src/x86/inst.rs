@@ -898,6 +898,34 @@ impl MachInst {
         }
     }
 
+    /// The address in this instruction, whether it reads there, writes there or only computes it.
+    pub fn addr_mut(&mut self) -> Option<&mut Addr> {
+        match self {
+            MachInst::MovRM { addr, .. }
+            | MachInst::MovMR { addr, .. }
+            | MachInst::MovMI { addr, .. }
+            | MachInst::AluMR { addr, .. }
+            | MachInst::AluMI { addr, .. }
+            | MachInst::Lea { addr, .. }
+            | MachInst::MovzxBRM { addr, .. }
+            | MachInst::MovzxWRM { addr, .. }
+            | MachInst::MovsxBRM { addr, .. }
+            | MachInst::MovsxWRM { addr, .. }
+            | MachInst::MovsdRM { addr, .. }
+            | MachInst::MovsdMR { addr, .. }
+            | MachInst::MovssRM { addr, .. }
+            | MachInst::MovssMR { addr, .. }
+            | MachInst::FloatRM { addr, .. }
+            | MachInst::MovdquRM { addr, .. }
+            | MachInst::MovdquMR { addr, .. }
+            | MachInst::Xchg { addr, .. }
+            | MachInst::LockXadd { addr, .. }
+            | MachInst::LockCmpxchg { addr, .. } => Some(addr),
+            MachInst::Volatile(inst) => inst.addr_mut(),
+            _ => None,
+        }
+    }
+
     /// How many bytes this instruction moves RSP down by, or `None` when it writes
     /// RSP in a way that does not say. A call is none, since RSP is back once it
     /// returns.
