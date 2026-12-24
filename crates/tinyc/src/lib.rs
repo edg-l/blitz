@@ -3,10 +3,14 @@ pub mod asm;
 mod assembler;
 pub mod ast;
 pub mod codegen;
+mod constant;
 pub mod error;
+pub mod initializer;
+pub mod layout;
 pub mod lexer;
 pub mod link;
 pub mod parser;
+mod typing;
 
 pub use error::TinyErr;
 

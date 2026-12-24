@@ -67,6 +67,7 @@ come first, then speed, then what waits for a use.
 
 2. **Debug info: what is left**, each only when someone needs it. `tinyc -g` has backtraces, lines
   and inlined calls at both levels, and variables with their types at `-O0`.
+  - **Names from `typedef` and `enum`.** tinyc resolves both while parsing, so gdb shows `unsigned char` and `int`.
   - **Variables at `-O1`.** *First*: a mark in the CFG, "`x` is this class from here on", for
     parameters and scalars. A class survives every rewrite, so the rules need nothing. The mark
     must not keep a value alive, or `-g` changes the code. The inliner and the loop passes copy
@@ -112,9 +113,11 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** Every number above is from kernels written for this
-  project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and
-  add them to the ranking as a separate corpus.
+7. **Programs that are not ours.** `tests/run_outside.sh` checks what 14 of them print, not how fast. Every number above
+  is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
+  enough with an argument, against gcc and clang, as a ranking of its own. More programs need what tinyc lacks: pointers
+  to functions first (tinyexpr, CoreMark), then bit-fields, compound literals and structs as results. A `switch` is
+  compares by halves; a jump table is not there.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry

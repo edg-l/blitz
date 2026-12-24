@@ -1,4 +1,6 @@
 use crate::asm::AsmStmt;
+use crate::initializer::Item;
+use crate::layout::StructRegistry;
 use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::Placement;
@@ -65,6 +67,12 @@ impl CType {
             CType::Struct(_) => panic!("use StructRegistry::byte_size()"),
             CType::Array(_, _) => panic!("use array_total_byte_size()"),
         }
+    }
+
+    /// The width of a scalar, and `None` for anything else.
+    pub fn bit_width_if_scalar(&self) -> Option<u32> {
+        let is_scalar = !matches!(self, CType::Void | CType::Struct(_) | CType::Array(..));
+        is_scalar.then(|| self.bit_width())
     }
 
     pub fn is_unsigned(&self) -> bool {
@@ -305,8 +313,10 @@ pub struct ExternDecl {
 
 pub struct GlobalVar {
     pub name: String,
+    /// For a `static` variable of a function, that function and the variable's own name.
+    pub declared_in: Option<(String, String)>,
     pub ty: CType,
-    pub init: Option<i64>,
+    pub init: Option<Vec<Item>>,
     pub placement: Placement,
     pub thread_local: bool,
     pub span: Span,
@@ -319,16 +329,13 @@ pub struct ExternGlobalVar {
     pub span: Span,
 }
 
-/// A struct definition as the parser produces it: name, fields in declaration
-/// order, and the span the diagnostics point at.
-pub type StructDef = (String, Vec<(String, CType)>, Span);
-
+#[derive(Default)]
 pub struct Program {
     pub functions: Vec<FnDef>,
     pub naked_functions: Vec<NakedFn>,
     pub extern_decls: Vec<ExternDecl>,
     pub extern_globals: Vec<ExternGlobalVar>,
-    pub struct_defs: Vec<StructDef>,
+    pub structs: StructRegistry,
     pub global_vars: Vec<GlobalVar>,
 }
 
@@ -381,9 +388,19 @@ pub enum Stmt {
     VarDecl {
         ty: CType,
         name: String,
-        init: Option<SpannedExpr>,
+        init: Option<Vec<Item>>,
         span: Span,
     },
+    /// Its body holds the `Case` and `Default` that are not in a switch of their own.
+    Switch {
+        value: SpannedExpr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Case(i64, Span),
+    Default(Span),
+    Label(String, Span),
+    Goto(String, Span),
     Break(Span),
     Continue(Span),
     ExprStmt(SpannedExpr, Span),
@@ -394,6 +411,52 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// The statements inside it.
+    pub fn bodies(&self) -> Vec<&[Stmt]> {
+        match self {
+            Stmt::Block(body, _)
+            | Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::Switch { body, .. } => vec![body],
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let mut bodies: Vec<&[Stmt]> = vec![then_body];
+                bodies.extend(else_body.as_deref());
+                bodies
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a jump from outside can lead into it.
+    pub fn holds_label(&self) -> bool {
+        self.holds(|stmt| matches!(stmt, Stmt::Label(..))) || self.holds_case()
+    }
+
+    /// Whether it has a label of any kind.
+    pub fn has_jump_target(&self) -> bool {
+        self.holds(|stmt| matches!(stmt, Stmt::Label(..) | Stmt::Switch { .. }))
+    }
+
+    fn holds(&self, is_wanted: fn(&Stmt) -> bool) -> bool {
+        let inside = |body: &[Stmt]| body.iter().any(|stmt| stmt.holds(is_wanted));
+        is_wanted(self) || self.bodies().into_iter().any(inside)
+    }
+
+    /// Whether it holds a case of the switch around it.
+    fn holds_case(&self) -> bool {
+        let inside = |body: &[Stmt]| body.iter().any(Stmt::holds_case);
+        match self {
+            Stmt::Case(..) | Stmt::Default(_) => true,
+            Stmt::Switch { .. } => false,
+            _ => self.bodies().into_iter().any(inside),
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Stmt::If { span, .. }
@@ -401,6 +464,11 @@ impl Stmt {
             | Stmt::For { span, .. }
             | Stmt::DoWhile { span, .. }
             | Stmt::VarDecl { span, .. }
+            | Stmt::Switch { span, .. }
+            | Stmt::Case(_, span)
+            | Stmt::Default(span)
+            | Stmt::Label(_, span)
+            | Stmt::Goto(_, span)
             | Stmt::Return(_, span)
             | Stmt::Break(span)
             | Stmt::Continue(span)

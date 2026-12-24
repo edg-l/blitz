@@ -7,9 +7,10 @@ use blitzgen::ir::types::Type;
 use crate::addr_analysis::find_addressed_vars;
 use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
 use crate::error::TinyErr;
+use crate::layout::StructRegistry;
 
 use super::describe::SourceTypes;
-use super::structs::{StructRegistry, emit_struct_copy, type_alignment, type_byte_size};
+use super::structs::emit_struct_copy;
 use super::{FnCtx, Global, LoopContext, err};
 
 pub(super) fn compile_fn(
@@ -53,6 +54,7 @@ pub(super) fn compile_fn(
         strings,
     );
     ctx.source_types = source_types;
+    ctx.jumps_past_declarations = fn_def.body.iter().any(Stmt::has_jump_target);
     if let Some(types) = &mut ctx.source_types
         && fn_def.return_type != CType::Void
     {
@@ -88,6 +90,7 @@ pub(super) fn compile_fn(
     }
 
     compile_stmts(&mut ctx, &fn_def.body)?;
+    ctx.finish_labels()?;
 
     if !ctx.is_terminated() {
         if fn_def.return_type == CType::Void {
@@ -111,7 +114,21 @@ pub(super) fn compile_fn(
 pub(super) fn compile_stmts(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyErr> {
     for stmt in stmts {
         if ctx.is_terminated() {
-            break;
+            // Nothing runs on from here. What a jump can still reach is compiled, and a
+            // name declared here is in scope there.
+            match stmt {
+                Stmt::VarDecl { name, ty, .. } => {
+                    ctx.declare_variable(name, ty);
+                    continue;
+                }
+                Stmt::Label(..) | Stmt::Case(..) | Stmt::Default(_) => {}
+                stmt if stmt.holds_label() => {
+                    let unreachable = ctx.builder.create_block();
+                    ctx.builder.seal_block(unreachable);
+                    ctx.builder.set_block(unreachable);
+                }
+                _ => continue,
+            }
         }
         compile_stmt(ctx, stmt)?;
     }
@@ -205,63 +222,8 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::Block(stmts, _span) => {
             compile_block(ctx, stmts)?;
         }
-        Stmt::VarDecl {
-            ty,
-            name,
-            init,
-            span,
-            ..
-        } => {
-            if ty.is_array() {
-                let size = type_byte_size(ty, ctx.struct_registry);
-                let alignment = type_alignment(ty, ctx.struct_registry);
-                let slot = ctx.builder.create_stack_slot(size, alignment);
-                ctx.bind_slot(name, ty, slot, false);
-            } else if let Some(sn) = ty.struct_name() {
-                let struct_name = sn.to_owned();
-                let layout = ctx
-                    .struct_registry
-                    .get(&struct_name)
-                    .ok_or_else(|| err(*span, format!("unknown struct '{struct_name}'")))?;
-                let byte_size = layout.byte_size;
-                let alignment = layout.alignment;
-                let slot = ctx.builder.create_stack_slot(byte_size, alignment);
-                ctx.bind_slot(name, ty, slot, false);
-                if let Some(init) = init {
-                    let (src_addr, _) = ctx.compile_expr(init)?;
-                    let dst_addr = ctx.builder.stack_addr(slot);
-                    emit_struct_copy(ctx, dst_addr, src_addr, &struct_name, *span)?;
-                }
-            } else if let Some(init) = init {
-                let (val, init_ty) = ctx.compile_expr(init)?;
-                let converted = ctx.emit_convert(val, &init_ty, ty.unqualified());
-                if ctx.lives_in_memory(name) {
-                    let size = ty.bit_width() / 8;
-                    let slot = ctx.builder.create_stack_slot(size, 8);
-                    let addr = ctx.builder.stack_addr(slot);
-                    ctx.store_object(addr, ty, converted);
-                    ctx.bind_slot(name, ty, slot, false);
-                } else {
-                    let ir_ty = ty.to_ir_type().unwrap();
-                    let var = ctx.builder.declare_var(ir_ty);
-                    ctx.builder.def_var(var, converted);
-                    ctx.locals.insert(name.clone(), var);
-                    ctx.local_types.insert(name.clone(), ty.clone());
-                }
-            } else {
-                if ctx.lives_in_memory(name) {
-                    let size = ty.bit_width() / 8;
-                    let slot = ctx.builder.create_stack_slot(size, 8);
-                    ctx.bind_slot(name, ty, slot, false);
-                } else {
-                    let ir_ty = ty.to_ir_type().unwrap();
-                    let var = ctx.builder.declare_var(ir_ty.clone());
-                    let zero = ctx.builder.iconst(0, ir_ty);
-                    ctx.builder.def_var(var, zero);
-                    ctx.locals.insert(name.clone(), var);
-                    ctx.local_types.insert(name.clone(), ty.clone());
-                }
-            }
+        Stmt::VarDecl { ty, name, init, .. } => {
+            ctx.compile_variable(name, ty, init.as_deref())?;
         }
         Stmt::If {
             cond,
@@ -282,21 +244,27 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::DoWhile { body, cond, .. } => {
             compile_do_while(ctx, body, cond)?;
         }
+        Stmt::Switch { value, body, .. } => ctx.compile_switch(value, body)?,
+        Stmt::Case(value, span) => ctx.compile_case(Some(*value), *span)?,
+        Stmt::Default(span) => ctx.compile_case(None, *span)?,
+        Stmt::Label(name, span) => ctx.compile_label(name, *span)?,
+        Stmt::Goto(name, span) => {
+            let target = ctx.label_block(name, *span);
+            ctx.builder.jump(target, &[]);
+        }
         Stmt::Break(span) => {
-            let lc = ctx
-                .loop_stack
-                .last()
-                .ok_or_else(|| err(*span, "'break' outside of loop"))?;
-            let exit = lc.exit_block;
+            let context = ctx.loop_stack.last();
+            let exit = context
+                .ok_or_else(|| err(*span, "'break' outside of loop"))?
+                .exit_block;
             ctx.builder.jump(exit, &[]);
         }
         Stmt::Continue(span) => {
-            let lc = ctx
-                .loop_stack
-                .last()
+            let context = ctx.loop_stack.last();
+            let target = context
+                .and_then(|context| context.continue_block)
                 .ok_or_else(|| err(*span, "'continue' outside of loop"))?;
-            let header = lc.header_block;
-            ctx.builder.jump(header, &[]);
+            ctx.builder.jump(target, &[]);
         }
     }
     Ok(())
@@ -356,7 +324,7 @@ fn compile_while(ctx: &mut FnCtx, cond: &SpannedExpr, body: &[Stmt]) -> Result<(
     ctx.builder.set_block(body_block);
     ctx.builder.seal_block(body_block);
     ctx.loop_stack.push(LoopContext {
-        header_block,
+        continue_block: Some(header_block),
         exit_block,
     });
     let body_result = compile_block(ctx, body);
@@ -390,7 +358,7 @@ fn compile_for(
     ctx.builder.set_block(body_block);
     ctx.builder.seal_block(body_block);
     ctx.loop_stack.push(LoopContext {
-        header_block: latch_block,
+        continue_block: Some(latch_block),
         exit_block,
     });
     let body_result = compile_block(ctx, body);
@@ -414,11 +382,9 @@ fn compile_for(
 }
 
 fn compile_do_while(ctx: &mut FnCtx, body: &[Stmt], cond: &SpannedExpr) -> Result<(), TinyErr> {
-    // Desugar do { body } while (cond) as:
-    //   while (1) { body; if (!cond) break; }
-    // This reuses the standard while-loop structure which handles SSA correctly.
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
+    let cond_block = ctx.builder.create_block();
     let exit_block = ctx.builder.create_block();
 
     // Header: unconditional jump to body (infinite loop condition).
@@ -430,16 +396,23 @@ fn compile_do_while(ctx: &mut FnCtx, body: &[Stmt], cond: &SpannedExpr) -> Resul
     ctx.builder.set_block(body_block);
     ctx.builder.seal_block(body_block);
     ctx.loop_stack.push(LoopContext {
-        header_block,
+        continue_block: Some(cond_block),
         exit_block,
     });
     let body_result = compile_block(ctx, body);
     ctx.loop_stack.pop();
     body_result?;
     if !ctx.is_terminated() {
-        // Evaluate condition: if true, loop back; if false, exit.
-        ctx.compile_cond_branch(cond, header_block, exit_block)?;
+        ctx.builder.jump(cond_block, &[]);
     }
+
+    // `continue` comes here too (C17, section 6.8.6.2p2).
+    ctx.builder.seal_block(cond_block);
+    ctx.builder.set_block(cond_block);
+    // The test is where the `while` is, and the statement starts at the `do`.
+    let outer = ctx.builder.set_line(cond.span.line);
+    ctx.compile_cond_branch(cond, header_block, exit_block)?;
+    ctx.builder.set_line(outer);
 
     ctx.builder.seal_block(header_block);
     ctx.builder.seal_block(exit_block);

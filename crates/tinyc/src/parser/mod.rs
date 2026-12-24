@@ -1,0 +1,256 @@
+//! From tokens to a syntax tree. What a name means decides how C is read, so the parser
+//! keeps the scopes: which names are types, and which are constants.
+
+use std::collections::HashMap;
+
+use blitzgen::ir::call_conv::CallConv;
+use blitzgen::ir::function::Placement;
+
+use crate::ast::{
+    CType, ExternDecl, ExternGlobalVar, FnDef, GlobalVar, IntConst, NakedFn, Program,
+};
+use crate::error::TinyErr;
+use crate::layout::StructRegistry;
+use crate::lexer::{Span, SpannedToken, Token};
+use crate::typing::{Named, Typing};
+
+mod asm;
+mod declarations;
+mod expressions;
+mod statements;
+
+/// What the `__attribute__((...))` of a definition say.
+#[derive(Clone, Default)]
+struct Attributes {
+    noinline: bool,
+    naked: bool,
+    conv: Option<CallConv>,
+    placement: Placement,
+}
+
+impl Attributes {
+    /// The calling convention of a function with `params` parameters. As in gcc, the
+    /// second one of an interrupt handler is the error code.
+    fn conv_with(&self, params: usize) -> CallConv {
+        match self.conv.unwrap_or_default() {
+            CallConv::Interrupt { .. } => CallConv::Interrupt {
+                error_code: params > 1,
+            },
+            conv => conv,
+        }
+    }
+}
+
+/// What a name stands for in a scope.
+#[derive(Clone)]
+enum Meaning {
+    Type(CType),
+    /// An enumeration constant.
+    Constant(IntConst),
+    /// A `static` variable of a function, which is the global variable of this name.
+    Static(String),
+    Variable(CType),
+    /// A function, which returns this.
+    Function(CType),
+}
+
+pub struct Parser {
+    tokens: Vec<SpannedToken>,
+    pos: usize,
+    /// The innermost scope last.
+    scopes: Vec<HashMap<String, Meaning>>,
+    /// Numbers the structs, unions and static variables that need a name of their own.
+    next_unique: usize,
+    /// The function whose body is being parsed.
+    function: String,
+    program: Program,
+}
+
+impl Parser {
+    pub fn parse(tokens: Vec<SpannedToken>) -> Result<Program, TinyErr> {
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            scopes: vec![HashMap::new()],
+            next_unique: 0,
+            function: String::new(),
+            program: Program::default(),
+        };
+        while !parser.at(Token::Eof) {
+            if !parser.eat(Token::Semi) {
+                parser.parse_external_declaration()?;
+            }
+        }
+        Ok(parser.program)
+    }
+
+    fn structs(&self) -> &StructRegistry {
+        &self.program.structs
+    }
+
+    fn unique(&mut self) -> usize {
+        self.next_unique += 1;
+        self.next_unique
+    }
+
+    fn meaning(&self, name: &str) -> Option<&Meaning> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn typing<T>(&self, ask: impl FnOnce(Typing) -> T) -> T {
+        let names = |name: &str| match self.meaning(name)? {
+            Meaning::Variable(ty) => Some(Named::Variable(ty.clone())),
+            Meaning::Function(ret) => Some(Named::Function(ret.clone())),
+            _ => None,
+        };
+        ask(Typing {
+            structs: self.structs(),
+            names: &names,
+        })
+    }
+
+    fn declare(&mut self, name: &str, meaning: Meaning) {
+        let scope = self.scopes.last_mut().expect("the file's scope is open");
+        scope.insert(name.to_string(), meaning);
+    }
+
+    /// Runs `parse` in a scope of its own.
+    fn in_scope<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, TinyErr>,
+    ) -> Result<T, TinyErr> {
+        self.scopes.push(HashMap::new());
+        let parsed = parse(self);
+        self.scopes.pop();
+        parsed
+    }
+
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos].token
+    }
+
+    /// The token after the next one.
+    fn peek_second(&self) -> &Token {
+        let last = self.tokens.len() - 1;
+        &self.tokens[(self.pos + 1).min(last)].token
+    }
+
+    fn span(&self) -> &Span {
+        &self.tokens[self.pos].span
+    }
+
+    fn at(&self, tok: Token) -> bool {
+        self.peek() == &tok
+    }
+
+    fn advance(&mut self) -> &SpannedToken {
+        let t = &self.tokens[self.pos];
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    /// Takes the next token if it is `tok`, and returns whether it was.
+    fn eat(&mut self, tok: Token) -> bool {
+        let found = self.at(tok);
+        if found {
+            self.advance();
+        }
+        found
+    }
+
+    fn expect_ident(&mut self, context: &str) -> Result<String, TinyErr> {
+        let tok = self.advance().clone();
+        match tok.token {
+            Token::Ident(name) => Ok(name),
+            other => Err(TinyErr::at(
+                tok.span,
+                format!("expected {context}, got {other:?}"),
+            )),
+        }
+    }
+
+    fn expect(&mut self, tok: Token) -> Result<&SpannedToken, TinyErr> {
+        if self.peek() == &tok {
+            Ok(self.advance())
+        } else {
+            let msg = format!("expected {tok:?}, got {:?}", self.peek());
+            Err(TinyErr::at(*self.span(), msg))
+        }
+    }
+
+    /// One or more string literals in a row, which are one (C17 5.1.1.2, phase 6).
+    fn parse_string_bytes(&mut self) -> Result<Vec<u8>, TinyErr> {
+        let span = *self.span();
+        let mut bytes = Vec::new();
+        let mut found = false;
+        while let Token::StringLit(part) = self.peek().clone() {
+            self.advance();
+            bytes.extend(part);
+            found = true;
+        }
+        if !found {
+            return Err(TinyErr::at(span, "expected a string"));
+        }
+        Ok(bytes)
+    }
+
+    fn parse_strings(&mut self) -> Result<String, TinyErr> {
+        let bytes = self.parse_string_bytes()?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Reads any number of `__attribute__((...))` into `attributes`.
+    fn parse_attributes(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
+        while matches!(self.peek(), Token::Ident(s) if s == "__attribute__") {
+            self.advance();
+            self.expect(Token::LParen)?;
+            self.expect(Token::LParen)?;
+            self.parse_attribute(attributes)?;
+            while self.at(Token::Comma) {
+                self.advance();
+                self.parse_attribute(attributes)?;
+            }
+            self.expect(Token::RParen)?;
+            self.expect(Token::RParen)?;
+        }
+        Ok(())
+    }
+
+    fn parse_attribute(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
+        let span = *self.span();
+        let error = |msg| TinyErr {
+            line: span.line,
+            col: span.col,
+            msg,
+        };
+        let name = self.expect_ident("attribute")?;
+        match name.as_str() {
+            "noinline" => attributes.noinline = true,
+            "naked" => attributes.naked = true,
+            "ms_abi" => attributes.conv = Some(CallConv::Win64),
+            "sysv_abi" => attributes.conv = Some(CallConv::SysV),
+            "interrupt" => attributes.conv = Some(CallConv::Interrupt { error_code: false }),
+            "section" => {
+                self.expect(Token::LParen)?;
+                attributes.placement.section = Some(self.parse_strings()?);
+                self.expect(Token::RParen)?;
+            }
+            "aligned" => {
+                self.expect(Token::LParen)?;
+                let align = match self.advance().token {
+                    Token::IntLit(ref c) => usize::try_from(c.bits).unwrap_or(0),
+                    _ => 0,
+                };
+                if !align.is_power_of_two() {
+                    return Err(error("an alignment has to be a power of two".into()));
+                }
+                attributes.placement.align = attributes.placement.align.max(align);
+                self.expect(Token::RParen)?;
+            }
+            other => return Err(error(format!("unsupported attribute: {other}"))),
+        }
+        Ok(())
+    }
+}

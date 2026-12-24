@@ -49,11 +49,16 @@ def sync():
         ["git", "ls-files", "-z", "-co", "--exclude-standard"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     ).stdout
-    for name in filter(None, listed.split("\0")):
+    names = {name for name in listed.split("\0") if (ROOT / name).is_file()}
+    # One that is gone from the working tree would still be compiled, or clash with what
+    # took its place. What the builds made is under target/.
+    for folder in filter(Path.is_dir, TREE.glob("*")):
+        if folder.name != "target":
+            for old in filter(Path.is_file, folder.rglob("*")):
+                if str(old.relative_to(TREE)) not in names:
+                    old.unlink()
+    for name in sorted(names):
         source, target = ROOT / name, TREE / name
-        if not source.is_file():
-            target.unlink(missing_ok=True)
-            continue
         content = source.read_bytes()
         if not target.is_file() or target.read_bytes() != content:
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -198,8 +198,8 @@ mod tests {
             name: name.into(),
             size,
             placement: Placement::aligned(align),
-            thread_local: false,
             init: init.map(<[u8]>::to_vec),
+            ..Default::default()
         }
     }
 

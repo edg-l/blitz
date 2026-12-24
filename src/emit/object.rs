@@ -43,6 +43,18 @@ pub struct FunctionInfo {
     pub source: SourceMap,
 }
 
+/// A place in a global that holds an address, which the linker writes there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalAddress {
+    /// Where in the global its eight bytes are.
+    pub offset: usize,
+    /// The global or function it is the address of.
+    pub symbol: String,
+    /// How far behind the start of that one.
+    pub addend: i64,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GlobalInfo {
     pub name: String,
     pub size: usize,
@@ -52,6 +64,8 @@ pub struct GlobalInfo {
     pub thread_local: bool,
     /// Its initial bytes. None when they are all zero.
     pub init: Option<Vec<u8>>,
+    /// The addresses among them. A global that has any needs initial bytes.
+    pub addresses: Vec<GlobalAddress>,
 }
 
 #[derive(Default)]
@@ -317,6 +331,8 @@ impl ObjectFile {
     /// When a placement's alignment is not a power of two.
     pub fn finalize(&self) -> Vec<u8> {
         let mut layout = Layout::new(&self.code, &self.functions, &self.rodata, &self.globals);
+        let mut tables = Vec::new();
+        tables.resize_with(layout.sections.len(), RelocationTable::new);
         let mut sections = Sections::new();
         let unwind = eh_frame(&layout.functions);
         let debug = self.module_source.as_ref().map(|s| debug_info(s, &layout));
@@ -343,7 +359,8 @@ impl ObjectFile {
         header.sh_info = symbols.sh_info();
         header.sh_entsize = 24;
 
-        for (&section, table) in placed.iter().zip(self.code_relocations(&layout, &indices)) {
+        self.add_relocations(&layout, &indices, &mut tables);
+        for (&section, table) in placed.iter().zip(tables) {
             sections.add_relocations(section, symtab, &table);
         }
         let mut functions = RelocationTable::new();
@@ -404,29 +421,35 @@ impl ObjectFile {
             };
             symtab.add_object(names.add(name), kind, section, offset, *size as u64);
         }
-        // What the code names and nothing here defines is for the linker to find.
-        for Reloc { symbol, kind, .. } in &self.relocations {
+        // What the code or the data names and nothing here defines is for the linker to find.
+        let in_code = self.relocations.iter().map(|reloc| {
+            let kind = match reloc.kind {
+                RelocKind::TpOff32 | RelocKind::GotTpOff => STT_TLS,
+                _ => STT_NOTYPE,
+            };
+            (&reloc.symbol, kind)
+        });
+        let in_data = [&self.rodata, &self.globals]
+            .into_iter()
+            .flatten()
+            .flat_map(|global| &global.addresses)
+            .map(|address| (&address.symbol, STT_NOTYPE));
+        for (symbol, kind) in in_code.chain(in_data) {
             if !indices.contains_key(symbol.as_str()) {
                 indices.insert(symbol, symtab.len() as u32);
-                let kind = match kind {
-                    RelocKind::TpOff32 | RelocKind::GotTpOff => STT_TLS,
-                    _ => STT_NOTYPE,
-                };
                 symtab.add_external(names.add(symbol), kind);
             }
         }
         (symtab, indices)
     }
 
-    /// The relocations of each of the layout's sections.
-    fn code_relocations(
+    /// Puts the relocations of each of the layout's sections in its table.
+    fn add_relocations(
         &self,
         layout: &Layout<'_>,
         indices: &SymbolIndices<'_>,
-    ) -> Vec<RelocationTable> {
-        let sections = layout.functions.iter().map(|func| func.section + 1).max();
-        let mut tables = Vec::new();
-        tables.resize_with(sections.unwrap_or(0), RelocationTable::new);
+        tables: &mut [RelocationTable],
+    ) {
         for reloc in &self.relocations {
             let behind = layout
                 .functions
@@ -437,7 +460,13 @@ impl ObjectFile {
             let kind = reloc_kind_to_elf(&reloc.kind);
             tables[func.section].add(at as u64, symbol, kind, reloc.addend);
         }
-        tables
+        for global in layout.rodata.iter().chain(&layout.globals) {
+            for address in &global.item.addresses {
+                let at = (global.offset + address.offset) as u64;
+                let symbol = indices[address.symbol.as_str()];
+                tables[global.section].add(at, symbol, R_X86_64_64, address.addend);
+            }
+        }
     }
 
     pub fn write_to(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -651,6 +680,59 @@ mod tests {
         let _ = std::fs::remove_file(&obj_path);
         let _ = std::fs::remove_file(&main_path);
         let _ = std::fs::remove_file(&bin_path);
+    }
+
+    /// The linker writes the addresses a global holds, of its own module or of another.
+    #[test]
+    fn a_global_holds_addresses() {
+        if !has_tool("cc") {
+            return;
+        }
+        let address = |offset, symbol: &str, addend| GlobalAddress {
+            offset,
+            symbol: symbol.into(),
+            addend,
+        };
+        let obj = ObjectFile {
+            globals: vec![
+                GlobalInfo {
+                    name: "bytes".into(),
+                    size: 4,
+                    init: Some(vec![1, 2, 3, 4]),
+                    ..Default::default()
+                },
+                GlobalInfo {
+                    name: "table".into(),
+                    size: 24,
+                    init: Some(vec![0; 24]),
+                    addresses: vec![address(0, "bytes", 2), address(16, "answer", 0)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!("blitz_addresses_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        obj.write_to(&dir.join("table.o")).unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            "extern void *table[3];
+             int answer(void) { return 42; }
+             int main(void) {
+                 int (*call)(void) = table[2];
+                 return *(char *)table[0] != 3 || table[1] != 0 || call() != 42;
+             }",
+        )
+        .unwrap();
+        let linked = Command::new("cc")
+            .current_dir(&dir)
+            .args(["main.c", "table.o", "-o", "main"])
+            .status()
+            .unwrap();
+        assert!(linked.success());
+        let ran = Command::new(dir.join("main")).status().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ran.success());
     }
 
     #[test]

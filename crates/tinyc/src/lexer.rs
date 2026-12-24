@@ -22,8 +22,16 @@ pub enum Token {
     Break,
     Continue,
     Return,
+    Switch,
+    Case,
+    Default,
+    Goto,
     Sizeof,
     Extern,
+    Static,
+    Typedef,
+    /// A word that changes nothing here, such as `const`.
+    Ignored,
     // Literals and names
     /// An integer or character constant, already given its C type.
     IntLit(IntConst),
@@ -70,6 +78,8 @@ pub enum Token {
     Tilde,
     // Struct
     Struct,
+    Union,
+    Enum,
     Volatile,
     Dot,
     Ellipsis,
@@ -173,8 +183,18 @@ fn keyword(word: &str) -> Option<Token> {
         "return" => Token::Return,
         "sizeof" => Token::Sizeof,
         "extern" => Token::Extern,
+        "static" => Token::Static,
+        "typedef" => Token::Typedef,
+        "switch" => Token::Switch,
+        "case" => Token::Case,
+        "default" => Token::Default,
+        "goto" => Token::Goto,
         "struct" => Token::Struct,
-        "volatile" => Token::Volatile,
+        "union" => Token::Union,
+        "enum" => Token::Enum,
+        "volatile" | "__volatile__" => Token::Volatile,
+        "const" | "restrict" | "__restrict" | "inline" | "__inline" | "__inline__" | "register"
+        | "auto" => Token::Ignored,
         _ => return None,
     })
 }
@@ -236,7 +256,8 @@ impl Lexer {
         Some(c)
     }
 
-    /// Skips white space and line comments.
+    /// Skips white space, line comments and directives. After the preprocessor, only
+    /// `#pragma` is left of those.
     fn skip_blanks(&mut self) {
         while let Some(c) = self.peek(0) {
             if c == '\n' {
@@ -247,7 +268,7 @@ impl Lexer {
                 };
             } else if c.is_whitespace() {
                 self.advance(1);
-            } else if c == '/' && self.peek(1) == Some('/') {
+            } else if c == '/' && self.peek(1) == Some('/') || c == '#' && self.here.col == 1 {
                 self.take_while(|c| c != '\n');
             } else {
                 return;

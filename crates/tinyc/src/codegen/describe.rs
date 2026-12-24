@@ -6,7 +6,7 @@ use blitzgen::ir::source::{Encoding, Member, SourceType, SourceTypeId};
 
 use crate::ast::CType;
 
-use super::structs::StructRegistry;
+use crate::layout::StructRegistry;
 
 /// The types described so far.
 #[derive(Default)]
@@ -54,14 +54,20 @@ impl SourceTypes {
             }
             CType::Volatile(ty) => return SourceType::Volatile(self.id(ty, structs)),
             CType::Struct(name) => {
-                let layout = &structs[name];
+                let layout = structs.get(name).expect("an object's struct is defined");
                 let mut member = |(name, ty, offset): &(String, CType, u32)| Member {
                     name: name.clone(),
                     ty: self.id(ty, structs),
                     offset: *offset,
                 };
                 return SourceType::Struct {
-                    name: name.clone(),
+                    // The parser's own names for those without one are not C's.
+                    name: if name.starts_with('<') {
+                        String::new()
+                    } else {
+                        name.clone()
+                    },
+                    is_union: layout.is_union,
                     size: layout.byte_size,
                     members: layout.fields.iter().map(&mut member).collect(),
                 };

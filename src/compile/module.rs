@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
@@ -19,7 +21,13 @@ fn verify_all(stage: &str, functions: &[Function]) {
 
 /// Runs the passes that see every function of the module at once: inlining, what
 /// makes more calls inlinable before it, and what it makes removable after.
-pub(super) fn run_module_passes(functions: &mut Vec<Function>, opts: &CompileOptions) {
+///
+/// `in_data` has the names whose addresses the module's data holds.
+pub(super) fn run_module_passes(
+    functions: &mut Vec<Function>,
+    opts: &CompileOptions,
+    in_data: &BTreeSet<&str>,
+) {
     verify_all("ir-construction", functions);
 
     if opts.enable_tail_loop {
@@ -33,7 +41,7 @@ pub(super) fn run_module_passes(functions: &mut Vec<Function>, opts: &CompileOpt
         verify_all("tail-cycle", functions);
     }
 
-    inline::inline_module(functions, opts);
+    inline::inline_module(functions, opts, in_data);
     verify_all("inlining", functions);
 
     // DCE1: remove unreachable blocks created by inlining. Unconditional, for
@@ -89,7 +97,9 @@ pub fn compile_module_with_globals(
 ) -> Result<ObjectFile, CompileError> {
     // Before a pass inlines a call or removes one.
     functions.iter().try_for_each(check_abi)?;
-    run_module_passes(&mut functions, opts);
+    let addresses = globals.iter().chain(&rodata).flat_map(|g| &g.addresses);
+    let in_data = addresses.map(|address| address.symbol.as_str()).collect();
+    run_module_passes(&mut functions, opts, &in_data);
 
     let mut module = ObjectFile {
         globals,

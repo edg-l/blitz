@@ -101,6 +101,7 @@ debugger_lane() {
 object_lane() {
     gate abi 'tail -1' -- bash tests/run_abi.sh
     gate kernel 'tail -1' -- bash tests/run_kernel.sh
+    gate outside 'tail -1' -- bash tests/run_outside.sh
     gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
     gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
         bash tests/run_codesize.sh --check

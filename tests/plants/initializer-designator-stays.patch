@@ -1,0 +1,16 @@
+What follows a designator goes to the member it named again.
+check: bash tests/fuzz/run_fuzz.sh 400 jump
+
+--- a/crates/tinyc/src/initializer.rs
++++ b/crates/tinyc/src/initializer.rs
+@@ -172,8 +172,8 @@ impl Flattener<'_> {
+             } else {
+                 self.part(&member_ty, at, entries)?;
+             }
+-            next += 1;
+-            length = length.max(next);
++            next += usize::from(entry.designators.is_empty());
++            length = length.max(next + 1);
+         }
+         Ok(length)
+     }

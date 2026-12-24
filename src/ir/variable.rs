@@ -29,6 +29,9 @@ pub(crate) enum PredEdge {
 
 // ── SSA variable API (Braun et al.) ─────────────────────────────────────────
 
+/// The block a function starts in. It is the only one that runs without a jump to it.
+const ENTRY: BlockId = 0;
+
 impl FunctionBuilder {
     /// Declare a new mutable variable of the given type.
     pub fn declare_var(&mut self, ty: Type) -> Variable {
@@ -101,7 +104,10 @@ impl FunctionBuilder {
         let preds: Vec<(BlockId, PredEdge)> =
             self.predecessors.get(&block).cloned().unwrap_or_default();
 
-        let val = if preds.is_empty() {
+        let val = if preds.is_empty() && block != ENTRY {
+            // Nothing jumps here, and no code reads the value.
+            self.zero_of(var)
+        } else if preds.is_empty() {
             panic!(
                 "use of undefined variable {:?} in block {} (no predecessors)",
                 var, block
@@ -129,6 +135,14 @@ impl FunctionBuilder {
         // Cache result for single-predecessor case.
         self.var_defs.insert((block, var), val);
         val
+    }
+
+    fn zero_of(&mut self, var: Variable) -> Value {
+        match self.var_types[var.0 as usize].clone() {
+            Type::F64 => self.fconst(0.0),
+            Type::F32 => self.fconst_f32(0.0),
+            ty => self.iconst(0, ty),
+        }
     }
 
     /// Incrementally add a block parameter, creating an Op::BlockParam e-node.

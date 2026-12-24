@@ -1,14 +1,13 @@
 use blitzgen::ir::builder::Value;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
-use blitzgen::ir::function::Placement;
 use blitzgen::ir::types::Type;
 
-use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
+use crate::ast::{BinOp, CType, Expr, IntConst, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::structs::{emit_struct_copy, type_byte_size};
+use super::structs::emit_struct_copy;
 use super::{FnCtx, err};
 
 impl<'b> FnCtx<'b> {
@@ -48,18 +47,23 @@ impl<'b> FnCtx<'b> {
 
     /// Compute the byte size of a pointee type, looking up structs in the registry.
     pub(super) fn pointee_elem_size(&self, pointee: &CType) -> Result<i64, TinyErr> {
-        let span = Span::default(); // used for structural errors in helpers
-        if pointee.is_array() {
-            Ok(type_byte_size(pointee, self.struct_registry) as i64)
-        } else if let Some(name) = pointee.struct_name() {
-            let layout = self
-                .struct_registry
-                .get(name)
-                .ok_or_else(|| err(span, format!("unknown struct '{name}'")))?;
-            Ok(layout.byte_size as i64)
+        self.struct_registry
+            .check_complete(pointee, Span::default())?;
+        Ok(self.struct_registry.size_of(pointee).into())
+    }
+
+    /// An `Iconst` holds its value sign-extended from its width, so a `UInt` above
+    /// `i32::MAX` rides as its negative twin: `4294967295u` is the same bits as `-1`, and
+    /// the condition codes are what make the two behave apart.
+    pub(super) fn int_constant(&mut self, constant: &IntConst) -> Value {
+        let ty = constant.ty.to_ir_type();
+        let bits = if constant.ty.bit_width() == 32 {
+            i64::from(constant.bits as i32)
         } else {
-            Ok((pointee.bit_width() / 8) as i64)
-        }
+            constant.bits
+        };
+        let ty = ty.expect("an integer constant has a scalar type");
+        self.builder.iconst(bits, ty)
     }
 
     /// Convert a value to Flags using a typed zero constant.
@@ -229,22 +233,7 @@ impl<'b> FnCtx<'b> {
     ) -> Result<(Value, CType), TinyErr> {
         let span = sexpr.span;
         match &sexpr.expr {
-            Expr::IntLit(constant) => {
-                let ir_ty = constant
-                    .ty
-                    .to_ir_type()
-                    .expect("an integer constant has a scalar type");
-                // An `Iconst` holds its value sign-extended from its width, so a
-                // `UInt` above `i32::MAX` rides as its negative twin:
-                // `4294967295u` is the same bits as `-1`, and the condition codes
-                // are what make the two behave apart.
-                let bits = if constant.ty.bit_width() == 32 {
-                    i64::from(constant.bits as i32)
-                } else {
-                    constant.bits
-                };
-                Ok((self.builder.iconst(bits, ir_ty), constant.ty.clone()))
-            }
+            Expr::IntLit(constant) => Ok((self.int_constant(constant), constant.ty.clone())),
             Expr::FloatLit(bits, is_float) => {
                 if *is_float {
                     // f suffix: interpret as f32
@@ -260,32 +249,7 @@ impl<'b> FnCtx<'b> {
                 }
             }
             Expr::StringLit(bytes) => {
-                // Build the null-terminated byte vector as dedup key
-                let mut data: Vec<u8> = bytes.clone();
-                data.push(0u8);
-
-                // Check if we've already emitted this string
-                let label = if let Some(existing) = self.strings.labels.get(&data) {
-                    existing.clone()
-                } else {
-                    // New string, emit it
-                    let label = format!(".L.str.{}", self.strings.next);
-                    self.strings.next += 1;
-
-                    self.strings
-                        .rodata
-                        .push(blitzgen::emit::object::GlobalInfo {
-                            name: label.clone(),
-                            size: data.len(),
-                            placement: Placement::default(),
-                            thread_local: false,
-                            init: Some(data.clone()),
-                        });
-
-                    self.strings.labels.insert(data, label.clone());
-                    label
-                };
-
+                let label = self.strings.label(bytes);
                 let addr = self.builder.global_addr(&label);
                 Ok((addr, CType::Ptr(Box::new(CType::Char))))
             }
@@ -348,24 +312,16 @@ impl<'b> FnCtx<'b> {
             Expr::Cast { ty, expr } => {
                 let (val, from_ty) = self.compile_expr(expr)?;
                 let ty = ty.unqualified();
+                if *ty == CType::Void {
+                    // A void expression is an int here, which nothing reads.
+                    return Ok((self.builder.iconst(0, Type::I32), CType::Int));
+                }
                 let converted = self.emit_convert(val, &from_ty, ty);
                 Ok((converted, ty.clone()))
             }
             Expr::Sizeof(ty) => {
-                if matches!(ty, CType::Void) {
-                    return Err(err(span, "sizeof(void) is not allowed"));
-                }
-                let size = if ty.is_array() {
-                    type_byte_size(ty, self.struct_registry) as i64
-                } else if let CType::Struct(name) = ty {
-                    let layout = self
-                        .struct_registry
-                        .get(name)
-                        .ok_or_else(|| err(span, format!("sizeof unknown struct '{name}'")))?;
-                    layout.byte_size as i64
-                } else {
-                    ty.bit_width() as i64 / 8
-                };
+                self.struct_registry.check_complete(ty, span)?;
+                let size = self.struct_registry.size_of(ty).into();
                 let val = self.builder.iconst(size, Type::I64);
                 Ok((val, CType::ULong))
             }

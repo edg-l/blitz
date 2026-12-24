@@ -106,8 +106,11 @@ pub enum SourceType {
         element: SourceTypeId,
         count: u32,
     },
+    /// A struct or a union. One without a name has an empty one, and so does a member
+    /// whose own members count as the struct's.
     Struct {
         name: String,
+        is_union: bool,
         size: u32,
         members: Vec<Member>,
     },
@@ -121,10 +124,15 @@ pub struct Member {
     pub offset: u32,
 }
 
-/// A global variable of the module, by the name of its symbol.
+/// A global variable of the module, or one of a function that keeps its value between calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalVariable {
+    /// The name in the source.
     pub name: String,
+    /// The name of its [`GlobalInfo`](crate::emit::object::GlobalInfo).
+    pub symbol: String,
+    /// The function it is declared in, which is where a debugger shows it.
+    pub function: Option<String>,
     pub ty: SourceTypeId,
     pub line: u32,
 }

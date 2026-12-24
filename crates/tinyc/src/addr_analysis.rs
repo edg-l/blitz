@@ -110,8 +110,8 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
             if ty.is_volatile() {
                 set.insert(name.clone());
             }
-            if let Some(init) = init {
-                walk_expr(init, set);
+            for item in init.iter().flatten() {
+                walk_expr(&item.value, set);
             }
         }
         Stmt::If {
@@ -153,6 +153,17 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
             }
             walk_expr(cond, set);
         }
-        Stmt::Break(_) | Stmt::Continue(_) => {}
+        Stmt::Switch { value, body, .. } => {
+            walk_expr(value, set);
+            for s in body {
+                walk_stmt(s, set);
+            }
+        }
+        Stmt::Break(_)
+        | Stmt::Continue(_)
+        | Stmt::Case(..)
+        | Stmt::Default(_)
+        | Stmt::Label(..)
+        | Stmt::Goto(..) => {}
     }
 }

@@ -1,10 +1,22 @@
 use std::fmt;
 
+use crate::lexer::Span;
+
 #[derive(Debug)]
 pub struct TinyErr {
     pub line: u32,
     pub col: u32,
     pub msg: String,
+}
+
+impl TinyErr {
+    pub fn at(span: Span, msg: impl Into<String>) -> Self {
+        TinyErr {
+            line: span.line,
+            col: span.col,
+            msg: msg.into(),
+        }
+    }
 }
 
 impl fmt::Display for TinyErr {

@@ -1,0 +1,200 @@
+//! Statements (C17, section 6.8).
+
+use super::*;
+use crate::ast::{Expr, SpannedExpr, Stmt};
+
+impl Parser {
+    pub(super) fn parse_block(&mut self) -> Result<Vec<Stmt>, TinyErr> {
+        self.expect(Token::LBrace)?;
+        self.in_scope(|parser| {
+            let mut stmts = Vec::new();
+            while !parser.eat(Token::RBrace) {
+                // `name:` is a label, whatever the name means elsewhere (6.2.3).
+                let is_label = *parser.peek_second() == Token::Colon;
+                if parser.starts_type(parser.peek()) && !is_label {
+                    stmts.extend(parser.parse_declaration()?);
+                } else {
+                    parser.parse_stmt(&mut stmts)?;
+                }
+            }
+            Ok(stmts)
+        })
+    }
+
+    /// What a loop or an `if` governs: a block, or one statement in a scope of its own.
+    fn parse_body(&mut self) -> Result<Vec<Stmt>, TinyErr> {
+        if self.at(Token::LBrace) {
+            return self.parse_block();
+        }
+        self.in_scope(|parser| {
+            let mut stmts = Vec::new();
+            parser.parse_stmt(&mut stmts)?;
+            Ok(stmts)
+        })
+    }
+
+    fn parse_condition(&mut self) -> Result<SpannedExpr, TinyErr> {
+        self.expect(Token::LParen)?;
+        let cond = self.parse_expr()?;
+        self.expect(Token::RParen)?;
+        Ok(cond)
+    }
+
+    /// Parse `for(init; cond; update) body`.
+    ///
+    /// An init becomes `{ init; for (; cond; update) { body } }`: C scopes a
+    /// declaration in the init to the loop (6.8.5p5), so it must not shadow
+    /// a variable of the same name for the rest of the enclosing block.
+    fn parse_for(&mut self, span: Span) -> Result<Stmt, TinyErr> {
+        self.expect(Token::LParen)?;
+        let mut init = if self.eat(Token::Semi) {
+            Vec::new()
+        } else if self.starts_type(self.peek()) {
+            self.parse_declaration()?
+        } else {
+            let at = *self.span();
+            let value = self.parse_expr()?;
+            self.expect(Token::Semi)?;
+            vec![Stmt::ExprStmt(value, at)]
+        };
+        let cond = if self.at(Token::Semi) {
+            // Without one, it loops for ever (6.8.5.3p2).
+            SpannedExpr::new(Expr::IntLit(IntConst::int(1)), *self.span())
+        } else {
+            self.parse_expr()?
+        };
+        self.expect(Token::Semi)?;
+        let update = if self.at(Token::RParen) {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        self.expect(Token::RParen)?;
+        let body = self.parse_body()?;
+        let loop_stmt = Stmt::For {
+            cond,
+            update,
+            body,
+            span,
+        };
+        Ok(if init.is_empty() {
+            loop_stmt
+        } else {
+            init.push(loop_stmt);
+            Stmt::Block(init, span)
+        })
+    }
+
+    /// Reads one statement and the labels before it onto `stmts`.
+    fn parse_stmt(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), TinyErr> {
+        let span = *self.span();
+        let stmt = match self.peek().clone() {
+            Token::LBrace => Stmt::Block(self.parse_block()?, span),
+            Token::Semi => {
+                self.advance();
+                return Ok(());
+            }
+            Token::Case => {
+                self.advance();
+                let value = self.parse_constant()?;
+                self.expect(Token::Colon)?;
+                stmts.push(Stmt::Case(value, span));
+                return self.parse_labelled(stmts);
+            }
+            Token::Default => {
+                self.advance();
+                self.expect(Token::Colon)?;
+                stmts.push(Stmt::Default(span));
+                return self.parse_labelled(stmts);
+            }
+            Token::Ident(name) if *self.peek_second() == Token::Colon => {
+                self.advance();
+                self.advance();
+                stmts.push(Stmt::Label(name, span));
+                return self.parse_labelled(stmts);
+            }
+            Token::Goto => {
+                self.advance();
+                let label = self.expect_ident("a label")?;
+                self.expect(Token::Semi)?;
+                Stmt::Goto(label, span)
+            }
+            Token::Break | Token::Continue => {
+                let is_break = self.advance().token == Token::Break;
+                self.expect(Token::Semi)?;
+                if is_break {
+                    Stmt::Break(span)
+                } else {
+                    Stmt::Continue(span)
+                }
+            }
+            Token::Return => {
+                self.advance();
+                let value = if self.at(Token::Semi) {
+                    None
+                } else {
+                    Some(self.parse_expr()?)
+                };
+                self.expect(Token::Semi)?;
+                Stmt::Return(value, span)
+            }
+            Token::If => {
+                self.advance();
+                let cond = self.parse_condition()?;
+                let then_body = self.parse_body()?;
+                let else_body = if self.eat(Token::Else) {
+                    Some(self.parse_body()?)
+                } else {
+                    None
+                };
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    span,
+                }
+            }
+            Token::Switch => {
+                self.advance();
+                let value = self.parse_condition()?;
+                let body = self.parse_body()?;
+                Stmt::Switch { value, body, span }
+            }
+            Token::While => {
+                self.advance();
+                let cond = self.parse_condition()?;
+                let body = self.parse_body()?;
+                Stmt::While { cond, body, span }
+            }
+            Token::Do => {
+                self.advance();
+                let body = self.parse_body()?;
+                self.expect(Token::While)?;
+                let cond = self.parse_condition()?;
+                self.expect(Token::Semi)?;
+                Stmt::DoWhile { body, cond, span }
+            }
+            Token::For => {
+                self.advance();
+                self.in_scope(|parser| parser.parse_for(span))?
+            }
+            _ if self.at_asm() => Stmt::Asm(self.parse_asm()?, span),
+            _ => {
+                let value = self.parse_expr()?;
+                self.expect(Token::Semi)?;
+                Stmt::ExprStmt(value, span)
+            }
+        };
+        stmts.push(stmt);
+        Ok(())
+    }
+
+    /// The statement behind a label. There is none before the end of a block, which gcc
+    /// takes too.
+    fn parse_labelled(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), TinyErr> {
+        if self.at(Token::RBrace) {
+            return Ok(());
+        }
+        self.parse_stmt(stmts)
+    }
+}

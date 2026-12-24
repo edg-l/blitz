@@ -10,6 +10,9 @@
 - `MachInst` has new variants, `Cld`, `Iretq`, `LockAluMR` and `LockFetchLoop`.
 - `SyncOp::FetchAdd` is now `SyncOp::Fetch(AluOp::Add)`, and `SyncOp::VolatileStore` is `SyncOp::Store`, which serves an
   atomic store with release order too.
+- `GlobalInfo` has a new field, `addresses`, `SourceType::Struct` has `is_union`, and
+  `GlobalVariable` has `symbol` and `function`. `inline_module` takes the names whose
+  addresses the module's data holds.
 - `compile_module_with_globals` no longer takes the names of external variables, and `ObjectFile::externals` is gone:
   whatever the code names and the module does not define is external.
 
@@ -25,6 +28,11 @@
 - tinyc has every `__atomic_fetch_*` and `__atomic_*_fetch` but `nand`, `__atomic_signal_fence` and the `__ATOMIC_*` names,
   and a release or relaxed store no longer costs an `xchg`.
 - In tinyc, a function's name is its address where it is not called.
+- A global can hold the addresses of functions and other globals: `GlobalInfo::addresses`.
+- Unions and the `static` variables of functions in the debug info.
+- tinyc has `switch`, `goto`, `typedef`, `enum`, `union`, `static` variables in functions, members without a name, full
+  initializers with designators, constant expressions, `sizeof` of an expression, and bodies without braces. It compiles
+  AES, SHA-256, Monocypher, TweetNaCl, FastLZ, QOI and eight more programs from other projects, which print what gcc's builds print.
 
 ### Changed
 
@@ -35,6 +43,8 @@
 
 - Wrong code at `-O1`: a condition used on both sides of a call that returns nothing was computed once, and the branch
   after the call read the flags the call had left. Every earlier version has this.
+- The compiler panicked on a loop whose stepped address is read again after the loop.
+- In tinyc, `continue` in a `do` loop skipped the condition.
 - `whole_program` removed a function that only had its address taken.
 - The address of a function outside the module made `ObjectFile::finalize` panic.
 

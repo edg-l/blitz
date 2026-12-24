@@ -1,5 +1,7 @@
 //! The IR as text: the values and their order just before register allocation.
 
+use std::collections::BTreeSet;
+
 use crate::ir::function::Function;
 use crate::ir::print::{PrintableBlock, PrintableGroup, ValueNames, print_function_ir};
 use crate::schedule::scheduler::schedule_in_order;
@@ -79,7 +81,7 @@ pub fn compile_module_to_ir(
     mut functions: Vec<Function>,
     opts: &CompileOptions,
 ) -> Result<String, CompileError> {
-    run_module_passes(&mut functions, opts);
+    run_module_passes(&mut functions, opts, &BTreeSet::new());
     let printed: Result<Vec<String>, CompileError> = functions
         .into_iter()
         .map(|func| compile_to_ir_string(func, opts))

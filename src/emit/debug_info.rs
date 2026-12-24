@@ -9,7 +9,8 @@ use super::object::FunctionInfo;
 use super::placement::{Layout, Placed};
 use super::unwind::{sleb, uleb};
 use crate::ir::source::{
-    Encoding, Header, ModuleSource, Scope, ScopeId, ScopeKind, SourceType, SourceTypeId,
+    Encoding, GlobalVariable, Header, ModuleSource, Scope, ScopeId, ScopeKind, SourceType,
+    SourceTypeId,
 };
 
 /// What a field of a debug section is an address or an offset into.
@@ -108,6 +109,7 @@ const DW_TAG_MEMBER: u8 = 0x0d;
 const DW_TAG_POINTER_TYPE: u8 = 0x0f;
 const DW_TAG_COMPILE_UNIT: u8 = 0x11;
 const DW_TAG_STRUCTURE_TYPE: u8 = 0x13;
+const DW_TAG_UNION_TYPE: u8 = 0x17;
 const DW_TAG_INLINED_SUBROUTINE: u8 = 0x1d;
 const DW_TAG_SUBRANGE_TYPE: u8 = 0x21;
 const DW_TAG_BASE_TYPE: u8 = 0x24;
@@ -322,8 +324,8 @@ pub(super) fn debug_info(source: &ModuleSource, layout: &Layout) -> DebugInfo {
             ],
         );
         write_types(&mut entries, &source.types);
-        write_globals(&mut entries, source, layout);
-        write_functions(&mut entries, &mut lists, &layout.functions);
+        write_globals(&mut entries, source, layout, None);
+        write_functions(&mut entries, &mut lists, source, layout);
         entries.close();
         entries.fill_in_types();
         *info = std::mem::take(&mut entries.info);
@@ -370,20 +372,24 @@ fn write_types(entries: &mut Entries, types: &[SourceType]) {
             }
             SourceType::Struct {
                 name,
+                is_union,
                 size,
                 members,
             } => {
-                let attributes = vec![
-                    (DW_AT_NAME, Value::Text(name)),
-                    (DW_AT_BYTE_SIZE, Value::Number(*size)),
-                ];
-                let at = entries.open(DW_TAG_STRUCTURE_TYPE, attributes);
+                let mut attributes = vec![(DW_AT_BYTE_SIZE, Value::Number(*size))];
+                attributes.extend(name_attribute(name));
+                let tag = if *is_union {
+                    DW_TAG_UNION_TYPE
+                } else {
+                    DW_TAG_STRUCTURE_TYPE
+                };
+                let at = entries.open(tag, attributes);
                 for member in members {
-                    let attributes = vec![
-                        (DW_AT_NAME, Value::Text(&member.name)),
+                    let mut attributes = vec![
                         (DW_AT_TYPE, Value::Type(member.ty)),
                         (DW_AT_DATA_MEMBER_LOCATION, Value::Number(member.offset)),
                     ];
+                    attributes.extend(name_attribute(&member.name));
                     entries.leaf(DW_TAG_MEMBER, attributes);
                 }
                 entries.close();
@@ -392,6 +398,11 @@ fn write_types(entries: &mut Entries, types: &[SourceType]) {
         };
         entries.types.push(at);
     }
+}
+
+/// What names a struct or a member, unless it has no name.
+fn name_attribute(name: &str) -> Option<(u8, Value<'_>)> {
+    (!name.is_empty()).then_some((DW_AT_NAME, Value::Text(name)))
 }
 
 /// The `DW_ATE` code of a base type (DWARF 5, table 7.11).
@@ -405,26 +416,35 @@ fn encoding_code(encoding: Encoding) -> u32 {
     }
 }
 
-fn write_globals(entries: &mut Entries, source: &ModuleSource, layout: &Layout) {
+/// Writes the global variables declared in `function`, or outside of functions.
+fn write_globals(
+    entries: &mut Entries,
+    source: &ModuleSource,
+    layout: &Layout,
+    function: Option<&str>,
+) {
     let globals = layout.globals.iter().map(|placed| placed.item);
     let thread_local: HashSet<&str> = globals
         .filter(|global| global.thread_local)
         .map(|global| global.name.as_str())
         .collect();
-    for global in &source.globals {
-        let location = if thread_local.contains(global.name.as_str()) {
-            Value::ThreadLocalAddress(&global.name)
+    let declared = |global: &&GlobalVariable| global.function.as_deref() == function;
+    for global in source.globals.iter().filter(declared) {
+        let location = if thread_local.contains(global.symbol.as_str()) {
+            Value::ThreadLocalAddress(&global.symbol)
         } else {
-            Value::GlobalAddress(&global.name)
+            Value::GlobalAddress(&global.symbol)
         };
-        let attributes = vec![
+        let mut attributes = vec![
             (DW_AT_NAME, Value::Text(&global.name)),
             (DW_AT_DECL_FILE, Value::Number(FILE)),
             (DW_AT_DECL_LINE, Value::Number(global.line)),
             (DW_AT_TYPE, Value::Type(global.ty)),
-            (DW_AT_EXTERNAL, Value::Flag),
             (DW_AT_LOCATION, location),
         ];
+        if function.is_none() {
+            attributes.push((DW_AT_EXTERNAL, Value::Flag));
+        }
         entries.leaf(DW_TAG_VARIABLE, attributes);
     }
 }
@@ -436,8 +456,10 @@ type Origins<'a> = BTreeMap<&'a str, u32>;
 fn write_functions(
     entries: &mut Entries,
     lists: &mut RangeLists,
-    functions: &[Placed<FunctionInfo>],
+    module: &ModuleSource,
+    layout: &Layout,
 ) {
+    let functions = &layout.functions;
     let ranges: Vec<_> = functions.iter().map(scope_ranges).collect();
     let mut origins = Origins::new();
     for (func, ranges) in functions.iter().zip(&ranges) {
@@ -469,6 +491,7 @@ fn write_functions(
             ),
         ]);
         entries.open(DW_TAG_SUBPROGRAM, attributes);
+        write_globals(entries, module, layout, Some(&func.name));
         let mut writer = ScopeWriter {
             entries: &mut *entries,
             lists: &mut *lists,

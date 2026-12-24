@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | chain | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | chain | jump | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -66,6 +66,9 @@
 #
 # `chain` comes from gen_chain.py: totals that are sums of several terms, nested, subtracted
 # and mixed with other operations, which `compile::reassociate` puts in another order.
+#
+# `jump` comes from gen_jump.py: `switch`, `goto` and initializers, whose blocks are entered
+# from several places and do not nest.
 #
 # The table at the end counts the programs of each shape whose -O1 compile used
 # each transform (`trace::TRANSFORMS`). A full sweep in which one is never used
@@ -160,7 +163,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide chain"
+    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide chain jump"
 else
     SHAPES="$SHAPE"
 fi

@@ -412,8 +412,8 @@ impl<'a> Body<'a> {
                 size: bytes.len(),
                 // Whole in one cache line.
                 placement: Placement::aligned(bytes.len().min(64)),
-                thread_local: false,
                 init: Some(bytes),
+                ..Default::default()
             }
         });
         entries.collect()
@@ -555,8 +555,8 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
             name: vconst_symbol(bits),
             size: 16,
             placement: Placement::aligned(16),
-            thread_local: false,
             init: Some(bits.to_le_bytes().to_vec()),
+            ..Default::default()
         })
         .collect()
 }

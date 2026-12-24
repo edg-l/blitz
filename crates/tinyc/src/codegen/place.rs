@@ -10,7 +10,7 @@ use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::structs::{emit_struct_copy, resolve_field, type_byte_size};
+use super::structs::{emit_struct_copy, resolve_field};
 use super::{FnCtx, err};
 
 /// An object an lvalue designates.
@@ -105,7 +105,7 @@ impl<'b> FnCtx<'b> {
                     resolve_field(self.struct_registry, struct_name, field, span)?;
                 let within = Within {
                     offset,
-                    size: type_byte_size(&struct_ty, self.struct_registry),
+                    size: self.struct_registry.size_of(&struct_ty),
                 };
                 let offset_val = self.builder.iconst(offset as i64, Type::I64);
                 let field_addr = self.builder.add(struct_addr, offset_val);

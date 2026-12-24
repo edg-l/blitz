@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeSet;
+
 use crate::compile::CompileOptions;
 use crate::inline::callgraph::{
     build_call_graph, count_callers, inline_cost, is_recursive, should_inline, topological_order,
@@ -285,7 +287,7 @@ fn test_inline_recursive_skipped_in_module() {
 
     let mut functions = vec![main_fn, rec_fn];
     let opts = inline_opts();
-    inline_module(&mut functions, &opts);
+    inline_module(&mut functions, &opts, &BTreeSet::new());
 
     // rec should not have been inlined into main (it's recursive).
     let main = &functions[0];
@@ -309,7 +311,7 @@ fn test_inline_module_eliminates_dead() {
         whole_program: true,
         ..inline_opts()
     };
-    inline_module(&mut functions, &opts);
+    inline_module(&mut functions, &opts, &BTreeSet::new());
 
     // After inlining leaf into main and dead function elimination,
     // leaf should be removed (no remaining call sites).
@@ -328,7 +330,7 @@ fn test_inline_module_keeps_what_has_a_section() {
         whole_program: true,
         ..inline_opts()
     };
-    inline_module(&mut functions, &opts);
+    inline_module(&mut functions, &opts, &BTreeSet::new());
     let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["main", "leaf"]);
 }
@@ -344,7 +346,21 @@ fn test_inline_module_keeps_what_has_its_address_taken() {
         whole_program: true,
         ..inline_opts()
     };
-    inline_module(&mut functions, &opts);
+    inline_module(&mut functions, &opts, &BTreeSet::new());
+    assert_eq!(functions.len(), 2);
+}
+
+/// A global that holds a function's address leads to it as a call does.
+#[test]
+fn test_inline_module_keeps_what_the_data_names() {
+    let mut b = FunctionBuilder::new("main", &[], &[]);
+    b.ret(None);
+    let mut functions = vec![b.finalize().unwrap(), build_leaf()];
+    let opts = CompileOptions {
+        whole_program: true,
+        ..inline_opts()
+    };
+    inline_module(&mut functions, &opts, &BTreeSet::from(["leaf"]));
     assert_eq!(functions.len(), 2);
 }
 
@@ -361,7 +377,7 @@ fn test_inline_module_keeps_called() {
         whole_program: true,
         ..Default::default()
     };
-    inline_module(&mut functions, &opts);
+    inline_module(&mut functions, &opts, &BTreeSet::new());
 
     // leaf should still be present since it wasn't inlined.
     let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();

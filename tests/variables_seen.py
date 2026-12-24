@@ -32,6 +32,8 @@ def text(value, lowest, follow=True):
     if ty.code == gdb.TYPE_CODE_ARRAY:
         last = min(ty.range()[1], MAX_ELEMENTS - 1)
         return "[" + " ".join(text(value[i], lowest, follow) for i in range(last + 1)) + "]"
+    if is_enum(ty):
+        return str(int(value))
     if ty.code != gdb.TYPE_CODE_PTR:
         return value.format_string(symbols=False)
     if int(value) == 0:
@@ -44,6 +46,21 @@ def text(value, lowest, follow=True):
         return "&" + text(value.dereference(), lowest, follow=False)
     except gdb.MemoryError:
         return "bad pointer"
+
+
+def kind(ty):
+    """A type by what it is and not by the names a `typedef` or an `enum` gives it, which
+    tinyc does not describe."""
+    ty = ty.strip_typedefs()
+    if ty.code == gdb.TYPE_CODE_ARRAY:
+        return f"{kind(ty.target())} [{ty.range()[1] + 1}]"
+    if ty.code == gdb.TYPE_CODE_PTR:
+        return f"{kind(ty.target())} *"
+    return "enum" if is_enum(ty) else str(ty)
+
+
+def is_enum(ty):
+    return ty.code == gdb.TYPE_CODE_ENUM
 
 
 def in_scope(frame, line):
@@ -61,13 +78,14 @@ def in_scope(frame, line):
             value = symbol.value(frame)
             if value.is_optimized_out:
                 continue
-            if not block.is_global and value.address is not None:
+            # One that is `static` is not in the frame.
+            if symbol.needs_frame and value.address is not None:
                 lowest = min(lowest, int(value.address))
             early = not block.is_global and not symbol.is_argument and symbol.line >= line
             if symbol.name not in found and not early:
                 found[symbol.name] = value
         block = block.superblock
-    return {name: f"{value.type} {text(value, lowest)}" for name, value in found.items()}
+    return {name: f"{kind(value.type)} {text(value, lowest)}" for name, value in found.items()}
 
 
 def statements(table):

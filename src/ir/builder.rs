@@ -1270,6 +1270,22 @@ mod tests {
         folds_to(FunctionBuilder::urem, (1, 0), None);
     }
 
+    /// Code after a `return` may read a variable, and has no path to a value of it.
+    #[test]
+    fn a_variable_is_zero_where_nothing_jumps() {
+        let mut builder = FunctionBuilder::new("dead", &[Type::I64], &[Type::I64]);
+        let param = builder.params()[0];
+        let var = builder.declare_var(Type::I64);
+        builder.def_var(var, param);
+        builder.ret(Some(param));
+        let dead = builder.create_block();
+        builder.set_block(dead);
+        builder.seal_block(dead);
+        let value = builder.use_var(var);
+        builder.ret(Some(value));
+        assert!(builder.finalize().unwrap().is_well_formed());
+    }
+
     // Build add(a, b) function, finalize succeeds.
     #[test]
     fn build_add_function() {

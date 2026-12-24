@@ -5,7 +5,7 @@ pub mod transform;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::CompileOptions;
 use crate::ir::function::Function;
@@ -19,8 +19,13 @@ use transform::inline_call_site;
 /// Inline function calls across a module, then eliminate dead functions.
 ///
 /// Dead function elimination needs `opts.whole_program`: a definition nothing
-/// here calls may still be the one another object links against.
-pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
+/// here calls may still be the one another object links against. It keeps the functions
+/// `in_data` names, whose addresses the module's data holds.
+pub fn inline_module(
+    functions: &mut Vec<Function>,
+    opts: &CompileOptions,
+    in_data: &BTreeSet<&str>,
+) {
     if !opts.enable_inlining {
         return;
     }
@@ -89,14 +94,12 @@ pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
     }
 
     if opts.whole_program {
-        eliminate_dead_functions(functions);
+        eliminate_dead_functions(functions, in_data);
     }
 }
 
 /// Removes functions that nothing reachable from "main" calls or takes the address of.
-fn eliminate_dead_functions(functions: &mut Vec<Function>) {
-    use std::collections::BTreeSet;
-
+fn eliminate_dead_functions(functions: &mut Vec<Function>, in_data: &BTreeSet<&str>) {
     let mut leads_to = build_call_graph(functions);
     for func in functions.iter() {
         let reached = leads_to.entry(func.name.clone()).or_default();
@@ -110,11 +113,13 @@ fn eliminate_dead_functions(functions: &mut Vec<Function>) {
         return;
     }
 
-    // BFS from "main", and from what has a section of its own, which a linker script or
-    // the ends of that section can lead to.
+    // BFS from "main", from what the data can lead to, and from what has a section of its
+    // own, which a linker script or the ends of that section can lead to.
     let mut reachable = BTreeSet::new();
-    let placed = functions.iter().filter(|f| f.placement.section.is_some());
-    let mut worklist: Vec<_> = placed.map(|f| f.name.clone()).collect();
+    let roots = functions
+        .iter()
+        .filter(|f| f.placement.section.is_some() || in_data.contains(f.name.as_str()));
+    let mut worklist: Vec<_> = roots.map(|f| f.name.clone()).collect();
     worklist.push("main".to_string());
 
     while let Some(name) = worklist.pop() {

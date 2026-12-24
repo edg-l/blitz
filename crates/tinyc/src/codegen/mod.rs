@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use blitzgen::emit::object::GlobalInfo;
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::condcode::CondCode;
@@ -11,6 +12,7 @@ use blitzgen::ir::types::Type;
 
 use crate::ast::{CType, NakedFn, Program};
 use crate::error::TinyErr;
+use crate::layout::StructRegistry;
 use crate::lexer::Span;
 
 pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
@@ -26,8 +28,11 @@ mod atomics;
 mod describe;
 mod instructions;
 use describe::SourceTypes;
+mod initialize;
+use initialize::Statics;
 mod structs;
-use structs::{StructRegistry, build_struct_registry, compute_global_size_align};
+mod switch;
+use switch::Switch;
 mod stmts;
 use stmts::compile_fn;
 mod expr;
@@ -42,8 +47,8 @@ pub(super) struct Global {
 
 pub struct Codegen {
     pub functions: Vec<Function>,
-    pub globals: Vec<blitzgen::emit::object::GlobalInfo>,
-    pub rodata: Vec<blitzgen::emit::object::GlobalInfo>,
+    pub globals: Vec<GlobalInfo>,
+    pub rodata: Vec<GlobalInfo>,
     pub naked_functions: Vec<NakedFn>,
     /// What debuggers are told of the variables, when [`Variables::Described`].
     pub source_types: Vec<SourceType>,
@@ -66,7 +71,7 @@ pub enum Variables {
 /// `.rodata` entry that is created when it does not.
 #[derive(Default)]
 pub(super) struct StringPool {
-    pub(super) rodata: Vec<blitzgen::emit::object::GlobalInfo>,
+    pub(super) rodata: Vec<GlobalInfo>,
     pub(super) labels: HashMap<Vec<u8>, String>,
     pub(super) next: usize,
 }
@@ -83,9 +88,30 @@ pub(super) struct FnSig {
     pub(super) conv: CallConv,
 }
 
+impl StringPool {
+    /// The symbol of the string `bytes`, which is kept once with a null behind it.
+    pub(super) fn label(&mut self, bytes: &[u8]) -> String {
+        let mut data = bytes.to_vec();
+        data.push(0);
+        if let Some(known) = self.labels.get(&data) {
+            return known.clone();
+        }
+        let label = format!(".L.str.{}", self.next);
+        self.next += 1;
+        self.rodata.push(GlobalInfo {
+            name: label.clone(),
+            size: data.len(),
+            init: Some(data.clone()),
+            ..Default::default()
+        });
+        self.labels.insert(data, label.clone());
+        label
+    }
+}
+
 impl Codegen {
     pub fn generate(program: Program, variables: Variables) -> Result<Codegen, TinyErr> {
-        let struct_registry = build_struct_registry(&program.struct_defs)?;
+        let struct_registry = program.structs;
         let mut source_types = (variables == Variables::Described).then(SourceTypes::default);
         let mut source_globals = Vec::new();
 
@@ -94,9 +120,10 @@ impl Codegen {
 
         // Register extern declarations so they are callable with type-checking.
         for ext in &program.extern_decls {
-            // Error on struct params in extern declarations
+            // Code of another compiler would look for a struct elsewhere.
+            let is_defined = program.functions.iter().any(|func| func.name == ext.name);
             for param_ty in &ext.params {
-                if param_ty.is_struct() {
+                if param_ty.is_struct() && !is_defined {
                     return Err(err(
                         ext.span,
                         format!(
@@ -153,7 +180,17 @@ impl Codegen {
         let mut strings = StringPool::default();
         let mut global_types: HashMap<String, Global> = HashMap::new();
 
-        // Process global variable declarations.
+        // An extern declaration makes no storage, and says nothing new of a variable that is
+        // defined here as well.
+        for ext_gvar in &program.extern_globals {
+            let global = Global {
+                ty: ext_gvar.ty.clone(),
+                thread_local: ext_gvar.thread_local.then_some(TlsModel::InitialExec),
+            };
+            global_types.insert(ext_gvar.name.clone(), global);
+        }
+
+        let mut defined = HashSet::new();
         for gvar in &program.global_vars {
             // Check for duplicate global names.
             if fn_signatures.contains_key(&gvar.name) {
@@ -165,23 +202,41 @@ impl Codegen {
                     ),
                 ));
             }
-            if global_types.contains_key(&gvar.name) {
+            if !defined.insert(&gvar.name) {
                 return Err(err(
                     gvar.span,
                     format!("duplicate global variable '{}'", gvar.name),
                 ));
             }
 
-            let (size, align) = compute_global_size_align(&gvar.ty, &struct_registry, gvar.span)?;
-            let init = gvar.init.map(|val| {
-                let mut bytes = vec![0u8; size];
-                let le = val.to_le_bytes();
-                let copy_len = size.min(8);
-                bytes[..copy_len].copy_from_slice(&le[..copy_len]);
-                bytes
-            });
+            // An initializer can hold its own variable's address.
+            let global = Global {
+                ty: gvar.ty.clone(),
+                thread_local: gvar.thread_local.then_some(TlsModel::LocalExec),
+            };
+            global_types.insert(gvar.name.clone(), global);
 
-            globals.push(blitzgen::emit::object::GlobalInfo {
+            let size = struct_registry.size_of(&gvar.ty) as usize;
+            let align = struct_registry.alignment_of(&gvar.ty) as usize;
+            let value = gvar
+                .init
+                .as_ref()
+                .map(|items| {
+                    let mut statics = Statics {
+                        structs: &struct_registry,
+                        strings: &mut strings,
+                        globals: &global_types,
+                        functions: &fn_signatures,
+                    };
+                    statics.value(&gvar.ty, items)
+                })
+                .transpose()?;
+            let (init, addresses) = match value {
+                Some(value) => (Some(value.bytes), value.addresses),
+                None => (None, Vec::new()),
+            };
+
+            globals.push(GlobalInfo {
                 name: gvar.name.clone(),
                 size,
                 placement: Placement {
@@ -190,36 +245,18 @@ impl Codegen {
                 },
                 thread_local: gvar.thread_local,
                 init,
+                addresses,
             });
-            let global = Global {
-                ty: gvar.ty.clone(),
-                thread_local: gvar.thread_local.then_some(TlsModel::LocalExec),
-            };
-            global_types.insert(gvar.name.clone(), global);
             if let Some(types) = &mut source_types {
+                let (function, name) = gvar.declared_in.clone().unzip();
                 source_globals.push(GlobalVariable {
-                    name: gvar.name.clone(),
+                    name: name.unwrap_or_else(|| gvar.name.clone()),
+                    symbol: gvar.name.clone(),
+                    function,
                     ty: types.id(&gvar.ty, &struct_registry),
                     line: gvar.span.line,
                 });
             }
-        }
-
-        // Process extern global variable declarations.
-        // These are added to global_types (so codegen can reference them)
-        // but NOT to globals (no storage allocation -- defined in another file).
-        for ext_gvar in &program.extern_globals {
-            if global_types.contains_key(&ext_gvar.name) {
-                return Err(err(
-                    ext_gvar.span,
-                    format!("duplicate global variable '{}'", ext_gvar.name),
-                ));
-            }
-            let global = Global {
-                ty: ext_gvar.ty.clone(),
-                thread_local: ext_gvar.thread_local.then_some(TlsModel::InitialExec),
-            };
-            global_types.insert(ext_gvar.name.clone(), global);
         }
 
         for func in &program.functions {
@@ -244,7 +281,8 @@ impl Codegen {
 }
 
 pub(super) struct LoopContext {
-    pub(super) header_block: BlockId,
+    /// Where `continue` goes. None in a switch that no loop is around.
+    pub(super) continue_block: Option<BlockId>,
     pub(super) exit_block: BlockId,
 }
 
@@ -259,6 +297,13 @@ pub(super) struct FnCtx<'b> {
     pub(super) struct_registry: &'b StructRegistry,
     pub(super) global_types: &'b HashMap<String, Global>,
     pub(super) loop_stack: Vec<LoopContext>,
+    switches: Vec<Switch>,
+    /// The block of each label a `goto` or the label itself has named, and where.
+    pub(super) labels: BTreeMap<String, (BlockId, Span)>,
+    pub(super) defined_labels: HashSet<String>,
+    pub(super) entry: BlockId,
+    /// Whether the function has a label or a switch.
+    pub(super) jumps_past_declarations: bool,
     pub(super) strings: &'b mut StringPool,
     /// The types described to debuggers, when variables are.
     source_types: Option<&'b mut SourceTypes>,
@@ -274,6 +319,9 @@ impl<'b> FnCtx<'b> {
         global_types: &'b HashMap<String, Global>,
         strings: &'b mut StringPool,
     ) -> Self {
+        let entry = builder
+            .current_block()
+            .expect("a builder starts in the entry");
         FnCtx {
             builder,
             locals: HashMap::new(),
@@ -285,6 +333,11 @@ impl<'b> FnCtx<'b> {
             struct_registry,
             global_types,
             loop_stack: Vec::new(),
+            switches: Vec::new(),
+            labels: BTreeMap::new(),
+            defined_labels: HashSet::new(),
+            entry,
+            jumps_past_declarations: false,
             strings,
             source_types: None,
         }
@@ -357,13 +410,14 @@ impl<'b> FnCtx<'b> {
         if from.is_pointer() && to.is_pointer() {
             return val;
         }
-        // Integer-to-pointer: zero-extend to I64 (e.g. NULL assignment).
+        // As gcc has it, an integer that becomes a pointer is extended by its own sign.
         if to.is_pointer() && from.is_integer() {
-            let from_w = from.bit_width();
-            if from_w < 64 {
-                return self.builder.zext(val, Type::I64);
-            }
-            return val;
+            let long = if from.is_signed() {
+                CType::Long
+            } else {
+                CType::ULong
+            };
+            return self.emit_convert(val, from, &long);
         }
         // Pointer-to-integer: truncate or reinterpret as needed.
         if from.is_pointer() && to.is_integer() {
