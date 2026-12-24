@@ -16,7 +16,8 @@ use crate::regalloc::fast::allocate_fast;
 use crate::regalloc::global_liveness::compute_global_liveness;
 use crate::regalloc::interference::VRegSet;
 use crate::regalloc::{
-    AllocRequest, Allocation, CallArgVRegs, MAX_GLOBAL_SPILL_ROUNDS, SlotAllocator, allocate_global,
+    AllocRequest, Allocation, CallArgVRegs, MAX_GLOBAL_SPILL_ROUNDS, SlotAllocator, VRegBitSet,
+    allocate_global,
 };
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::{Reg, RegClass};
@@ -31,7 +32,8 @@ use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_para
 use super::latency::latency_bound_blocks;
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
 use super::split::{
-    MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, plan_splits,
+    MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, cannot_colour,
+    plan_splits, points_in_round,
 };
 use super::state::FnState;
 
@@ -199,8 +201,12 @@ fn split_until_it_colours(
     // register more than that. The splitter then holds one back: the allocator's
     // own spilling cannot take a block parameter, which is usually in the way.
     let mut call_crossing_reserve = 0;
+    let mut relieved = 0;
+    let stack_args: VRegBitSet = fixed.call_args.on_stack.iter().copied().collect();
     for round in 0..MAX_SPLIT_ROUNDS {
-        if round > 0 {
+        let liveness = compute_global_liveness(&st.schedules, &fixed.cfg_succs, &phi_uses);
+        let hopeless = || cannot_colour(&st.schedules, &liveness, &stack_args, st.frame_pointer);
+        if round > 0 && !hopeless() {
             let inputs = ScheduleInputs::of(st);
             let probe = run_allocator(st, fixed, &inputs, |request, slots, types| {
                 allocate_global(request, slots, types, 0)
@@ -210,7 +216,8 @@ fn split_until_it_colours(
             }
         }
 
-        let liveness = compute_global_liveness(&st.schedules, &fixed.cfg_succs, &phi_uses);
+        let points = points_in_round(relieved);
+        relieved += points;
         let request = SplitRequest {
             func: st.func,
             dom: &dom,
@@ -225,6 +232,8 @@ fn split_until_it_colours(
             liveness: &liveness,
             gpr_budget: planned_colors(RegClass::GPR, st.frame_pointer),
             xmm_budget: planned_colors(RegClass::XMM, st.frame_pointer),
+            stack_args: &stack_args,
+            points,
             call_crossing_reserve,
             slot_params: &st.slot_params,
         };

@@ -233,9 +233,17 @@ pub fn build_interference_into(
     insts: &[ScheduledInst],
 ) {
     // For each program point (live_at[i] = live before inst i):
-    // all simultaneously live VRegs of the same register class interfere.
-    for live_set in &liveness.live_at {
-        graph.add_clique(live_set);
+    // all simultaneously live VRegs of the same register class interfere. Two that are live
+    // at the point before as well have their edge from there.
+    let nothing = VRegSet::new();
+    let mut before = &nothing;
+    for live in &liveness.live_at {
+        for new in live.iter().filter(|&v| !before.contains(v)) {
+            for other in live {
+                graph.add_edge_in_class(new, other);
+            }
+        }
+        before = live;
     }
 
     // The def interferes with everything live at its program point, except the

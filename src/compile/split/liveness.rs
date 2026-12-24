@@ -150,15 +150,88 @@ fn defines_uncounted(
     })
 }
 
-/// The first point with more pressure than the class has registers.
-pub(super) fn first_overshoot(class: &ClassBudget, pressure: &[u32]) -> Option<Overshoot> {
-    let inst_idx = pressure.iter().position(|&p| p > class.budget)?;
-    Some(Overshoot {
-        inst_idx,
-        class: class.class,
-        excess: pressure[inst_idx] - class.budget,
-        scope: SplitScope::InBlock,
-    })
+/// Which values a point is judged by.
+#[derive(Clone, Copy)]
+pub(super) enum Count {
+    /// Those live before the instruction that need a register, each one of its own. A call
+    /// argument passed on the stack may sit in a slot.
+    Live,
+    /// All that are live, and the instruction's result, which may take the register of an
+    /// operand.
+    WithResult,
+}
+
+/// The overfull points of one class in a block, from its start on.
+pub(super) struct Sweep<'a> {
+    class: &'a ClassBudget,
+    /// The values live before each instruction, and its result.
+    pressure: Vec<u32>,
+    /// How many of those at each point may do without a register.
+    unsure: Vec<u32>,
+    /// The first point not looked at yet.
+    from: usize,
+}
+
+impl<'a> Sweep<'a> {
+    pub(super) fn new(
+        class: &'a ClassBudget,
+        scan: &BlockScan,
+        evicted: &BTreeSet<VReg>,
+        stack_args: &VRegBitSet,
+    ) -> Self {
+        let unsure = |(i, live): (usize, &VRegBitSet)| {
+            let inst = scan.schedule.get(i);
+            let read_here = inst.map_or(&[][..], |inst| &inst.operands);
+            let counted = |v: &VReg| {
+                live.contains(*v)
+                    && class.members.contains(*v)
+                    && (!evicted.contains(v) || read_here.contains(v))
+            };
+            let result = defines_uncounted(inst, class, |v| live.contains(v));
+            stack_args.iter().filter(counted).count() as u32 + u32::from(result)
+        };
+        Sweep {
+            class,
+            pressure: pressure_of(class, scan, evicted),
+            unsure: scan.live.iter().enumerate().map(unsure).collect(),
+            from: 0,
+        }
+    }
+
+    /// The next point where `count` is more than the class has registers.
+    pub(super) fn next(&mut self, count: Count) -> Option<Overshoot> {
+        let counted = |i: usize| match count {
+            Count::Live => self.pressure[i] - self.unsure[i],
+            Count::WithResult => self.pressure[i],
+        };
+        let over = |&i: &usize| counted(i) > self.class.budget;
+        let end = self.pressure.len();
+        let at = (self.from..end).find(over);
+        let excess = at.map(|at| counted(at) - self.class.budget);
+        self.from = at.unwrap_or(end);
+        Some(Overshoot {
+            inst_idx: at?,
+            class: self.class.class,
+            excess: excess?,
+            scope: SplitScope::InBlock,
+        })
+    }
+
+    /// Goes back to the start of the block.
+    pub(super) fn restart(&mut self) {
+        self.from = 0;
+    }
+
+    /// Goes past `overshoot`, for which the plan evicted `victims`.
+    pub(super) fn pass(&mut self, scan: &BlockScan, overshoot: Overshoot, victims: &[VReg]) {
+        self.from = overshoot.inst_idx + 1;
+        for (i, live) in scan.live.iter().enumerate().skip(self.from) {
+            // As `pressure_of` counts one.
+            let read_here = scan.schedule.get(i).map_or(&[][..], |inst| &inst.operands);
+            let gone = |v: &&VReg| live.contains(**v) && !read_here.contains(v);
+            self.pressure[i] -= victims.iter().filter(gone).count() as u32;
+        }
+    }
 }
 
 /// The worst overshoot at an instruction that takes registers away.

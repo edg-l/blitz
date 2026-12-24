@@ -431,7 +431,7 @@ functions/asm_operands.c	O1	218	1027	4	7	68	24
 functions/backtrace.c	O0	227	1036	51	66	43	24
 functions/backtrace.c	O1	102	447	6	9	30	6
 functions/call_arg_remat_bug.c	O0	135	663	26	42	24	16
-functions/call_arg_remat_bug.c	O1	84	449	10	9	18	9
+functions/call_arg_remat_bug.c	O1	86	457	11	9	19	10
 functions/call_between_flag_uses.c	O0	200	880	49	63	32	22
 functions/call_between_flag_uses.c	O1	80	322	0	0	34	5
 functions/dead_pure_call.c	O0	188	781	46	50	42	34
@@ -507,7 +507,7 @@ functions/void_side_effect.c	O1	7	32	0	0	0	0
 functions/zero_args_computed.c	O0	23	104	6	6	1	1
 functions/zero_args_computed.c	O1	2	3	0	0	0	0
 functions/zero_arg_void_mixed.c	O0	149	728	27	43	24	16
-functions/zero_arg_void_mixed.c	O1	96	508	11	10	18	9
+functions/zero_arg_void_mixed.c	O1	100	515	13	11	19	10
 globals/addr_of.c	O0	18	83	5	6	0	0
 globals/addr_of.c	O1	6	22	0	0	0	0
 globals/array.c	O0	100	489	26	32	16	18
@@ -817,7 +817,7 @@ optimization/vectorize_branches.c	O1	587	2481	0	0	95	2
 optimization/vectorize_copies.c	O0	505	2422	126	157	99	96
 optimization/vectorize_copies.c	O1	277	1179	0	0	36	2
 optimization/vectorize_copies_step.c	O0	374	1963	87	118	75	78
-optimization/vectorize_copies_step.c	O1	335	1595	6	17	49	2
+optimization/vectorize_copies_step.c	O1	328	1531	4	10	51	2
 optimization/vectorize_dependence.c	O0	432	1825	99	131	93	92
 optimization/vectorize_dependence.c	O1	288	1295	1	12	14	1
 optimization/vectorize_descending.c	O0	441	2533	111	137	82	86
@@ -941,7 +941,7 @@ regalloc/many_cross_block_values.c	O1	59	233	0	0	7	3
 regalloc/mixed_pressure_seed12.c	O0	1441	8597	371	491	249	230
 regalloc/mixed_pressure_seed12.c	O1	215	972	0	0	31	7
 regalloc/multi_block_param_group.c	O0	1801	11142	427	615	343	320
-regalloc/multi_block_param_group.c	O1	310	1629	8	22	28	0
+regalloc/multi_block_param_group.c	O1	302	1572	5	19	28	0
 regalloc/nested_loops_deep_pressure.c	O0	99	447	26	33	15	17
 regalloc/nested_loops_deep_pressure.c	O1	42	149	0	0	8	3
 regalloc/param_shadow_const_v7.c	O0	1029	6261	309	358	155	151
@@ -951,7 +951,7 @@ regalloc/param_shadow_seed13.c	O1	201	1013	0	0	25	0
 regalloc/param_shadow_seed16.c	O0	2127	13394	603	750	304	309
 regalloc/param_shadow_seed16.c	O1	306	1380	0	0	47	0
 regalloc/param_shadow_seed3.c	O0	4319	28672	1379	1642	484	479
-regalloc/param_shadow_seed3.c	O1	908	3909	20	40	167	9
+regalloc/param_shadow_seed3.c	O1	912	3973	20	39	166	8
 regalloc/phi_dest_from_target_schedule.c	O0	917	6252	347	374	61	58
 regalloc/phi_dest_from_target_schedule.c	O1	108	440	0	0	14	4
 regalloc/projection_shares_pair_register.c	O0	50	205	13	16	9	10
@@ -977,7 +977,7 @@ regalloc/split_passthrough_xmm.c	O1	14	72	0	0	2	1
 regalloc/split_xmm_across_call_shadow.c	O0	36	189	9	9	5	3
 regalloc/split_xmm_across_call_shadow.c	O1	18	90	1	2	3	2
 regalloc/verify_register_sharing_xmm12.c	O0	1578	9511	358	518	306	280
-regalloc/verify_register_sharing_xmm12.c	O1	341	1779	9	15	34	0
+regalloc/verify_register_sharing_xmm12.c	O1	332	1715	4	9	35	0
 regalloc/xmm_loop_crossing.c	O0	66	329	19	20	6	7
 regalloc/xmm_loop_crossing.c	O1	31	160	3	4	3	3
 regalloc/xmm_pressure_mixed_calls.c	O0	75	354	20	18	10	6

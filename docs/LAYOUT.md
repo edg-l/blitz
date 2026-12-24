@@ -257,7 +257,7 @@ Source (C via tinyc)
 | `tests/run_variables.sh` | Runs programs in gdb (`variables_seen.py`) and checks that the variables gdb shows for the `-O0 -g` build have the names, types and values that the C compiler's build gives them at the same line |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
-| `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops in a function |
+| `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops in a function, and with the length of a block |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |
 | `tests/loop_census.py` | What the innermost loops spend instructions on: spills, copies, index arithmetic |
 | `tests/profile.sh` | Where compile time goes |

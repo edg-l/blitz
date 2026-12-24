@@ -3,19 +3,26 @@
 #
 #   bash tests/run_scaling.sh
 #
-# Compiles one function of N loops and one of 2N, and fails where the second takes more
-# than LIMIT times the instructions. A pass that rebuilds a whole-function table for each
-# loop is right, passes every other check, and is found here. Counting instructions makes
-# the answer the same on a busy machine, and a ratio needs no baseline.
+# Each shape is compiled at a small and at a large setting, and fails where the large one
+# takes too many times the instructions.
 #
-# Env: LOOPS (N, default 100), LIMIT (default 2.3), TINYC.
+#   loops   One function of 100 loops, and of 200. Finds a pass that rebuilds a
+#           whole-function table for each loop.
+#   blocks  500 statements that keep 40 values in use, as ten functions of one block, and
+#           as one. Finds an allocator that goes over the function again for each point with
+#           too many values. Doubling the block does not: the rounds have a limit, and it is
+#           reached at both sizes. What a block costs depends on which values are in use
+#           together, so this adds up six programs.
+#
+# Both flaws give right code and pass every other check. Counting instructions makes the
+# answer the same on a busy machine, and a ratio needs no baseline.
+#
+# Env: TINYC.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/tests/lib.sh"
 need "$TINYC" tinyc
 
-loops=${LOOPS:-100}
-limit=${LIMIT:-2.3}
 if ! perf stat -e instructions:u true >/dev/null 2>&1; then
     echo "scaling: skipped, perf cannot count instructions here"
     exit 0
@@ -23,7 +30,7 @@ fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
-program() {
+loops() {
     python3 - "$1" <<'PY'
 import sys
 bodies = [
@@ -41,19 +48,55 @@ print('    printf("%d\\n", s & 65535);\n    return 0;\n}')
 PY
 }
 
-cost() {
-    program "$1" >"$dir/$1.c"
-    perf stat -x, -o "$dir/stat" -e instructions:u "$TINYC" "$dir/$1.c" -O1 -c -o "$dir/$1.o" || exit 1
-    grep instructions "$dir/stat" | cut -d, -f1
+blocks() {
+    python3 - "$1" "$2" <<'PY'
+import random, sys
+functions, rng = int(sys.argv[1]), random.Random(int(sys.argv[2]))
+print("extern int printf(char* fmt, ...);")
+for f in range(functions):
+    names = ["a", "b"]
+    print(f"__attribute__((noinline)) long f{f}(long a, long b) {{")
+    for i in range(500 // functions):
+        x, y = rng.choice(names[-40:]), rng.choice(names[-40:])
+        print(f"    long v{i} = ({x} {rng.choice('+-^*')} {y}) + {rng.randrange(1, 99)};")
+        names.append(f"v{i}")
+    print("    return " + " ^ ".join(names[-40:]) + ";\n}")
+total = " ^ ".join(f"f{f}(3, 5)" for f in range(functions))
+print(f'int main() {{\n    printf("%ld\\n", {total});\n    return 0;\n}}')
+PY
 }
 
-one=$(cost "$loops") || { echo "scaling: the program does not compile"; exit 1; }
-two=$(cost $((2 * loops))) || { echo "scaling: the program does not compile"; exit 1; }
-python3 - "$loops" "$one" "$two" "$limit" <<'PY'
+# cost <shape> <setting> <seeds>: the instructions to compile one program for each seed.
+cost() {
+    local seed total=0 count
+    for seed in $(seq "$3"); do
+        "$1" "$2" "$seed" >"$dir/program.c"
+        perf stat -x, -o "$dir/stat" -e instructions:u \
+            "$TINYC" "$dir/program.c" -O1 -c -o "$dir/program.o" || return 1
+        count=$(grep instructions "$dir/stat" | cut -d, -f1)
+        total=$((total + count))
+    done
+    echo "$total"
+}
+
+# compare <shape> <small> <large> <seeds> <limit> <what a failure means>
+compare() {
+    local small large
+    if ! small=$(cost "$1" "$2" "$4") || ! large=$(cost "$1" "$3" "$4"); then
+        echo "scaling: a program of the shape $1 does not compile"
+        return 1
+    fi
+    python3 - "$1" "$2" "$3" "$5" "$6" "$small" "$large" <<'PY'
 import sys
-loops, one, two, limit = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
-ratio = two / one
-verdict = "ok" if ratio <= limit else "FAIL: something is rebuilt per loop, see tests/profile.sh"
-print(f"scaling: {loops} to {2 * loops} loops takes x{ratio:.2f} the instructions (limit x{limit}) {verdict}")
-sys.exit(ratio > limit)
+shape, small, large, limit, cause, before, after = sys.argv[1:]
+ratio = int(after) / int(before)
+verdict = "ok" if ratio <= float(limit) else f"FAIL: {cause}, see tests/profile.sh"
+print(f"scaling: {shape} {small} to {large} takes x{ratio:.2f} the instructions (limit x{limit}) {verdict}")
+sys.exit(ratio > float(limit))
 PY
+}
+
+status=0
+compare loops 100 200 1 2.3 "something is rebuilt per loop" || status=1
+compare blocks 10 1 6 7 "something is redone for each overfull point" || status=1
+exit $status

@@ -26,6 +26,11 @@
   and a release or relaxed store no longer costs an `xchg`.
 - In tinyc, a function's name is its address where it is not called.
 
+### Changed
+
+- A long block with more values in use than registers compiles in a fraction of the time, with fewer spills: 1000
+  statements took 54 seconds and take half of one.
+
 ### Fixed
 
 - Wrong code at `-O1`: a condition used on both sides of a call that returns nothing was computed once, and the branch

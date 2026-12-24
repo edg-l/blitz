@@ -21,6 +21,64 @@ impl Colouring {
     }
 }
 
+/// A point that did not fit, and the values a spill can remove from it.
+struct Relief {
+    block: usize,
+    at: usize,
+    movable: Vec<VReg>,
+}
+
+/// A value that may be spilled.
+struct Candidate {
+    references: u64,
+    /// The points it can be removed from, as indices.
+    points: Vec<usize>,
+    /// How many of those no chosen value covers.
+    uncovered: u64,
+}
+
+/// Chooses values, by index, until each point that offers any has lost one. The next is
+/// always the one with the fewest `references` for each point it still covers.
+fn cheapest_cover(relief: &[Relief], references: &BTreeMap<VReg, u64>) -> BTreeSet<usize> {
+    let mut candidates: BTreeMap<VReg, Candidate> = BTreeMap::new();
+    for (point, at) in relief.iter().enumerate() {
+        for &v in &at.movable {
+            let candidate = candidates.entry(v).or_insert_with(|| Candidate {
+                references: references[&v],
+                points: Vec::new(),
+                uncovered: 0,
+            });
+            candidate.points.push(point);
+            candidate.uncovered += 1;
+        }
+    }
+
+    let mut covered = vec![false; relief.len()];
+    let mut chosen = BTreeSet::new();
+    loop {
+        // The references are scaled, so that the integer division keeps the order.
+        let best = candidates
+            .iter()
+            .filter(|(_, c)| c.uncovered > 0)
+            .min_by_key(|(v, c)| (c.references * 1024 / c.uncovered, **v));
+        let Some((&best, _)) = best else {
+            return chosen;
+        };
+        chosen.insert(best.0 as usize);
+        let points = candidates.remove(&best).expect("it was just found").points;
+        for point in points {
+            if std::mem::replace(&mut covered[point], true) {
+                continue;
+            }
+            for v in relief[point].movable.iter().filter(|v| **v != best) {
+                let other = candidates.get_mut(v);
+                // A chosen one covers this point, which would then be covered already.
+                other.expect("not chosen yet").uncovered -= 1;
+            }
+        }
+    }
+}
+
 impl Attempt<'_> {
     /// Chooses the values to spill after a colouring that did not fit, by index.
     ///
@@ -51,38 +109,36 @@ impl Attempt<'_> {
         let ineligible = self.not_spillable();
 
         // What a spill can remove from each point that did not fit.
-        let mut relief: BTreeMap<(usize, usize), BTreeSet<VReg>> = BTreeMap::new();
+        let mut relief: Vec<Relief> = Vec::new();
         for (block, (sched, live)) in self.schedules.iter().zip(&interference.live).enumerate() {
             for (at, inst) in sched.iter().enumerate() {
                 let live = &live.live_at[at];
                 if !live.iter().any(|v| uncoloured.contains(&v)) {
                     continue;
                 }
-                let movable = live
+                let movable: Vec<VReg> = live
                     .iter()
                     .filter(|&v| interference.graph.reg_class[v] == class)
                     .map(|v| VReg(v as u32))
                     .filter(|v| *v != inst.dst && !inst.operands.contains(v))
                     .filter(|v| !ineligible.contains(v))
                     .collect();
-                relief.insert((block, at), movable);
+                relief.push(Relief { block, at, movable });
             }
         }
 
-        let candidates: BTreeSet<VReg> = relief.values().flatten().copied().collect();
-        let references = self.weighted_references(&candidates);
-        let mut uncovered: BTreeSet<(usize, usize)> = relief
-            .iter()
-            .filter(|(_, movable)| !movable.is_empty())
-            .map(|(&point, _)| point)
-            .collect();
+        let candidates: BTreeSet<VReg> = relief.iter().flat_map(|p| &p.movable).copied().collect();
         if trace::enabled_for("regalloc", self.request.func_name) {
             // A point with nothing to take is what ends the loop, so name a few.
             let barren: Vec<String> = relief
                 .iter()
-                .filter(|(_, movable)| movable.is_empty())
-                .take(8)
-                .map(|(&(b, i), _)| format!("b{b}[{i}]={:?}", self.schedules[b][i].op))
+                .filter(|p| p.movable.is_empty())
+                .map(|p| {
+                    format!(
+                        "b{}[{}]={:?}",
+                        p.block, p.at, self.schedules[p.block][p.at].op
+                    )
+                })
                 .collect();
             tracing::debug!(
                 target: "blitz::regalloc",
@@ -90,26 +146,13 @@ impl Attempt<'_> {
                  nothing to take at [{}]",
                 self.request.func_name,
                 relief.len(),
-                uncovered.len(),
+                relief.len() - barren.len(),
                 candidates.len(),
-                barren.join(", "),
+                barren[..barren.len().min(8)].join(", "),
             );
         }
 
-        let mut chosen = BTreeSet::new();
-        while !uncovered.is_empty() {
-            let best = candidates
-                .iter()
-                .filter_map(|v| {
-                    let covers = uncovered.iter().filter(|p| relief[p].contains(v)).count() as u64;
-                    // Scaled, so that the integer division keeps the order.
-                    (covers > 0).then(|| (references[v] * 1024 / covers, *v))
-                })
-                .min();
-            let (_, best) = best.expect("every uncovered point has a candidate");
-            chosen.insert(best.0 as usize);
-            uncovered.retain(|point| !relief[point].contains(&best));
-        }
+        let mut chosen = cheapest_cover(&relief, &self.weighted_references(&candidates));
         if chosen.is_empty() {
             let unmarked = self.unmarked_params();
             chosen = uncoloured

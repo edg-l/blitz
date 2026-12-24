@@ -108,6 +108,9 @@ enum Rejection {
     /// A division's pair, which holds no register to store
     /// (`Op::result_in_fixed_regs`).
     FixedRegisters,
+    /// The allocator leaves it in a slot where it does not fit, and could not leave a
+    /// reload of it there.
+    PassedOnStack,
     /// It lives in EFLAGS.
     Flags,
 }
@@ -121,6 +124,9 @@ fn rejection(
 ) -> Option<Rejection> {
     if victims.contains(&vreg) {
         return Some(Rejection::AlreadyAVictim);
+    }
+    if round.req.stack_args.contains(vreg) {
+        return Some(Rejection::PassedOnStack);
     }
     // A value with no definition here flows through the block. A split across
     // blocks stores it where it is defined.
@@ -146,7 +152,8 @@ fn rejection(
     (*ty == Type::Flags).then_some(Rejection::Flags)
 }
 
-/// Plans the splits that bring one point back within its budget.
+/// Plans the splits that bring one point back within its budget, and returns the values
+/// they move.
 ///
 /// Plans nothing where every value live there is rejected, and the point then
 /// reaches the allocator as it is.
@@ -155,7 +162,7 @@ pub(super) fn relieve(
     scan: &BlockScan,
     overshoot: Overshoot,
     plan: &mut PlanBuilder,
-) {
+) -> Vec<VReg> {
     let (name, block_idx) = (&round.req.func.name, scan.idx);
     let Overshoot {
         inst_idx, excess, ..
@@ -182,18 +189,19 @@ pub(super) fn relieve(
             tracing::debug!(target: "blitz::split", "[{name}] block {block_idx}: {overshoot:?}");
         }
     }
+    let offered = candidates.len();
     // A long range relieves more points, and a spill in a loop costs an access
     // every iteration.
     candidates.sort_by_key(|v| {
         let length = scan.range_lengths.get(v).copied().unwrap_or(0) as u64;
         Reverse(length / depth_penalty(round.loop_depth(*v)))
     });
-    let victims = &candidates[..candidates.len().min(excess as usize)];
+    candidates.truncate(excess as usize);
+    let victims = candidates;
     if round.traced() && !victims.is_empty() {
         tracing::debug!(
             target: "blitz::split",
-            "[{name}] block {block_idx} at [{inst_idx}]: victims={victims:?} of {} candidates",
-            candidates.len(),
+            "[{name}] block {block_idx} at [{inst_idx}]: victims={victims:?} of {offered} candidates",
         );
     }
 
@@ -204,7 +212,7 @@ pub(super) fn relieve(
             .vreg_to_class(v, scan.point(inst_idx))
     };
     let live_classes: BTreeSet<ClassId> = live.iter().filter_map(class_at_point).collect();
-    for &victim in victims {
+    for &victim in &victims {
         plan.claim(victim);
         // A split in the block rewrites the victim's uses there, so it needs a
         // definition and a use to work with.
@@ -224,6 +232,7 @@ pub(super) fn relieve(
             _ => split_across_blocks(round, victim, overshoot.class, plan),
         }
     }
+    victims
 }
 
 fn depth_penalty(loop_depth: u32) -> u64 {

@@ -154,6 +154,8 @@ impl Fixture {
             liveness: &self.liveness,
             gpr_budget: 15,
             xmm_budget: 16,
+            stack_args: &VRegBitSet::default(),
+            points: 1,
             call_crossing_reserve: 0,
             slot_params: &BlockParamSlotMap::new(),
         };
@@ -235,6 +237,42 @@ const XMM_LOAD: Op = Op::Pseudo(PseudoOp::XmmSpillLoad(0));
 fn nothing_is_split_under_budget() {
     let mut f = Fixture::new(vec![vec![fconst(0, 1.0), fconst(1, 2.0), addsd(2, 0, 1)]]);
     assert!(f.plan().is_empty());
+}
+
+/// Seventeen constants from `first` on, all live at once, and their sum.
+fn seventeen_at_once(first: u32) -> Vec<ScheduledInst> {
+    let values = (0..17).map(|i| iconst(first + i, i64::from(i)));
+    let sums = (1..17).map(|i| {
+        let sum = if i == 1 { first } else { first + 15 + i };
+        add(first + 16 + i, sum, first + i)
+    });
+    values.chain(sums).collect()
+}
+
+#[test]
+fn a_round_relieves_every_point_that_is_sure_to_need_it() {
+    let mut schedule = seventeen_at_once(0);
+    schedule.extend(seventeen_at_once(100));
+    let plan = Fixture::new(vec![schedule]).plan();
+    let stored: Vec<u32> = plan.insertions[0]
+        .iter()
+        .filter(|(_, inst)| matches!(inst.op, Op::Pseudo(PseudoOp::SpillStore(_))))
+        .map(|(_, inst)| inst.operands[0].0)
+        .collect();
+    assert!(stored.iter().any(|&v| v < 100), "first run: {stored:?}");
+    assert!(stored.iter().any(|&v| v >= 100), "second run: {stored:?}");
+}
+
+#[test]
+fn more_live_values_than_registers_cannot_be_coloured() {
+    let coloured = |values: u32| {
+        let mut schedule: Vec<_> = (0..values).map(|i| iconst(i, 0)).collect();
+        schedule.push(void_call(values, &(0..values).collect::<Vec<_>>()));
+        let f = Fixture::new(vec![schedule]);
+        !cannot_colour(&f.schedules, &f.liveness, &VRegBitSet::default(), false)
+    };
+    assert!(coloured(14));
+    assert!(!coloured(15));
 }
 
 #[test]

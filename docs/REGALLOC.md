@@ -57,7 +57,10 @@ through a snapshot from before the splitter, is a bug.**
    barrier results than its effectful ops produce) and restores the CFG otherwise.
 3. **Scheduling**, then `flags_remat`.
 4. **The splitter** (`split/`, `-O1`), only where a trial colouring fails: spills
-   or rematerializes by pressure and routes block parameters to slots.
+   or rematerializes by pressure and routes block parameters to slots. A round relieves
+   every point with more values *live* than registers, since no colouring exists while there
+   is one, and the trial is skipped. A point overfull only with its instruction's result may
+   still fit, so those are taken a few a round (`points_in_round`).
 5. **Colouring** (`allocate_global`, `-O1`): Chaitin-Briggs with optimistic
    coalescing and a function-wide spill loop, one slot per spilled VReg. A round
    takes values live across the points that did not fit, never a reload, and where

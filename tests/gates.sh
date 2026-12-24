@@ -104,7 +104,7 @@ object_lane() {
     gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
     gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
         bash tests/run_codesize.sh --check
-    gate scaling 'tail -1' -- bash tests/run_scaling.sh
+    gate scaling 'tail -2' -- bash tests/run_scaling.sh
 }
 
 fuzz_lane() {

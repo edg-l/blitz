@@ -35,7 +35,7 @@ wrong.
   0.22s at `-O1`. The profile is flat: SCCP, the rewrite, linearization and allocation
   at about 10% each, no function above about 4% itself. `tests/run_scaling.sh` is the gate:
   it compiles 100 loops and 200 loops in one function and fails when the second costs more
-  than `x2.3`. It sees a table rebuilt per loop, and not a pass that is slow but linear,
+  than `x2.3`, and one block of 500 statements against ten of 50. It sees a table rebuilt per loop, and not a pass that is slow but linear,
   so count `perf stat -e instructions:u` on `big.c` after adding a pass.
   What still grows faster than the function is the allocator: the splitter's pressure
   scan (`pressure_of`), `route_to_slots` and the interference graph, all over sets as wide
@@ -108,10 +108,9 @@ where one target and one e-graph can do what gcc and clang do not.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says").
 
-6. **Compile time of one large block.** 1000 statements in one block, each reading two of the last 40 values, take
-  54s, 250 take 1.6s: the allocator. `Attempt::run` counts neighbours in a `BTreeSet` lookup per edge
-  (`spill_choice`, 27%), and `add_clique` is 20%. `tests/run_scaling.sh` does not see it, since it adds loops.
-  *First*: a second scaling program with one growing block, then a bit matrix or sorted vectors for the graph.
+6. **Compile time of one large block.** 1000 statements that keep 40 values in use take 0.5s, 2000 five times that
+  (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
+  not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
 7. **Programs that are not ours.** Every number above is from kernels written for this
   project. *First*: pick 5 to 10 small public C programs tinyc can compile, or nearly, and

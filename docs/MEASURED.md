@@ -139,6 +139,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Iterated coalescing](#iterated-coalescing)
 - [What longer live ranges cost](#what-longer-live-ranges-cost)
 - [A folded address took a register](#a-folded-address-took-a-register)
+- [One block of 1000 statements](#one-block-of-1000-statements)
 
 **Memory, calls and frames**
 
@@ -3908,3 +3909,32 @@ Every shorter form written by hand was slower as first ordered: `n + (h & 1)` fo
 So the gap is the position effect of "What the processor does that no manual says", and the forms are not worth
 separating until an order can be predicted. `call_in_pressure` and `funnel_mix` are the same case: an order worth 16% and
 10% exists for each, and which one it is cannot be told without running it.
+
+## One block of 1000 statements
+
+A block whose statements each read two of the last 40 values took 54s to compile. The splitter relieved the first
+overfull point of a block, coloured the function up to five times, and went on to the next point, until its limit of 48
+rounds. The allocator's own spilling then did the rest in some 200 more. Billions of instructions to compile it:
+
+| statements | before | cover counted as it goes | every sure point a round | and only new edges added |
+|---|---|---|---|---|
+| 250 | 5.85 | 3.77 | 0.64 | 0.49 |
+| 500 | 113.7 | 23.7 | 1.20 | 0.97 |
+| 1000 | not counted | 80.5 | 5.98 | 4.78 |
+
+The code is better too: the 500 statements take 1185 instructions and 258 stack accesses, from 1531 and 578.
+
+**Which points are sure.** A point with more values live than registers has no colouring. One that is over by its
+instruction's result may have one, since the result can take an operand's register. Relieving those along with the sure
+ones spills for nothing: 17 of 1156 programs changed, and `big_multiply` went from 2 reloads to 8, `heat_grid` from 4 to
+10. Relieving only the sure ones at once changes 6 programs and no kernel. The fuzz corpus comes out even: reloads -1.0%,
+spills -2.2%, instructions the same.
+
+**An argument passed on the stack is not sure either.** The allocator leaves it in a slot where it does not fit, but only
+the value the call names. The splitter reloaded such arguments, each reload then needed a register at the call, and calls
+with 20 or more arguments stopped compiling once every point was relieved at once. It now leaves them alone, which over
+the 9 fuzz programs it changes is 11.8% fewer reloads.
+
+**Doubling a block does not show the flaw.** 250 to 500 statements cost x3.36 before and x3.08 after, because both sizes
+had reached the limit on rounds. One block against the same statements in ten functions gives x12.6 and x4.6, which is what
+`tests/run_scaling.sh` checks.
