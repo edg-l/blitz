@@ -15,6 +15,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::compile::ir_passes::BlockParamClasses;
 use crate::egraph::EGraph;
 use crate::egraph::extract::{
     ClassVRegMap, ExtractionResult, VReg, VRegInst, build_vreg_types, vreg_insts_for_block,
@@ -25,6 +26,7 @@ use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
 
+use super::barrier::terminator_edges;
 use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
 use super::licm::ExtraRoots;
 use super::program_point::ProgramPoint;
@@ -118,20 +120,54 @@ fn addr_fold(extraction: &ExtractionResult, class: ClassId) -> Option<AddrFold> 
     })
 }
 
+/// The values `block` passes to a parameter that are that same parameter plus a
+/// constant: the next round's pointer, for a loop that steps one.
+fn own_steps(
+    block: &BasicBlock,
+    egraph: &EGraph,
+    extraction: &ExtractionResult,
+    block_param_map: &BlockParamClasses,
+) -> BTreeSet<ClassId> {
+    let canon = |c: ClassId| egraph.unionfind.find_immutable(c);
+    let edges = block.ops.last().into_iter().flat_map(terminator_edges);
+    edges
+        .flat_map(|(target, args)| {
+            args.class_ids()
+                .enumerate()
+                .map(move |(pidx, arg)| (target, pidx as u32, arg))
+        })
+        .filter_map(|(target, pidx, arg)| {
+            let param = canon(*block_param_map.get(&(target, pidx))?);
+            let fold = addr_fold(extraction, canon(arg))?;
+            let steps_it = matches!(fold.base, FoldBase::Class(base) if canon(base) == param);
+            (steps_it && fold.index.is_none()).then(|| canon(arg))
+        })
+        .collect()
+}
+
 /// The address classes `block` may fold: named by its loads and stores as an
 /// address and by nothing else in the block, and not among `other_roots`.
 ///
 /// A class some other reference also needs is emitted anyway, and then a
-/// register already holds it.
+/// register already holds it. One of `steps` is the exception. The parameter it is
+/// based on holds its register for the whole round, and an access that reads the step
+/// from its own register would need both at once.
 fn fold_candidates(
     block: &BasicBlock,
     egraph: &EGraph,
     other_roots: &BTreeSet<ClassId>,
+    steps: &BTreeSet<ClassId>,
 ) -> BTreeSet<ClassId> {
     let mut refs: BTreeMap<ClassId, usize> = BTreeMap::new();
     let mut addr_refs: BTreeMap<ClassId, usize> = BTreeMap::new();
     for op in &block.ops {
-        op.for_each_class_id(|c| *refs.entry(egraph.unionfind.find_immutable(c)).or_default() += 1);
+        let is_passed_on = |c: &ClassId| op.is_terminator() && steps.contains(c);
+        op.for_each_class_id(|c| {
+            let c = egraph.unionfind.find_immutable(c);
+            if !is_passed_on(&c) {
+                *refs.entry(c).or_default() += 1;
+            }
+        });
         if let EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } = op {
             *addr_refs
                 .entry(egraph.unionfind.find_immutable(addr.class()))
@@ -402,9 +438,10 @@ pub(super) fn linearize(
             let params = func.param_class_ids.iter();
             roots.extend(params.map(|&cid| egraph.unionfind.find_immutable(cid)));
         }
-        let folds = fold_addresses(block, egraph, extraction, &scope, &roots);
+        let steps = own_steps(block, egraph, extraction, block_param_map);
+        let folds = fold_addresses(block, egraph, extraction, &scope, &roots, &steps);
         roots.extend(collect_block_roots(block, egraph));
-        roots.retain(|c| !folds.contains_key(c));
+        roots.retain(|c| !folds.contains_key(c) || steps.contains(c));
         for fold in folds.values() {
             if let FoldBase::Class(base) = fold.base {
                 roots.push(base);
@@ -521,10 +558,11 @@ fn fold_addresses(
     extraction: &ExtractionResult,
     scope: &Scope,
     other_roots: &[ClassId],
+    steps: &BTreeSet<ClassId>,
 ) -> BTreeMap<ClassId, AddrFold> {
     let canon = |&c: &ClassId| egraph.unionfind.find_immutable(c);
     let other_roots: BTreeSet<ClassId> = other_roots.iter().map(canon).collect();
-    fold_candidates(block, egraph, &other_roots)
+    fold_candidates(block, egraph, &other_roots, steps)
         .into_iter()
         .filter(|&class| !scope.was_pre_emitted(class))
         .filter_map(|class| Some((class, addr_fold(extraction, class)?)))

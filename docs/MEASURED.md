@@ -104,6 +104,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
 - [Several vectors a round in a loop of unknown length: 45% on `min_max`](#several-vectors-a-round-in-a-loop-of-unknown-length-45-on-min_max)
 - [The position of the largest, in lanes: 67% on `best_position`](#the-position-of-the-largest-in-lanes-67-on-best_position)
+- [Four pointers that step alike are one pointer: 14% on `heat_grid`](#four-pointers-that-step-alike-are-one-pointer-14-on-heat_grid)
 - [A search that leaves early runs one round a cycle: `early_exit`](#a-search-that-leaves-early-runs-one-round-a-cycle-early_exit)
 - [Return-tail duplication](#return-tail-duplication)
 
@@ -3597,3 +3598,30 @@ that rule was tried.
 A probe that does not fit still chooses spills and writes a failure message nobody
 reads. Returning before both moved compile time by -1.3% on `big.c` and -0.4% on a
 large generated `args` program, inside the noise of each. Not kept.
+
+
+## Four pointers that step alike are one pointer: 14% on `heat_grid`
+
+`heat_grid` was `x1.17` of clang with the same vector arithmetic. Its loop reads three rows and writes a fourth, and
+`lsr` gave each its own pointer: four `lea`s and a copy a round, where clang indexes all four with one register. The
+loop was edited by hand, one difference at a time:
+
+```
+blitz as it was                              14.79M
+one index in place of four pointers          12.59M  -14.9%
+two vectors a round, on one index            12.42M  -16.0%
+two vectors, the load they share done once   11.49M  -22.3%
+one vector, that load carried to the next    12.14M  -17.9%
+no overlap checks before each row            14.34M   -3.1%
+clang -O2                                    12.11M  -18.1%
+```
+
+Now the first pointer is carried and the others are it plus a distance computed on entry (`lsr::reduce_groups`), which
+the addressing mode adds. That takes the registers the pointers took. `from[at + 1]` is the pointer's own next value,
+and reading it from a register needed the old and the new pointer at once, so a copy a round. It is folded into the load
+now (`linearize::own_steps`), worth 3 of the 14 points. `heat_grid` is `x1.02` of clang; `clamp`, `byte_copy` and
+`transpose` changed within noise. Each array past the first costs a `sub` before the loop: +0.23% instructions over
+the 14 rows of the codesize table that changed.
+
+Not built: a second vector a round is 1% here without sharing the load, and sharing or carrying it is worth 3 to 8%
+more on a loop that reads a neighbour.

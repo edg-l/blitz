@@ -43,6 +43,12 @@
 //! test has the test moved onto a pointer and the index removed
 //! ([`exit_test`]).
 //!
+//! Pointers that step alike and are any other distance apart share the step: the first is
+//! carried, and each of the others is it plus the distance between the two on entry, which
+//! an addressing mode adds. It takes the register the pointer would have and no instruction
+//! a round. Such an address is based on the first pointer and may lie in another object, so
+//! no pass after this one may ask which object an address is in.
+//!
 //! # An address the encoding holds
 //!
 //! `base + i * scale` is part of a load's encoding, so on its own it is left
@@ -273,12 +279,18 @@ fn reduce_groups(
     extra_roots: &mut ExtraRoots,
     trace: bool,
 ) -> Vec<Pointer> {
-    let mut pointers = Vec::new();
+    let mut pointers: Vec<Pointer> = Vec::new();
     for group in groups {
-        if *room < registers_for(group.step) {
+        let (addr, step) = (group.base, group.step);
+        let beside = pointers.iter().find(|p| p.step == step);
+        let beside = beside.map(|p| (p.class, p.entry_value));
+        let registers = match beside {
+            Some(_) => 1,
+            None => registers_for(step),
+        };
+        if *room < registers {
             continue;
         }
-        let (addr, step) = (group.base, group.step);
         let Some(entry) = entry_values(func, egraph, facts.info, &facts.edges) else {
             if trace {
                 eprintln!("[lsr]     {addr:?} skipped: the preheader does not jump to the header");
@@ -298,6 +310,29 @@ fn reduce_groups(
             continue;
         };
 
+        if let Some((pointer, start)) = beside {
+            let distance = egraph.add_op(PureOp::Sub, &[entry_value, start]);
+            let hoisted = extra_roots.entry(facts.edges.preheader_idx).or_default();
+            hoisted.push(distance);
+            let class = egraph.add_op(PureOp::Add, &[pointer, distance]);
+            address_from(func, egraph, facts, &group, class);
+            if trace {
+                eprintln!(
+                    "[lsr]     {addr:?} -> a fixed distance from {pointer:?}, serves {} address(es)",
+                    group.members.len()
+                );
+            }
+            *room -= registers;
+            crate::trace::fired("lsr-shared-step");
+            pointers.push(Pointer {
+                class,
+                addr,
+                step,
+                entry_value,
+            });
+            continue;
+        }
+
         let Some(per_round) = step_at_entry(
             egraph,
             step,
@@ -309,7 +344,8 @@ fn reduce_groups(
             continue;
         };
         let saved = recomputed_classes(egraph, addr, facts);
-        let (class, param_idx) = step_pointer(func, egraph, facts, &group, entry_value, per_round);
+        let (class, param_idx) = step_pointer(func, egraph, facts, entry_value, per_round);
+        address_from(func, egraph, facts, &group, class);
         if trace {
             eprintln!(
                 "[lsr]     {addr:?} -> param {param_idx} stepping by {step:?}, saves {saved}, \
@@ -317,12 +353,17 @@ fn reduce_groups(
                 group.members.len()
             );
         }
-        *room -= registers_for(step);
+        *room -= registers;
         crate::trace::fired(match step {
             Step::Const(_) => "lsr-pointer",
             Step::Value(_) => "lsr-pointer-runtime-step",
         });
-        pointers.push(Pointer { class, addr, step });
+        pointers.push(Pointer {
+            class,
+            addr,
+            step,
+            entry_value,
+        });
     }
     pointers
 }
@@ -446,13 +487,11 @@ fn step_at_entry(
 }
 
 /// Adds a header parameter that enters as `entry_value` and advances by
-/// `per_round`, and makes each address of the group an offset from it. Returns
-/// the parameter and its index.
+/// `per_round`. Returns the parameter and its index.
 fn step_pointer(
     func: &mut Function,
     egraph: &mut EGraph,
     facts: &LoopFacts,
-    group: &Group,
     entry_value: ClassId,
     per_round: ClassId,
 ) -> (ClassId, u32) {
@@ -470,8 +509,18 @@ fn step_pointer(
         push_header_arg(func, latch_idx, header_id, next);
     }
 
-    // Each address of the group is the pointer plus its constant offset,
-    // which instruction selection folds into the access's addressing mode.
+    (pointer, param_idx)
+}
+
+/// Makes each address of the group `pointer` plus its constant offset, which instruction
+/// selection folds into the access's addressing mode.
+fn address_from(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    facts: &LoopFacts,
+    group: &Group,
+    pointer: ClassId,
+) {
     let uses: BTreeMap<ClassId, ClassId> = group
         .members
         .iter()
@@ -498,7 +547,6 @@ fn step_pointer(
             }
         }
     }
-    (pointer, param_idx)
 }
 
 /// Carry each `iv * k` the body reads, `k` a constant or any value the loop does not
@@ -678,12 +726,14 @@ fn group_by_base<'a>(candidates: impl Iterator<Item = &'a Candidate>) -> Vec<Gro
     groups.into_iter().map(|(g, _)| g).collect()
 }
 
-/// A header parameter this pass made: the address `addr` recomputed each
-/// iteration, carried instead as `class` and advanced by `step`.
+/// The address `addr` recomputed each iteration, had instead as `class`: a header parameter
+/// that advances by `step`, or a fixed distance from one.
 struct Pointer {
     class: ClassId,
     addr: ClassId,
     step: Step,
+    /// What `addr` is on entry to the loop.
+    entry_value: ClassId,
 }
 
 /// The addresses of loads and stores in the loop body that advance by the same amount

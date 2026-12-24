@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Arrays walked in step share one stepping pointer: 14% fewer cycles in a loop that reads four rows of a grid.
 - Loops that keep the position of the largest or smallest beside it are vectorized.
 - A vector loop whose length is known only at run time does four vectors a round where it carries a total or
   loads and stores at most twice: 45% fewer cycles for a loop's largest and smallest. Such loops take more bytes.
