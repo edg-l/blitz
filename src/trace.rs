@@ -71,7 +71,7 @@ const CATEGORIES: [&str; 26] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 82] = [
+pub const TRANSFORMS: [&str; 83] = [
     "const-mul",
     "tail-loop",
     "tail-cycle",
@@ -154,6 +154,7 @@ pub const TRANSFORMS: [&str; 82] = [
     "dead-inst",
     "repeated-extension",
     "address-copy",
+    "atomic-update",
 ];
 
 static FIRED: [AtomicU32; TRANSFORMS.len()] = [const { AtomicU32::new(0) }; TRANSFORMS.len()];

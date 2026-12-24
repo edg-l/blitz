@@ -186,7 +186,7 @@ impl<'b> FnCtx<'b> {
             Place::Memory(addr, ..) => self.builder.store(*addr, val),
             Place::Volatile(addr, ty) => {
                 let ty = scalar_type(ty);
-                self.builder.sync(SyncOp::VolatileStore, *addr, &[val], ty);
+                self.builder.sync(SyncOp::Store, *addr, &[val], ty);
             }
         }
     }

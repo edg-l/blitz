@@ -64,7 +64,10 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 // `xchg` and `mfence` leave the flags alone; `lock xadd` and
                 // `lock cmpxchg` do not, and machine code may not.
                 | PseudoOp::SyncBarrier(
-                    SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Fence
+                    SyncOp::Store
+                        | SyncOp::AtomicStore
+                        | SyncOp::Fence
+                        | SyncOp::CompilerFence
                 )
                 | PseudoOp::SyncResult(_, SyncOp::Load | SyncOp::Exchange, _)
                 | PseudoOp::TerminatorArgs(..)

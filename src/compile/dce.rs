@@ -4,7 +4,7 @@ use super::cfg::{block_id_to_idx, successor_ids};
 use super::licm::ExtraRoots;
 use crate::egraph::egraph::EGraph;
 use crate::egraph::extract::ExtractionResult;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 
@@ -237,7 +237,8 @@ fn collect_consumed_class_ids(
 /// Removes every load whose result is not in `consumed`, which
 /// [`collect_consumed_class_ids`] built. Returns how many.
 ///
-/// Stores and calls stay, having effects.
+/// Stores and calls stay, having effects. An atomic operation gives up returning what was
+/// there before when nobody reads that.
 fn eliminate_dead_loads(
     func: &mut Function,
     egraph: &EGraph,
@@ -245,20 +246,31 @@ fn eliminate_dead_loads(
 ) -> usize {
     let trace = crate::trace::enabled_for("dce", &func.name);
     let mut eliminated = 0;
+    let is_read = |result: &EffOperand| {
+        let result = egraph.unionfind.find_immutable(result.class());
+        consumed.contains(&result)
+    };
     for block in func.blocks.iter_mut() {
         let id = block.id;
-        block.ops.retain(|op| {
+        block.ops.retain_mut(|op| {
+            if let EffectfulOp::Sync { op, result, .. } = op
+                && let SyncOp::Fetch(change) = *op
+                && !result.as_ref().is_some_and(is_read)
+            {
+                *op = SyncOp::Update(change);
+                *result = None;
+                crate::trace::fired("atomic-update");
+            }
             let EffectfulOp::Load { result, .. } = op else {
                 return true;
             };
-            let result = egraph.unionfind.find_immutable(result.class());
-            let read = consumed.contains(&result);
+            let read = is_read(result);
             if !read {
                 eliminated += 1;
                 if trace {
                     eprintln!(
                         "[dce] eliminate dead load in bb{id}: result class {}",
-                        result.0
+                        result.class().0
                     );
                 }
             }

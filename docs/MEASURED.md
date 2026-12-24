@@ -1091,8 +1091,13 @@ of the line is among the slower ones.
 
 **The barrier groups were derived twice**, once to sort the block and once to place its
 stores. As soon as the two disagreed, a store went behind a load it had to precede. The
-groups the block was sorted by are now kept, and `group_by_position` asserts that they
-still match the order.
+groups the block was sorted by are now the ones its stores are placed by, before anything
+else is inserted.
+
+**A call that returns nothing was placed after the flags were repaired**, so nothing saw that
+it overwrites them: `f(c == 0 ? 5 : 10); if (c == 0)` compared once, and branched on what the
+call left behind. `verify_flags_liveness` read the same incomplete schedule and passed it. No
+generator made a condition with a use on each side of such a call. `gen_state.py` does now.
 
 ## If-conversion's speculation budget
 

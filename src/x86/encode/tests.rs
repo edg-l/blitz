@@ -1443,6 +1443,59 @@ fn atomic_forms() {
     }
 }
 
+/// Checked against `as`, which puts the `lock` prefix after the 16-bit one: `lock add [rdi],rax`,
+/// `lock and [r13],sil`, `lock xor [rsp+8],dx`, and the loops that return what `[rdi]` held
+/// before an `or` with ESI, and `[r12+16]` before an `and` with R9B. Each loop goes back to its
+/// first instruction.
+#[test]
+fn locked_alu_forms() {
+    let at = |base, disp| Addr::new(Some(base), None, 1, disp);
+    let update = |op, size, addr, src| MachInst::LockAluMR {
+        op,
+        size,
+        addr,
+        src: Operand::Reg(src),
+    };
+    let fetch = |op, size, addr, src| MachInst::LockFetchLoop {
+        op,
+        size,
+        addr,
+        src: Operand::Reg(src),
+    };
+    let cases: [(MachInst, &[u8]); 5] = [
+        (
+            update(AluOp::Add, OpSize::S64, at(Reg::RDI, 0), Reg::RAX),
+            &[0xF0, 0x48, 0x01, 0x07],
+        ),
+        (
+            update(AluOp::And, OpSize::S8, at(Reg::R13, 0), Reg::RSI),
+            &[0xF0, 0x41, 0x20, 0x75, 0x00],
+        ),
+        (
+            update(AluOp::Xor, OpSize::S16, at(Reg::RSP, 8), Reg::RDX),
+            &[0xF0, 0x66, 0x31, 0x54, 0x24, 0x08],
+        ),
+        (
+            fetch(AluOp::Or, OpSize::S32, at(Reg::RDI, 0), Reg::RSI),
+            &[
+                0x49, 0x89, 0xC3, 0x49, 0x09, 0xF3, 0xF0, 0x44, 0x0F, 0xB1, 0x1F, 0x75, 0xF3,
+            ],
+        ),
+        (
+            fetch(AluOp::And, OpSize::S8, at(Reg::R12, 16), Reg::R9),
+            &[
+                0x49, 0x89, 0xC3, 0x4D, 0x21, 0xCB, 0xF0, 0x45, 0x0F, 0xB0, 0x5C, 0x24, 0x10, 0x75,
+                0xF1,
+            ],
+        ),
+    ];
+    for (inst, bytes) in cases {
+        let mut e = enc();
+        e.encode_inst(&inst);
+        check(&e.buf, bytes);
+    }
+}
+
 /// Checked against `as`: `sub [rdi+rsi*4],r9d`, `xor [rsp+8],r12`,
 /// `add dword ptr [rsp],1`, `and qword ptr [r13],0x12345678`.
 #[test]

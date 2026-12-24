@@ -22,6 +22,8 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::AluMR { .. }
             | MachInst::AluMI { .. }
             | MachInst::LockXadd { .. }
+            | MachInst::LockAluMR { .. }
+            | MachInst::LockFetchLoop { .. }
             | MachInst::LockCmpxchg { .. }
             | MachInst::Asm(_)
             | MachInst::SubRR { .. }

@@ -15,7 +15,7 @@ use crate::x86::abi::{
     setup_call_args,
 };
 use crate::x86::addr::Addr;
-use crate::x86::inst::{MachInst, OpSize, Operand};
+use crate::x86::inst::{AluOp, MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
 use super::CompileError;
@@ -205,6 +205,7 @@ impl Site<'_> {
     fn sync(&self, op: SyncOp, ty: &Type) -> Result<Vec<MachInst>, CompileError> {
         match op {
             SyncOp::Fence => return Ok(vec![MachInst::Mfence]),
+            SyncOp::CompilerFence => return Ok(Vec::new()),
             SyncOp::Asm(asm) => return self.machine_code(asm, ty),
             _ => {}
         }
@@ -215,7 +216,7 @@ impl Site<'_> {
                 let inst = load(ty, self.result_reg()?, addr);
                 return Ok(vec![MachInst::Volatile(Box::new(inst))]);
             }
-            SyncOp::VolatileStore => {
+            SyncOp::Store => {
                 let inst = store(ty, addr, value(0)?);
                 return Ok(vec![MachInst::Volatile(Box::new(inst))]);
             }
@@ -243,10 +244,36 @@ impl Site<'_> {
                 });
                 Reg::RAX
             }
-            SyncOp::FetchAdd => {
+            SyncOp::Update(op) => {
+                let src = Operand::Reg(value(0)?);
+                return Ok(vec![MachInst::LockAluMR {
+                    op,
+                    size,
+                    addr,
+                    src,
+                }]);
+            }
+            SyncOp::Fetch(op @ (AluOp::Add | AluOp::Sub)) => {
                 insts.push(copy(SCRATCH_GPR, value(0)?));
+                if op == AluOp::Sub {
+                    insts.push(MachInst::Neg {
+                        size: OpSize::S64,
+                        dst: reg.clone(),
+                    });
+                }
                 insts.push(MachInst::LockXadd { size, addr, reg });
                 SCRATCH_GPR
+            }
+            SyncOp::Fetch(op) => {
+                let first = load(ty, Reg::RAX, addr.clone());
+                insts.push(MachInst::Volatile(Box::new(first)));
+                insts.push(MachInst::LockFetchLoop {
+                    op,
+                    size,
+                    addr,
+                    src: Operand::Reg(value(0)?),
+                });
+                Reg::RAX
             }
             _ => {
                 insts.push(copy(SCRATCH_GPR, value(0)?));

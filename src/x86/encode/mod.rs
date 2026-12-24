@@ -434,6 +434,18 @@ impl Encoder {
             MachInst::LockCmpxchg { size, addr, src } => {
                 self.encode_locked_mr(*size, 0xB1, addr, reg(src));
             }
+            MachInst::LockAluMR {
+                op,
+                size,
+                addr,
+                src,
+            } => self.encode_locked_alu_mr(*op, *size, addr, reg(src)),
+            MachInst::LockFetchLoop {
+                op,
+                size,
+                addr,
+                src,
+            } => self.encode_fetch_loop(*op, *size, addr, reg(src)),
             MachInst::Mfence => self.encode_mfence(),
             MachInst::Cld => self.buf.push(0xFC),
             MachInst::Iretq => self.buf.extend([0x48, 0xCF]),

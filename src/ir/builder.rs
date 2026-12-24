@@ -851,6 +851,11 @@ impl FunctionBuilder {
         self.push_sync(SyncOp::Fence, Vec::new(), Type::I64);
     }
 
+    /// Emits a fence with acquire and release order, which takes no instruction.
+    pub fn compiler_fence(&mut self) {
+        self.push_sync(SyncOp::CompilerFence, Vec::new(), Type::I64);
+    }
+
     /// Runs machine code from outside the compiler on `args`, each in the register that
     /// `code` names for it. Returns its result, of integer type `ty`, if it leaves one.
     ///

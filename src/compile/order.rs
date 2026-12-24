@@ -14,7 +14,7 @@ use crate::trace;
 use crate::verify::{self, VerifyLevel};
 
 use super::barrier::{
-    self, append_terminator_args, assign_barrier_groups, build_barrier_context,
+    append_terminator_args, assign_barrier_groups, build_barrier_context,
     populate_effectful_operands,
 };
 use super::list_schedule::{self, Block};
@@ -65,7 +65,7 @@ pub(super) fn order_blocks(st: &mut FnState, snapshots: &[ClassVRegMap]) -> Vec<
         let sched = &st.schedules[block_idx];
         let (result_of, arg_of) =
             build_barrier_context(block, st.egraph, &snapshots[block_idx], sched);
-        let (mut ordered, group) = if st.opts.enable_list_scheduling {
+        let (mut ordered, mut group) = if st.opts.enable_list_scheduling {
             list_schedule::order(&Block {
                 insts: sched,
                 effectful: &block.ops[..block.non_term_count()],
@@ -79,9 +79,11 @@ pub(super) fn order_blocks(st: &mut FnState, snapshots: &[ClassVRegMap]) -> Vec<
             (sort_by_group(sched, &group), group)
         };
         if let Some(vreg) = branch_cond {
+            let dst = st.fresh_vreg();
+            group.insert(dst, block.non_term_count());
             ordered.push(ScheduledInst {
                 op: Op::Pseudo(PseudoOp::BranchCond),
-                dst: st.fresh_vreg(),
+                dst,
                 operands: vec![vreg],
                 line: Line::NONE,
             });
@@ -191,18 +193,20 @@ pub(super) fn rematerialize_flags(st: &mut FnState) {
 /// Liveness, the splitter and coalescing then see and rewrite them like any
 /// other instruction's operands. They are the VRegs the CFG states, which were
 /// chosen per block.
+///
+/// From here on a schedule lists everything its block runs. [`rematerialize_flags`] relies
+/// on that: a call without a result has no other entry, and it overwrites the flags.
+/// `groups` are those [`order_blocks`] returned for the schedules as they stand.
 pub(super) fn attach_effectful_operands(
     st: &mut FnState,
-    groups: &mut [BlockGroups],
+    groups: Vec<BlockGroups>,
 ) -> Result<(), CompileError> {
     let func = st.func;
-    for (block_idx, block) in func.blocks.iter().enumerate() {
+    for (block_idx, (block, mut group)) in func.blocks.iter().zip(groups).enumerate() {
         let sched = &mut st.schedules[block_idx];
         let effectful = &block.ops[..block.non_term_count()];
         if !effectful.is_empty() {
-            let group = &mut groups[block_idx];
-            barrier::group_by_position(sched, group);
-            populate_effectful_operands(sched, effectful, group, &mut st.next_vreg);
+            populate_effectful_operands(sched, effectful, &mut group, &mut st.next_vreg);
         }
         if let Some(terminator) = block.ops.last() {
             append_terminator_args(sched, terminator, &mut st.next_vreg).map_err(|message| {

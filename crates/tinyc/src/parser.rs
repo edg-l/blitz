@@ -63,6 +63,16 @@ struct ParsedParam {
     span: Span,
 }
 
+/// The value of a macro that gcc defines for a memory order, which there is no preprocessor
+/// to replace.
+fn memory_order(name: &str) -> Option<i32> {
+    let orders = [
+        "RELAXED", "CONSUME", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST",
+    ];
+    let name = name.strip_prefix("__ATOMIC_")?;
+    orders.iter().position(|&o| o == name).map(|i| i as i32)
+}
+
 pub struct Parser {
     tokens: Vec<SpannedToken>,
     pos: usize,
@@ -1292,6 +1302,8 @@ impl Parser {
                     }
                     self.expect(Token::RParen)?;
                     Ok(SpannedExpr::new(Expr::Call { name, args }, span))
+                } else if let Some(order) = memory_order(&name) {
+                    Ok(SpannedExpr::new(Expr::IntLit(IntConst::int(order)), span))
                 } else {
                     Ok(SpannedExpr::new(Expr::Var(name), span))
                 }

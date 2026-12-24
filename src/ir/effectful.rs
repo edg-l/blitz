@@ -5,6 +5,7 @@ use crate::ir::call_conv::CallConv;
 use crate::ir::condcode::CondCode;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
+use crate::x86::inst::AluOp;
 
 pub type Symbol = String;
 pub type BlockId = u32;
@@ -261,25 +262,32 @@ impl TermArgs {
 /// moves another access to memory across it.
 ///
 /// Atomic accesses are sequentially consistent, the strongest order C11 has
-/// (7.17.3). On x86-64 a plain load already has it, and so does every locked
+/// (7.17.3), but for what [`SyncOp::Store`] says of itself. On x86-64 a plain load already has it, and so does every locked
 /// instruction (Intel SDM volume 3, 10.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SyncOp {
     /// Reads memory exactly once, where the program says. Serves an atomic load too.
     Load,
-    /// Writes memory exactly once, where the program says, in no order another
-    /// processor can rely on beyond that of a plain store.
-    VolatileStore,
+    /// Writes memory exactly once, where the program says. Serves an atomic store with
+    /// release order too, since processors see a store after every access before it (Intel
+    /// SDM volume 3, 10.2.2).
+    Store,
     /// Writes memory and waits until every processor can see it.
     AtomicStore,
     /// Writes operand 0 and returns what was there.
     Exchange,
     /// Writes operand 1 if memory holds operand 0, and returns what was there.
     CompareExchange,
-    /// Adds operand 0 and returns what was there.
-    FetchAdd,
+    /// Changes memory by operand 0 and returns what was there.
+    Fetch(AluOp),
+    /// Changes memory by operand 0. A `Fetch` whose result nobody reads becomes one.
+    Update(AluOp),
     /// Orders every access before it against every access after it.
     Fence,
+    /// Orders them as a fence with acquire and release order does, which leaves only that a
+    /// store may be seen after a later load. The processor does that unasked, so it holds
+    /// back the compiler alone.
+    CompilerFence,
     /// Runs a [`MachineCode`](super::machine_code::MachineCode) on its operands.
     Asm(AsmOp),
 }
@@ -287,15 +295,19 @@ pub enum SyncOp {
 impl SyncOp {
     pub fn has_result(self) -> bool {
         match self {
-            SyncOp::Load | SyncOp::Exchange | SyncOp::CompareExchange | SyncOp::FetchAdd => true,
-            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Fence => false,
+            SyncOp::Load | SyncOp::Exchange | SyncOp::CompareExchange | SyncOp::Fetch(_) => true,
+            SyncOp::Store
+            | SyncOp::AtomicStore
+            | SyncOp::Update(_)
+            | SyncOp::Fence
+            | SyncOp::CompilerFence => false,
             SyncOp::Asm(asm) => asm.has_output,
         }
     }
 
     /// Whether its first operand is the address of the one place in memory it accesses.
     pub fn has_address(self) -> bool {
-        !matches!(self, SyncOp::Fence | SyncOp::Asm(_))
+        !matches!(self, SyncOp::Fence | SyncOp::CompilerFence | SyncOp::Asm(_))
     }
 
     /// The number of operands it has.
@@ -317,8 +329,12 @@ impl SyncOp {
     /// The number of values it reads besides the address.
     pub fn value_count(self) -> usize {
         match self {
-            SyncOp::Load | SyncOp::Fence => 0,
-            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange | SyncOp::FetchAdd => 1,
+            SyncOp::Load | SyncOp::Fence | SyncOp::CompilerFence => 0,
+            SyncOp::Store
+            | SyncOp::AtomicStore
+            | SyncOp::Exchange
+            | SyncOp::Fetch(_)
+            | SyncOp::Update(_) => 1,
             SyncOp::CompareExchange => 2,
             SyncOp::Asm(asm) => usize::from(asm.inputs),
         }

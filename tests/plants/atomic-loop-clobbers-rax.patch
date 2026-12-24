@@ -1,0 +1,14 @@
+The allocator is not told that an atomic bit operation overwrites RAX.
+check: bash tests/fuzz/run_fuzz.sh 600 state
+
+--- a/src/regalloc/interference.rs
++++ b/src/regalloc/interference.rs
+@@ -340,7 +340,7 @@ pub fn instruction_clobbers(op: &Op) -> RegSet {
+         // So does what a loop around one returns.
+         Op::Pseudo(PseudoOp::SyncResult(
+             _,
+-            SyncOp::Fetch(AluOp::And | AluOp::Or | AluOp::Xor),
++            SyncOp::Fetch(AluOp::And),
+             _,
+         )) => COMPARE_EXCHANGE,
+         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => SHIFT,

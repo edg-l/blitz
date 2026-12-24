@@ -41,6 +41,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, SseOp, VecOp};
+use crate::x86::inst::AluOp;
 
 type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<NodeHasher>>;
 type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<NodeHasher>>;
@@ -719,10 +720,20 @@ impl<'a> Run<'a> {
         }
         let old = (0..bytes).fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
         let new = match op {
-            SyncOp::Load | SyncOp::Fence | SyncOp::Asm(_) => None,
-            SyncOp::VolatileStore | SyncOp::AtomicStore | SyncOp::Exchange => Some(operands[0]),
+            SyncOp::Load | SyncOp::Fence | SyncOp::CompilerFence | SyncOp::Asm(_) => None,
+            SyncOp::Store | SyncOp::AtomicStore | SyncOp::Exchange => Some(operands[0]),
             SyncOp::CompareExchange => (old == operands[0]).then(|| operands[1]),
-            SyncOp::FetchAdd => Some(old.wrapping_add(operands[0]) & mask),
+            SyncOp::Fetch(op) | SyncOp::Update(op) => {
+                let by = operands[0];
+                let new = match op {
+                    AluOp::Add => old.wrapping_add(by),
+                    AluOp::Sub => old.wrapping_sub(by),
+                    AluOp::And => old & by,
+                    AluOp::Or => old | by,
+                    AluOp::Xor => old ^ by,
+                };
+                Some(new & mask)
+            }
         };
         if let Some(result) = result {
             self.define(result.class(), from_bits(old, ty));

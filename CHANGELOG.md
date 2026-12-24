@@ -7,7 +7,9 @@
 - `CallConv` has a new variant, `Interrupt`, and `ArgLoc` one for it, `Address`. `RegisterFile` and
   `FrameRules` have a new field, `sse`, and `FrameLayout` has `gives_back`.
 - `FunctionInfo::unwind` is an `UnwindTable`: the steps, and the convention the function is entered by.
-- `MachInst` has new variants, `Cld` and `Iretq`.
+- `MachInst` has new variants, `Cld`, `Iretq`, `LockAluMR` and `LockFetchLoop`.
+- `SyncOp::FetchAdd` is now `SyncOp::Fetch(AluOp::Add)`, and `SyncOp::VolatileStore` is `SyncOp::Store`, which serves an
+  atomic store with release order too.
 - `compile_module_with_globals` no longer takes the names of external variables, and `ObjectFile::externals` is gone:
   whatever the code names and the module does not define is external.
 
@@ -18,10 +20,16 @@
   find their way from a handler to what it interrupted.
 - `FunctionBuilder::instruction`, for `in`, `out`, `cli`, `sti`, `hlt`, `lidt`, `pause` and `rdtsc`. tinyc has them as
   `__inbyte`, `__outbyte`, `_disable`, `_enable`, `__halt`, `__lidt`, `__builtin_ia32_pause` and `__builtin_ia32_rdtsc`.
+- Atomic `sub`, `and`, `or` and `xor`: `SyncOp::Fetch`. One whose result nobody reads becomes a single `lock` instruction.
+- `FunctionBuilder::compiler_fence`, a fence with acquire and release order, which takes no instruction.
+- tinyc has every `__atomic_fetch_*` and `__atomic_*_fetch` but `nand`, `__atomic_signal_fence` and the `__ATOMIC_*` names,
+  and a release or relaxed store no longer costs an `xchg`.
 - In tinyc, a function's name is its address where it is not called.
 
 ### Fixed
 
+- Wrong code at `-O1`: a condition used on both sides of a call that returns nothing was computed once, and the branch
+  after the call read the flags the call had left. Every earlier version has this.
 - `whole_program` removed a function that only had its address taken.
 - The address of a function outside the module made `ObjectFile::finalize` panic.
 

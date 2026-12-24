@@ -60,11 +60,10 @@ come first, then speed, then what waits for a use.
 
 ### Features
 
-1. **Atomics: what is left.** `EffectfulOp::Sync` has every access sequentially consistent. *First*:
-  fetch-and-and, or and xor: `lock and` and its kin where nobody reads the old value, a
-  compare-exchange loop where somebody does. Then an exchange or add whose result is unread
-  (`lock add`), and weaker orders, where a release store is a plain `mov` in place of an
-  `xchg`.
+1. **Atomics: what is left**, each only when a program needs it. A constant operand still goes through a
+  register (`lock add [m], 5`), one bit is not set and tested with `lock bts`, and nothing wider than 64 bits
+  is atomic (`cmpxchg16b`). A full fence is `mfence`: time it against a locked `or` of the stack, which
+  other compilers prefer.
 
 2. **Debug info: what is left**, each only when someone needs it. `tinyc -g` has backtraces, lines
   and inlined calls at both levels, and variables with their types at `-O0`.

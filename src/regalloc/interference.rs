@@ -4,6 +4,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::effectful::SyncOp;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
+use crate::x86::inst::AluOp;
 use crate::x86::reg::{Reg, RegClass, RegSet};
 
 use super::liveness::LivenessInfo;
@@ -336,6 +337,12 @@ pub fn instruction_clobbers(op: &Op) -> RegSet {
         op if op.uses_rax_rdx() => DIVISION,
         // The expected value goes in RAX and the old one comes back there.
         Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => COMPARE_EXCHANGE,
+        // So does what a loop around one returns.
+        Op::Pseudo(PseudoOp::SyncResult(
+            _,
+            SyncOp::Fetch(AluOp::And | AluOp::Or | AluOp::Xor),
+            _,
+        )) => COMPARE_EXCHANGE,
         Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => SHIFT,
         _ => RegSet::EMPTY,
     }

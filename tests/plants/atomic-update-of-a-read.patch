@@ -1,0 +1,14 @@
+The old value is dropped where somebody reads it.
+check: bash tests/fuzz/run_fuzz.sh 600 state
+
+--- a/src/compile/dce.rs
++++ b/src/compile/dce.rs
+@@ -255,7 +255,7 @@ fn eliminate_dead_loads(
+         block.ops.retain_mut(|op| {
+             if let EffectfulOp::Sync { op, result, .. } = op
+                 && let SyncOp::Fetch(change) = *op
+-                && !result.as_ref().is_some_and(is_read)
++                && result.is_some()
+             {
+                 *op = SyncOp::Update(change);
+                 *result = None;

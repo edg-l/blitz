@@ -1,0 +1,14 @@
+A loop around a compare-exchange does not try again.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/x86/encode/gpr.rs
++++ b/src/x86/encode/gpr.rs
+@@ -154,7 +154,7 @@ impl Encoder {
+         self.encode_mov_rr(OpSize::S64, SCRATCH_GPR, Reg::RAX);
+         self.encode_alu_rr(OpSize::S64, op.mr_opcode(), SCRATCH_GPR, src);
+         self.encode_locked_mr(size, 0xB1, addr, SCRATCH_GPR);
+-        let back = again as i64 - (self.buf.len() as i64 + 2);
++        let back = again as i64 - again as i64;
+         self.emit_byte(0x75);
+         self.emit_byte(i8::try_from(back).expect("four instructions are in reach") as u8);
+     }

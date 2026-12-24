@@ -6,6 +6,7 @@ use crate::ir::machine_code::MachineCode;
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 
+use super::abi::SCRATCH_GPR;
 use super::addr::Addr;
 use super::reg::Reg;
 use crate::ir::call_conv::CallConv;
@@ -167,7 +168,7 @@ impl OpSize {
 }
 
 /// An integer operation that can update memory in place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AluOp {
     Add,
     Sub,
@@ -325,6 +326,29 @@ pub enum MachInst {
         size: OpSize,
         addr: Addr,
         reg: Operand,
+    },
+    /// `lock op [addr], src`.
+    LockAluMR {
+        op: AluOp,
+        size: OpSize,
+        addr: Addr,
+        src: Operand,
+    },
+    /// Changes memory by `src` and leaves the old value in RAX, which holds what memory may
+    /// hold to begin with. No single instruction does both for a bit operation, so this is a
+    /// loop, in which the new value is in the scratch register:
+    ///
+    /// ```asm
+    /// again: mov r11, rax
+    ///        op  r11, src
+    ///        lock cmpxchg [addr], r11
+    ///        jne again
+    /// ```
+    LockFetchLoop {
+        op: AluOp,
+        size: OpSize,
+        addr: Addr,
+        src: Operand,
     },
     /// `lock cmpxchg [addr], src`: writes `src` if memory equals RAX. RAX holds
     /// the old value afterwards either way.
@@ -883,6 +907,8 @@ impl MachInst {
             | MachInst::MovdquRM { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
+            | MachInst::LockAluMR { addr, .. }
+            | MachInst::LockFetchLoop { addr, .. }
             | MachInst::LockCmpxchg { addr, .. }
             | MachInst::MovssRM { addr, .. } => Some(addr),
             MachInst::Volatile(inst) => inst.mem_load_addr(),
@@ -901,6 +927,8 @@ impl MachInst {
             | MachInst::MovdquMR { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
+            | MachInst::LockAluMR { addr, .. }
+            | MachInst::LockFetchLoop { addr, .. }
             | MachInst::LockCmpxchg { addr, .. }
             | MachInst::MovssMR { addr, .. } => Some(addr),
             MachInst::Volatile(inst) => inst.mem_store_addr(),
@@ -930,6 +958,8 @@ impl MachInst {
             | MachInst::MovdquMR { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
+            | MachInst::LockAluMR { addr, .. }
+            | MachInst::LockFetchLoop { addr, .. }
             | MachInst::LockCmpxchg { addr, .. } => Some(addr),
             MachInst::Volatile(inst) => inst.addr_mut(),
             _ => None,
@@ -1047,7 +1077,10 @@ impl MachInst {
             MachInst::FloatRM { dst, .. } => collect(&[dst]),
             MachInst::MovdquRM { dst, .. } => collect(&[dst]),
             MachInst::MovssRM { dst, .. } => collect(&[dst]),
-            MachInst::AluMR { .. } | MachInst::AluMI { .. } => Vec::new(),
+            MachInst::AluMR { .. } | MachInst::AluMI { .. } | MachInst::LockAluMR { .. } => {
+                Vec::new()
+            }
+            MachInst::LockFetchLoop { .. } => vec![Reg::RAX, SCRATCH_GPR],
             MachInst::Volatile(inst) => inst.defs(),
             MachInst::Asm(asm) => asm.overwritten().iter().collect(),
             MachInst::Xchg { reg, .. } | MachInst::LockXadd { reg, .. } => collect(&[reg]),
@@ -1199,7 +1232,9 @@ impl MachInst {
             }
             MachInst::MovdquRM { dst: _, addr, .. } => addr_regs(addr),
             MachInst::MovssRM { dst: _, addr, .. } => addr_regs(addr),
-            MachInst::MovMR { addr, src, .. } | MachInst::AluMR { addr, src, .. } => {
+            MachInst::MovMR { addr, src, .. }
+            | MachInst::AluMR { addr, src, .. }
+            | MachInst::LockAluMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));
                 v
@@ -1212,7 +1247,7 @@ impl MachInst {
                 v.extend(collect(&[reg]));
                 v
             }
-            MachInst::LockCmpxchg { addr, src, .. } => {
+            MachInst::LockCmpxchg { addr, src, .. } | MachInst::LockFetchLoop { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));
                 v.push(Reg::RAX);

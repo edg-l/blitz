@@ -170,9 +170,9 @@ knows of memory across it.
 
 ```rust
 let status = b.sync(SyncOp::Load, port, &[], Type::I32);           // volatile or atomic
-b.sync(SyncOp::VolatileStore, port, &[v], Type::I32);              // a plain `mov`
+b.sync(SyncOp::Store, port, &[v], Type::I32);                      // volatile or release: a plain `mov`
 b.sync(SyncOp::AtomicStore, flag, &[one], Type::I32);              // seen by all before it ends
-let old = b.sync(SyncOp::FetchAdd, count, &[one], Type::I64);      // the value before
+let old = b.sync(SyncOp::Fetch(AluOp::Add), count, &[one], Type::I64); // the value before
 let old = b.sync(SyncOp::CompareExchange, p, &[expected, new], Type::I64);
 b.fence();
 ```

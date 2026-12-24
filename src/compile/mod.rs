@@ -138,11 +138,12 @@ pub fn compile(
         let why = "a value needs an SSE register, and the options rule those out";
         return Err(CompileError::new("regalloc", &func.name, why));
     }
-    let mut groups = order::order_blocks(&mut st, &linear.lin.block_snapshots);
+    let groups = order::order_blocks(&mut st, &linear.lin.block_snapshots);
+    order::attach_effectful_operands(&mut st, groups)?;
     order::hoist_param_markers(&mut st.schedules);
     order::rematerialize_flags(&mut st);
 
-    let allocated = allocate::allocate(&mut st, &mut groups)?;
+    let allocated = allocate::allocate(&mut st)?;
     if let Some(sink) = sink.as_mut() {
         let stats = format!(
             "regs_used={}, spill_slots={}",

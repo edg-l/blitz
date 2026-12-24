@@ -356,6 +356,8 @@ dce/preserves_loop.c	O0	36	146	10	12	5	6
 dce/preserves_loop.c	O1	2	6	0	0	0	0
 dce/unreachable_block.c	O0	4	16	1	1	0	0
 dce/unreachable_block.c	O1	2	3	0	0	0	0
+edge/atomic_orders.c	O0	736	4012	161	222	153	127
+edge/atomic_orders.c	O1	225	942	0	0	57	29
 edge/cross_block_flags_reuse.c	O0	46	190	11	14	3	3
 edge/cross_block_flags_reuse.c	O1	16	49	0	0	0	0
 edge/deeply_nested_if.c	O0	4	16	1	1	0	0
@@ -430,6 +432,8 @@ functions/backtrace.c	O0	227	1036	51	66	43	24
 functions/backtrace.c	O1	102	447	6	9	30	6
 functions/call_arg_remat_bug.c	O0	135	663	26	42	24	16
 functions/call_arg_remat_bug.c	O1	84	449	10	9	18	9
+functions/call_between_flag_uses.c	O0	200	880	49	63	32	22
+functions/call_between_flag_uses.c	O1	80	322	0	0	34	5
 functions/dead_pure_call.c	O0	188	781	46	50	42	34
 functions/dead_pure_call.c	O1	51	194	0	0	19	6
 functions/dead_pure_call_nested.c	O0	117	489	25	34	29	23
@@ -448,6 +452,12 @@ functions/forward_decl.c	O0	86	373	21	26	11	11
 functions/forward_decl.c	O1	24	95	0	0	0	0
 functions/fourteen_int_args.c	O0	282	1614	75	74	24	17
 functions/fourteen_int_args.c	O1	122	697	9	9	9	4
+functions/function_address.c	O0	73	326	18	20	13	9
+functions/function_address.c	O1	26	112	0	0	7	0
+functions/instructions.c	O0	154	619	34	44	29	24
+functions/instructions.c	O1	68	213	0	0	22	3
+functions/interrupt.c	O0	363	2555	95	112	47	50
+functions/interrupt.c	O1	124	1140	0	0	12	3
 functions/linked_list.c	O0	266	1219	64	82	45	39
 functions/linked_list.c	O1	86	352	0	0	27	8
 functions/many_args.c	O0	79	326	21	20	20	14
@@ -694,10 +704,10 @@ operators/lvalues.c	O0	635	3524	136	192	129	104
 operators/lvalues.c	O1	185	738	0	0	53	14
 operators/ternary_result_type.c	O0	256	1492	69	77	27	27
 operators/ternary_result_type.c	O1	83	369	0	0	16	9
-optimization/atomics.c	O0	865	4468	191	260	190	161
-optimization/atomics.c	O1	261	1005	2	7	72	27
-optimization/atomics_two_processes.c	O0	234	1122	52	75	48	40
-optimization/atomics_two_processes.c	O1	78	320	0	0	24	8
+optimization/atomics.c	O0	866	4471	191	260	190	161
+optimization/atomics.c	O1	261	1004	2	7	71	28
+optimization/atomics_two_processes.c	O0	468	2366	115	151	84	78
+optimization/atomics_two_processes.c	O1	141	566	0	0	33	12
 optimization/block_join.c	O0	356	1868	95	112	57	59
 optimization/block_join.c	O1	146	611	2	2	19	6
 optimization/branch_facts.c	O0	508	2413	122	145	115	94

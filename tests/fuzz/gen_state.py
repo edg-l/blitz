@@ -4,7 +4,8 @@
 The shape `compile::specialize` copies loops for and `gen_c.py` seldom builds: a
 variable that only ever holds a few constants, assigned in the arms of a chain
 that tests it. Around it goes everything a copy of the loop has to carry
-correctly -- loads, stores and calls in the arms, accumulators that cross from
+correctly -- loads, stores and calls in the arms, one condition that picks an argument
+and is branched on after the call, accumulators that cross from
 one state to another, volatile and atomic accesses, `asm` statements, stores of a byte
 inside an int, arrays that are global or thread-local, a second constant-valued flag,
 ways out of the middle of the loop, and values read after it.
@@ -60,7 +61,7 @@ class Gen:
     def effect(self, depth):
         r = self.r
         x, y = r.choice(ACCS), r.choice(ACCS)
-        kind = r.randrange(10)
+        kind = r.randrange(11)
         if kind == 0:
             self.line(depth, f"{x} = ({x} + c * {r.randrange(1, 9)}) & {MASK};")
         elif kind == 1:
@@ -80,8 +81,24 @@ class Gen:
             self.overlap(depth, x, y)
         elif kind == 9:
             self.assembly(depth)
+        elif kind == 10:
+            self.told(depth, x, y)
         else:
             self.line(depth, f"{x} = ({x} + 1) & {MASK};")
+
+    def told(self, depth, x, y):
+        """A call that returns nothing between two uses of one condition.
+
+        The call overwrites the flags, so the condition has to be computed again after it.
+        """
+        r = self.r
+        cond, yes, no = self.condition(), r.randrange(99), r.randrange(99)
+        self.line(depth, f"tell(&cell[{y} & 7], {cond} ? {yes} : {no});",
+                  f"tell(cell, {y} & 7, {yes} if {cond} else {no})")
+        self.block(depth, cond,
+                   lambda d: self.line(d, f"{x} = ({x} + {r.randrange(1, 99)}) & {MASK};"),
+                   (lambda d: self.line(d, f"{x} = ({x} ^ {r.randrange(1, 99)}) & {MASK};"))
+                   if r.random() < 0.5 else None)
 
     def sync(self, depth, x, y):
         """A volatile or atomic access between plain ones to the same cell.
@@ -102,7 +119,7 @@ class Gen:
             self.line(depth, f"{cell} = ({ty})(c & 127);", f"{cell} = c & 127")
         val = f"(({x} + {r.randrange(99)}) & {mask})"
         old = f"was{n}"
-        op = r.randrange(6)
+        op = r.randrange(8)
         if op == 0:
             self.line(depth, f"{ty} {old} = __atomic_exchange_n(&{cell}, {val}, 5);",
                       f"{old} = {cell}; {cell} = {val}")
@@ -125,11 +142,24 @@ class Gen:
             self.line(depth, f"volatile {ty}* p{n} = &{cell};", "pass")
             self.line(depth, f"*p{n} = {val};", f"{cell} = {val}")
             self.line(depth, f"{ty} {old} = *p{n};", f"{old} = {cell}")
+        elif op in (6, 7):
+            # `sub` of what the cell may not hold would wrap an int below zero.
+            name, sign = r.choice([("and", "&"), ("or", "|"), ("xor", "^")])
+            by = f"(c & {r.choice([1, 15, 255])})"
+            new = f"{cell} {sign} {by}"
+            if op == 6:
+                self.line(depth, f"{ty} {old} = __atomic_fetch_{name}(&{cell}, {by}, 5);",
+                          f"{old} = {cell}; {cell} = {new}")
+            else:
+                # Nobody reads what this returns.
+                self.line(depth, f"__atomic_{name}_fetch(&{cell}, {by}, {r.choice([0, 3, 5])});",
+                          f"{cell} = {new}")
+                self.line(depth, f"{ty} {old} = {cell};", f"{old} = {cell}")
         elif op == 4:
-            self.line(depth, f"__atomic_store_n(&{cell}, {val}, 5);", f"{cell} = {val}")
+            self.line(depth, f"__atomic_store_n(&{cell}, {val}, {r.choice([0, 3, 5])});", f"{cell} = {val}")
             self.line(depth, f"{ty} {old} = __atomic_load_n(&{cell}, 5);", f"{old} = {cell}")
         else:
-            self.line(depth, "__atomic_thread_fence(5);", "pass")
+            self.line(depth, f"__atomic_thread_fence({r.choice([0, 2, 3, 5])});", "pass")
             self.line(depth, f"{ty} {old} = {cell};", f"{old} = {cell}")
         if r.random() < 0.4:
             # Nothing but the access reads the store before it, which this one covers.
@@ -295,6 +325,7 @@ class Gen:
 
         env = {}
         exec("def step(x, y):\n    return ((x * 3) ^ y) & 65535\n"
+             "def tell(cell, at, x):\n    cell[at] = (cell[at] * 3 + x) & 65535\n"
              "def run(inp, out, cell):\n    a = b = k = s = f = c = i = 0\n"
              + "\n".join(self.py) + "\n    return a, b, k, s, i\n", env)
         inp = [(j * mul + add) & 255 for j in range(64)]
@@ -323,6 +354,11 @@ extern int printf(char* fmt, ...);
 __attribute__((noinline))
 int step(int x, int y) {{
     return ((x * 3) ^ y) & 65535;
+}}
+
+__attribute__((noinline))
+void tell(int* at, int x) {{
+    *at = (*at * 3 + x) & 65535;
 }}
 
 int main(int argc, char** argv) {{

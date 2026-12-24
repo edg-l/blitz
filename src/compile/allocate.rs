@@ -22,6 +22,7 @@ use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::reg::{Reg, RegClass};
 use crate::{trace, verify};
 
+use super::CompileError;
 use super::barrier::{
     remove_terminator_arg_operands, terminator_arg_classes, terminator_arg_destinations,
     terminator_arg_operands, terminator_uses,
@@ -33,7 +34,6 @@ use super::split::{
     MAX_SPLIT_ROUNDS, SlotSpilledParamInfo, SplitPlan, SplitRequest, apply_plan_to, plan_splits,
 };
 use super::state::FnState;
-use super::{CompileError, order};
 
 /// What allocation reads that splitting does not change, but for the VRegs in
 /// `call_arg_precolors`, which follow the reloads the splitter inserts.
@@ -87,10 +87,7 @@ pub(super) struct Allocated {
 }
 
 /// Allocates registers for the function, splitting live ranges until they fit.
-pub(super) fn allocate(
-    st: &mut FnState,
-    groups: &mut [order::BlockGroups],
-) -> Result<Allocated, CompileError> {
+pub(super) fn allocate(st: &mut FnState) -> Result<Allocated, CompileError> {
     let func = st.func;
     let overwritten_by = |op: &EffectfulOp| match op {
         EffectfulOp::Call { conv, .. } => conv.caller_saved(),
@@ -110,7 +107,6 @@ pub(super) fn allocate(
         cfg_succs: cfg::successor_indices(func),
         loop_depths: cfg::compute_loop_depths(func, &st.schedules),
     };
-    order::attach_effectful_operands(st, groups)?;
     let latency_bound = if st.opts.enable_const_mul {
         latency_bound_blocks(st)
     } else {

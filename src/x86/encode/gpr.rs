@@ -1,4 +1,5 @@
 use super::*;
+use crate::x86::abi::SCRATCH_GPR;
 
 impl Encoder {
     // ── Instruction encoders ──────────────────────────────────────────────
@@ -138,6 +139,24 @@ impl Encoder {
         self.emit_byte(0x0F);
         self.emit_sized_opcode(size, opcode);
         self.emit_addr(r, addr);
+    }
+
+    /// `LOCK op r/m, r`.
+    pub fn encode_locked_alu_mr(&mut self, op: AluOp, size: OpSize, addr: &Addr, src: Reg) {
+        self.emit_byte(0xF0);
+        self.encode_alu_mr(op, size, addr, src);
+    }
+
+    /// The loop [`MachInst::LockFetchLoop`](crate::x86::inst::MachInst::LockFetchLoop) spells
+    /// out. The bits above `size` are of no account in the scratch register.
+    pub fn encode_fetch_loop(&mut self, op: AluOp, size: OpSize, addr: &Addr, src: Reg) {
+        let again = self.buf.len();
+        self.encode_mov_rr(OpSize::S64, SCRATCH_GPR, Reg::RAX);
+        self.encode_alu_rr(OpSize::S64, op.mr_opcode(), SCRATCH_GPR, src);
+        self.encode_locked_mr(size, 0xB1, addr, SCRATCH_GPR);
+        let back = again as i64 - (self.buf.len() as i64 + 2);
+        self.emit_byte(0x75);
+        self.emit_byte(i8::try_from(back).expect("four instructions are in reach") as u8);
     }
 
     pub fn encode_mfence(&mut self) {

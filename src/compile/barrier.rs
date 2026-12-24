@@ -139,32 +139,6 @@ pub(super) fn build_barrier_maps(
     (vreg_to_result, vreg_to_arg)
 }
 
-/// Bring the groups a block was sorted by up to date with what has moved or been
-/// inserted since: parameters hoisted to the front, and comparisons re-emitted.
-///
-/// An instruction with no group takes that of the one before it. Deriving the
-/// groups again from the operands would answer for a different order, and a store
-/// placed by that answer can pass a load it has to precede.
-pub(super) fn group_by_position(sched: &[ScheduledInst], vreg_group: &mut BTreeMap<VReg, usize>) {
-    let mut current = 0;
-    for inst in sched {
-        if matches!(
-            inst.op,
-            Op::Pure(PureOp::Param(..)) | Op::Pure(PureOp::BlockParam(..))
-        ) {
-            vreg_group.insert(inst.dst, 0);
-            continue;
-        }
-        let group = *vreg_group.entry(inst.dst).or_insert(current);
-        debug_assert!(
-            group >= current,
-            "{:?} is in barrier group {group}, after an instruction in group {current}",
-            inst.dst
-        );
-        current = group;
-    }
-}
-
 /// Assigns each instruction the earliest group its operands and its readers among the
 /// effectful ops allow: group `k` runs before effectful op `k`.
 ///
