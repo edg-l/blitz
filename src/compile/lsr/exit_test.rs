@@ -290,7 +290,8 @@ fn safe_bound(
 
 /// Whether anything but the header's branch condition and the back edges'
 /// own argument for it reads the counter `iv`, directly or through anything
-/// computed from it. The loads and stores at `carried` count as reading a pointer.
+/// computed from it. The loop's loads and stores at `carried` count as reading a pointer.
+/// One after the loop keeps the address it has, which the counter's last value is part of.
 pub(super) fn index_is_read_elsewhere(
     func: &Function,
     egraph: &EGraph,
@@ -303,9 +304,11 @@ pub(super) fn index_is_read_elsewhere(
     let header_idx = info.header_idx;
     let header_id = func.blocks[header_idx].id;
     let mut roots: Vec<ClassId> = extra_roots.values().flatten().copied().collect();
-    let is_carried =
-        |addr: &EffOperand| carried.contains(&egraph.unionfind.find_immutable(addr.class()));
     for (idx, block) in func.blocks.iter().enumerate() {
+        let in_loop = info.body.contains(&idx);
+        let is_carried = |addr: &EffOperand| {
+            in_loop && carried.contains(&egraph.unionfind.find_immutable(addr.class()))
+        };
         for op in &block.ops {
             let edge_args = |target: BlockId, args: &TermArgs, roots: &mut Vec<ClassId>| {
                 let into_header = target == header_id && edges.latch_indices.contains(&idx);

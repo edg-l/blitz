@@ -1,0 +1,14 @@
+A read after the loop of an address the loop steps counts as moved to the pointer.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/compile/lsr/exit_test.rs
++++ b/src/compile/lsr/exit_test.rs
+@@ -307,7 +307,7 @@ pub(super) fn index_is_read_elsewhere(
+     for (idx, block) in func.blocks.iter().enumerate() {
+         let in_loop = info.body.contains(&idx);
+         let is_carried = |addr: &EffOperand| {
+-            in_loop && carried.contains(&egraph.unionfind.find_immutable(addr.class()))
++            (in_loop || idx > 0) && carried.contains(&egraph.unionfind.find_immutable(addr.class()))
+         };
+         for op in &block.ops {
+             let edge_args = |target: BlockId, args: &TermArgs, roots: &mut Vec<ClassId>| {
