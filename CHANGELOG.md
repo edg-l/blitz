@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-24)
+
+Fixes wrong code at `-O1` that every earlier version can produce, so upgrading is recommended. Interrupt handlers and
+privileged instructions can be written as IR, and very long blocks compile in a fraction of the time. The speed of the
+generated code is that of 0.5.0: the 40 benchmark programs compile to the same instructions.
 
 ### Breaking
 
