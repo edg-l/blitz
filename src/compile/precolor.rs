@@ -83,6 +83,9 @@ pub(crate) fn call_arg_vregs(func: &Function) -> CallArgVRegs {
                 if let Some(vreg) = arg.vreg() {
                     match loc {
                         ArgLoc::Stack { .. } => on_stack.insert(vreg),
+                        ArgLoc::Address { .. } => unreachable!(
+                            "no call is made as an interrupt, which `check_abi` establishes"
+                        ),
                         ArgLoc::Reg(_) => in_reg.insert(vreg),
                     };
                 }
@@ -190,6 +193,9 @@ pub(super) fn add_call_precolors_for_block(
                         ArgLoc::Stack { .. } => {
                             live_out.insert(vreg);
                         }
+                        ArgLoc::Address { .. } => unreachable!(
+                            "no call is made as an interrupt, which `check_abi` establishes"
+                        ),
                     }
                 }
             }

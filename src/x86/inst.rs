@@ -334,6 +334,10 @@ pub enum MachInst {
         src: Operand,
     },
     Mfence,
+    /// Clears the direction flag, so that string instructions go up.
+    Cld,
+    /// Returns from an interrupt: pops RIP, CS, RFLAGS, RSP and SS.
+    Iretq,
 
     // ── Shifts ────────────────────────────────────────────────────────────────
     ShlRI {
@@ -1048,7 +1052,7 @@ impl MachInst {
             MachInst::Asm(asm) => asm.overwritten().iter().collect(),
             MachInst::Xchg { reg, .. } | MachInst::LockXadd { reg, .. } => collect(&[reg]),
             MachInst::LockCmpxchg { .. } => vec![Reg::RAX],
-            MachInst::Mfence => Vec::new(),
+            MachInst::Mfence | MachInst::Cld | MachInst::Iretq => Vec::new(),
             MachInst::MovMR { .. } => Vec::new(),
             MachInst::MovMI { .. } => Vec::new(),
             MachInst::MovsdMR { .. } => Vec::new(),
@@ -1214,7 +1218,7 @@ impl MachInst {
                 v.push(Reg::RAX);
                 v
             }
-            MachInst::Mfence => Vec::new(),
+            MachInst::Mfence | MachInst::Cld | MachInst::Iretq => Vec::new(),
             MachInst::MovsdMR { addr, src, .. } | MachInst::MovdquMR { addr, src, .. } => {
                 let mut v = addr_regs(addr);
                 v.extend(collect(&[src]));

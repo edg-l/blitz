@@ -289,6 +289,7 @@ impl<'b> FnCtx<'b> {
                 let addr = self.builder.global_addr(&label);
                 Ok((addr, CType::Ptr(Box::new(CType::Char))))
             }
+            Expr::Var(name) if self.names_function(name) => Ok(self.function_address(name)),
             Expr::Var(_)
             | Expr::Index { .. }
             | Expr::FieldAccess { .. }
@@ -589,6 +590,9 @@ impl<'b> FnCtx<'b> {
         call_span: Span,
     ) -> Result<(Value, CType), TinyErr> {
         if let Some(result) = self.compile_atomic(name, args, call_span)? {
+            return Ok(result);
+        }
+        if let Some(result) = self.compile_instruction(name, args, call_span)? {
             return Ok(result);
         }
         let (ret_type, param_types, variadic, conv) = self

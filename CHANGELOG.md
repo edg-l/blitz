@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `CallConv` has a new variant, `Interrupt`, and `ArgLoc` one for it, `Address`. `RegisterFile` and
+  `FrameRules` have a new field, `sse`, and `FrameLayout` has `gives_back`.
+- `FunctionInfo::unwind` is an `UnwindTable`: the steps, and the convention the function is entered by.
+- `MachInst` has new variants, `Cld` and `Iretq`.
+- `compile_module_with_globals` no longer takes the names of external variables, and `ObjectFile::externals` is gone:
+  whatever the code names and the module does not define is external.
+
+### Added
+
+- Interrupt handlers as ordinary functions: `CallConv::Interrupt`, and `__attribute__((interrupt))` in tinyc. They
+  save every register they touch, can read and change what the processor pushed, and return with `iretq`. Debuggers
+  find their way from a handler to what it interrupted.
+- `FunctionBuilder::instruction`, for `in`, `out`, `cli`, `sti`, `hlt`, `lidt`, `pause` and `rdtsc`. tinyc has them as
+  `__inbyte`, `__outbyte`, `_disable`, `_enable`, `__halt`, `__lidt`, `__builtin_ia32_pause` and `__builtin_ia32_rdtsc`.
+- In tinyc, a function's name is its address where it is not called.
+
+### Fixed
+
+- `whole_program` removed a function that only had its address taken.
+- The address of a function outside the module made `ObjectFile::finalize` panic.
+
 ## 0.5.0 (2026-12-24)
 
 Loops over floats, loops that mix element sizes and loops that search for a largest value are now vectorized,

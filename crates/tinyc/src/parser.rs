@@ -17,6 +17,19 @@ struct Attributes {
     placement: Placement,
 }
 
+impl Attributes {
+    /// The calling convention of a function with `params` parameters. As in gcc, the
+    /// second one of an interrupt handler is the error code.
+    fn conv_with(&self, params: usize) -> CallConv {
+        match self.conv.unwrap_or_default() {
+            CallConv::Interrupt { .. } => CallConv::Interrupt {
+                error_code: params > 1,
+            },
+            conv => conv,
+        }
+    }
+}
+
 enum FnOrForward {
     Fn(FnDef),
     /// The declaration is what its callers need.
@@ -482,6 +495,7 @@ impl Parser {
         if self.at(Token::LParen) && !thread_local {
             // Extern function declaration: extern <type> <name>(<params>);
             let (params, variadic) = self.parse_param_list()?;
+            let conv = attributes.conv_with(params.len());
             let params = params.into_iter().map(|p| p.ty).collect();
             self.expect(Token::Semi)?;
             Ok(ExternItem::Func(ExternDecl {
@@ -489,7 +503,7 @@ impl Parser {
                 return_type: ty,
                 params,
                 variadic,
-                conv: attributes.conv.unwrap_or_default(),
+                conv,
                 span: extern_span,
             }))
         } else {
@@ -610,6 +624,7 @@ impl Parser {
             "naked" => attributes.naked = true,
             "ms_abi" => attributes.conv = Some(CallConv::Win64),
             "sysv_abi" => attributes.conv = Some(CallConv::SysV),
+            "interrupt" => attributes.conv = Some(CallConv::Interrupt { error_code: false }),
             "section" => {
                 self.expect(Token::LParen)?;
                 attributes.placement.section = Some(self.parse_strings()?);
@@ -771,6 +786,7 @@ impl Parser {
         let name = self.expect_ident("function name")?;
 
         let (params, variadic) = self.parse_param_list()?;
+        let conv = attributes.conv_with(params.len());
 
         // Forward declaration: semicolon instead of body
         if self.at(Token::Semi) {
@@ -788,7 +804,7 @@ impl Parser {
                 return_type,
                 params: param_types,
                 variadic,
-                conv: attributes.conv.unwrap_or_default(),
+                conv,
                 span: fn_span,
             }));
         }
@@ -808,7 +824,7 @@ impl Parser {
                 return_type,
                 params: params.into_iter().map(|p| p.ty).collect(),
                 variadic,
-                conv: attributes.conv.unwrap_or_default(),
+                conv,
                 span: fn_span,
             };
             let text = self.parse_asm_block()?;
@@ -839,7 +855,7 @@ impl Parser {
             params,
             body,
             noinline: attributes.noinline,
-            conv: attributes.conv.unwrap_or_default(),
+            conv,
             placement: attributes.placement,
             span: fn_span,
             body_span,

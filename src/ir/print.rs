@@ -320,6 +320,8 @@ fn conv_name(conv: CallConv, before: &str) -> String {
     match conv {
         CallConv::SysV => String::new(),
         CallConv::Win64 => format!("{before}win64"),
+        CallConv::Interrupt { error_code: false } => format!("{before}interrupt"),
+        CallConv::Interrupt { error_code: true } => format!("{before}interrupt_with_error"),
     }
 }
 

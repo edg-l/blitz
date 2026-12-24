@@ -1,7 +1,7 @@
 // A kernel for QEMU, all of it compiled by tinyc. It runs in the top 2 GiB of the address
 // space, as Linux does, where an address cut to 32 bits is a wrong one. It takes timer
 // interrupts while functions with small frames work, and checks that the interrupts left
-// them alone. What it finds goes to the serial port, and the machine is turned off with an
+// them alone. It takes a page fault too, and mends what caused it. What it finds goes to the serial port, and the machine is turned off with an
 // exit status that says whether all is well.
 //
 // The CPU starts out with SSE turned off, so an SSE instruction anywhere is a fault, and
@@ -14,7 +14,8 @@ long idt[512] __attribute__((aligned(16)));
 long stack[2048] __attribute__((aligned(16)));
 
 volatile int ticks;
-volatile int faults;
+volatile int page_faults;
+long marker = 20261224;
 // The limit and the address that `lidt` reads, as the 10 bytes behind the padding.
 short idt_pointer[8];
 
@@ -71,59 +72,10 @@ __attribute__((naked)) void enter(void) {
         "jmp 1b\n");
 }
 
-void outb(int port, int value) {
-    asm volatile("outb %b0, %w1" : : "a"(value), "Nd"(port));
-}
-
-int inb(int port) {
-    unsigned char value;
-    asm volatile("inb %w1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-
-void load_idt(short* pointer) {
-    asm volatile("lidt (%0)" : : "r"(pointer) : "memory");
-}
-
-void interrupts_on(void) {
-    asm volatile("sti");
-}
-
-void interrupts_off(void) {
-    asm volatile("cli");
-}
-
-// What an interrupt goes through: a C function may change these registers.
-__attribute__((naked)) void timer_entry(void) {
-    asm("pushq %rax; pushq %rcx; pushq %rdx; pushq %rsi; pushq %rdi\n"
-        "pushq %r8; pushq %r9; pushq %r10; pushq %r11; cld\n"
-        "call timer\n"
-        "popq %r11; popq %r10; popq %r9; popq %r8\n"
-        "popq %rdi; popq %rsi; popq %rdx; popq %rcx; popq %rax\n"
-        "iretq");
-}
-
-// Any fault ends the run.
-__attribute__((naked)) void fault_entry(void) {
-    asm("andq $-16, %rsp; call fault");
-}
-
-long timer_address(void) {
-    long address;
-    asm("movq $timer_entry, %0" : "=r"(address));
-    return address;
-}
-
-long fault_address(void) {
-    long address;
-    asm("movq $fault_entry, %0" : "=r"(address));
-    return address;
-}
-
 void put(int c) {
-    while ((inb(0x3FD) & 0x20) == 0) {
+    while ((__inbyte(0x3FD) & 0x20) == 0) {
     }
-    outb(0x3F8, c);
+    __outbyte(0x3F8, c);
 }
 
 void print(char* text) {
@@ -145,17 +97,41 @@ void print_number(long n) {
 
 // QEMU's isa-debug-exit device: the status it exits with is 2 * code + 1.
 void power_off(int code) {
-    outb(0xF4, code);
+    __outbyte(0xF4, code);
 }
 
-void fault(void) {
-    print("fault\n");
+void stop(char* why, long* pushed) {
+    print(why);
+    print(" at ");
+    print_number(pushed[0]);
+    print("\n");
     power_off(2);
+    while (1) {
+        __halt();
+    }
 }
 
-void timer(void) {
+__attribute__((interrupt)) void fault(long* pushed) {
+    stop("fault", pushed);
+}
+
+// For the vectors where the processor pushes an error code.
+__attribute__((interrupt)) void fault_with_code(long* pushed, unsigned long code) {
+    stop("fault with an error code", pushed);
+}
+
+__attribute__((interrupt)) void timer(long* pushed) {
     ticks = ticks + 1;
-    outb(0x20, 0x20);
+    __outbyte(0x20, 0x20);
+}
+
+// Maps the second GiB onto the first, where nothing was, and has the access tried again.
+__attribute__((interrupt)) void page_fault(long* pushed, unsigned long code) {
+    if (page_tables[513] != 0) {
+        stop("page fault", pushed);
+    }
+    page_faults = page_faults + 1;
+    page_tables[513] = page_tables[512];
 }
 
 void set_gate(int vector, long handler) {
@@ -165,32 +141,38 @@ void set_gate(int vector, long handler) {
 }
 
 void set_up_interrupts(void) {
-    long fault_handler = fault_address();
+    // Intel SDM, volume 3A, table 6-1: these push an error code.
+    long with_code = 1L << 8 | 0x1FL << 10 | 1L << 17 | 1L << 21 | 1L << 29 | 1L << 30;
     for (int i = 0; i < 256; i++) {
-        set_gate(i, fault_handler);
+        if (i < 32 && (with_code >> i & 1)) {
+            set_gate(i, (long)fault_with_code);
+        } else {
+            set_gate(i, (long)fault);
+        }
     }
-    set_gate(32, timer_address());
+    set_gate(14, (long)page_fault);
+    set_gate(32, (long)timer);
     long table = (long)&idt[0];
     idt_pointer[3] = (short)4095;
     for (int i = 0; i < 4; i++) {
         idt_pointer[4 + i] = (short)(table >> (16 * i));
     }
-    load_idt(&idt_pointer[3]);
+    __lidt(&idt_pointer[3]);
     // The interrupt controller: vectors from 32 on, and only the timer let through.
-    outb(0x20, 0x11);
-    outb(0xA0, 0x11);
-    outb(0x21, 32);
-    outb(0xA1, 40);
-    outb(0x21, 4);
-    outb(0xA1, 2);
-    outb(0x21, 1);
-    outb(0xA1, 1);
-    outb(0x21, 0xFE);
-    outb(0xA1, 0xFF);
+    __outbyte(0x20, 0x11);
+    __outbyte(0xA0, 0x11);
+    __outbyte(0x21, 32);
+    __outbyte(0xA1, 40);
+    __outbyte(0x21, 4);
+    __outbyte(0xA1, 2);
+    __outbyte(0x21, 1);
+    __outbyte(0xA1, 1);
+    __outbyte(0x21, 0xFE);
+    __outbyte(0xA1, 0xFF);
     // The timer, 10,000 times a second.
-    outb(0x43, 0x34);
-    outb(0x40, 119);
-    outb(0x40, 0);
+    __outbyte(0x43, 0x34);
+    __outbyte(0x40, 119);
+    __outbyte(0x40, 0);
 }
 
 // Small enough a frame for the red zone at -O1, and calls nothing.
@@ -217,13 +199,19 @@ __attribute__((noinline)) int in_small_frame(int a) {
 }
 
 int main(void) {
-    outb(0x3F9, 0);
+    __outbyte(0x3F9, 0);
     print("hello from a kernel compiled by blitz\n");
     set_up_interrupts();
+    // `marker` is at its physical address in the second GiB once the page fault maps it.
+    long* unmapped = (long*)((long)&marker + 0x80000000 + 0x40000000);
+    if (*unmapped != marker || page_faults != 1) {
+        print("the page fault went wrong\n");
+        power_off(1);
+    }
     int expected = in_frame(7);
     int wrong = 0;
     long rounds = 0;
-    interrupts_on();
+    _enable();
     while (ticks < 2000) {
         if (in_frame(7) != expected) {
             wrong = wrong + 1;
@@ -235,7 +223,7 @@ int main(void) {
         }
         rounds = rounds + 1;
     }
-    interrupts_off();
+    _disable();
     print("2000 timer interrupts, ");
     print_number(wrong);
     print(" results overwritten\n");

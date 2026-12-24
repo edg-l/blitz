@@ -271,7 +271,7 @@ pub fn allocate_fast(
     }
 
     let assigned = frame.assignment.values().filter_map(|a| a.reg());
-    let callee_saved_used = callee_saved_used(request.registers.conv, assigned, &out);
+    let callee_saved_used = callee_saved_used(request.registers, assigned, &out);
 
     if crate::trace::enabled_for("regalloc", func_name) {
         eprintln!(

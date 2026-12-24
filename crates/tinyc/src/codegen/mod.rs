@@ -24,6 +24,7 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
 mod asm;
 mod atomics;
 mod describe;
+mod instructions;
 use describe::SourceTypes;
 mod structs;
 use structs::{StructRegistry, build_struct_registry, compute_global_size_align};
@@ -43,7 +44,6 @@ pub struct Codegen {
     pub functions: Vec<Function>,
     pub globals: Vec<blitzgen::emit::object::GlobalInfo>,
     pub rodata: Vec<blitzgen::emit::object::GlobalInfo>,
-    pub extern_globals: Vec<String>,
     pub naked_functions: Vec<NakedFn>,
     /// What debuggers are told of the variables, when [`Variables::Described`].
     pub source_types: Vec<SourceType>,
@@ -208,7 +208,6 @@ impl Codegen {
         // Process extern global variable declarations.
         // These are added to global_types (so codegen can reference them)
         // but NOT to globals (no storage allocation -- defined in another file).
-        let mut extern_global_names = Vec::new();
         for ext_gvar in &program.extern_globals {
             if global_types.contains_key(&ext_gvar.name) {
                 return Err(err(
@@ -221,7 +220,6 @@ impl Codegen {
                 thread_local: ext_gvar.thread_local.then_some(TlsModel::InitialExec),
             };
             global_types.insert(ext_gvar.name.clone(), global);
-            extern_global_names.push(ext_gvar.name.clone());
         }
 
         for func in &program.functions {
@@ -238,7 +236,6 @@ impl Codegen {
             functions,
             globals,
             rodata: strings.rodata,
-            extern_globals: extern_global_names,
             naked_functions: program.naked_functions,
             source_types: source_types.map(|types| types.types).unwrap_or_default(),
             source_globals,

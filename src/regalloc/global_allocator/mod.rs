@@ -308,7 +308,7 @@ impl<'a> Attempt<'a> {
     fn finish(self, colouring: Colouring, unprecolored_params: Vec<(VReg, Reg)>) -> Allocation {
         let assigned = colouring.registers.values().copied();
         let callee_saved_used =
-            callee_saved_used(self.request.registers.conv, assigned, &self.schedules);
+            callee_saved_used(self.request.registers, assigned, &self.schedules);
         let in_registers = colouring
             .registers
             .into_iter()

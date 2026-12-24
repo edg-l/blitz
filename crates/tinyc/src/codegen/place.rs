@@ -123,6 +123,21 @@ impl<'b> FnCtx<'b> {
         }
     }
 
+    /// Whether `name` is a function here, and no variable hides it.
+    pub(super) fn names_function(&self, name: &str) -> bool {
+        let is_variable = self.stack_slots.contains_key(name)
+            || self.locals.contains_key(name)
+            || self.global_types.contains_key(name);
+        !is_variable && self.fn_signatures.contains_key(name)
+    }
+
+    /// The address of a function, which its name is where it is not called (C17 6.3.2.1p4).
+    /// There are no pointers to functions, so it has the type `void*`.
+    pub(super) fn function_address(&mut self, name: &str) -> (Value, CType) {
+        let address = self.builder.global_addr(name);
+        (address, CType::Ptr(Box::new(CType::Void)))
+    }
+
     /// The type `ptr_ty` points to, which must be an object type.
     fn pointee_of(&self, ptr_ty: &CType, span: Span, what: &str) -> Result<CType, TinyErr> {
         match ptr_ty {
@@ -192,6 +207,11 @@ impl<'b> FnCtx<'b> {
         &mut self,
         inner: &SpannedExpr,
     ) -> Result<(Value, CType), TinyErr> {
+        if let Expr::Var(name) = &inner.expr
+            && self.names_function(name)
+        {
+            return Ok(self.function_address(name));
+        }
         match self.compile_place(inner)? {
             Place::Memory(addr, ty, _) => Ok((addr, CType::Ptr(Box::new(ty)))),
             Place::Volatile(addr, ty) => {

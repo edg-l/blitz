@@ -81,7 +81,8 @@ come first, then speed, then what waits for a use.
   boots under QEMU in the top 2 GiB, takes interrupts and prints. Code reaches everything
   relative to RIP, so it needs no kernel code model to run there. `asm` statements have no
   `asm goto`, no operand in an XMM register and one result in a register (tinyc stores the
-  others to a slot).
+  others to a slot). `Instruction` has the eight instructions the kernel uses; one more is a line in
+  `src/ir/instruction.rs`. `syscall` entries and thread switches are machine code.
 
 4. **Thread-local variables: what is left.** `thread_local_addr` has the two models a program
   needs. The two for shared libraries need position-independent code first.
@@ -246,12 +247,6 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 
 ### Later
 
-- **Kernel code as IR**, the next feature after item 5. An interrupt convention beside `CallConv::Win64`: every register the function
-  touches is saved, its parameters are what the processor pushed, and it leaves with `iretq` (gcc's
-  `__attribute__((interrupt))`). And builder calls for single instructions such as `in`, `out`, `cli`, `lidt`,
-  `rdtsc` and `pause`, over the inline machine code there is, so that a frontend need not bring the bytes.
-  The switch to 64-bit mode, `syscall` entries and thread switches stay machine code. *First*: write
-  `tests/kernel`'s interrupt stubs that way.
 - **Windows programs**, once blitz has a use there. The convention is in (`CallConv::Win64`), and
   machine code needs nothing else. *First*: a COFF object writer beside `emit/elf.rs`, the
   convention as a default of the whole module, and a stack probe for frames over a page,

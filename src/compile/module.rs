@@ -2,7 +2,7 @@ use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, compile, dce, tail_cycle, tail_loop};
+use super::{CompileError, CompileOptions, check_abi, compile, dce, tail_cycle, tail_loop};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -77,7 +77,7 @@ pub fn compile_module(
     functions: Vec<Function>,
     opts: &CompileOptions,
 ) -> Result<ObjectFile, CompileError> {
-    compile_module_with_globals(functions, opts, vec![], vec![], vec![])
+    compile_module_with_globals(functions, opts, vec![], vec![])
 }
 
 /// Compile multiple functions into a single object file, with global variable definitions.
@@ -86,8 +86,9 @@ pub fn compile_module_with_globals(
     opts: &CompileOptions,
     globals: Vec<GlobalInfo>,
     rodata: Vec<GlobalInfo>,
-    extern_globals: Vec<String>,
 ) -> Result<ObjectFile, CompileError> {
+    // Before a pass inlines a call or removes one.
+    functions.iter().try_for_each(check_abi)?;
     run_module_passes(&mut functions, opts);
 
     let mut module = ObjectFile {
@@ -98,9 +99,5 @@ pub fn compile_module_with_globals(
     for func in functions {
         module.append(compile(func, opts, None)?);
     }
-    module.append(ObjectFile {
-        externals: extern_globals,
-        ..Default::default()
-    });
     Ok(module)
 }

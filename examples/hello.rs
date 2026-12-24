@@ -17,14 +17,8 @@ pub(crate) fn main() {
 
     let rodata = vec![support::c_string("greeting", "Hello from blitz!")];
     let main = b.finalize().expect("valid IR");
-    let obj = compile_module_with_globals(
-        vec![main],
-        &CompileOptions::default(),
-        vec![],
-        rodata,
-        vec![],
-    )
-    .expect("compiles");
+    let obj = compile_module_with_globals(vec![main], &CompileOptions::default(), vec![], rodata)
+        .expect("compiles");
 
     assert_eq!(support::run("hello", &obj, None), "Hello from blitz!\n");
 }

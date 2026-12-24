@@ -6,9 +6,10 @@
 //!
 //! This is the Blitz equivalent of LLVM's FileCheck workflow.
 
-use blitzgen::compile::{CompileOptions, compile, compile_to_ir_string};
+use blitzgen::compile::{CompileOptions, compile, compile_module, compile_to_ir_string};
 use blitzgen::disasm::objdump_disasm;
 use blitzgen::ir::builder::FunctionBuilder;
+use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::function::Function;
 use blitzgen::ir::types::Type;
@@ -1757,4 +1758,44 @@ fn abi_rejects_call_with_two_return_values() {
     assert_eq!(e.phase, "abi");
     assert!(e.message.contains("call to 'pair'"), "{e}");
     assert!(e.message.contains("2 return values"), "{e}");
+}
+
+#[test]
+fn abi_rejects_an_interrupt_handler_no_processor_enters() {
+    let refused = |error_code: bool, params: &[Type], returned: &[Type]| {
+        let mut b = FunctionBuilder::new("handler", params, returned);
+        let zero = b.iconst(0, Type::I64);
+        b.ret((!returned.is_empty()).then_some(zero));
+        let mut func = b.finalize().unwrap();
+        func.conv = CallConv::Interrupt { error_code };
+        compile(func, &CompileOptions::default(), None).is_err()
+    };
+    let word = Type::I64;
+    assert!(!refused(false, std::slice::from_ref(&word), &[]));
+    assert!(!refused(true, &[word.clone(), word.clone()], &[]));
+    assert!(
+        refused(false, &[word.clone(), word.clone()], &[]),
+        "no error code"
+    );
+    assert!(refused(true, &[word.clone(), Type::F64], &[]));
+    assert!(refused(true, &[word.clone(), Type::I32], &[]));
+    assert!(refused(false, &[], &[word]), "nobody to return to");
+}
+
+#[test]
+fn abi_rejects_a_call_of_an_interrupt_handler() {
+    let mut handler = FunctionBuilder::new("handler", &[], &[]);
+    handler.ret(None);
+    let mut handler = handler.finalize().unwrap();
+    let conv = CallConv::Interrupt { error_code: false };
+    handler.conv = conv;
+    let mut b = FunctionBuilder::new("caller", &[], &[]);
+    b.call_with("handler", &[], &[], conv, false);
+    b.ret(None);
+    // Small enough to be inlined, which would hide it.
+    let functions = vec![b.finalize().unwrap(), handler];
+    let e = compile_module(functions, &CompileOptions::default()).err();
+    let e = e.expect("refused");
+    assert_eq!(e.phase, "abi");
+    assert!(e.message.contains("cannot be called"), "{e}");
 }

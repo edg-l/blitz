@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::x86::encode::{Reloc, RelocKind};
 
@@ -12,7 +12,7 @@ use super::elf::{
 };
 use super::lines::{SourceMap, debug_line};
 use super::placement::{Contents, Layout, PlacedSection};
-use super::unwind::{UnwindStep, eh_frame};
+use super::unwind::{UnwindTable, eh_frame};
 use crate::ir::function::Placement;
 use crate::ir::source::{Line, ModuleSource};
 
@@ -38,7 +38,7 @@ pub struct FunctionInfo {
     pub placement: Placement,
     /// How to leave the function from each of its instructions. None when nobody knows, and
     /// a debugger then finds no caller.
-    pub unwind: Option<Vec<UnwindStep>>,
+    pub unwind: Option<UnwindTable>,
     /// Which source line each part of the function is for.
     pub source: SourceMap,
 }
@@ -61,8 +61,6 @@ pub struct ObjectFile {
     /// Relocations from the encoder
     pub relocations: Vec<Reloc>,
     pub functions: Vec<FunctionInfo>,
-    /// Names the code refers to. Those that nothing here defines are for the linker.
-    pub externals: Vec<String>,
     /// Global variable definitions
     pub globals: Vec<GlobalInfo>,
     /// Read-only data, such as string literals.
@@ -283,11 +281,6 @@ impl ObjectFile {
                 self.rodata.push(constant);
             }
         }
-        for name in other.externals {
-            if !self.externals.contains(&name) {
-                self.externals.push(name);
-            }
-        }
     }
 
     /// Adds a function that is machine code already, such as one written in assembly. It
@@ -300,12 +293,6 @@ impl ObjectFile {
         relocations: Vec<Reloc>,
         line: Line,
     ) {
-        let mut externals: Vec<String> = Vec::new();
-        for reloc in &relocations {
-            if !externals.contains(&reloc.symbol) {
-                externals.push(reloc.symbol.clone());
-            }
-        }
         let mut source = SourceMap::default();
         source.source.header.line = line;
         self.append(ObjectFile {
@@ -319,7 +306,6 @@ impl ObjectFile {
             }],
             code,
             relocations,
-            externals,
             ..Default::default()
         });
     }
@@ -418,23 +404,15 @@ impl ObjectFile {
             };
             symtab.add_object(names.add(name), kind, section, offset, *size as u64);
         }
-        let is_thread_local =
-            |reloc: &&Reloc| matches!(reloc.kind, RelocKind::TpOff32 | RelocKind::GotTpOff);
-        let thread_local: HashSet<&str> = self
-            .relocations
-            .iter()
-            .filter(is_thread_local)
-            .map(|reloc| reloc.symbol.as_str())
-            .collect();
-        for name in &self.externals {
-            if !indices.contains_key(name.as_str()) {
-                indices.insert(name, symtab.len() as u32);
-                let kind = if thread_local.contains(name.as_str()) {
-                    STT_TLS
-                } else {
-                    STT_NOTYPE
+        // What the code names and nothing here defines is for the linker to find.
+        for Reloc { symbol, kind, .. } in &self.relocations {
+            if !indices.contains_key(symbol.as_str()) {
+                indices.insert(symbol, symtab.len() as u32);
+                let kind = match kind {
+                    RelocKind::TpOff32 | RelocKind::GotTpOff => STT_TLS,
+                    _ => STT_NOTYPE,
                 };
-                symtab.add_external(names.add(name), kind);
+                symtab.add_external(names.add(symbol), kind);
             }
         }
         (symtab, indices)
@@ -455,9 +433,7 @@ impl ObjectFile {
                 .partition_point(|func| func.item.offset <= reloc.offset);
             let func = &layout.functions[behind - 1];
             let at = func.offset + reloc.offset - func.item.offset;
-            let symbol = *indices
-                .get(reloc.symbol.as_str())
-                .unwrap_or_else(|| panic!("a relocation names `{}`, no symbol", reloc.symbol));
+            let symbol = indices[reloc.symbol.as_str()];
             let kind = reloc_kind_to_elf(&reloc.kind);
             tables[func.section].add(at as u64, symbol, kind, reloc.addend);
         }
@@ -504,6 +480,7 @@ mod tests {
     use crate::x86::encode::{Reloc, RelocKind};
 
     use super::*;
+    use crate::ir::call_conv::CallConv;
 
     fn simple_add_obj() -> ObjectFile {
         // mov rax, rdi; add rax, rsi; ret
@@ -517,10 +494,12 @@ mod tests {
                 offset: 0,
                 size,
                 placement: Placement::default(),
-                unwind: Some(vec![]),
+                unwind: Some(UnwindTable {
+                    conv: CallConv::SysV,
+                    steps: vec![],
+                }),
                 source: SourceMap::default(),
             }],
-            externals: vec![],
             globals: vec![],
             rodata: vec![],
             module_source: None,
@@ -623,10 +602,12 @@ mod tests {
                 offset: 0,
                 size,
                 placement: Placement::default(),
-                unwind: Some(vec![]),
+                unwind: Some(UnwindTable {
+                    conv: CallConv::SysV,
+                    steps: vec![],
+                }),
                 source: SourceMap::default(),
             }],
-            externals: vec![],
             globals: vec![],
             rodata: vec![],
             module_source: None,
@@ -688,10 +669,12 @@ mod tests {
                 offset: 0,
                 size: 6,
                 placement: Placement::default(),
-                unwind: Some(vec![]),
+                unwind: Some(UnwindTable {
+                    conv: CallConv::SysV,
+                    steps: vec![],
+                }),
                 source: SourceMap::default(),
             }],
-            externals: vec!["printf".into()],
             globals: vec![],
             rodata: vec![],
             module_source: None,

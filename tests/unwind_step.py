@@ -7,21 +7,45 @@ every instruction until that call returns, the frame gdb unwinds to has to have 
 same values, which gdb can only know from `.eh_frame`. Code outside the program itself
 (libc) is stepped over.
 
-STEPS limits the instructions run in one program (default 4000). NAKED names the functions
-written in assembly, which have no unwind table and are not checked.
+A function with the attribute `interrupt` is noted at its first instruction instead, from the
+words the processor would have pushed, and has to keep every register.
+
+STEPS limits the instructions run in one program (default 4000). SOURCE is the C file, for
+those functions and the `naked` ones, which have no unwind table and are not checked.
 """
 
 import os
+import re
 
 import gdb
 
 SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
+EVERY = SAVED + ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"]
 LIMIT = int(os.environ.get("STEPS", "4000"))
-NAKED = os.environ.get("NAKED", "").split()
+
+
+def with_attribute(attribute):
+    """The parameters of each function the program defines with `attribute`, by its name."""
+    with open(os.environ["SOURCE"]) as source:
+        pattern = rf"^__attribute__\(\({attribute}\)\).*?(\w+)\((.*)\) *{{"
+        return dict(re.findall(pattern, source.read(), re.MULTILINE))
+
+
+NAKED = with_attribute("naked")
+INTERRUPT = with_attribute("interrupt")
 
 
 def register(frame, name):
     return int(frame.read_register(name)) & (2**64 - 1)
+
+
+def interrupted(frame):
+    """What the handler `frame` has just been entered in has to give back."""
+    rsp = register(frame, "rsp")
+    # A second parameter is the error code, which is on top.
+    pushed = rsp + 8 * INTERRUPT[frame.name()].count(",")
+    words = gdb.selected_inferior().read_memory(pushed, 32).cast("Q")
+    return {"pc": words[0], "rsp": words[3], **{r: register(frame, r) for r in EVERY}}
 
 
 def own_sections():
@@ -54,11 +78,15 @@ def main():
         frame = gdb.newest_frame()
         pc = frame.pc()
         inst = arch.disassemble(pc)[0]
+        # No offset into the function.
+        is_entry = gdb.execute(f"info symbol {pc}", to_string=True).startswith(f"{frame.name()} in ")
+        if frame.name() in INTERRUPT and is_entry:
+            calls.append(interrupted(frame))
         if calls and frame.name() not in NAKED:
             looked_at += 1
             caller = frame.older()
             want = calls[-1]
-            got = caller and {"pc": caller.pc(), **{r: register(caller, r) for r in SAVED + ["rsp"]}}
+            got = caller and {"pc": caller.pc(), **{r: register(caller, r) for r in want if r != "pc"}}
             if got != want:
                 function = gdb.execute(f"info symbol {pc}", to_string=True).strip()
                 wrong = [k for k in want if not got or got[k] != want[k]]
@@ -66,7 +94,7 @@ def main():
                 gdb.execute("kill")
                 return
         words = inst["asm"].split()
-        if words[0] == "ret":
+        if words[0] in ("ret", "iretq"):
             if not calls:
                 break  # Out of main.
             calls.pop()

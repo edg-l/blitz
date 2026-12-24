@@ -204,6 +204,8 @@ pub fn greedy_color(
 pub struct RegisterFile {
     /// RBP is taken by the frame pointer.
     pub frame_pointer: bool,
+    /// The function and what it calls may use SSE registers.
+    pub sse: bool,
     /// The convention the function was called by.
     pub conv: CallConv,
 }
@@ -216,12 +218,12 @@ impl RegisterFile {
     /// EFLAGS as in a register an instruction names, so `Flags` has none, nor in the
     /// scratch register.
     pub fn allocatable(self, class: RegClass) -> Vec<Reg> {
-        let mut first = self.conv.caller_saved().of_class(class);
-        first.remove(SCRATCH_GPR);
+        let first = self.conv.caller_saved().of_class(class);
         let mut then = self.conv.callee_saved().of_class(class);
         then.remove(Reg::RBP);
         let rbp = (class == RegClass::GPR && !self.frame_pointer).then_some(Reg::RBP);
-        first.iter().chain(then.iter()).chain(rbp).collect()
+        let all = first.iter().chain(then.iter()).chain(rbp);
+        all.filter(|&reg| reg != SCRATCH_GPR).collect()
     }
 
     /// The register each colour stands for: [`Self::allocatable`], which `BLITZ_STRESS`
@@ -343,11 +345,13 @@ mod tests {
     }
 
     fn every_register_file() -> impl Iterator<Item = RegisterFile> {
-        [CallConv::SysV, CallConv::Win64]
+        let interrupt = CallConv::Interrupt { error_code: false };
+        [CallConv::SysV, CallConv::Win64, interrupt]
             .into_iter()
             .flat_map(|conv| {
                 [true, false].map(|frame_pointer| RegisterFile {
                     frame_pointer,
+                    sse: true,
                     conv,
                 })
             })

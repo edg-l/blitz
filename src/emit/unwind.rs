@@ -6,8 +6,11 @@
 //! 6.4). `.eh_frame` is the variant of that table the x86-64 psABI, section 4.2.4,
 //! loads with the program.
 
+use std::collections::BTreeMap;
+
 use super::object::FunctionInfo;
 use super::placement::Placed;
+use crate::ir::call_conv::CallConv;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
 
@@ -29,6 +32,13 @@ pub enum UnwindRule {
     },
 }
 
+/// How to leave a function from each of its instructions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwindTable {
+    pub conv: CallConv,
+    pub steps: Vec<UnwindStep>,
+}
+
 /// A rule that holds from the byte `at` of its function onwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindStep {
@@ -39,6 +49,7 @@ pub struct UnwindStep {
 /// Follows a function's instructions in the order they are emitted and notes each
 /// change to how it unwinds.
 pub struct UnwindRecorder {
+    conv: CallConv,
     now: State,
     /// The state the prologue left, which every block of the body starts in.
     body: State,
@@ -53,21 +64,26 @@ struct State {
 }
 
 impl State {
-    /// A function is entered with its return address pushed.
-    const ENTRY: State = State {
-        cfa: Cfa {
-            reg: Reg::RSP,
-            offset: 8,
-        },
-        depth: 8,
-    };
+    /// How a function is entered, with the address it goes back to pushed.
+    const fn entry(conv: CallConv) -> State {
+        let depth = conv.entry_depth();
+        State {
+            cfa: Cfa {
+                reg: Reg::RSP,
+                offset: depth,
+            },
+            depth,
+        }
+    }
 }
 
 impl UnwindRecorder {
-    pub fn new() -> Self {
+    pub fn new(conv: CallConv) -> Self {
+        let entry = State::entry(conv);
         UnwindRecorder {
-            now: State::ENTRY,
-            body: State::ENTRY,
+            conv,
+            now: entry,
+            body: entry,
             steps: Vec::new(),
         }
     }
@@ -134,9 +150,12 @@ impl UnwindRecorder {
     }
 
     /// The rules, in order, for a function of `size` bytes.
-    pub fn finish(mut self, size: usize) -> Vec<UnwindStep> {
+    pub fn finish(mut self, size: usize) -> UnwindTable {
         self.steps.retain(|step| step.at < size);
-        self.steps
+        UnwindTable {
+            conv: self.conv,
+            steps: self.steps,
+        }
     }
 
     fn step(&mut self, inst: &MachInst, end: usize) {
@@ -167,12 +186,6 @@ impl UnwindRecorder {
     }
 }
 
-impl Default for UnwindRecorder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 // Call frame instructions (DWARF 5, table 7.29). The first two carry an operand in
 // their low six bits.
 const DW_CFA_ADVANCE_LOC: u8 = 0x40;
@@ -183,6 +196,7 @@ const DW_CFA_ADVANCE_LOC2: u8 = 0x03;
 const DW_CFA_ADVANCE_LOC4: u8 = 0x04;
 const DW_CFA_DEF_CFA: u8 = 0x0c;
 const DW_CFA_DEF_CFA_OFFSET: u8 = 0x0e;
+const DW_CFA_OFFSET_EXTENDED_SF: u8 = 0x11;
 
 /// A pointer stored as a signed 32-bit distance from itself.
 const DW_EH_PE_PCREL_SDATA4: u8 = 0x1b;
@@ -207,35 +221,56 @@ pub struct EhFrame {
 pub(super) fn eh_frame(functions: &[Placed<FunctionInfo>]) -> EhFrame {
     let mut bytes = Vec::new();
     let mut addresses = Vec::new();
-    write_entry(&mut bytes, |out| {
-        out.extend([0; 4]); // Marks the entry the others refer to.
-        out.push(1); // Version.
-        out.extend(b"zR\0");
-        uleb(out, 1); // Code alignment factor.
-        sleb(out, -DATA_ALIGN);
-        out.push(RETURN_ADDRESS);
-        uleb(out, 1); // Bytes of augmentation data.
-        out.push(DW_EH_PE_PCREL_SDATA4);
-        let State { cfa, depth } = State::ENTRY;
-        write_cfa(out, cfa, None);
-        write_saved(out, RETURN_ADDRESS, depth);
-    });
+    // Where the entry with what the functions of each convention have in common starts.
+    let mut common: BTreeMap<CallConv, usize> = BTreeMap::new();
     for placed in functions {
         let func = placed.item;
-        let Some(steps) = &func.unwind else {
+        let Some(table) = &func.unwind else {
             continue;
         };
+        // Calls are all alike here.
+        let entered = match table.conv {
+            CallConv::SysV | CallConv::Win64 => CallConv::SysV,
+            interrupt @ CallConv::Interrupt { .. } => interrupt,
+        };
+        let shared = *common.entry(entered).or_insert_with(|| {
+            let start = bytes.len();
+            write_entry(&mut bytes, |out| write_common(out, entered));
+            start
+        });
         write_entry(&mut bytes, |out| {
-            // The distance back to the first entry, which starts the section.
-            out.extend((out.len() as u32).to_le_bytes());
+            // The distance back to the entry shared.
+            out.extend(((out.len() - shared) as u32).to_le_bytes());
             addresses.push((out.len(), placed.section, placed.offset));
             out.extend([0; 4]);
             out.extend((func.size as u32).to_le_bytes());
             uleb(out, 0); // Bytes of augmentation data.
-            write_steps(out, steps);
+            write_steps(out, table);
         });
     }
     EhFrame { bytes, addresses }
+}
+
+/// What functions entered by `conv` have in common (DWARF 5, section 6.4.1).
+fn write_common(out: &mut Vec<u8>, conv: CallConv) {
+    let is_interrupt = matches!(conv, CallConv::Interrupt { .. });
+    out.extend([0; 4]); // Marks the entry the others refer to.
+    out.push(1); // Version.
+    // `S`: what it goes back to is an instruction that has not run, where a return address
+    // is behind the call that has.
+    out.extend(if is_interrupt { &b"zRS\0"[..] } else { b"zR\0" });
+    uleb(out, 1); // Code alignment factor.
+    sleb(out, -DATA_ALIGN);
+    out.push(RETURN_ADDRESS);
+    uleb(out, 1); // Bytes of augmentation data.
+    out.push(DW_EH_PE_PCREL_SDATA4);
+    write_cfa(out, State::entry(conv).cfa, None);
+    write_saved(out, RETURN_ADDRESS, 8);
+    if is_interrupt {
+        // The processor pushed RSP too, two words above.
+        out.extend([DW_CFA_OFFSET_EXTENDED_SF, dwarf_number(Reg::RSP)]);
+        sleb(out, 16 / -DATA_ALIGN);
+    }
 }
 
 /// Appends a length, what `body` writes, and the padding that keeps entries eight
@@ -249,10 +284,10 @@ fn write_entry(out: &mut Vec<u8>, body: impl FnOnce(&mut Vec<u8>)) {
     out[start..start + 4].copy_from_slice(&length.to_le_bytes());
 }
 
-fn write_steps(out: &mut Vec<u8>, steps: &[UnwindStep]) {
+fn write_steps(out: &mut Vec<u8>, table: &UnwindTable) {
     let mut at = 0;
-    let mut cfa = State::ENTRY.cfa;
-    for step in steps {
+    let mut cfa = State::entry(table.conv).cfa;
+    for step in &table.steps {
         write_advance(out, step.at - at);
         at = step.at;
         match step.rule {
@@ -358,12 +393,12 @@ mod tests {
 
     #[test]
     fn a_pushed_argument_moves_the_frame_address_and_saves_nothing() {
-        let mut unwind = UnwindRecorder::new();
+        let mut unwind = UnwindRecorder::new(CallConv::SysV);
         unwind.prologue(&push(Reg::RBX), 1);
         unwind.body(&push(Reg::RDI), 2);
         unwind.body(&pop(Reg::RBX), 3);
         assert_eq!(
-            unwind.finish(9),
+            unwind.finish(9).steps,
             [
                 cfa(1, Reg::RSP, 16),
                 saved(1, Reg::RBX, 16),
@@ -375,7 +410,7 @@ mod tests {
 
     #[test]
     fn code_after_a_return_unwinds_as_the_body_does() {
-        let mut unwind = UnwindRecorder::new();
+        let mut unwind = UnwindRecorder::new(CallConv::SysV);
         unwind.prologue(&push(Reg::RBX), 1);
         unwind.body(&pop(Reg::RBX), 5);
         unwind.body(&MachInst::Ret, 6);
@@ -383,7 +418,7 @@ mod tests {
         unwind.body(&MachInst::Ret, 9);
         // Nothing follows the last return.
         assert_eq!(
-            unwind.finish(9)[2..],
+            unwind.finish(9).steps[2..],
             [
                 cfa(5, Reg::RSP, 8),
                 cfa(6, Reg::RSP, 16),
@@ -394,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_frame_pointer_holds_the_frame_address_until_it_is_popped() {
-        let mut unwind = UnwindRecorder::new();
+        let mut unwind = UnwindRecorder::new(CallConv::SysV);
         unwind.prologue(&push(Reg::RBP), 1);
         let to_rbp = MachInst::MovRR {
             size: OpSize::S64,
@@ -406,7 +441,7 @@ mod tests {
         unwind.body(&pop(Reg::RBX), 6);
         unwind.body(&pop(Reg::RBP), 7);
         assert_eq!(
-            unwind.finish(9),
+            unwind.finish(9).steps,
             [
                 cfa(1, Reg::RSP, 16),
                 saved(1, Reg::RBP, 16),
@@ -419,7 +454,7 @@ mod tests {
 
     #[test]
     fn an_xmm_register_is_found_where_the_prologue_stored_it() {
-        let mut unwind = UnwindRecorder::new();
+        let mut unwind = UnwindRecorder::new(CallConv::SysV);
         let reserve = MachInst::SubRI {
             size: OpSize::S64,
             dst: Operand::Reg(Reg::RSP),
@@ -432,7 +467,7 @@ mod tests {
         };
         unwind.prologue(&store, 10);
         assert_eq!(
-            unwind.finish(20),
+            unwind.finish(20).steps,
             [cfa(4, Reg::RSP, 64), saved(10, Reg::XMM6, 32)]
         );
         assert_eq!(dwarf_number(Reg::XMM6), 23);

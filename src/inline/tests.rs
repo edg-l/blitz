@@ -333,6 +333,21 @@ fn test_inline_module_keeps_what_has_a_section() {
     assert_eq!(names, ["main", "leaf"]);
 }
 
+/// The address can go into a table that the processor or a library calls from.
+#[test]
+fn test_inline_module_keeps_what_has_its_address_taken() {
+    let mut b = FunctionBuilder::new("main", &[], &[Type::I64]);
+    let address = b.global_addr("leaf");
+    b.ret(Some(address));
+    let mut functions = vec![b.finalize().unwrap(), build_leaf()];
+    let opts = CompileOptions {
+        whole_program: true,
+        ..inline_opts()
+    };
+    inline_module(&mut functions, &opts);
+    assert_eq!(functions.len(), 2);
+}
+
 #[test]
 fn test_inline_module_keeps_called() {
     // Build a scenario where a function is called but not inlinable (too large).

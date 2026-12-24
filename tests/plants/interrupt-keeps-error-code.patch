@@ -1,0 +1,14 @@
+The error code is still on the stack when an interrupt handler returns.
+check: bash tests/lit/run_tests.sh
+
+--- a/src/x86/abi.rs
++++ b/src/x86/abi.rs
+@@ -601,7 +601,7 @@ pub fn frame_teardown(layout: &FrameLayout) -> Vec<MachInst> {
+         dst: Operand::Reg(r),
+     }));
+     // To the address the function goes back to.
+-    let above = layout.conv.entry_depth() + layout.conv.entry_padding() - 8;
++    let above = layout.conv.entry_padding();
+     if above > 0 {
+         insts.push(MachInst::AddRI {
+             size: OpSize::S64,

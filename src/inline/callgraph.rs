@@ -22,6 +22,17 @@ pub fn build_call_graph(functions: &[Function]) -> BTreeMap<String, BTreeSet<Str
     graph
 }
 
+/// Every symbol whose address `func` may take, those of functions among them.
+pub fn addresses_taken(func: &Function) -> BTreeSet<&String> {
+    let nodes = func.egraph.iter().flat_map(|egraph| &egraph.classes);
+    let ops = nodes.flat_map(|class| &class.nodes).map(|node| &node.op);
+    ops.filter_map(|op| match op {
+        Op::Pseudo(PseudoOp::GlobalAddr(symbol)) => Some(symbol),
+        _ => None,
+    })
+    .collect()
+}
+
 /// Returns true if `name` is reachable from itself in the call graph (direct or mutual recursion).
 pub fn is_recursive(name: &str, call_graph: &BTreeMap<String, BTreeSet<String>>) -> bool {
     let mut visited = BTreeSet::new();

@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use crate::compile::CompileOptions;
 use crate::ir::function::Function;
 
-use callgraph::{build_call_graph, count_callers, is_recursive, should_inline, topological_order};
+use callgraph::{
+    addresses_taken, build_call_graph, count_callers, is_recursive, should_inline,
+    topological_order,
+};
 use transform::inline_call_site;
 
 /// Inline function calls across a module, then eliminate dead functions.
@@ -90,11 +93,15 @@ pub fn inline_module(functions: &mut Vec<Function>, opts: &CompileOptions) {
     }
 }
 
-/// Remove functions that are not reachable from "main" via the call graph.
+/// Removes functions that nothing reachable from "main" calls or takes the address of.
 fn eliminate_dead_functions(functions: &mut Vec<Function>) {
     use std::collections::BTreeSet;
 
-    let call_graph = build_call_graph(functions);
+    let mut leads_to = build_call_graph(functions);
+    for func in functions.iter() {
+        let reached = leads_to.entry(func.name.clone()).or_default();
+        reached.extend(addresses_taken(func).into_iter().cloned());
+    }
     let func_names: BTreeSet<String> = functions.iter().map(|f| f.name.clone()).collect();
 
     // The reachability root. Without a definition of it the BFS reaches
@@ -114,7 +121,7 @@ fn eliminate_dead_functions(functions: &mut Vec<Function>) {
         if !reachable.insert(name.clone()) {
             continue;
         }
-        if let Some(callees) = call_graph.get(&name) {
+        if let Some(callees) = leads_to.get(&name) {
             for callee in callees {
                 if !reachable.contains(callee) {
                     worklist.push(callee.clone());

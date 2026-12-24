@@ -87,13 +87,8 @@ fn backend(
         whole_program: opts.whole_program && cg.naked_functions.is_empty(),
         ..opts.clone()
     };
-    let mut object = blitzgen::compile::compile_module_with_globals(
-        cg.functions,
-        &opts,
-        cg.globals,
-        cg.rodata,
-        cg.extern_globals,
-    )?;
+    let mut object =
+        blitzgen::compile::compile_module_with_globals(cg.functions, &opts, cg.globals, cg.rodata)?;
     for naked in cg.naked_functions {
         let assembled =
             assembler::assemble(Some(&naked.name), &naked.text).map_err(|msg| TinyErr {

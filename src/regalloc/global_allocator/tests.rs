@@ -11,6 +11,7 @@ use crate::x86::reg::RegClass;
 
 const REGISTERS: RegisterFile = RegisterFile {
     frame_pointer: false,
+    sse: true,
     conv: CallConv::SysV,
 };
 

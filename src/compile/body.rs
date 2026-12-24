@@ -17,6 +17,7 @@ use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
+use crate::ir::call_conv::CallConv;
 use crate::ir::function::{Function, Placement};
 use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
@@ -28,9 +29,7 @@ use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::{trace, verify};
 
 use super::blocks::LoweredBlocks;
-use super::cfg::{
-    DomOrder, collect_externals, compute_idom, compute_rpo, natural_loops, predecessor_indices,
-};
+use super::cfg::{DomOrder, compute_idom, compute_rpo, natural_loops, predecessor_indices};
 use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::lower::slot_addr_in;
 use super::rotate::rotate_loops;
@@ -305,7 +304,7 @@ impl<'a> Body<'a> {
     /// longer than relaxation was told and leave a short jump out of range.
     fn inst_size(&self, inst: &MachInst) -> usize {
         let left = teardown_before(inst, self.frame);
-        encoded_size(&left) + encoded_size(slice::from_ref(inst))
+        encoded_size(&left) + encoded_size(slice::from_ref(as_encoded(inst, self.frame)))
     }
 
     /// Encodes the function into an object of its own.
@@ -324,7 +323,7 @@ impl<'a> Body<'a> {
         );
 
         let mut encoder = Encoder::new();
-        let mut unwind = UnwindRecorder::new();
+        let mut unwind = UnwindRecorder::new(self.func.conv);
         for inst in prologue(self.frame) {
             encoder.encode_inst(&inst);
             unwind.prologue(&inst, encoder.buf.len());
@@ -354,7 +353,8 @@ impl<'a> Body<'a> {
                             encoder.encode_inst(&torn_down);
                             unwind.body(&torn_down, encoder.buf.len());
                         }
-                        encoder.encode_inst_with_form(inst, is_short[idx]);
+                        let encoded = as_encoded(inst, self.frame);
+                        encoder.encode_inst_with_form(encoded, is_short[idx]);
                         unwind.body(inst, encoder.buf.len());
                         idx += 1;
                     }
@@ -386,7 +386,6 @@ impl<'a> Body<'a> {
                 },
             }],
             code: encoder.buf,
-            externals: collect_externals(self.func),
             globals: vec![],
             rodata: vector_constants(&insts)
                 .into_iter()
@@ -529,6 +528,15 @@ fn teardown_before(inst: &MachInst, frame: &FrameLayout) -> Vec<MachInst> {
     match inst {
         MachInst::Ret | MachInst::TailCallDirect { .. } => frame_teardown(frame),
         _ => Vec::new(),
+    }
+}
+
+/// The instruction that `inst` is in a function of this frame. The body has one return,
+/// and the convention says which instruction that is.
+fn as_encoded<'a>(inst: &'a MachInst, frame: &FrameLayout) -> &'a MachInst {
+    match (inst, frame.conv) {
+        (MachInst::Ret, CallConv::Interrupt { .. }) => &MachInst::Iretq,
+        _ => inst,
     }
 }
 

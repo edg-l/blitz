@@ -9,6 +9,7 @@ use crate::egraph::{EGraph, ENode};
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs, Within};
 use crate::ir::function::{BasicBlock, Function, Placement, StackSlot, StackSlotData};
+use crate::ir::instruction::Instruction;
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp, TlsModel};
@@ -868,6 +869,23 @@ impl FunctionBuilder {
         self.machine_code.push(code);
         let args = args.iter().map(|v| EffOperand::Class(v.0)).collect();
         self.push_sync(op, args, ty)
+    }
+
+    /// Runs one processor instruction on `args`, as it lists its operands. Returns its result,
+    /// if it has one. `ty` is the type of the value it moves, if it moves one.
+    ///
+    /// Memory is up to date when it runs, and is read again afterwards.
+    ///
+    /// # Panics
+    ///
+    /// If `args` are not as many as its operands, or if a port has no values of type `ty`.
+    pub fn instruction(
+        &mut self,
+        instruction: Instruction,
+        args: &[Value],
+        ty: Type,
+    ) -> Option<Value> {
+        self.machine_code(instruction.machine_code(&ty), args, ty)
     }
 
     fn push_sync(&mut self, op: SyncOp, args: Vec<EffOperand>, ty: Type) -> Option<Value> {

@@ -435,6 +435,8 @@ impl Encoder {
                 self.encode_locked_mr(*size, 0xB1, addr, reg(src));
             }
             MachInst::Mfence => self.encode_mfence(),
+            MachInst::Cld => self.buf.push(0xFC),
+            MachInst::Iretq => self.buf.extend([0x48, 0xCF]),
             MachInst::AluMR {
                 op,
                 size,

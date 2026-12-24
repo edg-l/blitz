@@ -228,7 +228,7 @@ Source (C via tinyc)
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
 - `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
-- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR). `asm.rs` has the constraints and operands of `asm` statements, `assembler.rs` runs `as` on the text
+- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR). `codegen/instructions.rs` has the functions that are one instruction, `asm.rs` has the constraints and operands of `asm` statements, `assembler.rs` runs `as` on the text
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
@@ -253,7 +253,7 @@ Source (C via tinyc)
 | `tests/plant.py` | Puts the bugs of `tests/plants/*.patch` into a copy of the compiler, one at a time, and says whether the check each names catches it |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the `-O1` code alone |
 | `tests/run_abi.sh` | Links callers and callees from `gen_abi.py`, one side by cc and one by tinyc, SysV and `ms_abi`, with `tests/abi/probe.S` in between, which checks the registers a call has to preserve and overwrites the rest |
-| `tests/run_kernel.sh` | Boots `tests/kernel/kernel.c` in QEMU, where timer interrupts land in functions with small frames, and checks that it breaks when `-mno-red-zone` or `-mno-sse` is left out |
+| `tests/run_kernel.sh` | Boots `tests/kernel/kernel.c` in QEMU, where a page fault is mended and timer interrupts land in functions with small frames, and checks that it breaks when `-mno-red-zone` or `-mno-sse` is left out |
 | `tests/run_variables.sh` | Runs programs in gdb (`variables_seen.py`) and checks that the variables gdb shows for the `-O0 -g` build have the names, types and values that the C compiler's build gives them at the same line |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |

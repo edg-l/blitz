@@ -395,26 +395,6 @@ pub(super) fn collect_roots(func: &Function, egraph: &EGraph) -> Vec<ClassId> {
     roots
 }
 
-/// Collect external symbol names referenced by Call ops.
-pub(super) fn collect_externals(func: &Function) -> Vec<String> {
-    let mut externals = Vec::new();
-    for block in &func.blocks {
-        for op in &block.ops {
-            if let EffectfulOp::Call { func: callee, .. } = op
-                && !externals.contains(callee)
-            {
-                externals.push(callee.clone());
-            }
-        }
-    }
-    for symbol in func.machine_code_symbols() {
-        if !externals.contains(symbol) {
-            externals.push(symbol.clone());
-        }
-    }
-    externals
-}
-
 // ── Multi-block helpers ───────────────────────────────────────────────────────
 
 /// Collect canonical ClassIds referenced by a single block's effectful ops.

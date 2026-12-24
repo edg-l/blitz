@@ -27,7 +27,6 @@ pub use interference::VRegSet;
 pub use slots::{SlotAllocator, SlotOwner};
 pub use vregset::VRegBitSet;
 
-use crate::ir::call_conv::CallConv;
 use coloring::RegisterFile;
 use interference::clobbered_registers;
 use std::collections::BTreeMap;
@@ -38,7 +37,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
-use crate::x86::abi::ArgLoc;
+use crate::x86::abi::{ArgLoc, SCRATCH_GPR};
 use crate::x86::reg::{Reg, RegClass, RegSet};
 
 /// Where one VReg lives once allocation has finished.
@@ -126,19 +125,20 @@ pub struct Allocation {
     pub coalesce_aliases: CoalesceAliases,
 }
 
-/// The registers a function called by `conv` overwrites and has to give back, in order:
-/// those `assigned` to its values, and those its instructions take, such as a call to a
-/// function that saves fewer.
+/// The registers a function overwrites and has to give back, in order: those `assigned` to
+/// its values, and those its instructions take, such as a call to a function that saves
+/// fewer. The scratch register is one wherever it has to be given back at all, since
+/// lowering writes it without asking.
 fn callee_saved_used(
-    conv: CallConv,
+    registers: RegisterFile,
     assigned: impl Iterator<Item = Reg>,
     schedules: &[Vec<ScheduledInst>],
 ) -> Vec<Reg> {
-    let mut used: RegSet = assigned.collect();
+    let mut used: RegSet = assigned.chain([SCRATCH_GPR]).collect();
     for inst in schedules.iter().flatten() {
         used = used.union(clobbered_registers(&inst.op));
     }
-    let given_back = conv.callee_saved();
+    let given_back = registers.conv.gives_back(registers.sse);
     used.iter()
         .filter(|&reg| given_back.contains(reg))
         .collect()

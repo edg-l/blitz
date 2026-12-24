@@ -180,19 +180,27 @@ b.fence();
 The values are integers for all but the volatile forms. A result comes back as `Option`,
 `None` for the stores.
 
-An instruction the builder has no name for goes in as `machine_code`, which is under the same
-rule as a `sync`. You assemble it, blitz puts each operand in the register you name.
+Some instructions do what no operation of the IR means: port access, turning interrupts on and
+off, `pause`, `rdtsc`. `Instruction` lists them, and they are under the same rule as a `sync`.
 
 ```rust
-let rdtsc = MachineCode {
-    code: vec![0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0], // rdtsc; shl rdx, 32; or rax, rdx
+let cycles = b.instruction(Instruction::Rdtsc, &[], Type::I64);
+b.instruction(Instruction::Out, &[port, byte], Type::I8);
+```
+
+Any other goes in as `machine_code`. You assemble it, blitz puts each operand in the register you
+name.
+
+```rust
+let read_page_fault_address = MachineCode {
+    code: vec![0x0f, 0x20, 0xd0], // mov rax, cr2
     relocations: vec![],
     inputs: vec![],
     output: Some(Reg::RAX),
-    clobbers: vec![Reg::RDX],
+    clobbers: vec![],
     uses_stack: false,
 };
-let cycles = b.machine_code(rdtsc, &[], Type::I64);
+let address = b.machine_code(read_page_fault_address, &[], Type::I64);
 ```
 
 It has one result, so leave any other in memory the code gets the address of. Code that
@@ -411,7 +419,14 @@ on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a 
 value is then an error. Code and data are reached relative to RIP, so a kernel can be linked
 anywhere, as long as it all fits in 2 GiB.
 
-What cannot be written as IR, such as where an interrupt enters, goes in as machine code:
+An interrupt handler is a function whose `conv` is `CallConv::Interrupt`. It gives back every
+register and returns with `iretq`. Its first parameter, if it has one, is the address of what the
+processor pushed (RIP, CS, RFLAGS, RSP and SS), which it may change. The vectors with an error
+code need `error_code: true`, and the code is then the second parameter. Both are `I64`. Nothing
+can call a handler: put its `global_addr` in the interrupt table. With SSE on, one that calls
+something saves all 16 XMM registers.
+
+What cannot be written as IR, such as the switch to 64-bit mode, goes in as machine code:
 `ObjectFile::append_code(name, placement, code, relocations, line)` adds it as a function of
 the module.
 blitz has no assembler, so the code comes from one (`crates/tinyc/src/assembler.rs` runs `as`).

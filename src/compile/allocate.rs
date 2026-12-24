@@ -171,6 +171,7 @@ fn run_allocator(
         loop_depths: &fixed.loop_depths,
         registers: RegisterFile {
             frame_pointer: st.frame_pointer,
+            sse: st.opts.sse,
             conv: st.func.conv,
         },
     };

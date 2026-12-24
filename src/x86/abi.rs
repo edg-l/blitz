@@ -47,7 +47,7 @@ pub const SCRATCH_GPR: Reg = Reg::R11;
 /// Every register a value can cross a call in, or be lost in.
 const ALL_BUT_RSP: RegSet = RegSet::of(&ALL_REGS).difference(RegSet::of(&[Reg::RSP]));
 
-/// Where the conventions differ. Both return in RAX and XMM0, and both want RSP a
+/// Where the conventions differ. Those of calls return in RAX and XMM0, and want RSP a
 /// multiple of 16 at the call.
 impl CallConv {
     /// The registers the first integer arguments go in.
@@ -55,6 +55,7 @@ impl CallConv {
         match self {
             CallConv::SysV => &[Reg::RDI, Reg::RSI, Reg::RDX, Reg::RCX, Reg::R8, Reg::R9],
             CallConv::Win64 => &[Reg::RCX, Reg::RDX, Reg::R8, Reg::R9],
+            CallConv::Interrupt { .. } => &[],
         }
     }
 
@@ -73,6 +74,7 @@ impl CallConv {
         match self {
             CallConv::SysV => &FIRST,
             CallConv::Win64 => &FIRST[..4],
+            CallConv::Interrupt { .. } => &[],
         }
     }
 
@@ -97,7 +99,35 @@ impl CallConv {
         match self {
             CallConv::SysV => BOTH,
             CallConv::Win64 => BOTH.union(WIN64),
+            CallConv::Interrupt { .. } => ALL_BUT_RSP,
         }
+    }
+
+    /// The registers a function has to give back, where `sse` says whether it and what it
+    /// calls use SSE registers at all.
+    pub fn gives_back(self, sse: bool) -> RegSet {
+        let all = self.callee_saved();
+        if sse {
+            all
+        } else {
+            all.iter().filter(|reg| !reg.is_xmm()).collect()
+        }
+    }
+
+    /// How far RSP is below the canonical frame address when the function's first instruction
+    /// runs. The word under that address is the one execution goes back to.
+    pub const fn entry_depth(self) -> i32 {
+        match self {
+            CallConv::SysV | CallConv::Win64 | CallConv::Interrupt { error_code: false } => 8,
+            CallConv::Interrupt { error_code: true } => 16,
+        }
+    }
+
+    /// Bytes the prologue moves RSP by before anything else, to have it 8 past a multiple
+    /// of 16 as a call leaves it. The processor aligns RSP before it pushes the five words of
+    /// an interrupt, and an error code is a sixth.
+    pub const fn entry_padding(self) -> i32 {
+        self.entry_depth() - 8
     }
 
     /// The registers a call may overwrite.
@@ -111,6 +141,7 @@ impl CallConv {
         match self {
             CallConv::SysV => 0,
             CallConv::Win64 => 32,
+            CallConv::Interrupt { .. } => 0,
         }
     }
 
@@ -125,8 +156,17 @@ impl CallConv {
     /// has four positions, each with a register of either kind. The arguments left
     /// over are on the stack, eight bytes each.
     ///
+    /// An interrupt's are where the processor pushed them.
+    ///
     /// Every type must classify, which `check_signature` establishes at entry.
     pub fn assign_args(self, param_types: &[Type]) -> Vec<ArgLoc> {
+        if let CallConv::Interrupt { .. } = self {
+            let pushed = [
+                ArgLoc::Address { offset: -8 },
+                ArgLoc::Stack { offset: -16 },
+            ];
+            return pushed.into_iter().take(param_types.len()).collect();
+        }
         let (mut ints, mut floats) = (0, 0);
         let mut stack_offset = self.shadow_space();
         let place = |(position, ty): (usize, &Type)| {
@@ -138,7 +178,7 @@ impl CallConv {
                 AbiClass::Sse => (self.float_args(), &mut floats),
             };
             let index = match self {
-                CallConv::SysV => *used,
+                CallConv::SysV | CallConv::Interrupt { .. } => *used,
                 CallConv::Win64 => position,
             };
             if let Some(&reg) = regs.get(index) {
@@ -178,8 +218,13 @@ impl CallConv {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgLoc {
     Reg(Reg),
-    /// Offset from RSP at the call site (before CALL pushes the return address).
+    /// Offset from RSP at the call site (before CALL pushes the return address), which is the
+    /// canonical frame address.
     Stack {
+        offset: i32,
+    },
+    /// The argument is the address at this offset, which nothing holds until it is computed.
+    Address {
         offset: i32,
     },
 }
@@ -248,6 +293,8 @@ pub struct FrameLayout {
     pub user_slots: Vec<i32>,
     /// The convention the function was called by.
     pub conv: CallConv,
+    /// The registers the function has to give back.
+    pub gives_back: RegSet,
     /// The callee-saved general registers the function overwrites, which it pushes.
     pub callee_saved: Vec<Reg>,
     /// The callee-saved XMM registers it overwrites, and where in the frame each is kept.
@@ -276,7 +323,7 @@ impl FrameLayout {
         } else {
             self.callee_saved.len() as i32 * WORD + self.frame_size as i32
         };
-        pushed + WORD
+        pushed + self.conv.entry_depth() + self.conv.entry_padding()
     }
 }
 
@@ -288,6 +335,8 @@ pub struct FrameRules {
     /// The 128 bytes below RSP are the function's to use (System V ABI, section 3.2.2),
     /// where its convention has them at all.
     pub red_zone: bool,
+    /// The function and what it calls may use SSE registers.
+    pub sse: bool,
     pub conv: CallConv,
 }
 
@@ -296,6 +345,7 @@ impl Default for FrameRules {
         FrameRules {
             frame_pointer: false,
             red_zone: true,
+            sse: true,
             conv: CallConv::SysV,
         }
     }
@@ -435,6 +485,7 @@ pub fn compute_frame_layout(
             .map(|word| spill_offset + word as i32 * 8)
             .collect(),
         conv: rules.conv,
+        gives_back: rules.conv.gives_back(rules.sse),
         callee_saved: pushed,
         saved_xmm: saved_xmm.collect(),
         uses_frame_pointer,
@@ -452,6 +503,7 @@ pub fn compute_frame_layout(
 /// For leaf functions (`is_leaf == true`): nothing.
 ///
 /// Otherwise:
+///   cld; sub rsp, 8         (only for an interrupt, the second only with an error code)
 ///   push rbp; mov rbp, rsp  (only if `uses_frame_pointer`)
 ///   push `<callee-saved>`…    (in declaration order)
 ///   sub rsp, frame_size     (if non-zero and not using red zone)
@@ -464,6 +516,19 @@ pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
     let push = |r| MachInst::Push {
         src: Operand::Reg(r),
     };
+    if let CallConv::Interrupt { .. } = layout.conv {
+        // What was interrupted may have set it, and calls have it clear (System V ABI,
+        // section 3.2.1). `iretq` puts it back.
+        insts.push(MachInst::Cld);
+    }
+    let padding = layout.conv.entry_padding();
+    if padding > 0 {
+        insts.push(MachInst::SubRI {
+            size: OpSize::S64,
+            dst: Operand::Reg(Reg::RSP),
+            imm: padding,
+        });
+    }
     if layout.uses_frame_pointer {
         insts.push(push(Reg::RBP));
         insts.push(MachInst::MovRR {
@@ -503,6 +568,7 @@ pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
 ///   add rsp, frame_size   (if non-zero and not using red zone)
 ///   pop `<callee-saved>`…   (reverse order)
 ///   pop rbp               (only if `uses_frame_pointer`)
+///   add rsp, 16           (only for an interrupt with an error code, which it drops)
 ///
 /// Both ways out use this one list, since they must move RSP by the same amount. A
 /// tail call that tore down a different number of bytes than a return would leave
@@ -534,6 +600,15 @@ pub fn frame_teardown(layout: &FrameLayout) -> Vec<MachInst> {
     insts.extend(restored.chain(frame_pointer).map(|r| MachInst::Pop {
         dst: Operand::Reg(r),
     }));
+    // To the address the function goes back to.
+    let above = layout.conv.entry_depth() + layout.conv.entry_padding() - 8;
+    if above > 0 {
+        insts.push(MachInst::AddRI {
+            size: OpSize::S64,
+            dst: Operand::Reg(Reg::RSP),
+            imm: above,
+        });
+    }
     insts
 }
 
@@ -962,6 +1037,7 @@ mod tests {
     const WITH_FRAME_POINTER: FrameRules = FrameRules {
         frame_pointer: true,
         red_zone: true,
+        sse: true,
         conv: CallConv::SysV,
     };
 

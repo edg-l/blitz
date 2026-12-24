@@ -310,6 +310,9 @@ impl Site<'_> {
             .filter_map(|l| match l {
                 ArgLoc::Reg(r) => Some(*r),
                 ArgLoc::Stack { .. } => None,
+                ArgLoc::Address { .. } => {
+                    unreachable!("no call is made as an interrupt, which `check_abi` establishes")
+                }
             })
             .collect();
 
@@ -396,6 +399,9 @@ impl Site<'_> {
                     src: Operand::Reg(xmm),
                 };
                 floats.into_iter().map(copy).collect()
+            }
+            CallConv::Interrupt { .. } => {
+                unreachable!("no call is made as an interrupt, which `check_abi` establishes")
             }
         }
     }

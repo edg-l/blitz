@@ -11,6 +11,7 @@
 //! 5. `body`: passes over the machine code, and its encoding
 
 use crate::emit::object::ObjectFile;
+use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
 use crate::ir::source::Line;
@@ -182,6 +183,7 @@ pub fn compile(
         FrameRules {
             frame_pointer: st.frame_pointer,
             red_zone: opts.red_zone,
+            sse: opts.sse,
             conv: func.conv,
         },
         &func.stack_slots,
@@ -214,14 +216,34 @@ pub fn compile(
 
 /// Rejects a signature the ABI layer cannot implement, the function's own or a
 /// callee's, before any pass assumes every argument has a register class. Rejects
-/// a return that does not match the function's signature too.
+/// a return that does not match the function's signature too, and what an interrupt's
+/// handler cannot be.
 fn check_abi(func: &Function) -> Result<(), CompileError> {
     let error = |message: String| CompileError::new("abi", &func.name, message);
     check_signature(&func.param_types, &func.return_types)
         .map_err(|why| error(format!("signature of '{}': {why}", func.name)))?;
+    if let CallConv::Interrupt { error_code } = func.conv {
+        let pushed = 1 + usize::from(error_code);
+        let all_words = func.param_types.iter().all(|ty| *ty == Type::I64);
+        if func.param_types.len() > pushed || !all_words || !func.return_types.is_empty() {
+            return Err(error(format!(
+                "'{}' is entered by an interrupt: it has at most {pushed} parameter(s), all I64, \
+                 and returns nothing",
+                func.name
+            )));
+        }
+    }
     for block in &func.blocks {
         for op in &block.ops {
             match op {
+                EffectfulOp::Call {
+                    func: callee,
+                    conv: CallConv::Interrupt { .. },
+                    ..
+                } => {
+                    let why = format!("'{callee}' is entered by an interrupt and cannot be called");
+                    return Err(error(why).in_block(block.id));
+                }
                 EffectfulOp::Call {
                     func: callee,
                     arg_tys,

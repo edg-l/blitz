@@ -45,6 +45,8 @@ pub fn link(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
 
 fn link_with_cc(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
     let mut cmd = Command::new("cc");
+    // The code reaches symbols by distances fixed at link time.
+    cmd.arg("-no-pie");
     for obj in obj_paths {
         cmd.arg(obj);
     }

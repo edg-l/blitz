@@ -1,0 +1,14 @@
+The unwind table does not say where the interrupted RSP is.
+check: bash tests/run_unwind.sh
+
+--- a/src/emit/unwind.rs
++++ b/src/emit/unwind.rs
+@@ -269,7 +269,7 @@ fn write_common(out: &mut Vec<u8>, conv: CallConv) {
+     if is_interrupt {
+         // The processor pushed RSP too, two words above.
+         out.extend([DW_CFA_OFFSET_EXTENDED_SF, dwarf_number(Reg::RSP)]);
+-        sleb(out, 16 / -DATA_ALIGN);
++        sleb(out, 8 / -DATA_ALIGN);
+     }
+ }
+ 

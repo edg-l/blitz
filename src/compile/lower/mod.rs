@@ -100,8 +100,8 @@ pub(super) fn lower_block_pure_ops(
     Ok(())
 }
 
-/// Loads a parameter the caller passed on the stack (System V AMD64 ABI 3.2.3),
-/// if its value is wanted in a register. The entry moves handle the others.
+/// Loads a parameter the caller passed on the stack (System V AMD64 ABI 3.2.3), or computes
+/// one that is an address there, if its value is wanted in a register. The entry moves handle the others.
 fn stack_param_load(
     ctx: &LowerCtx,
     inst: &ScheduledInst,
@@ -111,27 +111,25 @@ fn stack_param_load(
     let Some(dst) = ctx.regs.reg(inst.dst) else {
         return Ok(None);
     };
-    let offset = match ctx.st.arg_locs.get(index as usize) {
-        Some(ArgLoc::Stack { offset }) => *offset,
+    let (offset, is_address) = match ctx.st.arg_locs.get(index as usize) {
+        Some(ArgLoc::Stack { offset }) => (*offset, false),
+        Some(ArgLoc::Address { offset }) => (*offset, true),
         Some(ArgLoc::Reg(_)) => return Ok(None),
         None => {
             return Err(ctx.error("lowering", format!("{inst:?} names no parameter")));
         }
     };
-    // Past the return address, and past what the prologue pushed below it.
-    let (base, disp) = if ctx.frame.uses_frame_pointer {
-        (Reg::RBP, 16 + offset)
+    let base = ctx.frame.spill_base;
+    let addr = Addr::new(Some(base), None, 1, ctx.frame.cfa_offset() + offset);
+    Ok(Some(if is_address {
+        MachInst::Lea {
+            size: OpSize::S64,
+            dst: Operand::Reg(dst),
+            addr,
+        }
     } else {
-        let saved = ctx.frame.callee_saved.len() as i32 * 8;
-        (Reg::RSP, saved + ctx.frame.frame_size as i32 + 8 + offset)
-    };
-    let addr = Addr {
-        base: Some(base),
-        index: None,
-        scale: 1,
-        disp,
-    };
-    Ok(Some(load(ty, dst, addr)))
+        load(ty, dst, addr)
+    }))
 }
 
 /// `slot_store` and `slot_load` size both ends of a slot from what it holds.

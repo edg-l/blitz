@@ -1198,7 +1198,7 @@ fn verify_saved_registers(insts: &[MachInst], frame: &FrameLayout) -> Vec<String
     if frame.uses_frame_pointer {
         saved.extend([Reg::RBP]);
     }
-    let owed = frame.conv.callee_saved().difference(saved);
+    let owed = frame.gives_back.difference(saved);
     let mut errors = Vec::new();
     for (i, inst) in insts.iter().enumerate() {
         let lost: RegSet = inst

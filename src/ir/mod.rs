@@ -3,6 +3,7 @@ pub mod call_conv;
 pub mod condcode;
 pub mod effectful;
 pub mod function;
+pub mod instruction;
 pub mod layout;
 pub mod machine_code;
 pub mod op;

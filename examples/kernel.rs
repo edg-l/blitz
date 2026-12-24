@@ -13,8 +13,8 @@ use std::process::Command;
 use blitzgen::compile::{CompileOptions, compile_module_with_globals};
 use blitzgen::ir::builder::FunctionBuilder;
 use blitzgen::ir::condcode::CondCode;
-use blitzgen::ir::function::{Function, Placement};
-use blitzgen::ir::source::Line;
+use blitzgen::ir::function::Function;
+use blitzgen::ir::instruction::Instruction;
 use blitzgen::ir::types::Type;
 
 mod support;
@@ -78,15 +78,6 @@ long_mode:
     .section .note.GNU-stack, "", @progbits
 "#;
 
-/// `void outb(int port, int value)`. The IR has no port writes, so this one is machine
-/// code already.
-const OUTB: [u8; 6] = [
-    0x89, 0xFA, // mov edx, edi
-    0x89, 0xF0, // mov eax, esi
-    0xEE, // out dx, al
-    0xC3, // ret
-];
-
 /// The first serial port. QEMU's is always ready for the next byte.
 const SERIAL: i64 = 0x3F8;
 /// QEMU turns itself off when something is written to this one, which the command line
@@ -108,9 +99,8 @@ fn print() -> Function {
     b.branch(more, body, done, &[], &[]);
 
     b.set_block(body);
-    let port = b.iconst(SERIAL, Type::I32);
-    let byte = b.zext(byte, Type::I32);
-    b.call("outb", &[port, byte], &[]);
+    let port = b.iconst(SERIAL, Type::I16);
+    b.instruction(Instruction::Out, &[port, byte], Type::I8);
     let behind = b.offset(at_next[0], 1);
     b.jump(next, &[behind]);
 
@@ -129,7 +119,7 @@ fn kernel() -> Function {
     let zero = b.iconst(0, Type::I32);
     let one = b.iconst(1, Type::I32);
     let size = b.iconst(16, Type::I32);
-    let port = b.iconst(SERIAL, Type::I32);
+    let port = b.iconst(SERIAL, Type::I16);
     let greeting = b.global_addr("greeting");
     b.call("print", &[greeting], &[]);
     b.jump(row, &[zero]);
@@ -141,25 +131,26 @@ fn kernel() -> Function {
     let common = b.and(at_column[0], at_row[0]);
     let none = b.icmp(CondCode::Eq, common, zero);
     let (star, space) = (
-        b.iconst('*' as i64, Type::I32),
-        b.iconst(' ' as i64, Type::I32),
+        b.iconst('*' as i64, Type::I8),
+        b.iconst(' ' as i64, Type::I8),
     );
     let mark = b.select(CondCode::Eq, none, star, space);
-    b.call("outb", &[port, mark], &[]);
+    b.instruction(Instruction::Out, &[port, mark], Type::I8);
     let x = b.add(at_column[0], one);
     let more = b.icmp(CondCode::Slt, x, size);
     b.branch(more, column, end_row, &[x], &[]);
 
     b.set_block(end_row);
-    let newline = b.iconst('\n' as i64, Type::I32);
-    b.call("outb", &[port, newline], &[]);
+    let newline = b.iconst('\n' as i64, Type::I8);
+    b.instruction(Instruction::Out, &[port, newline], Type::I8);
     let y = b.add(at_row[0], one);
     let more = b.icmp(CondCode::Slt, y, size);
     b.branch(more, row, power_off, &[y], &[]);
 
     b.set_block(power_off);
-    let power = b.iconst(POWER, Type::I32);
-    b.call("outb", &[power, zero], &[]);
+    let power = b.iconst(POWER, Type::I16);
+    let ok = b.iconst(0, Type::I8);
+    b.instruction(Instruction::Out, &[power, ok], Type::I8);
     b.ret(None);
     b.finalize().expect("valid IR")
 }
@@ -172,15 +163,7 @@ pub(crate) fn main() {
     };
     let rodata = vec![support::c_string("greeting", "Hello from a kernel!\n")];
     let functions = vec![kernel(), print()];
-    let mut obj =
-        compile_module_with_globals(functions, &options, vec![], rodata, vec![]).expect("compiles");
-    obj.append_code(
-        "outb",
-        Placement::default(),
-        OUTB.to_vec(),
-        vec![],
-        Line::NONE,
-    );
+    let obj = compile_module_with_globals(functions, &options, vec![], rodata).expect("compiles");
 
     if Command::new("qemu-system-x86_64")
         .arg("--version")

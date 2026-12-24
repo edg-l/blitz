@@ -254,7 +254,7 @@ the IR or a small program that shows it.
 | **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
 | **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
 | **Memory** | Volatile and atomic accesses, fences, thread-local variables |
-| **Low level** | Inline machine code, sections and alignment per symbol, and code without a red zone or SSE for kernels |
+| **Low level** | Interrupt handlers, port access and other single instructions, inline machine code, sections and alignment per symbol, and code without a red zone or SSE for kernels |
 | **Debugging** | Unwind tables always; DWARF 5 source lines, functions, inlined calls and, in unoptimized code, variables, for a frontend that describes them |
 | **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |
 | **Not yet** | Variables in the debug info of optimized code, position-independent code |
