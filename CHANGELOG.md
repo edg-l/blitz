@@ -35,6 +35,8 @@
 
 ### Fixed
 
+- With debug assertions on, a vectorized loop whose counter steps past the greatest signed
+  value of its type at the end, such as an unsigned one, no longer panics the compiler.
 - At `-O1`, a loop that carries more values than there are registers could compute wrong results after it: the next round's
   value was stored where the code after the loop still read the last one's.
 - At `-O1`, a branch could go the wrong way when both ways out moved values into registers and the way it jumps to was laid

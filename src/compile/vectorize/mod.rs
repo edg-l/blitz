@@ -1033,8 +1033,11 @@ fn counter_of(
         if order == Order::NotEqual && (distance % step != 0 || distance / step <= 0) {
             return None;
         }
-        // `i <= MAX` never fails, and has no end to state.
-        if inclusive && to == if iv.step > 0 { max } else { min } {
+        // The value the test fails for. A counter that steps past the end of its type
+        // first has none that is a constant of the type, and `i <= MAX` has none at all.
+        let past = distance + if inclusive { step.signum() } else { 0 };
+        let rounds = (past + step - step.signum()) / step;
+        if !(i128::from(min)..=i128::from(max)).contains(&(i128::from(from) + rounds * step)) {
             return None;
         }
         order = Order::Signed;

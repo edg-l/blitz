@@ -848,6 +848,8 @@ optimization/vectorize_copies.c	O0	502	2415	126	157	96	96
 optimization/vectorize_copies.c	O1	277	1179	0	0	36	2
 optimization/vectorize_copies_step.c	O0	374	1963	87	118	75	78
 optimization/vectorize_copies_step.c	O1	328	1531	4	10	51	2
+optimization/vectorize_counter_past_the_end.c	O0	124	528	36	36	18	20
+optimization/vectorize_counter_past_the_end.c	O1	57	220	0	0	9	1
 optimization/vectorize_dependence.c	O0	426	1813	99	131	87	92
 optimization/vectorize_dependence.c	O1	288	1295	1	12	14	1
 optimization/vectorize_descending.c	O0	438	2527	111	137	79	86
