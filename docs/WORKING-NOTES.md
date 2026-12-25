@@ -9,6 +9,16 @@ Nothing else is needed to start, except `docs/REGALLOC.md` before touching the
 allocator, the splitter or block parameters, and `docs/DEBUGGING.md` when an answer is
 wrong.
 
+## Next, in this order
+
+1. **A hunt, then release 0.11.0.** Both need Edgar's word. `CHANGELOG.md` has what is unreleased under "Unreleased", with its
+  breaking changes. `compile::slot_sharing`, `compile::dead_arms` and `compile::memory_calls` have only seen the gates' fixed
+  seeds, and the first changes every function that spills. *First*: `bash tests/hunt.sh 5`, then the same with
+  `BLITZ_CPU=x86-64-v3`.
+2. **`coremark`**, the first of item 7's programs with a cause that can be read in a small loop. *First*: profile
+  `core_state_transition` and `matrix_test` beside gcc's code.
+3. The rest of item 7: Lua's `trap`, then loops that become `memset` and `memmove`.
+
 ## Where it stands
 
 - **`x0.66` against `gcc -O2` (14.2), `x0.87` against `clang -O2` (23.1)**: cycles, geomean over
@@ -24,13 +34,12 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: programs that are not ours take `x1.30` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.30` its cycles (item 7).
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
   speed gcc cannot reach. Better choices of form and order were searched exhaustively
   and are worth 2.0% to 2.2%, under the 3% set for building on it.
-- Every gate is green (`tests/gates.sh --full`); codesize baselines are current.
 - **Compile time**: the 6048-line `~/.cache/blitz-perf/inputs/big.c` takes
   0.22s at `-O1`. The profile is flat: SCCP, the rewrite, linearization and allocation
   at about 10% each, no function above about 4% itself. `tests/run_scaling.sh` is the gate:
@@ -109,7 +118,7 @@ come first, then speed, then what waits for a use.
 ### Speed
 
 Two threads run through it: close the gaps where the cause is known, and find
-where one target and one e-graph can do what gcc and clang do not.
+where one target and one e-graph can do what gcc and clang do not. Item 7 comes first: its programs are the ranking that counts.
 
 5. **Every kernel within 3% of the faster of gcc and clang, or an entry in `docs/MEASURED.md`** with the cause, what was
   tried and the cycles it gave. Worst first, general fixes only. Entries exist for `early_exit`, `nested_carried`,
@@ -134,8 +143,7 @@ where one target and one e-graph can do what gcc and clang do not.
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
 7. **Programs that are not ours: `x1.30` of `gcc -O2` and `x1.34` of `clang -O2`** over 18 of them, each slower than both
-  (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). This is the ranking
-  that counts, and it comes before item 5. The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
+  (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
   - `quickjs`, `x1.65`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
@@ -144,7 +152,8 @@ where one target and one e-graph can do what gcc and clang do not.
     `memset` and `memmove` (lodepng 0 against 32), `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
   - A store to a local that nothing reads before the function returns stays (`word_at` in `tests/lit/pointers/memory_calls.c`).
-  **Lua is 1.3 times slower than gcc's**: 54.7M cycles against 42.4M, with its `goto *` loop, and about ten instructions
+  - Whether `inline` in the source should raise the inliner's limit, which it does not.
+  **Lua is 1.3 times slower than gcc's**: 54.2M cycles against 42.4M, with its `goto *` loop, and about ten instructions
   more for nearly every opcode ("`goto *` in Lua" in `docs/MEASURED.md`). The largest is `trap`: each opcode loads it twice
   and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join. `compile::slot_sharing`
   leaves the two in slots of their own. *First*: find which of its interferences keeps them apart, and count with `step`. Then the address computed
@@ -170,7 +179,6 @@ where one target and one e-graph can do what gcc and clang do not.
   compared as ranges on entry (`vectorize/ranges.rs`). Not reachable yet: the last position of the largest (`>=`), a position other than the
   counter itself, and a largest of 64-bit or floating-point values. An outer loop's chains still have
   to be free of branches.
-  Baseline x86-64 throughout; v2/v3/v4 and `native` follow as target levels.
   A counter can be signed, unsigned or run until it meets its limit, and can end at a value
   known only at run time. Refused: a runtime limit counted down to.
   Floats have lanes of their own (`FloatLanes`). One total over a loop of floats stays scalar, since adding
@@ -201,7 +209,6 @@ where one target and one e-graph can do what gcc and clang do not.
   where the count is the counter's own start (`tail_recursion`'s `main`).
 - `compile::closed_form` refuses `i <= n` with `n` unknown, which never ends for the largest
   `n`. C rules that input out for a signed counter and the IR has no way to say so (`nsw`).
-- A zeroing loop gcc turns into `rep stos` (`state_machine`'s `kept[i] = 0`).
 - An `and 0xff` before a byte store, which the store's truncation makes redundant.
 - A byte load widened into a different register: `movzx ecx, byte [m]; ...; movzx eax, cl`.
   `emit::dead_inst` drops the second only when both name one register, so the two
@@ -275,7 +282,6 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   bare `v14` in dumps, a `BLITZ_DEBUG=spill` category (read the choice off the
   list the colouring ran on, not off the result).
 - tinyc, only where it blocks an experiment: `ms_abi` functions with `...`.
-- DWARF, wanted eventually; `docs/DECISIONS.md` says what it constrains now.
 - Tidying: comments in `egraph/cost.rs` naming a `Balanced` goal that no longer exists.
 
 ### Later
@@ -304,12 +310,13 @@ on its own. Read `stalled-cycles-frontend` beside cycles, and shift the code
 
 | to answer | run |
 | --- | --- |
-| Is everything still right? | `CARGO="cargo gc" bash tests/gates.sh [--full]`, before every commit; `--full` adds the fuzz sweep |
+| Is everything still right? | `CARGO="cargo gc" bash tests/gates.sh [--full]`, before every push, once for a batch; `--full` adds the fuzz sweep |
 | Are there bugs nobody has hit yet? | `bash tests/hunt.sh [minutes] [programs\|passes\|ir\|bytes]`, only when Edgar asks for it |
 | Which checks could go without a test noticing? | `CARGO="cargo gc" python3 tests/mutants.py [minutes] [path]`, only when Edgar asks for it. It runs broken compilers, so keep its memory cap |
 | Is it faster? | `KERNELS="a b" bash tests/compare_perf.sh <ref-tinyc> [new] [rounds]`; copy the reference out of `target/` first |
 | Did the output change at all? | `bash tests/run_identity.sh <ref> <new>`, which also names the kernels to time |
-| Where do we stand? | `bash tests/run_perf.sh`; `PERF_NOVEC=1` turns the references' vectorizers off and shows the scalar gap |
+| Where do we stand on programs that are not ours? | `bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time` |
+| Where do we stand on the kernels? | `bash tests/run_perf.sh`; `PERF_NOVEC=1` turns the references' vectorizers off and shows the scalar gap |
 | What would better forms or orders give? | `python3 tests/explore_forms.py <kernel>` |
 
 The timers share `tests/cycles.py`, which picks a quiet core, repeats runs that something else
