@@ -154,6 +154,13 @@ fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     if k == 0 {
         return smallvec![vec_node(egraph, VecOp::Const(0), &[])];
     }
+    // `x * (2^n - 1) = (x << n) - x`, two operations however many bits are set. With every
+    // bit of the lane set nothing is left of the shift, and it is `0 - x`.
+    let n = k.trailing_ones();
+    if n == lanes.lane_bits() {
+        let zero = vec_node(egraph, VecOp::Const(0), &[]);
+        return smallvec![vec_node(egraph, VecOp::Sub(lanes), &[zero, x])];
+    }
     let mut terms = (0..lanes.lane_bits())
         .filter(|bit| k >> bit & 1 == 1)
         .map(|bit| shl_by(egraph, x, lanes, bit))
@@ -164,9 +171,7 @@ fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         vec_node(egraph, VecOp::Add(lanes), &[acc, t])
     });
     let mut equal = smallvec![sum];
-    // `x * (2^n - 1) = (x << n) - x`, two operations however many bits are set.
-    let n = (k + 1).trailing_zeros();
-    if k > 3 && (k + 1).is_power_of_two() && n < lanes.lane_bits() {
+    if k > 3 && k >> n == 0 {
         let shifted = shl_by(egraph, x, lanes, n);
         equal.push(vec_node(egraph, VecOp::Sub(lanes), &[shifted, x]));
     }

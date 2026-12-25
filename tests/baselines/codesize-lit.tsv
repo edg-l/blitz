@@ -890,6 +890,8 @@ optimization/vectorize_min_max.c	O0	1049	4799	310	366	144	154
 optimization/vectorize_min_max.c	O1	959	4035	2	6	203	16
 optimization/vectorize_mul32.c	O0	346	1517	87	106	66	70
 optimization/vectorize_mul32.c	O1	184	778	0	0	29	1
+optimization/vectorize_negate_wide.c	O0	262	1158	68	79	49	52
+optimization/vectorize_negate_wide.c	O1	219	981	0	0	41	2
 optimization/vectorize_outer.c	O0	851	3876	213	273	168	179
 optimization/vectorize_outer.c	O1	314	1445	0	0	31	1
 optimization/vectorize_outer_runtime.c	O0	1083	4980	282	357	207	206

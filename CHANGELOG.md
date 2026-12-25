@@ -29,6 +29,8 @@ sized at run time and jumps to a computed place.
 
 ### Fixed
 
+- A vectorized product of 64-bit integers and -1 stopped a compiler built with overflow checks. It is one subtraction
+  now instead of 64 shifts and additions.
 - Functions with more than ten parameters on the stack could fail to compile at `-O1` with "register pressure
   overshoot". A parameter that came in a register was taken to need it until every other was loaded. A function of
   fifteen `int` parameters is 31% shorter now.
