@@ -40,7 +40,7 @@ use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, SyncOp, Ter
 use crate::ir::function::Function;
 use crate::ir::op::{Arith, BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
-use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, SseOp, VecOp};
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, IntExtreme, Lanes, SseOp, VecOp};
 use crate::x86::inst::AluOp;
 
 type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<NodeHasher>>;
@@ -1873,6 +1873,7 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
         VecOp::InterleaveHigh(l) => two().map(|(a, b)| interleave(a, b, *l, true)),
         VecOp::Pack(l) => two().and_then(|(a, b)| pack(a, b, *l)),
         VecOp::MulEvenU32 => two().map(|(a, b)| multiply_even_dwords(a, b)),
+        VecOp::Extreme(which, l) => two().map(|(a, b)| extreme(a, b, *l, *which)),
         VecOp::AndNot => two().map(|(a, b)| Value::Vec(!a & b)),
         VecOp::SplatFloat(l) => {
             let low = vector(args, 0)? as i64;
@@ -2030,12 +2031,32 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
     }
 }
 
+/// The lesser or greater lane of each pair.
+fn extreme(a: u128, b: u128, lanes: Lanes, which: IntExtreme) -> Value {
+    let bits = lanes.lane_bits();
+    let key = |v: u64| match which.is_signed {
+        true => i128::from(signed(v, bits)),
+        false => i128::from(v),
+    };
+    let pairs = lanes_of(a, lanes).into_iter().zip(lanes_of(b, lanes));
+    let chosen = pairs.map(|(x, y)| {
+        if (key(x) > key(y)) == which.is_max {
+            x
+        } else {
+            y
+        }
+    });
+    from_lanes(chosen, lanes)
+}
+
 fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
     let two = || Some((vector(args, 0)?, vector(args, 1)?));
     match op {
         SseOp::Const(bits) => Some(Value::Vec(*bits)),
         SseOp::Padd(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_add)),
         SseOp::Psub(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_sub)),
+        SseOp::Pmulld => two().map(|(a, b)| pairwise(a, b, Lanes::I32x4, u64::wrapping_mul)),
+        SseOp::Extreme(which, l) => two().map(|(a, b)| extreme(a, b, *l, *which)),
         SseOp::Pmullw => two().map(|(a, b)| pairwise(a, b, Lanes::I16x8, u64::wrapping_mul)),
         SseOp::Pand => two().map(|(a, b)| Value::Vec(a & b)),
         SseOp::Por => two().map(|(a, b)| Value::Vec(a | b)),

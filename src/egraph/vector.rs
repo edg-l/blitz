@@ -13,7 +13,7 @@ use smallvec::smallvec;
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
-use crate::ir::vector::{FloatLanes, Lanes, SseOp, VecOp};
+use crate::ir::vector::{FloatLanes, IntExtreme, Lanes, SseOp, VecOp};
 
 /// The pure-level equalities, run with the other algebraic families.
 pub(crate) const RULES: &[(&str, NodeRule)] = &[
@@ -25,6 +25,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("vec_byte_shift", byte_shift),
     ("vec_mul_dwords", mul_dwords),
     ("vec_and_not", and_not),
+    ("vec_extreme", extreme),
 ];
 
 fn vec_node(egraph: &mut EGraph, op: VecOp, children: &[ClassId]) -> ClassId {
@@ -287,6 +288,85 @@ fn and_not(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
 }
 
+/// The two operands of each `op` in `class`.
+fn pairs_of(egraph: &EGraph, class: ClassId, op: VecOp) -> Vec<[ClassId; 2]> {
+    let nodes = &egraph.class(egraph.find_immutable(class)).nodes;
+    let op = Op::Pure(PureOp::Vec(op));
+    let of_op = nodes.iter().filter(|n| n.op == op);
+    of_op
+        .map(|n| [n.children[0], n.children[1]].map(|c| egraph.find_immutable(c)))
+        .collect()
+}
+
+/// `no ^ ((yes ^ no) & (a > b))`, the lane-wise choice of the vectorizer, where `yes` and
+/// `no` are `a` and `b`: their maximum, or the other way round their minimum. An unsigned
+/// comparison is a signed one of both with their top bits flipped.
+fn extreme(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Vec(VecOp::Xor)) {
+        return smallvec![];
+    }
+    let [l, r] = [snap.children[0], snap.children[1]].map(|c| egraph.find_immutable(c));
+    let either_way = |[p, q]: [ClassId; 2]| [(p, q), (q, p)];
+    for (no, flips) in [(l, r), (r, l)] {
+        let masked = pairs_of(egraph, flips, VecOp::And);
+        for (differ, mask) in masked.into_iter().flat_map(either_way) {
+            let sides = pairs_of(egraph, differ, VecOp::Xor);
+            let yes = sides
+                .into_iter()
+                .flat_map(either_way)
+                .find_map(|(p, q)| (q == no).then_some(p));
+            let Some(yes) = yes else { continue };
+            if let Some((which, lanes)) = extreme_chosen_by(egraph, mask, yes, no) {
+                return smallvec![vec_node(egraph, VecOp::Extreme(which, lanes), &[yes, no])];
+            }
+        }
+    }
+    smallvec![]
+}
+
+/// Which extreme of `yes` and `no` it is to take `yes` where `mask` is ones, if it is one that
+/// the processor has.
+fn extreme_chosen_by(
+    egraph: &EGraph,
+    mask: ClassId,
+    yes: ClassId,
+    no: ClassId,
+) -> Option<(IntExtreme, Lanes)> {
+    [Lanes::I8x16, Lanes::I16x8, Lanes::I32x4]
+        .into_iter()
+        .find_map(|lanes| {
+            let top = lanes.splat_bits(1 << (lanes.lane_bits() - 1));
+            let is_flipped = |flipped: ClassId, of: ClassId| {
+                let constants = const_bits(egraph, flipped).zip(const_bits(egraph, of));
+                constants.is_some_and(|(f, v)| f == v ^ top)
+                    || pairs_of(egraph, flipped, VecOp::Xor)
+                        .into_iter()
+                        .any(|[p, q]| {
+                            p == of && const_bits(egraph, q) == Some(top)
+                                || q == of && const_bits(egraph, p) == Some(top)
+                        })
+            };
+            pairs_of(egraph, mask, VecOp::Gt(lanes))
+                .into_iter()
+                .find_map(|[more, less]| {
+                    let (is_max, is_signed) = if [more, less] == [yes, no] {
+                        (true, true)
+                    } else if [more, less] == [no, yes] {
+                        (false, true)
+                    } else if is_flipped(more, yes) && is_flipped(less, no) {
+                        (true, false)
+                    } else if is_flipped(more, no) && is_flipped(less, yes) {
+                        (false, false)
+                    } else {
+                        return None;
+                    };
+                    let which = IntExtreme { is_max, is_signed };
+                    let has_it = egraph.features.sse41 || which.is_in_sse2(lanes);
+                    has_it.then_some((which, lanes))
+                })
+        })
+}
+
 /// A byte shift, which SSE2 lacks, as the word shift that moves the same bits
 /// and a mask clearing what crossed from the neighbouring byte.
 fn byte_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
@@ -338,6 +418,8 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::InterleaveHigh(l) => two(SseOp::Punpckh(l)),
         VecOp::Pack(l @ (Lanes::I16x8 | Lanes::I32x4)) => two(SseOp::Pack(l)),
         VecOp::MulEvenU32 => two(SseOp::Pmuludq),
+        VecOp::Mul(Lanes::I32x4) if egraph.features.sse41 => two(SseOp::Pmulld),
+        VecOp::Extreme(which, l) => two(SseOp::Extreme(which, l)),
         VecOp::AndNot => two(SseOp::Pandn),
         VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
         VecOp::Gt(l) if l != Lanes::I64x2 => two(SseOp::Pcmpgt(l)),

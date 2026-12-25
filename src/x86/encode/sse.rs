@@ -113,6 +113,9 @@ impl Encoder {
         }
         self.maybe_emit_rex(false, d, 0, s);
         self.emit_byte(0x0F);
+        if op.is_in_second_map() {
+            self.emit_byte(0x38);
+        }
         self.emit_byte(op.opcode());
         self.emit_modrm(0b11, d, s);
         if let Some(imm) = op.imm() {

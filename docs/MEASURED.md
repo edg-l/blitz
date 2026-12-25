@@ -141,6 +141,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
 - [`goto *` in Lua, and ten instructions too many for every opcode](#goto--in-lua-and-ten-instructions-too-many-for-every-opcode)
 - [`popcnt`, `lzcnt`, BMI1 and BMI2](#popcnt-lzcnt-bmi1-and-bmi2)
+- [SSE4.1, AVX2 and vectors of 32 bytes](#sse41-avx2-and-vectors-of-32-bytes)
 - [A plan that does not colour, made again for fewer registers](#a-plan-that-does-not-colour-made-again-for-fewer-registers)
 - [A register parameter held until the last parameter was loaded](#a-register-parameter-held-until-the-last-parameter-was-loaded)
 - [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
@@ -1217,6 +1218,24 @@ extra instructions of ours, a count cut to `int` and widened again, went too ("w
 
 **What a shift reads of its count** is 5 or 6 bits, so a mask or an extension in front of it is work for nothing. Without
 them, 6 test programs got smaller at `-O1` and none larger, on the baseline too.
+
+## SSE4.1, AVX2 and vectors of 32 bytes
+
+What they are worth to clang -O2, over the 30 kernels where its AVX2 build has 32-byte vectors, in cycles (others used about
+20% of the processor meanwhile):
+
+| step | geomean |
+|---|---|
+| `x86-64-v2` over SSE2 | -17.2% |
+| `x86-64-v3` with 16-byte vectors over `x86-64-v2` | -2.9% |
+| 32-byte vectors over 16-byte ones, both `x86-64-v3` | -9.7% |
+
+The width pays in `branchy_filter` -45%, `bitscan` -45%, `particles` -42%, `array_stride` -34%, `byte_copy` -29%, `min_max` -24%,
+`clamp` -20% and `heat_grid` -14%. It costs in `tail_recursion` +8%, `matmul_rt`, `state_machine` and `struct_fields` +4%.
+
+**`pminsd` and its kin, and `pmulld`, in blitz**, as `x86-64-v2` with and without them: `min_max` -52.6%, `matmul_rt` -44.1%,
+`matmul_arg` -39.2%, `clamp` -33.9%, `branchy_filter` -19.9%. A minimum was a comparison, two `pxor` and a `pand`. The rule
+(`extreme` in `egraph/vector.rs`) reads it back from that choice, so the vectorizer does not ask what the processor has.
 
 ## A plan that does not colour, made again for fewer registers
 

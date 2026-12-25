@@ -6,7 +6,7 @@ use crate::ir::condcode::CondCode;
 use crate::ir::machine_code::MachineCode;
 use crate::ir::op::{BitEnd, BitInst};
 use crate::ir::types::Type;
-use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, IntExtreme, Lanes};
 
 use super::abi::SCRATCH_GPR;
 use super::addr::Addr;
@@ -44,6 +44,8 @@ pub enum SseBinary {
     Pandn,
     Float(FloatOp, FloatLanes),
     FloatCmp(FloatCmp, FloatLanes),
+    Extreme(IntExtreme, Lanes),
+    Pmulld,
 }
 
 impl SseBinary {
@@ -66,9 +68,20 @@ impl SseBinary {
         }
     }
 
-    /// The opcode byte after `0F`.
+    /// Whether the opcode is behind `0F 38`, as SSE4.1's are, and not `0F`.
+    pub fn is_in_second_map(self) -> bool {
+        match self {
+            SseBinary::Pmulld => true,
+            SseBinary::Extreme(which, lanes) => !which.is_in_sse2(lanes),
+            _ => false,
+        }
+    }
+
+    /// The opcode byte after `0F` or `0F 38`.
     pub fn opcode(self) -> u8 {
         match self {
+            SseBinary::Pmulld => 0x40,
+            SseBinary::Extreme(which, lanes) => extreme_opcode(which, lanes),
             SseBinary::Padd(Lanes::I8x16) => 0xFC,
             SseBinary::Padd(Lanes::I16x8) => 0xFD,
             SseBinary::Padd(Lanes::I32x4) => 0xFE,
@@ -111,6 +124,24 @@ impl SseBinary {
                 unreachable!("SSE2 compares lanes of up to 32 bits")
             }
         }
+    }
+}
+
+fn extreme_opcode(which: IntExtreme, lanes: Lanes) -> u8 {
+    match (lanes, which.is_signed, which.is_max) {
+        (Lanes::I8x16, false, false) => 0xDA,
+        (Lanes::I8x16, false, true) => 0xDE,
+        (Lanes::I16x8, true, false) => 0xEA,
+        (Lanes::I16x8, true, true) => 0xEE,
+        (Lanes::I8x16, true, false) => 0x38,
+        (Lanes::I32x4, true, false) => 0x39,
+        (Lanes::I16x8, false, false) => 0x3A,
+        (Lanes::I32x4, false, false) => 0x3B,
+        (Lanes::I8x16, true, true) => 0x3C,
+        (Lanes::I32x4, true, true) => 0x3D,
+        (Lanes::I16x8, false, true) => 0x3E,
+        (Lanes::I32x4, false, true) => 0x3F,
+        (Lanes::I64x2, ..) => unreachable!("no minimum of lanes of 64 bits before AVX-512"),
     }
 }
 

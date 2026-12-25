@@ -646,6 +646,8 @@ impl PlacedOp<'_> {
         let inst = match *sse {
             SseOp::Padd(l) => return self.sse_binary(SseBinary::Padd(l)),
             SseOp::Psub(l) => return self.sse_binary(SseBinary::Psub(l)),
+            SseOp::Pmulld => return self.sse_binary(SseBinary::Pmulld),
+            SseOp::Extreme(which, l) => return self.sse_binary(SseBinary::Extreme(which, l)),
             SseOp::Pmullw => return self.sse_binary(SseBinary::Pmullw),
             SseOp::Pand => return self.sse_binary(SseBinary::Pand),
             SseOp::Por => return self.sse_binary(SseBinary::Por),

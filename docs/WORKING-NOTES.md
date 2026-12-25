@@ -87,9 +87,11 @@ come first, then speed, then what waits for a use.
 4. **Extensions of C and the IR: what is left**, each only when a program needs it.
   - `a + b` of two registers' width computes its low half twice, by `lea` for the value and by `add` for the carry, when an
     operand is not dead. *First*: find why the pair's first result is not used for the sum in `tests/lit/arithmetic/int128.c`'s `add`.
-  - **AVX2** is the next user of `CompileOptions::cpu` (`x86/features.rs`): vectors of 32 bytes, three-operand forms, masked
-    loads and stores. `emit_vex` encodes the prefix for general registers only. *First*: time the kernels' vector loops
-    rewritten by hand with 32-byte vectors, `matmul`, `heat_grid` and `clamp`, for what the width is worth.
+  - **Vectors of 32 bytes** with AVX2 are worth 9.7% to clang (`docs/MEASURED.md`, "SSE4.1, AVX2 and vectors of 32 bytes").
+    Every vector instruction of such a function must be VEX-encoded, since the older encoding is slow while the upper
+    halves are in use, and calls need a `vzeroupper` before them. `emit_vex` encodes the prefix for general registers only.
+    *First*: encode the 16-byte operations with VEX where the processor has AVX, with three operands, which saves the copies.
+  - Of SSE4.1, `pblendvb`, `pblendw`, `pmovzx` and `pmovsx` are not selected, nor SSSE3's `pshufb`.
   - `popcnt`, `lzcnt`, `andn` and the shifts of BMI2 can read memory, and only the register forms are emitted. `mulx`, `adcx`, `pdep`,
     `pext` and `bextr` are not selected. A `popcount` written out by hand is not recognized.
   - Guaranteed tail calls, code straight into memory and landing pads for exceptions are not in the IR.

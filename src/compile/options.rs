@@ -284,7 +284,10 @@ impl CompileOptions {
             }
         }
         #[cfg(target_arch = "x86_64")]
-        for (salt, name) in ["popcnt", "lzcnt", "bmi", "bmi2"].iter().enumerate() {
+        for (salt, name) in ["popcnt", "lzcnt", "bmi", "bmi2", "sse4.1"]
+            .iter()
+            .enumerate()
+        {
             let is_on = stress::choice(Part::Cpu, salt as u64).is_some_and(|r| r % 2 == 0);
             let has_it = CpuFeatures::native().switch(name).is_some_and(|on| *on);
             if is_on && has_it {

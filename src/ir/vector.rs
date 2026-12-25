@@ -182,6 +182,34 @@ impl FloatCmp {
     }
 }
 
+/// The lesser or the greater of two integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IntExtreme {
+    pub is_max: bool,
+    pub is_signed: bool,
+}
+
+impl IntExtreme {
+    /// Whether SSE2 has the instruction for `lanes`. SSE4.1 has the others up to 32 bits.
+    pub fn is_in_sse2(self, lanes: Lanes) -> bool {
+        match lanes {
+            Lanes::I8x16 => !self.is_signed,
+            Lanes::I16x8 => self.is_signed,
+            Lanes::I32x4 | Lanes::I64x2 => false,
+        }
+    }
+
+    /// `pmaxsd` without its lanes' suffix, and the like.
+    pub fn name(self) -> &'static str {
+        match (self.is_max, self.is_signed) {
+            (true, true) => "pmaxs",
+            (true, false) => "pmaxu",
+            (false, true) => "pmins",
+            (false, false) => "pminu",
+        }
+    }
+}
+
 /// A lane-wise vector value, before instruction selection.
 ///
 /// Operands are `V128` unless a variant says otherwise. Arithmetic wraps per
@@ -252,6 +280,8 @@ pub enum VecOp {
     FloatCmp(FloatCmp, FloatLanes),
     /// The signed 32-bit lanes as floats: all four of them, or the low two as 64-bit ones.
     IntsToFloats(FloatLanes),
+    /// Lanes of up to 32 bits, where the processor has the instruction.
+    Extreme(IntExtreme, Lanes),
 }
 
 impl VecOp {
@@ -309,6 +339,7 @@ impl VecOp {
             | VecOp::MulEvenU32
             | VecOp::Eq(_)
             | VecOp::Gt(_)
+            | VecOp::Extreme(..)
             | VecOp::AndNot => {
                 expect(2);
                 all_v128();
@@ -390,6 +421,10 @@ pub enum SseOp {
     FloatCmp(FloatCmp, FloatLanes),
     /// `cvtdq2ps`, `cvtdq2pd`; not two-address.
     IntsToFloats(FloatLanes),
+    /// `pmins{b,w,d}` and the like.
+    Extreme(IntExtreme, Lanes),
+    /// `pmulld`: the low half of each 32-bit lane's product. SSE4.1.
+    Pmulld,
 }
 
 impl SseOp {
@@ -414,6 +449,8 @@ impl SseOp {
             | SseOp::Pcmpgt(_)
             | SseOp::Float(..)
             | SseOp::FloatCmp(..)
+            | SseOp::Extreme(..)
+            | SseOp::Pmulld
             | SseOp::Pandn => 2,
             SseOp::PsllI(..)
             | SseOp::PsrlI(..)
@@ -453,6 +490,8 @@ impl SseOp {
                 | SseOp::Pmaddwd
                 | SseOp::Pmuludq
                 | SseOp::Pcmpeq(_)
+                | SseOp::Extreme(..)
+                | SseOp::Pmulld
         )
     }
 
@@ -484,6 +523,8 @@ impl SseOp {
             | SseOp::Pcmpeq(_)
             | SseOp::Pcmpgt(_)
             | SseOp::Pandn => (1.0, 0.33, 4.0),
+            SseOp::Extreme(..) => (1.0, 0.33, 5.0),
+            SseOp::Pmulld => (3.0, 0.5, 5.0),
             SseOp::Pmullw => (3.0, 0.5, 4.0),
             SseOp::Float(op, lanes) => match (op, lanes) {
                 (FloatOp::Div, FloatLanes::F32x4) => (10.5, 3.5, 3.0),
@@ -511,6 +552,8 @@ impl SseOp {
             SseOp::Const(bits) => format!("x86_vconst(0x{bits:032x})"),
             SseOp::Padd(l) => format!("x86_padd{}", l.suffix()),
             SseOp::Psub(l) => format!("x86_psub{}", l.suffix()),
+            SseOp::Extreme(which, l) => format!("x86_{}{}", which.name(), l.suffix()),
+            SseOp::Pmulld => "x86_pmulld".into(),
             SseOp::Pmullw => "x86_pmullw".into(),
             SseOp::Pand => "x86_pand".into(),
             SseOp::Por => "x86_por".into(),
@@ -574,6 +617,7 @@ impl std::fmt::Display for VecOp {
             VecOp::MulEvenU32 => write!(f, "vmulevenu32"),
             VecOp::Eq(l) => write!(f, "veq.{l:?}"),
             VecOp::Gt(l) => write!(f, "vgt.{l:?}"),
+            VecOp::Extreme(which, l) => write!(f, "v{}.{l:?}", which.name()),
             VecOp::AndNot => write!(f, "vandnot"),
             VecOp::SplatFloat(l) => write!(f, "vsplat.{l:?}"),
             VecOp::Float(op, l) => write!(f, "v{}.{l:?}", op.name()),

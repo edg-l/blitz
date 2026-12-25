@@ -11,6 +11,8 @@ pub struct CpuFeatures {
     pub bmi1: bool,
     /// `shlx`, `shrx`, `sarx` and `rorx`.
     pub bmi2: bool,
+    /// `pmulld`, and the minimum and maximum of every integer lane up to 32 bits.
+    pub sse41: bool,
 }
 
 impl CpuFeatures {
@@ -20,10 +22,12 @@ impl CpuFeatures {
         lzcnt: false,
         bmi1: false,
         bmi2: false,
+        sse41: false,
     };
     /// Level x86-64-v2 of the System V ABI (3.1.1).
     pub const V2: Self = Self {
         popcnt: true,
+        sse41: true,
         ..Self::BASELINE
     };
     /// Level x86-64-v3 of the System V ABI (3.1.1).
@@ -32,6 +36,7 @@ impl CpuFeatures {
         lzcnt: true,
         bmi1: true,
         bmi2: true,
+        sse41: true,
     };
 
     /// What the processor this runs on has.
@@ -42,6 +47,7 @@ impl CpuFeatures {
             lzcnt: is_x86_feature_detected!("lzcnt"),
             bmi1: is_x86_feature_detected!("bmi1"),
             bmi2: is_x86_feature_detected!("bmi2"),
+            sse41: is_x86_feature_detected!("sse4.1"),
         }
     }
 
@@ -64,6 +70,7 @@ impl CpuFeatures {
             "lzcnt" => &mut self.lzcnt,
             "bmi" => &mut self.bmi1,
             "bmi2" => &mut self.bmi2,
+            "sse4.1" => &mut self.sse41,
             _ => return None,
         })
     }

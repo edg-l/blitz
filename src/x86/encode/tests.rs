@@ -1,7 +1,7 @@
 use super::*;
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{BitEnd, BitInst};
-use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
+use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, IntExtreme, Lanes};
 use crate::x86::inst::{SseBinary, SseShift};
 
 fn enc() -> Encoder {
@@ -1243,6 +1243,60 @@ fn sse_binary(op: SseBinary, dst: Reg, src: Reg) -> Vec<u8> {
     let mut e = enc();
     e.encode_sse_binary(op, dst, src);
     e.buf
+}
+
+#[test]
+fn integer_extremes_and_pmulld_match_the_assembler() {
+    let extreme =
+        |is_max, is_signed, lanes| SseBinary::Extreme(IntExtreme { is_max, is_signed }, lanes);
+    let (x1, x2, x3, x4) = (Reg::XMM1, Reg::XMM2, Reg::XMM3, Reg::XMM4);
+    let cases: [(SseBinary, Reg, Reg, &[u8]); 7] = [
+        (
+            SseBinary::Pmulld,
+            x1,
+            Reg::XMM9,
+            &[0x66, 0x41, 0x0F, 0x38, 0x40, 0xC9],
+        ),
+        (
+            extreme(false, true, Lanes::I32x4),
+            Reg::XMM8,
+            x2,
+            &[0x66, 0x44, 0x0F, 0x38, 0x39, 0xC2],
+        ),
+        (
+            extreme(true, false, Lanes::I32x4),
+            x3,
+            x4,
+            &[0x66, 0x0F, 0x38, 0x3F, 0xDC],
+        ),
+        (
+            extreme(false, false, Lanes::I8x16),
+            x3,
+            x4,
+            &[0x66, 0x0F, 0xDA, 0xDC],
+        ),
+        (
+            extreme(true, true, Lanes::I16x8),
+            x3,
+            Reg::XMM12,
+            &[0x66, 0x41, 0x0F, 0xEE, 0xDC],
+        ),
+        (
+            extreme(true, true, Lanes::I8x16),
+            x3,
+            x4,
+            &[0x66, 0x0F, 0x38, 0x3C, 0xDC],
+        ),
+        (
+            extreme(false, false, Lanes::I16x8),
+            x3,
+            x4,
+            &[0x66, 0x0F, 0x38, 0x3A, 0xDC],
+        ),
+    ];
+    for (op, dst, src, bytes) in cases {
+        check(&sse_binary(op, dst, src), bytes);
+    }
 }
 
 #[test]
