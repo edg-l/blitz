@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-25)
 
 Code for a given processor, with vectors of 32 bytes where it has AVX2, calls that are always a jump, and code that runs
 in the process that compiled it.
