@@ -202,7 +202,7 @@ fn carry_loop(
         return Err("no load and store to pair");
     }
 
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
     let pairs = pairs_of(
         func,
         egraph,

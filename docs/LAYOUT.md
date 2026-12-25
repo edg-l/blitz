@@ -121,6 +121,7 @@ Source (C via tinyc)
   - `linearize.rs` -- Per-block `VRegInst` lists: where one e-class becomes several VRegs. Runs twice when `phi_removal` finds something
   - `phi_removal.rs` -- Trivial block parameters, removed on the CFG and paid for by re-linearizing. Verifies its own result and backs off
   - `availability.rs` -- Which forms of a value need something that appears later than the value, for extraction to refuse
+  - `traps.rs` -- Which divisions may trap, and so may not be computed in front of a loop, above a branch or before a call
   - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
   - `dce.rs` -- Dead Code Elimination (two-pass: unreachable blocks, constant branch folding, dead loads)
   - `latency.rs` -- Which innermost loops wait on a chain of results rather than on the ALUs, read off the schedules before the splitter; `emit/const_mul.rs` acts on it
@@ -244,7 +245,7 @@ Source (C via tinyc)
   calling themselves or each other in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
   linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
-  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_chain.py` (totals that are sums of several terms), `gen_jump.py` (`switch`, `goto` and initializers), `gen_fields.py` (structs with bit-fields, judged by cc alone), `gen_carried.py` (loops that carry more values than there are registers), `gen_exact.py` (128-bit integers, overflow and bit built-ins, arrays of variable length, `goto *`), `oracles.sh` (the
+  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_guard.py` (divisions by variables that a branch or a call keeps from trapping), `gen_chain.py` (totals that are sums of several terms), `gen_jump.py` (`switch`, `goto` and initializers), `gen_fields.py` (structs with bit-fields, judged by cc alone), `gen_carried.py` (loops that carry more values than there are registers), `gen_exact.py` (128-bit integers, overflow and bit built-ins, arrays of variable length, `goto *`), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -275,7 +276,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py`, `gen_chain.py`, `gen_jump.py`, `gen_fields.py`, `gen_carried.py`, `gen_exact.py` | UB-free program generators that predict their own output, but for `gen_fields.py` (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py`, `gen_guard.py`, `gen_chain.py`, `gen_jump.py`, `gen_fields.py`, `gen_carried.py`, `gen_exact.py` | UB-free program generators that predict their own output, but for `gen_fields.py` (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

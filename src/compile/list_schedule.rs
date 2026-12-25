@@ -24,6 +24,7 @@ use crate::trace;
 use super::flags_remat::writes_flags;
 use super::late_reads::LateReads;
 use super::order::BlockGroups;
+use super::traps;
 
 /// One block, as the order is decided from it.
 pub(super) struct Block<'a> {
@@ -154,7 +155,53 @@ impl Units {
                 units.before(p, u);
             }
         }
+        units.trap_after_calls(block);
         units
+    }
+
+    /// Puts each division that may trap behind the last call in front of the first effectful op
+    /// that waits for it, or of the terminator. The program may not come back from that call.
+    fn trap_after_calls(&mut self, block: &Block) {
+        let divisions = traps::trapping_divisions(block.insts);
+        if divisions.is_empty() {
+            return;
+        }
+        let first_waiting = self.first_waiting();
+        // The last call in front of each effectful op, and of the terminator.
+        let mut last_call = vec![None];
+        for (k, op) in block.effectful.iter().enumerate() {
+            last_call.push(if traps::may_not_return(op) {
+                Some(k)
+            } else {
+                last_call[k]
+            });
+        }
+        for division in divisions {
+            let u = self.of[&division];
+            let first = first_waiting[u].unwrap_or(block.effectful.len());
+            // An effectful op's unit has the op's own position.
+            if let Some(call) = last_call[first] {
+                self.before(call, u);
+            }
+        }
+    }
+
+    /// The first effectful op that comes after each unit, through any number of others.
+    fn first_waiting(&self) -> Vec<Option<usize>> {
+        let mut first: Vec<Option<usize>> = vec![None; self.all.len()];
+        let mut waiting: Vec<usize> = self.all.iter().map(|u| u.succs.len()).collect();
+        let mut ready: Vec<usize> = (0..waiting.len()).filter(|&u| waiting[u] == 0).collect();
+        while let Some(u) = ready.pop() {
+            let through = self.all[u].effect.or(first[u]);
+            for &p in &self.all[u].preds {
+                first[p] = first[p].into_iter().chain(through).min();
+                waiting[p] -= 1;
+                if waiting[p] == 0 {
+                    ready.push(p);
+                }
+            }
+        }
+        first
     }
 
     fn add(&mut self, block: &Block, i: usize, inst: &ScheduledInst) {

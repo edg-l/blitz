@@ -31,6 +31,7 @@ use super::barrier::terminator_edges;
 use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
 use super::licm::ExtraRoots;
 use super::program_point::ProgramPoint;
+use super::traps;
 
 /// What linearization decided, for the passes that run on its output.
 pub(super) struct Linearized {
@@ -347,6 +348,7 @@ pub(super) fn linearize(
     // Not hoisted: anything already re-emitted per block on purpose. Flags do
     // not survive a block boundary and a division's results live in RAX and
     // RDX, so those classes are placed where they are used and stay there.
+    let traps = traps::computed_with_a_trap(egraph, extraction);
     let placement = class_placement(
         func,
         &rpo_order,
@@ -356,6 +358,7 @@ pub(super) fn linearize(
         block_param_map,
         extra_roots,
         &div_classes,
+        &traps,
     );
 
     // EFLAGS: any arithmetic instruction clobbers them. A division's pair lives
@@ -680,6 +683,7 @@ fn class_placement(
     block_param_map: &BTreeMap<(BlockId, u32), ClassId>,
     extra_roots: &ExtraRoots,
     div_classes: &BTreeSet<ClassId>,
+    traps: &BTreeSet<ClassId>,
 ) -> BTreeMap<usize, Vec<ClassId>> {
     let mut rpo_pos = vec![usize::MAX; func.blocks.len()];
     for (pos, &b) in rpo_order.iter().enumerate() {
@@ -760,8 +764,9 @@ fn class_placement(
 
     let mut out: BTreeMap<usize, Vec<ClassId>> = BTreeMap::new();
     for (cid, homes) in homes_of {
-        // A class re-emitted per block on purpose is not placed.
-        if div_classes.contains(&cid) {
+        // A class re-emitted per block on purpose is not placed. Nor is one that may trap: the
+        // block above its users is also above the branch that keeps it from doing so.
+        if div_classes.contains(&cid) || traps.contains(&cid) {
             continue;
         }
         let ty = &egraph.classes[cid.0 as usize].ty;

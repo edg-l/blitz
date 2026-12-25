@@ -19,6 +19,9 @@ e-graph, gets rewritten and reordered freely, and disappears if nothing uses it.
 Loads, stores and calls are effectful: they stay ordered with respect to each
 other and keep their place in the block.
 
+A division that may trap is pure, and is still not computed anywhere the program would not come to
+it: a branch around it, or a call before it that does not return, keeps it from running.
+
 **`finalize` validates.** It returns `Result<Function, BuildError>`, so a block
 with no terminator, an edge passing the wrong number of arguments, or a type
 mismatch is caught before any pass runs, not as a panic somewhere in the middle

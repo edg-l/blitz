@@ -32,6 +32,11 @@ in the process that compiled it.
 
 ### Fixed
 
+- **Wrong code in every version so far**: a division by a variable could run where the program does not come to it, and
+  stop it with an arithmetic exception. `if (d != 0) { .. 100 / d .. }` was computed in front of the loop it is in, or above
+  the test where two branches need it, and `100 / d` before a call that exits when `d` is zero.
+- The compiler overflowed, which a build with overflow checks reports, on a loop whose constant limit is the last value of
+  its type.
 - Extraction could choose a form of a value that needs a loop's counter for a use in front of the loop. It was seen only
   under `BLITZ_STRESS`, since such a form costs more, and it is now ruled out.
 

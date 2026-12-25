@@ -113,6 +113,8 @@ pub struct EGraph {
     block_params: BTreeMap<(BlockId, u32), ClassId>,
     pub(crate) worklist: Vec<ClassId>,
     pub(crate) node_count: usize,
+    /// Whether a division of integers was ever in the graph.
+    has_division: bool,
     /// One past the highest uid of a placeholder that was ever in the graph.
     next_effect_uid: u32,
     /// The rewrite rule currently running, for `BLITZ_DEBUG=merges`.
@@ -150,6 +152,7 @@ impl EGraph {
             block_params: BTreeMap::new(),
             worklist: Vec::new(),
             node_count: 0,
+            has_division: false,
             next_effect_uid: 0,
             merge_rule: "",
             rewrite_on_add: false,
@@ -193,6 +196,11 @@ impl EGraph {
         if let Some(&existing) = self.memo.get(&enode) {
             return self.unionfind.find(existing);
         }
+
+        self.has_division |= matches!(
+            enode.op,
+            Op::Pure(PureOp::SDiv | PureOp::SRem | PureOp::UDiv | PureOp::URem)
+        );
 
         // Step 3: compute result type from children's types.
         // ClassId::NONE is a sentinel for absent operands (e.g. Addr with no index);
@@ -681,6 +689,10 @@ impl EGraph {
     }
 
     /// Number of live e-classes (those where find(id) == id).
+    pub fn has_division(&self) -> bool {
+        self.has_division
+    }
+
     pub fn class_count(&self) -> usize {
         (0..self.classes.len() as u32)
             .filter(|&i| self.unionfind.find_immutable(ClassId(i)) == ClassId(i))

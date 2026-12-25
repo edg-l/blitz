@@ -328,17 +328,20 @@ enum VecBound {
 
 impl Counter {
     /// The elements the loop visits, as `lo..hi`, in whichever order, when
-    /// both ends are constants.
+    /// both ends are constants. `None` too where they are so far apart, or so near the end of
+    /// the type, that their distance does not fit.
     fn range(&self) -> Option<(i64, i64)> {
         let (End::Const(init), End::Const(limit)) = (self.init, self.limit) else {
             return None;
         };
         let inclusive = i64::from(self.inclusive);
-        Some(if self.step > 0 {
-            (init, limit + inclusive)
+        let (lo, hi) = if self.step > 0 {
+            (init, limit.checked_add(inclusive)?)
         } else {
-            (limit + 1 - inclusive, init + 1)
-        })
+            (limit.checked_add(1 - inclusive)?, init.checked_add(1)?)
+        };
+        hi.checked_sub(lo)?.checked_add(self.step.abs())?;
+        Some((lo, hi))
     }
 
     /// How many whole vectors of `per_vector` iterations a loop of constant length
@@ -657,7 +660,7 @@ fn vectorize_loop(
         branch_store,
     } = body_of(func, egraph, loop_info, frame)?;
     let reductions = reductions_of(func, egraph, loop_info, &joins, counter.class)?;
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, loop_info)
         .into_iter()
         .map(|iv| (iv.class, iv.step))
@@ -1122,7 +1125,7 @@ fn counter_of(
     };
     let limit = End::of(egraph, limit);
     if let End::Value(limit) = limit {
-        let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+        let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
         let steps = ivs.iter().map(|iv| (iv.class, iv.step)).collect();
         if !is_invariant(egraph, limit, &steps, &loop_defined, &mut HashMap::new()) {
             return None;

@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | chain | jump | fields | carried | exact | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | guard | chain | jump | fields | carried | exact | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -63,6 +63,9 @@
 #
 # `divide` comes from gen_divide.py: divisions and remainders by constants, around the values
 # where `egraph::divide` would be off by one.
+#
+# `guard` comes from gen_guard.py: divisions by variables behind a branch, a loop that may not
+# run or a call that exits, shared between branches.
 #
 # `chain` comes from gen_chain.py: totals that are sums of several terms, nested, subtracted
 # and mixed with other operations, which `compile::reassociate` puts in another order.
@@ -174,7 +177,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide chain jump fields carried exact"
+    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide guard chain jump fields carried exact"
 else
     SHAPES="$SHAPE"
 fi

@@ -288,7 +288,7 @@ fn reduce_loop(
         return 0;
     }
 
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
     let mut invariant_cache: HashMap<ClassId, bool> = HashMap::new();
 
     let ivs = induction_vars(func, egraph, loop_info);

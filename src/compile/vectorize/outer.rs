@@ -199,7 +199,7 @@ pub(super) fn vectorize_outer(
     let lanes = lanes_of(&effects, &body_range)?;
     let per_vector = i64::from(lanes.count());
 
-    let loop_defined = collect_loop_defined_classes(func, egraph, &outer.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, outer);
     let mut lanewise = Lanewise {
         egraph,
         counter: counter.class,

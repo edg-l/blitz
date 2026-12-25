@@ -119,7 +119,7 @@ fn plan(
     let mut walk = StepWalk {
         egraph,
         steps: &steps,
-        loop_defined: collect_loop_defined_classes(func, egraph, &loop_info.body),
+        loop_defined: collect_loop_defined_classes(func, egraph, loop_info),
         invariant: HashMap::new(),
         bounded: None,
     };
@@ -338,7 +338,7 @@ fn replace(
 ) -> Option<()> {
     let edges = header_edges(func, egraph, loop_info)?;
     let entry = entry_values(func, egraph, loop_info, &edges)?;
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
     let mut memo = HashMap::new();
 
     let header_id = func.blocks[loop_info.header_idx].id;

@@ -9,6 +9,7 @@ use crate::x86::RegClass;
 
 use super::barrier::terminator_edges_mut;
 use super::cfg::{compute_rpo, natural_loops, predecessor_indices};
+use super::traps;
 
 /// Extra roots to add to specific blocks during linearization.
 /// Maps block_index -> Vec<ClassId> of invariant classes to emit there.
@@ -174,14 +175,17 @@ pub(super) fn insert_preheader(
 ///
 /// A class is loop-defined if it is a result/output of an effectful op in a
 /// loop-body block (Load result, Call results) or a BlockParam of a loop-body
-/// block. Operands that are merely *used* by the loop (addr, val, cond, args)
+/// block, and a division that the loop may not come to. Operands that are merely *used* by the loop (addr, val, cond, args)
 /// are NOT included; those may be loop-invariant.
 pub(super) fn collect_loop_defined_classes(
     func: &Function,
     egraph: &EGraph,
-    loop_body: &BTreeSet<usize>,
+    loop_info: &LoopInfo,
 ) -> BTreeSet<ClassId> {
-    let mut defined: BTreeSet<ClassId> = BTreeSet::new();
+    let loop_body = &loop_info.body;
+    // A division that may trap depends on the branches in front of it as on an operand.
+    let guarded = traps::guarded_divisions(func, egraph, loop_info);
+    let mut defined: BTreeSet<ClassId> = guarded.into_iter().collect();
 
     // Collect ClassIds *produced* by effectful ops in loop-body blocks.
     for &block_idx in loop_body {
@@ -329,7 +333,7 @@ pub(super) fn find_invariant_classes(
     egraph: &EGraph,
     loop_info: &LoopInfo,
 ) -> Vec<ClassId> {
-    let loop_defined = collect_loop_defined_classes(func, egraph, &loop_info.body);
+    let loop_defined = collect_loop_defined_classes(func, egraph, loop_info);
     let mut cache: HashMap<ClassId, bool> = HashMap::new();
 
     // Seed: all ClassIds directly referenced by effectful ops in loop body.
@@ -1043,7 +1047,7 @@ mod tests {
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
         let iconst = egraph.add_op(PureOp::Iconst(42, Type::I64), &[]);
-        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info);
         let mut cache = HashMap::new();
         assert!(is_class_loop_invariant(
             iconst,
@@ -1063,7 +1067,7 @@ mod tests {
         let param = egraph.add_op(PureOp::Param(0, Type::I64), &[]);
         let iconst = egraph.add_op(PureOp::Iconst(1, Type::I64), &[]);
         let add_node = egraph.add_op(PureOp::Add, &[param, iconst]);
-        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info);
         let mut cache = HashMap::new();
         assert!(is_class_loop_invariant(
             add_node,
@@ -1083,7 +1087,7 @@ mod tests {
         // Add a BlockParam for the loop header (bb1, index 1).
         let header_id = f.blocks[loop_info.header_idx].id;
         let bp = egraph.add_op(PureOp::BlockParam(header_id, 1, Type::I64), &[]);
-        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info);
         let mut cache = HashMap::new();
         assert!(!is_class_loop_invariant(
             bp,
@@ -1101,7 +1105,7 @@ mod tests {
 
         let (f, mut egraph, loop_info) = build_while_with_egraph();
         let lr = egraph.add_op(PseudoOp::LoadResult(99, Type::I64), &[]);
-        let mut loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let mut loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info);
         let invariant = |loop_defined: &BTreeSet<ClassId>| {
             is_class_loop_invariant(lr, &egraph, loop_defined, &mut HashMap::new())
         };
@@ -1122,7 +1126,7 @@ mod tests {
         let body_bp = egraph.add_op(PureOp::BlockParam(body_id, 0, Type::I64), &[]);
         let iconst = egraph.add_op(PureOp::Iconst(5, Type::I64), &[]);
         let add_node = egraph.add_op(PureOp::Add, &[body_bp, iconst]);
-        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info.body);
+        let loop_defined = collect_loop_defined_classes(&f, &egraph, &loop_info);
         let mut cache = HashMap::new();
         assert!(!is_class_loop_invariant(
             add_node,

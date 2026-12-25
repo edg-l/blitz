@@ -12,6 +12,8 @@ use crate::regalloc::interference::VRegSet;
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
 
+use super::traps;
+
 /// If the block terminator is a Branch, mark its `cond` VReg as consumed after
 /// all non-terminator barriers. This ensures the flags-setting instruction
 /// (e.g. X86Sub) is scheduled in the last barrier group, after all calls that
@@ -47,6 +49,13 @@ pub(super) fn build_barrier_context(
     let (result_map, mut arg_map) =
         build_barrier_maps(non_term_ops, egraph, class_to_vreg, schedule);
     mark_branch_cond_barrier(block.ops.last(), non_term_count, &mut arg_map);
+    // One that an effectful op needs is computed right before that. The others are for the
+    // terminator, or for a later block.
+    if let Some(last) = non_term_ops.iter().rposition(traps::may_not_return) {
+        for division in traps::trapping_divisions(schedule) {
+            arg_map.entry(division).or_insert(last + 1);
+        }
+    }
     (result_map, arg_map)
 }
 

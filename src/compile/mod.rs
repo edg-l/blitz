@@ -85,6 +85,7 @@ mod tail_cycle;
 mod tail_loop;
 mod target;
 mod terminator;
+mod traps;
 mod unroll;
 mod vectorize;
 mod xor_tables;
