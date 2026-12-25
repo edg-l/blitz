@@ -34,6 +34,9 @@ def text(value, lowest, follow=True):
         return "[" + " ".join(text(value[i], lowest, follow) for i in range(last + 1)) + "]"
     if is_enum(ty):
         return str(int(value))
+    if ty.code == gdb.TYPE_CODE_FUNC:
+        named = gdb.block_for_pc(int(value.address))
+        return named.function.name if named and named.function else "function"
     if ty.code != gdb.TYPE_CODE_PTR:
         return value.format_string(symbols=False)
     if int(value) == 0:

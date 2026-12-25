@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::lines::SourceMap;
-use super::object::FunctionInfo;
+use super::object::{FunctionInfo, GlobalInfo};
 use super::placement::{Layout, Placed};
 use super::unwind::{sleb, uleb};
+use crate::ir::function::Linkage;
 use crate::ir::source::{
     Encoding, GlobalVariable, Header, ModuleSource, Scope, ScopeId, ScopeKind, SourceType,
     SourceTypeId,
@@ -454,11 +455,13 @@ fn write_globals(
     layout: &Layout,
     function: Option<&str>,
 ) {
-    let globals = layout.globals.iter().map(|placed| placed.item);
-    let thread_local: HashSet<&str> = globals
-        .filter(|global| global.thread_local)
-        .map(|global| global.name.as_str())
-        .collect();
+    let named = |holds: fn(&GlobalInfo) -> bool| -> HashSet<&str> {
+        let globals = layout.globals.iter().map(|placed| placed.item);
+        let such = globals.filter(|global| holds(global));
+        such.map(|global| global.name.as_str()).collect()
+    };
+    let thread_local = named(|global| global.thread_local);
+    let local = named(|global| global.linkage == Linkage::Local);
     let declared = |global: &&GlobalVariable| global.function.as_deref() == function;
     for global in source.globals.iter().filter(declared) {
         let location = if thread_local.contains(global.symbol.as_str()) {
@@ -473,7 +476,7 @@ fn write_globals(
             (DW_AT_TYPE, Value::Type(global.ty)),
             (DW_AT_LOCATION, location),
         ];
-        if function.is_none() {
+        if function.is_none() && !local.contains(global.symbol.as_str()) {
             attributes.push((DW_AT_EXTERNAL, Value::Flag));
         }
         entries.leaf(DW_TAG_VARIABLE, attributes);
@@ -492,6 +495,13 @@ fn write_functions(
 ) {
     let functions = &layout.functions;
     let ranges: Vec<_> = functions.iter().map(scope_ranges).collect();
+    // One that is not here was removed, which only a function of this module's own can be.
+    let external: HashSet<&str> = functions
+        .iter()
+        .filter(|placed| placed.item.linkage != Linkage::Local)
+        .map(|placed| placed.item.name.as_str())
+        .collect();
+    let declaration = |name, header| declaration(name, header, external.contains(name));
     let mut origins = Origins::new();
     for (func, ranges) in functions.iter().zip(&ranges) {
         for (scope, ranges) in func.item.source.source.scopes.iter().zip(ranges) {
@@ -536,13 +546,15 @@ fn write_functions(
     }
 }
 
-fn declaration<'a>(name: &'a str, header: &Header) -> Attributes<'a> {
+fn declaration<'a>(name: &'a str, header: &Header, external: bool) -> Attributes<'a> {
     let mut attributes = vec![
         (DW_AT_NAME, Value::Text(name)),
         (DW_AT_DECL_FILE, Value::Number(FILE)),
         (DW_AT_DECL_LINE, Value::Number(header.line.number)),
-        (DW_AT_EXTERNAL, Value::Flag),
     ];
+    if external {
+        attributes.push((DW_AT_EXTERNAL, Value::Flag));
+    }
     attributes.extend(header.return_type.map(|ty| (DW_AT_TYPE, Value::Type(ty))));
     attributes
 }

@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- The debug info said of `static` functions and variables that other files can name them.
 - tinyc ignored `__attribute__((aligned(N)))` on the members of a struct, which then was laid out unlike gcc's.
 
 ## 0.10.0 (2026-12-25)
