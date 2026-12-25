@@ -284,7 +284,7 @@ impl Layout {
 }
 
 fn is_branch(inst: &MachInst) -> bool {
-    matches!(inst, MachInst::Jcc { .. } | MachInst::Jmp { .. })
+    !inst.jump_targets().is_empty()
 }
 
 /// A byte offset with one loop's own pad taken out, and whether that pad moves

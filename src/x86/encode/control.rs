@@ -117,6 +117,14 @@ impl Encoder {
         self.emit_to_address_in(target, 4);
     }
 
+    /// Jumps to the address held in memory at `addr`.
+    pub fn encode_jmp_mem(&mut self, addr: &Addr) {
+        // FF /4, which is 64 bits wide without a REX.W
+        self.emit_prefix_and_rex_mem(OpSize::S32, 4, addr);
+        self.emit_byte(0xFF);
+        self.emit_addr(4, addr);
+    }
+
     fn emit_to_address_in(&mut self, target: Reg, opcode_extension: u8) {
         let t = target.hw_enc();
         self.maybe_emit_rex(false, 0, 0, t);

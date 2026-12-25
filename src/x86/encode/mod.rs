@@ -358,6 +358,11 @@ impl Encoder {
         self.labels.insert(label, self.buf.len());
     }
 
+    /// How far into the code a bound label is.
+    pub fn label_offset(&self, label: LabelId) -> usize {
+        self.labels[&label]
+    }
+
     /// Patch all recorded fixups using the bound label positions.
     pub fn resolve_fixups(&mut self) {
         for fixup in &self.fixups {
@@ -519,6 +524,9 @@ impl Encoder {
             MachInst::TailCallDirect { target, .. } => self.encode_jmp_direct(target),
             MachInst::TailCallIndirect { target, .. } => self.encode_jmp_indirect(reg(target)),
             MachInst::Jcc { cc, target } => self.encode_jcc(*cc, *target),
+            MachInst::TableJmp { base, index, .. } => {
+                self.encode_jmp_mem(&Addr::new(Some(reg(base)), Some(reg(index)), 8, 0));
+            }
             MachInst::Setcc { cc, dst } => self.encode_setcc(*cc, reg(dst)),
             MachInst::SbbSelf { size, dst } => self.encode_sbb_rr(*size, reg(dst), reg(dst)),
             MachInst::Cmov { size, cc, dst, src } => {

@@ -97,7 +97,7 @@ Source (C via tinyc)
 
 ## Source
 
-- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `machine_code.rs` (code from outside the compiler that a function runs, and the registers it takes), `xor_table.rs` (`XorTable`, the table a `PureOp::Lookup` reads), `vector.rs` (`Lanes` and `FloatLanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
+- `src/ir/` -- IR types: `Type` (including `V128`, whose `reg_class()` is what the allocator, splitter and ABI ask instead of `is_float`), `CondCode`, `EffectfulOp`, function/block structures, `source.rs` (what debuggers are told: lines, scopes, variables and types), `machine_code.rs` (code from outside the compiler that a function runs, and the registers it takes), `xor_table.rs` (`XorTable`, the table a `PureOp::Lookup` reads), `switch.rs` (`FunctionBuilder::switch`: tables, and the search among them), `vector.rs` (`Lanes` and `FloatLanes`, the pure `VecOp`s and the SSE2 `SseOp`s), and
   `Op` = `PureOp` (generic IR, must be lowered before extraction) | `MachOp` (x86 forms)
   | `PseudoOp` (schedule-level: spill traffic, barriers, terminator args). A new op states its
   type in `op/typing.rs` and its register classes in `op/classes.rs`

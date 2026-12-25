@@ -55,6 +55,8 @@ use super::cfg::{
 };
 use super::copy_loop::{MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op};
 use super::indvar::{rebuild_at_entry, single_node};
+use crate::egraph::algebraic::mask_to_type;
+use crate::egraph::known_bits::type_mask;
 
 /// The value of every state parameter in scope at a point.
 type Env = BTreeMap<ClassId, i64>;
@@ -161,6 +163,10 @@ fn plan<'a>(func: &Function, egraph: &EGraph, cfg: &'a Cfg, header: usize) -> Op
         }
         let (block, env) = key;
         let term = decided(egraph, func.blocks[block].ops.last()?, &env);
+        // Copies for two states can go on to the same block, and only one may switch to it.
+        if matches!(term, EffectfulOp::Switch { .. }) {
+            return None;
+        }
         ops += func.blocks[block].ops.len() - 1;
         ops += usize::from(matches!(term, EffectfulOp::Branch { .. }));
         if ops > MAX_COPIED_OPS {
@@ -258,22 +264,49 @@ fn decides_a_branch(
     let any: Env = state.keys().map(|&c| (c, 0)).collect();
     body.iter().any(|&b| {
         func.blocks[b].ops.last().is_some_and(|term| {
-            matches!(term, EffectfulOp::Branch { .. })
-                && matches!(decided(egraph, term, &any), EffectfulOp::Jump { .. })
+            matches!(
+                term,
+                EffectfulOp::Branch { .. } | EffectfulOp::Switch { .. }
+            ) && matches!(decided(egraph, term, &any), EffectfulOp::Jump { .. })
         })
     })
 }
 
+/// The value `c` has when `env` holds. Follows what [`FunctionBuilder::switch`] computes an
+/// index with.
+///
+/// [`FunctionBuilder::switch`]: crate::ir::builder::FunctionBuilder::switch
 fn value_of(egraph: &EGraph, c: ClassId, env: &Env) -> Option<i64> {
     let c = egraph.find_immutable(c);
-    egraph
-        .get_constant(c)
-        .map(|(k, _)| k)
-        .or_else(|| env.get(&c).copied())
+    let known = egraph.get_constant(c).map(|(k, _)| k);
+    known.or_else(|| env.get(&c).copied()).or_else(|| {
+        let node = single_node(egraph, c)?;
+        let operand = |i: usize| value_of(egraph, node.children[i], env);
+        match &node.op {
+            Op::Pure(PureOp::Sub) => {
+                let difference = operand(0)?.wrapping_sub(operand(1)?);
+                Some(mask_to_type(difference, &egraph.class(c).ty))
+            }
+            Op::Pure(PureOp::Zext(_)) => {
+                let from = &egraph.class(node.children[0]).ty;
+                Some((operand(0)? as u64 & type_mask(from)) as i64)
+            }
+            _ => None,
+        }
+    })
 }
 
 /// `term`, or the jump it comes to when `env` decides its condition.
 fn decided(egraph: &EGraph, term: &EffectfulOp, env: &Env) -> EffectfulOp {
+    if let EffectfulOp::Switch { index, targets, .. } = term
+        && let Some(index) = value_of(egraph, index.class(), env)
+        && let Some(&target) = targets.get(index as usize)
+    {
+        return EffectfulOp::Jump {
+            target,
+            args: TermArgs::default(),
+        };
+    }
     let EffectfulOp::Branch {
         cond,
         cc,

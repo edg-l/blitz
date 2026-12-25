@@ -24,6 +24,8 @@ when a loop is slower than its instructions explain, and add to it.
 - Removing one register copy took a loop from 4.02 cycles a round to 5.99, and three `nop`s took it back: [Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping](#reading-and-writing-decimal-numbers-5-on-read_numbers-and-a-copy-worth-keeping)
 - A loop of six operations keeps the grouping it was entered with, so the code before it decides its speed: [Six operations a round remember how the loop was entered: 1.12 or 1.33 cycles](#six-operations-a-round-remember-how-the-loop-was-entered-112-or-133-cycles)
 - Two copies cost nothing apart and 17% together, where the second is one more than the loop's groups hold: [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
+- A run of compares over 4096 repeating cases was predicted perfectly and one jump through a table was not: 6.6 or
+  23.5 cycles a round: [Jump tables](#jump-tables-and-what-a-switch-shares-36-on-lua)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
 **Finding bugs**
@@ -103,6 +105,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [`&&` and `||` in a condition are branches, not a value](#-and--in-a-condition-are-branches-not-a-value)
 - [Both children loaded and one picked: 14% to 62% on a search tree](#both-children-loaded-and-one-picked-14-to-62-on-a-search-tree)
 - [A speculation budget of 2, once `cmov` stopped costing copies](#a-speculation-budget-of-2-once-cmov-stopped-costing-copies)
+- [Jump tables, and what a `switch` shares: 36% on Lua](#jump-tables-and-what-a-switch-shares-36-on-lua)
 
 **Layout and alignment**
 
@@ -3959,3 +3962,40 @@ It is the fifth arithmetic operation of a round, and four leave in a cycle. The 
 same for plain `mov` copies removes instructions everywhere and is slower: `read_numbers` +12%, `struct_fields` +12%. A
 plain copy takes no unit, only a place among the instructions, and those loops are sensitive to places. So plain copies
 are still forwarded into addresses alone.
+
+## Jump tables, and what a `switch` shares: 36% on Lua
+
+Lua 5.5 running a script of its own (`~/.cache/blitz-perf/lua-switch/`), whose loop is a `switch` of 85 cases:
+
+| build | M cycles | M instructions |
+|---|---|---|
+| blitz, cases compared by halves | 108.4 | 532.6 |
+| a jump table | 532.9 | 1176.0 |
+| + a value several cases need is computed in each of them | 76.3 | 364.4 |
+| + it serves every block below, in every case | 69.3 | 318.8 |
+| gcc -O2, with tables and without | 42.7, 49.0 | 202.4, 237.8 |
+| clang -O2, with tables and without | 51.3, 57.9 | 228.6, 249.1 |
+
+**The table alone made it five times slower.** `class_placement` computes a value in the nearest common dominator of the
+blocks that need it. Among compares that is somewhere down the tree. Under one jump to 85 places it is always the block
+of the jump, so everything that two cases shared was computed and spilled for each instruction Lua ran. `add_home` now
+stops at a `Switch`, whose ways out a run takes one of.
+
+**Then each block of a case computed it again.** `Scope` knew one emitter for each class, the first, so only the first
+case shared the value among its blocks. Now every emitter serves the blocks it dominates. That took 6% off Lua's code
+and 9.8% off `matmul_arg`.
+
+**A table pays from 8 cases.** Cycles a round of a loop around a `switch` on bytes, `~/.cache/blitz-perf/switch-size/`:
+
+| cases | compares, input never repeats | table | compares, 4096 values repeat | table |
+|---|---|---|---|---|
+| 4 | 28.6 | 27.4 | 6.6 | 23.5 |
+| 8 | 39.1 | 30.4 | 8.0 | 26.9 |
+| 16 | 48.5 | 31.9 | 10.5 | 24.4 |
+
+The predictor learns 4096 random values through the compares (0.00 misses a round) and not through the one indirect
+jump (0.74). Real input is between the two columns, so the table waits until it clearly wins the first. A table has up to
+8 entries for each case, as in gcc; that limit is not measured.
+
+At `-O0` every value had a slot of its own, and `luaV_execute` a frame of 42 KB, which 200 nested calls do not fit in the
+stack with. `fast::SlotPool` shares the slots of values that one block names: 15 KB, and 11% less code. gcc -O0 needs 3 KB.

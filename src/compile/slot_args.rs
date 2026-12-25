@@ -22,7 +22,7 @@ use crate::trace;
 
 use super::barrier::{
     remove_terminator_arg_operands, terminator_arg_classes, terminator_arg_destinations,
-    terminator_arg_operands, terminator_uses,
+    terminator_arg_operands, terminator_edges, terminator_uses,
 };
 use super::cfg::{self, DomOrder};
 use super::split::SlotSpilledParamInfo;
@@ -193,6 +193,10 @@ fn edges(st: &FnState, block_idx: usize) -> Vec<Edge> {
             true_args,
             ..
         } => (vec![*bb_true, *bb_false], true_args.len()),
+        switch @ EffectfulOp::Switch { .. } => {
+            let targets = terminator_edges(switch).into_iter();
+            (targets.map(|(target, _)| target).collect(), 0)
+        }
         _ => return vec![],
     };
     let dests = terminator_arg_destinations(terminator(st, block_idx));

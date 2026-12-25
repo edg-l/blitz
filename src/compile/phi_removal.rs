@@ -337,6 +337,7 @@ pub(super) fn apply(func: &mut Function, egraph: &mut EGraph, removal: &Removal)
                     .chain(result.iter_mut())
                     .for_each(EffOperand::uncommit),
                 EffectfulOp::Branch { cond, .. } => cond.uncommit(),
+                EffectfulOp::Switch { index, .. } => index.uncommit(),
                 EffectfulOp::Ret { vals, .. } => vals.iter_mut().for_each(EffOperand::uncommit),
                 _ => {}
             }

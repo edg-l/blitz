@@ -59,8 +59,10 @@ use crate::ir::call_conv::CallConv;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use crate::compile::barrier::terminator_edges;
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffectfulOp, TermArgs};
+use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
+use crate::ir::function::BasicBlock;
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -311,6 +313,10 @@ impl Verifier<'_> {
             EffectfulOp::Jump { target, args } => {
                 self.check_edge(&at, "jump", *target, args);
             }
+            EffectfulOp::Switch { index, targets, .. } => {
+                self.check_class(index.class(), &format!("{at}: Switch index"));
+                self.check_switch_targets(&at, block_idx, targets);
+            }
             EffectfulOp::Ret { vals, .. } => {
                 let expected = self.func.return_types.len();
                 let actual = vals.len();
@@ -323,6 +329,30 @@ impl Verifier<'_> {
                 for (i, v) in vals.iter().enumerate() {
                     self.check_class(v.class(), &format!("{at}: Ret value {i}"));
                 }
+            }
+        }
+    }
+
+    /// A `Switch` leads somewhere, and what it leads to is entered by nothing else: its edges
+    /// have no place for a copy, so a block with parameters cannot be on one.
+    fn check_switch_targets(&mut self, at: &str, block_idx: usize, targets: &[BlockId]) {
+        if targets.is_empty() {
+            self.error(format!("{at}: Switch has no targets"));
+        }
+        for &target in targets.iter().collect::<BTreeSet<_>>() {
+            self.check_edge(at, "switch", target, &TermArgs::default());
+            let enters = |block: &BasicBlock| {
+                let mut edges = block.ops.last().into_iter().flat_map(terminator_edges);
+                edges.any(|(to, _)| to == target)
+            };
+            let mut others = (0..)
+                .zip(&self.func.blocks)
+                .filter(|&(i, _)| i != block_idx);
+            if let Some((_, other)) = others.find(|(_, block)| enters(block)) {
+                let id = other.id;
+                self.error(format!(
+                    "{at}: Switch target block {target} is also entered from block {id}"
+                ));
             }
         }
     }
@@ -519,6 +549,34 @@ mod tests {
             errors.iter().any(|e| e.contains("terminator at op 0")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn detects_a_second_way_into_a_switch_target() {
+        let (mut func, egraph) = simple_function();
+        let switch = |targets| EffectfulOp::Switch {
+            index: EffOperand::Class(ClassId(0)),
+            targets,
+            line: Line::NONE,
+        };
+        let block = |id, op| BasicBlock {
+            id,
+            param_types: vec![],
+            param_vregs: vec![],
+            ops: vec![op],
+        };
+        func.blocks = vec![
+            block(0, switch(vec![1, 2, 1])),
+            block(1, jump(2)),
+            block(2, switch(vec![])),
+        ];
+        let errors = verify_function(&func, &egraph);
+        for expected in [
+            "block 2 is also entered from block 1",
+            "Switch has no targets",
+        ] {
+            assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
+        }
     }
 
     #[test]
@@ -1121,16 +1179,13 @@ pub(crate) fn block_leaders(insts: &[MachInst], labels: &BTreeMap<u32, usize>) -
         set.insert(0);
     }
     for (i, inst) in insts.iter().enumerate() {
-        if let MachInst::Jmp { target } | MachInst::Jcc { target, .. } = inst
-            && let Some(&pos) = labels.get(target)
-            && pos < insts.len()
-        {
-            set.insert(pos);
-        }
+        let targets = inst.jump_targets().iter();
+        set.extend(targets.filter_map(|t| labels.get(t).copied().filter(|&pos| pos < insts.len())));
         if matches!(
             inst,
             MachInst::Jmp { .. }
                 | MachInst::Jcc { .. }
+                | MachInst::TableJmp { .. }
                 | MachInst::Ret
                 | MachInst::TailCallDirect { .. }
                 | MachInst::TailCallIndirect { .. }
@@ -1174,6 +1229,15 @@ pub(crate) fn build_cfg(
                 if b + 1 < blocks.len() {
                     succs[b].push(b + 1);
                 }
+            }
+            MachInst::TableJmp { targets, .. } => {
+                let mut blocks: Vec<usize> = targets
+                    .iter()
+                    .filter_map(|target| block_of(*labels.get(target)?))
+                    .collect();
+                blocks.sort_unstable();
+                blocks.dedup();
+                succs[b].extend(blocks);
             }
             // Control does not come back from either, so neither falls through.
             MachInst::Ret | MachInst::TailCallDirect { .. } | MachInst::TailCallIndirect { .. } => {

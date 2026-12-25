@@ -13,12 +13,12 @@ use crate::emit::dead_inst::{Exit, dead_value_moves, extends_in_place, extension
 use crate::emit::lines::{Place, SourceMap, places, push_row, start_row};
 use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
-use crate::emit::object::{FunctionInfo, GlobalInfo, ObjectFile};
+use crate::emit::object::{FunctionInfo, GlobalAddress, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
 use crate::ir::call_conv::CallConv;
-use crate::ir::function::{Function, Placement};
+use crate::ir::function::{Function, Linkage, Placement};
 use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
 use crate::regalloc::SlotAllocator;
@@ -371,6 +371,7 @@ impl<'a> Body<'a> {
         encoder.resolve_fixups();
 
         self.report(&insts, &flat.labels, &encoder.buf);
+        let jump_tables = jump_tables(name, &insts, &encoder);
         ObjectFile {
             relocations: encoder.relocations,
             functions: vec![FunctionInfo {
@@ -391,6 +392,7 @@ impl<'a> Body<'a> {
             rodata: vector_constants(&insts)
                 .into_iter()
                 .chain(self.xor_tables())
+                .chain(jump_tables)
                 .collect(),
             module_source: None,
         }
@@ -564,6 +566,33 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
         .collect()
 }
 
+/// The `.rodata` entry for every table the function jumps through.
+fn jump_tables(function: &str, insts: &[MachInst], encoder: &Encoder) -> Vec<GlobalInfo> {
+    const ENTRY: usize = 8;
+    let tables = insts.iter().filter_map(|inst| match inst {
+        MachInst::TableJmp { table, targets, .. } => Some((table, targets)),
+        _ => None,
+    });
+    let globals = tables.map(|(&table, targets)| GlobalInfo {
+        name: MachInst::jump_table(function, table),
+        size: ENTRY * targets.len(),
+        linkage: Linkage::Local,
+        placement: Placement::aligned(ENTRY),
+        init: Some(vec![0; ENTRY * targets.len()]),
+        addresses: (0..)
+            .step_by(ENTRY)
+            .zip(targets)
+            .map(|(offset, &target)| GlobalAddress {
+                offset,
+                symbol: function.to_string(),
+                addend: encoder.label_offset(target) as i64,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    globals.collect()
+}
+
 /// The place of the first instruction that has a line, of those that run from here on
 /// until control goes elsewhere for certain.
 fn first_place(insts: &[MachInst], places: &[Place]) -> Place {
@@ -571,7 +600,10 @@ fn first_place(insts: &[MachInst], places: &[Place]) -> Place {
         if place.line != Line::NONE {
             return place;
         }
-        if matches!(inst, MachInst::Jmp { .. } | MachInst::Ret) {
+        if matches!(
+            inst,
+            MachInst::Jmp { .. } | MachInst::TableJmp { .. } | MachInst::Ret
+        ) {
             break;
         }
     }
@@ -583,9 +615,9 @@ fn first_place(insts: &[MachInst], places: &[Place]) -> Place {
 
 /// The labels that some instruction jumps to.
 fn jump_targets(insts: &[MachInst]) -> BTreeSet<LabelId> {
-    let target = |inst: &MachInst| match inst {
-        MachInst::Jmp { target } | MachInst::Jcc { target, .. } => Some(*target),
-        _ => None,
-    };
-    insts.iter().filter_map(target).collect()
+    insts
+        .iter()
+        .flat_map(MachInst::jump_targets)
+        .copied()
+        .collect()
 }

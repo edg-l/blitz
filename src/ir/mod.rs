@@ -9,6 +9,7 @@ pub mod machine_code;
 pub mod op;
 pub mod print;
 pub mod source;
+mod switch;
 pub mod types;
 pub mod variable;
 pub mod vector;

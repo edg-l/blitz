@@ -272,6 +272,16 @@ fn jmp_indirect() {
 }
 
 #[test]
+fn jmp_mem() {
+    // jmp [r11+rax*8]: 41 FF 24 C3; jmp [r11+r9*8]: 43 FF 24 CB (`as` and `objdump` agree)
+    let mut e = Encoder::new();
+    for index in [Reg::RAX, Reg::R9] {
+        e.encode_jmp_mem(&Addr::new(Some(Reg::R11), Some(index), 8, 0));
+    }
+    assert_eq!(e.buf, [0x41, 0xFF, 0x24, 0xC3, 0x43, 0xFF, 0x24, 0xCB]);
+}
+
+#[test]
 fn call_indirect_r11() {
     // call r11  →  REX.B(41) + FF /2  ModRM(mod11, /2, rm3) = 0xD3
     let mut e = enc();

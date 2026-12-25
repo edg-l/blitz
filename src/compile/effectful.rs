@@ -102,9 +102,10 @@ pub(super) fn lower_effectful_op(
         }
         EffectfulOp::Sync { op, ty, .. } => site.sync(*op, ty),
         EffectfulOp::Call { .. } => site.call(tail_call),
-        EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
-            Err(site.error("a terminator is not lowered here"))
-        }
+        EffectfulOp::Branch { .. }
+        | EffectfulOp::Jump { .. }
+        | EffectfulOp::Switch { .. }
+        | EffectfulOp::Ret { .. } => Err(site.error("a terminator is not lowered here")),
     }
 }
 

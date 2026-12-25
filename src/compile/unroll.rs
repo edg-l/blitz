@@ -444,11 +444,5 @@ fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Pl
 
 /// Points every edge of `term` at the copy of the block it leads to.
 fn retarget(term: &mut EffectfulOp, ids: &BTreeMap<BlockId, BlockId>) {
-    match term {
-        EffectfulOp::Jump { target, .. } => *target = ids[target],
-        EffectfulOp::Branch {
-            bb_true, bb_false, ..
-        } => (*bb_true, *bb_false) = (ids[bb_true], ids[bb_false]),
-        _ => {}
-    }
+    term.for_each_target_mut(|target| *target = ids[target]);
 }

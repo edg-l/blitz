@@ -193,6 +193,30 @@ pub(super) fn lower_terminator(
             Ok(lower_branch(*cc, taken, other, next_label, out_of_line))
         }
 
+        EffectfulOp::Switch { index, targets, .. } => {
+            let vreg = site.args.get(&0);
+            let index = vreg
+                .and_then(|&v| ctx.regs.reg(ctx.regs.coalesce_aliases.resolve(v)))
+                .ok_or_else(|| {
+                    let why = format!("Switch: no register for its index {index:?} in {vreg:?}");
+                    ctx.error("lowering", why)
+                })?;
+            let func = ctx.st.func;
+            let table = func.blocks[site.block_idx].id;
+            let base = Operand::Reg(SCRATCH_GPR);
+            let load_base = MachInst::LeaRipRelative {
+                dst: base.clone(),
+                symbol: MachInst::jump_table(&func.name, table),
+            };
+            let jump = MachInst::TableJmp {
+                table,
+                base,
+                index: Operand::Reg(index),
+                targets: targets.clone(),
+            };
+            Ok(vec![item(load_base), item(jump)])
+        }
+
         EffectfulOp::Load { .. }
         | EffectfulOp::Store { .. }
         | EffectfulOp::Sync { .. }

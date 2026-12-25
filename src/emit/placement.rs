@@ -91,7 +91,13 @@ impl<'a> Layout<'a> {
             layout.functions.push(placed);
         }
         for global in rodata {
-            let placed = layout.global(global, Contents::ReadOnly, ".rodata");
+            // Addresses are written when a program that can be loaded anywhere starts, and
+            // the linker makes this section read-only after that.
+            let placed = if global.addresses.is_empty() {
+                layout.global(global, Contents::ReadOnly, ".rodata")
+            } else {
+                layout.global(global, Contents::Writable, ".data.rel.ro")
+            };
             layout.rodata.push(placed);
         }
         // `.data` comes before `.bss`, which takes no room in a program's file when it is last.

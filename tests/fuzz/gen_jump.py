@@ -118,7 +118,8 @@ class Gen:
         if text == "(unsigned int)x" and r.random() < 0.5:
             pool = [k for k in pool if k >= 0] + [M, M - 2]
         pool = [k for k in pool if k * scale < 2**63]
-        labels = r.sample(pool, r.randrange(1, min(len(pool), 10)))
+        # Enough of them close together, and they go through a table.
+        labels = r.sample(pool, r.randrange(1, min(len(pool), 10 if r.random() < 0.6 else 18)))
         if r.random() < 0.6:
             labels.insert(r.randrange(len(labels) + 1), None)
         wrap = (lambda k: k & M) if text == "(unsigned int)x" else (lambda k: k)
@@ -129,7 +130,7 @@ class Gen:
             lines.append("default:" if k is None else f"case {k * scale}{suffix}:")
             if r.random() < 0.25:
                 continue
-            block, run = self.block([*inside, "switch"], depth - 1, r.randrange(1, 3))
+            block, run = self.block([*inside, "switch"], depth - 1, r.randrange(1, 3) if len(labels) < 10 else 1)
             lines += ["    " + x for x in block]
             bodies.append(run)
             if r.random() < 0.6:

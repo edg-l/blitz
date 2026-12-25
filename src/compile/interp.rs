@@ -700,6 +700,18 @@ impl<'a> Run<'a> {
                         }
                     }
                     EffectfulOp::Jump { target, args } => self.enter(*target, args)?,
+                    EffectfulOp::Switch { index, targets, .. } => {
+                        let index = self.need(index.class(), "a switch's index")?;
+                        let target = match index {
+                            Value::Int(at) => targets.get(at as usize),
+                            _ => None,
+                        };
+                        let Some(target) = target else {
+                            let why = format!("a switch of {} to {index:?}", targets.len());
+                            return Err(Stop::Wrong(why));
+                        };
+                        self.enter(*target, &TermArgs::default())?;
+                    }
                     EffectfulOp::Ret { vals, .. } => {
                         let mut ret = Vec::with_capacity(vals.len());
                         for v in vals {

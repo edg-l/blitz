@@ -25,6 +25,8 @@ pub(crate) enum PredEdge {
     Jump,
     BranchTrue,
     BranchFalse,
+    /// Passes no arguments, so its target is entered by nothing else.
+    Switch,
 }
 
 // ── SSA variable API (Braun et al.) ─────────────────────────────────────────

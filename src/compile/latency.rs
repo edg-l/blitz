@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::barrier::terminator_edges;
 use crate::egraph::extract::VReg;
 use crate::emit::const_mul::has_short_form;
-use crate::ir::effectful::{EffectfulOp, SyncOp, TermArgs};
+use crate::ir::effectful::{SyncOp, TermArgs};
 use crate::ir::op::{BitEnd, MachOp, Op, PseudoOp, PureOp};
 
 use super::cfg;
@@ -110,19 +111,9 @@ fn for_each_edge(st: &FnState, block: usize, mut f: impl FnMut(u32, u32, VReg)) 
             f(target, i as u32, arg.vreg);
         }
     };
-    match st.func.blocks[block].ops.last() {
-        Some(EffectfulOp::Jump { target, args }) => each(*target, args),
-        Some(EffectfulOp::Branch {
-            bb_true,
-            bb_false,
-            true_args,
-            false_args,
-            ..
-        }) => {
-            each(*bb_true, true_args);
-            each(*bb_false, false_args);
-        }
-        _ => {}
+    let terminator = st.func.blocks[block].ops.last();
+    for (target, args) in terminator.into_iter().flat_map(terminator_edges) {
+        each(target, args);
     }
 }
 

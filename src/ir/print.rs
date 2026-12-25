@@ -322,6 +322,14 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
         EffectfulOp::Jump { target, args } => {
             format!("jump block{target}({})", names.list(args.class_ids()))
         }
+        EffectfulOp::Switch { index, targets, .. } => {
+            let targets: Vec<String> = targets.iter().map(|t| format!("block{t}")).collect();
+            format!(
+                "switch {} [{}]",
+                names.name(index.class()),
+                targets.join(", ")
+            )
+        }
         EffectfulOp::Ret { vals, .. } if vals.is_empty() => "ret".into(),
         EffectfulOp::Ret { vals, .. } => {
             let vals: Vec<String> = vals.iter().map(|val| names.name(val.class())).collect();

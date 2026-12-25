@@ -168,8 +168,10 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                 }
 
                 // Terminators end the block; no action needed.
-                EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
-                }
+                EffectfulOp::Branch { .. }
+                | EffectfulOp::Jump { .. }
+                | EffectfulOp::Switch { .. }
+                | EffectfulOp::Ret { .. } => {}
             }
         }
         ends[b] = Some(mem);

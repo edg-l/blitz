@@ -80,24 +80,11 @@ fn redirect_predecessors(
 ) {
     for &pred_idx in pred_indices {
         if let Some(term) = func.blocks[pred_idx].ops.last_mut() {
-            match term {
-                EffectfulOp::Jump { target, .. } => {
-                    if *target == old_target_id {
-                        *target = new_target_id;
-                    }
+            term.for_each_target_mut(|target| {
+                if *target == old_target_id {
+                    *target = new_target_id;
                 }
-                EffectfulOp::Branch {
-                    bb_true, bb_false, ..
-                } => {
-                    if *bb_true == old_target_id {
-                        *bb_true = new_target_id;
-                    }
-                    if *bb_false == old_target_id {
-                        *bb_false = new_target_id;
-                    }
-                }
-                _ => {}
-            }
+            });
         }
     }
 }

@@ -85,6 +85,8 @@ impl Fixture {
             func_name: "test",
             schedules: &self.schedules,
             cfg_succs: &self.cfg_succs,
+            terminator_reads: &[],
+            calls_returning_twice: false,
             param_vregs: &self.params,
             arg_locs: &[],
             call_arg_precolors: &self.call_pins,

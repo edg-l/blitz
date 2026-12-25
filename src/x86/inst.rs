@@ -542,6 +542,16 @@ pub enum MachInst {
         cc: CondCode,
         target: LabelId,
     },
+    /// Jump to the address in entry `index` of a table: `jmp [base + index*8]`.
+    ///
+    /// `base` holds the address of the table, whose entries are the addresses of `targets` in
+    /// order. [`Self::jump_table`] names it.
+    TableJmp {
+        table: u32,
+        base: Operand,
+        index: Operand,
+        targets: Vec<LabelId>,
+    },
 
     // ── Conditional ───────────────────────────────────────────────────────────
     Setcc {
@@ -1162,7 +1172,31 @@ impl MachInst {
             | MachInst::TailCallDirect { .. }
             | MachInst::TailCallIndirect { .. }
             | MachInst::Jcc { .. }
+            | MachInst::TableJmp { .. }
             | MachInst::Nop { .. } => Vec::new(),
+        }
+    }
+
+    /// The name of the table that a [`Self::TableJmp`] of the function reads. No C name has
+    /// a dot in front.
+    pub fn jump_table(function: &str, table: u32) -> String {
+        format!(".Lswitch.{function}.{table}")
+    }
+
+    /// The labels this can jump to.
+    pub fn jump_targets(&self) -> &[LabelId] {
+        match self {
+            MachInst::Jmp { target } | MachInst::Jcc { target, .. } => std::slice::from_ref(target),
+            MachInst::TableJmp { targets, .. } => targets,
+            _ => &[],
+        }
+    }
+
+    pub fn jump_targets_mut(&mut self) -> &mut [LabelId] {
+        match self {
+            MachInst::Jmp { target } | MachInst::Jcc { target, .. } => std::slice::from_mut(target),
+            MachInst::TableJmp { targets, .. } => targets,
+            _ => &mut [],
         }
     }
 
@@ -1349,6 +1383,7 @@ impl MachInst {
                 v.extend(reads.iter().copied());
                 v
             }
+            MachInst::TableJmp { base, index, .. } => collect(&[base, index]),
             MachInst::Cdq | MachInst::Cqo | MachInst::Cwd => vec![Reg::RAX],
             MachInst::Ret | MachInst::Jmp { .. } | MachInst::Jcc { .. } | MachInst::Nop { .. } => {
                 Vec::new()

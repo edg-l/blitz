@@ -37,6 +37,9 @@ fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
             EffectfulOp::Jump { args, .. } => {
                 ids.extend(args.expect_classes());
             }
+            EffectfulOp::Switch { index, .. } => {
+                ids.insert(index.class());
+            }
             EffectfulOp::Ret { vals, .. } => ids.extend(vals.iter().map(EffOperand::class)),
         }
     }

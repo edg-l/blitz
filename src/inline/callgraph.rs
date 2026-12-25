@@ -223,7 +223,10 @@ fn effectful_op_cost(op: &EffectfulOp) -> u32 {
         EffectfulOp::Load { .. } => 3,
         EffectfulOp::Store { .. } => 3,
         EffectfulOp::Sync { .. } => 3,
-        EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
+        EffectfulOp::Branch { .. }
+        | EffectfulOp::Jump { .. }
+        | EffectfulOp::Switch { .. }
+        | EffectfulOp::Ret { .. } => 0,
     }
 }
 

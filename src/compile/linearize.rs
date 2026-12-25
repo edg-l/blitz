@@ -1,8 +1,8 @@
 //! Linearization: the CFG's pure values become per-block `VRegInst` lists.
 //!
 //! One e-class can end up with several VRegs, and this is where that is decided:
-//! a class is emitted once in the first block that reaches it, and re-emitted in
-//! any block its emitter does not dominate. Everything downstream that asks
+//! a class is emitted in the first block that reaches it, and again in any block
+//! that no emitter of it dominates. Everything downstream that asks
 //! "which register carries this class here" is asking about a choice made here,
 //! which is why the answer is returned as per-block snapshots rather than one
 //! function-wide map.
@@ -12,8 +12,9 @@
 //! that loses a parameter needs the class re-emitted in it, and this is the pass
 //! that decides re-emission.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+
+use smallvec::SmallVec;
 
 use crate::compile::ir_passes::BlockParamClasses;
 use crate::egraph::EGraph;
@@ -33,7 +34,7 @@ use super::program_point::ProgramPoint;
 
 /// What linearization decided, for the passes that run on its output.
 pub(super) struct Linearized {
-    /// Function-wide class -> VReg map, holding the last emission of each class.
+    /// Function-wide class -> VReg map, holding the first emission of each class.
     pub class_to_vreg: ClassVRegMap,
     /// The next unused VReg index.
     pub next_vreg: u32,
@@ -183,90 +184,58 @@ fn fold_candidates(
 
 /// Which VReg carries each class, while block after block is emitted.
 ///
-/// A class is in the map while a block may read it from the register its emitter
-/// left it in, and out of the map while a block has to emit it again.
-///
-/// Which classes a block must re-emit is a question about their *emitters*:
-/// one that does not dominate this block, or a value that lives in a fixed
-/// physical register no block boundary preserves. Asked of every class in
-/// turn it costs the whole function at every block; asked of every emitter it
-/// costs one dominance test per block that has emitted anything, and the
-/// classes come along in a list. A class that has to be re-emitted even under a
-/// dominating emitter leaves the map when its block ends and stays out.
+/// A block reads a class from the register that a block dominating it left it in, and emits
+/// it when there is none. At most one emitter of a class dominates a block: a second one below
+/// the first would have read it. A class that has to be emitted again even below a block that
+/// has it leaves the map when that block ends.
 struct Scope {
     class_to_vreg: ClassVRegMap,
-    /// The block that first emitted each class.
-    emitted_in: BTreeMap<ClassId, usize>,
-    /// The same record by emitting block, without the classes of `block_local`.
-    emitted_by: Vec<Vec<ClassId>>,
-    /// The blocks with an entry in `emitted_by`.
-    emitter_blocks: Vec<usize>,
-    /// Emitter blocks whose classes are out of the map right now.
+    /// The block that first emitted each class, and the VReg it gave it.
+    first: BTreeMap<ClassId, (usize, VReg)>,
+    /// What each block emitted for the blocks it dominates.
+    emitted_by: Vec<Vec<(ClassId, VReg)>>,
+    /// The blocks with an entry in `emitted_by`, and whether the map has their classes.
     ///
-    /// A block re-emits a class whose emitter does not dominate it, and the map
-    /// is what tells the emission walk that. Taking every such class out and
-    /// putting it back around each block is the same answer recomputed from
-    /// nothing 3763 times: 29.7 million removals on one function, against 2419
-    /// changes in *which emitters* are out of scope. So the map is carried from
-    /// block to block and only the difference is paid -- a bucket leaves when
-    /// its emitter stops dominating and comes back, with the VRegs it had, when
-    /// it starts again.
-    emitter_removed: Vec<bool>,
-    /// The VReg each class of those blocks had when it was taken out.
-    removed_vregs: BTreeMap<ClassId, VReg>,
-    /// The classes no block boundary preserves, with the VReg each was first given.
-    /// Nearly every loop has one, the flags its test reads, so taking them out around
-    /// each block would cost blocks times loops.
-    block_local: BTreeMap<ClassId, VReg>,
+    /// The map is carried from block to block, and only the emitters that start or stop
+    /// dominating cost anything. Building it anew for each block would cost the whole
+    /// function every time.
+    emitters: Vec<(usize, bool)>,
 }
 
 impl Scope {
     fn new(blocks: usize) -> Self {
         Self {
             class_to_vreg: ClassVRegMap::new(),
-            emitted_in: BTreeMap::new(),
+            first: BTreeMap::new(),
             emitted_by: vec![Vec::new(); blocks],
-            emitter_blocks: Vec::new(),
-            emitter_removed: vec![false; blocks],
-            removed_vregs: BTreeMap::new(),
-            block_local: BTreeMap::new(),
+            emitters: Vec::new(),
         }
     }
 
-    /// Brings the map to `block_idx`: classes emitted in blocks that do not
-    /// dominate it are out. Those no block boundary preserves already are.
+    /// Brings the map to `block_idx`: it has the classes of the blocks that dominate it.
     fn enter(&mut self, block_idx: usize, dom: &DomOrder) {
-        for &emitter in &self.emitter_blocks {
-            let out_of_scope = !dom.dominates(emitter, block_idx);
-            if out_of_scope == self.emitter_removed[emitter] {
-                continue;
-            }
-            self.emitter_removed[emitter] = out_of_scope;
-            if out_of_scope {
-                for &cid in &self.emitted_by[emitter] {
-                    if let Some(vreg) = self.class_to_vreg.remove(cid) {
-                        self.removed_vregs.insert(cid, vreg);
-                    }
+        for (emitter, in_scope) in &mut self.emitters {
+            if *in_scope && !dom.dominates(*emitter, block_idx) {
+                *in_scope = false;
+                for &(cid, _) in &self.emitted_by[*emitter] {
+                    self.class_to_vreg.remove(cid);
                 }
-            } else {
-                for &cid in &self.emitted_by[emitter] {
-                    if let Some(vreg) = self.removed_vregs.remove(&cid) {
-                        self.class_to_vreg.insert_single(cid, vreg);
-                    }
+            }
+        }
+        // After every removal, which may be of another block's copy of the same class.
+        for (emitter, in_scope) in &mut self.emitters {
+            if !*in_scope && dom.dominates(*emitter, block_idx) {
+                *in_scope = true;
+                for &(cid, vreg) in &self.emitted_by[*emitter] {
+                    self.class_to_vreg.insert_single(cid, vreg);
                 }
             }
         }
     }
 
-    /// Whether a class was already in the map when the current block started.
-    ///
-    /// Every class the map holds is one some block emitted, and what is out of
-    /// scope is exactly what the two removal records name. `emitted_in` does not
-    /// learn about the current block until [`Scope::leave`].
-    fn was_pre_emitted(&self, cid: ClassId) -> bool {
-        self.emitted_in.contains_key(&cid)
-            && !self.removed_vregs.contains_key(&cid)
-            && !self.block_local.contains_key(&cid)
+    /// Whether the current block can read `cid` from a register.
+    fn has(&self, cid: ClassId) -> bool {
+        self.class_to_vreg.lookup_any(cid).is_some()
     }
 
     /// Records what `block_idx` emitted and takes out what must not outlive it.
@@ -278,42 +247,30 @@ impl Scope {
         block_local: impl Fn(ClassId) -> bool,
     ) {
         for &cid in newly_emitted {
-            // The *first* block to emit a class owns it. A later block that
-            // re-emits it gets a VReg of its own, but the record of where the
-            // class came from must not move, or every dominance question asked
-            // about it afterwards is asked about the wrong block.
-            let Entry::Vacant(owner) = self.emitted_in.entry(cid) else {
+            let Some(vreg) = self.class_to_vreg.lookup_any(cid) else {
                 continue;
             };
-            owner.insert(block_idx);
+            self.first.entry(cid).or_insert((block_idx, vreg));
             if block_local(cid) {
-                if let Some(vreg) = self.class_to_vreg.remove(cid) {
-                    self.block_local.insert(cid, vreg);
-                }
-                continue;
+                self.class_to_vreg.remove(cid);
+            } else {
+                self.emitted_by[block_idx].push((cid, vreg));
             }
-            if self.emitted_by[block_idx].is_empty() {
-                self.emitter_blocks.push(block_idx);
-            }
-            self.emitted_by[block_idx].push(cid);
         }
-        // A class whose emitter still does not dominate must not be left in the
-        // map holding the VReg this block minted for it: the one it had when it
-        // went out of scope is the one waiting to come back.
-        for cid in newly_emitted {
-            if self.removed_vregs.contains_key(cid) || self.block_local.contains_key(cid) {
-                self.class_to_vreg.remove(*cid);
-            }
+        if !self.emitted_by[block_idx].is_empty() {
+            self.emitters.push((block_idx, true));
         }
     }
 
-    /// Returns the function-wide map, with every class still held out put back,
-    /// and the block that first emitted each class.
-    fn finish(mut self) -> (ClassVRegMap, BTreeMap<ClassId, usize>) {
-        for (cid, vreg) in self.removed_vregs.into_iter().chain(self.block_local) {
-            self.class_to_vreg.insert_single(cid, vreg);
+    /// Returns the function-wide map, which has the first VReg of each class, and the block
+    /// that emitted that one.
+    fn finish(self) -> (ClassVRegMap, BTreeMap<ClassId, usize>) {
+        let mut class_to_vreg = ClassVRegMap::new();
+        for (&cid, &(_, vreg)) in &self.first {
+            class_to_vreg.insert_single(cid, vreg);
         }
-        (self.class_to_vreg, self.emitted_in)
+        let emitted_in = self.first.into_iter().map(|(cid, (block, _))| (cid, block));
+        (class_to_vreg, emitted_in.collect())
     }
 }
 
@@ -452,6 +409,15 @@ pub(super) fn linearize(
         roots.dedup();
         folded_addrs[block_idx] = folds;
 
+        let arrives: Vec<bool> = (0..block.param_types.len() as u32)
+            .map(|pidx| {
+                let class = block_param_map.get(&(block.id, pidx));
+                class.is_some_and(|&cid| {
+                    let canon = egraph.unionfind.find_immutable(cid);
+                    scope.has(canon)
+                })
+            })
+            .collect();
         let (mut insts, newly_emitted) =
             vreg_insts_for_block(extraction, &roots, &mut scope.class_to_vreg, &mut next_vreg);
 
@@ -477,7 +443,7 @@ pub(super) fn linearize(
             let Some(vreg) = scope.class_to_vreg.lookup(canon, entry) else {
                 continue;
             };
-            let passes_through = scope.was_pre_emitted(canon) && block_preds[block_idx].len() <= 1;
+            let passes_through = arrives[pidx as usize] && block_preds[block_idx].len() <= 1;
             let vreg = param_vreg(
                 block,
                 pidx,
@@ -564,7 +530,7 @@ fn fold_addresses(
     let other_roots: BTreeSet<ClassId> = other_roots.iter().map(canon).collect();
     fold_candidates(block, egraph, &other_roots, steps)
         .into_iter()
-        .filter(|&class| !scope.was_pre_emitted(class))
+        .filter(|&class| !scope.has(class))
         .filter_map(|class| Some((class, addr_fold(extraction, class)?)))
         .collect()
 }
@@ -628,8 +594,54 @@ fn param_vreg(
 /// risks, and the splitter prices that pair at 5.0.
 const PLACEMENT_MIN_COST: f64 = 5.0;
 
-/// The block each class is emitted in: the nearest common dominator of every
-/// block that needs it.
+/// A block that emits a class for the blocks below it that need it.
+#[derive(Clone, Copy)]
+struct Home {
+    block: usize,
+    /// Whether the block needs the class itself, and so emits it anyway.
+    needs_it: bool,
+}
+
+/// Adds `block`, which needs the class, to the homes the class has so far.
+///
+/// Blocks share a home at their nearest common dominator, unless that ends in a `Switch` and
+/// each is behind a way out of its own. A run takes one of those ways, and what the others
+/// need would be computed, and mostly spilled, for nothing.
+fn add_home(
+    homes: &mut SmallVec<[Home; 1]>,
+    block: usize,
+    common_dominator: impl Fn(usize, usize) -> Option<usize>,
+    ends_in_switch: impl Fn(usize) -> bool,
+) {
+    let mut home = Home {
+        block,
+        needs_it: true,
+    };
+    // A shared home is higher up, where it can take in one that stood apart.
+    let shared = |home: Home, other: Home| {
+        let above = common_dominator(home.block, other.block)?;
+        let found = [home, other].into_iter().find(|h| h.block == above);
+        if found.is_none() && ends_in_switch(above) {
+            return None;
+        }
+        Some(Home {
+            block: above,
+            needs_it: found.is_some_and(|h| h.needs_it),
+        })
+    };
+    while let Some((at, above)) = homes
+        .iter()
+        .enumerate()
+        .find_map(|(at, &other)| Some((at, shared(home, other)?)))
+    {
+        homes.swap_remove(at);
+        home = above;
+    }
+    homes.push(home);
+}
+
+/// The blocks each class is emitted in: the nearest common dominator of every
+/// block that needs it, or one for each case of a switch ([`add_home`]).
 ///
 /// Returns only the classes whose placement differs from the block that would
 /// otherwise emit them, keyed by that block, so the emission walk adds them to
@@ -678,9 +690,10 @@ fn class_placement(
         Some(a)
     };
 
-    // The first block to name each class, and where it must end up.
-    let mut first_seen: BTreeMap<ClassId, usize> = BTreeMap::new();
-    let mut place: BTreeMap<ClassId, Option<usize>> = BTreeMap::new();
+    let ends_in_switch =
+        |b: usize| matches!(func.blocks[b].ops.last(), Some(EffectfulOp::Switch { .. }));
+
+    let mut homes_of: BTreeMap<ClassId, SmallVec<[Home; 1]>> = BTreeMap::new();
     let mut stack: Vec<ClassId> = Vec::new();
     let mut seen_here: BTreeSet<ClassId> = BTreeSet::new();
 
@@ -709,11 +722,8 @@ fn class_placement(
             if !seen_here.insert(cid) {
                 continue;
             }
-            first_seen.entry(cid).or_insert(block_idx);
-            let slot = place.entry(cid).or_insert(Some(block_idx));
-            if let Some(cur) = *slot {
-                *slot = ncd(cur, block_idx);
-            }
+            let homes = homes_of.entry(cid).or_default();
+            add_home(homes, block_idx, ncd, ends_in_switch);
             if let Some(node) = extraction.choices.get(&cid) {
                 stack.extend(
                     node.children
@@ -726,11 +736,7 @@ fn class_placement(
     }
 
     let mut out: BTreeMap<usize, Vec<ClassId>> = BTreeMap::new();
-    for (cid, target) in place {
-        let Some(target) = target else { continue };
-        if first_seen.get(&cid) == Some(&target) {
-            continue; // already emitted where it belongs
-        }
+    for (cid, homes) in homes_of {
         // A class re-emitted per block on purpose is not placed.
         if div_classes.contains(&cid) {
             continue;
@@ -762,7 +768,9 @@ fn class_placement(
         {
             continue;
         }
-        out.entry(target).or_default().push(cid);
+        for home in homes.iter().filter(|home| !home.needs_it) {
+            out.entry(home.block).or_default().push(cid);
+        }
     }
     out
 }
@@ -935,6 +943,50 @@ mod tests {
             lin.block_snapshots[2].lookup_any(ClassId(1)),
             "each arm carries its own",
         );
+    }
+
+    fn switch(targets: Vec<BlockId>) -> EffectfulOp {
+        EffectfulOp::Switch {
+            index: EffOperand::Class(ClassId(0)),
+            targets,
+            line: Line::NONE,
+        }
+    }
+
+    /// A costly class that several cases of a switch need is emitted in each of them, and once
+    /// for the blocks of one case.
+    #[test]
+    fn a_costly_class_is_emitted_in_each_case_that_needs_it() {
+        let func = func_with(
+            vec![
+                vec![switch(vec![1, 2, 3])],
+                vec![branch(ClassId(0), 4, 5)],
+                vec![store(ClassId(1)), ret()],
+                vec![ret()],
+                vec![store(ClassId(1)), ret()],
+                vec![store(ClassId(1)), ret()],
+            ],
+            vec![],
+        );
+        let lin = run_costing(&func, &constants(2), PLACEMENT_MIN_COST + 1.0);
+        let emitting: Vec<usize> = (0..6).filter(|&b| emits(&lin, b, ClassId(1))).collect();
+        assert_eq!(emitting, [1, 2]);
+    }
+
+    /// The block that ends in the switch emits what it needs itself, for the cases as well.
+    #[test]
+    fn a_class_the_switching_block_needs_is_emitted_once() {
+        let func = func_with(
+            vec![
+                vec![store(ClassId(1)), switch(vec![1, 2])],
+                vec![store(ClassId(1)), ret()],
+                vec![store(ClassId(1)), ret()],
+            ],
+            vec![],
+        );
+        let lin = run_costing(&func, &constants(2), PLACEMENT_MIN_COST + 1.0);
+        let emitting: Vec<usize> = (0..3).filter(|&b| emits(&lin, b, ClassId(1))).collect();
+        assert_eq!(emitting, [0]);
     }
 
     /// The other half of the same rule: a dominating emitter is reused, so the

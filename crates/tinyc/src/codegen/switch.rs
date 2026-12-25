@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use blitzgen::ir::builder::Value;
-use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
 
 use crate::ast::{CType, IntConst, SpannedExpr, Stmt};
@@ -13,9 +11,6 @@ use crate::lexer::Span;
 
 use super::stmts::compile_block;
 use super::{FnCtx, LoopContext, err};
-
-/// Up to this many cases are compared one after another. More are searched by halves.
-const CASES_IN_A_ROW: usize = 3;
 
 /// The switch whose body is being compiled.
 pub(super) struct Switch {
@@ -65,9 +60,10 @@ impl FnCtx<'_> {
         self.add_cases(body, &mut switch)?;
 
         let exit = self.builder.create_block();
-        let cases: Vec<_> = switch.cases.iter().map(|(&v, &block)| (v, block)).collect();
+        let cases = switch.cases.iter().map(|(&v, &block)| (v as i64, block));
+        let cases: Vec<_> = cases.collect();
         let otherwise = switch.default.unwrap_or(exit);
-        self.dispatch(chosen, &switch.ty, &cases, otherwise);
+        self.builder.switch(chosen, &cases, otherwise);
 
         let blocks: Vec<BlockId> = switch.cases.values().copied().collect();
         let default = switch.default;
@@ -116,50 +112,6 @@ impl FnCtx<'_> {
             }
         }
         Ok(())
-    }
-
-    /// Jumps to the block of the case that `value` is, or to `otherwise`.
-    fn dispatch(
-        &mut self,
-        value: Value,
-        ty: &CType,
-        cases: &[(i128, BlockId)],
-        otherwise: BlockId,
-    ) {
-        if cases.len() > CASES_IN_A_ROW {
-            let (below, rest) = cases.split_at(cases.len() / 2);
-            let (low, high) = (self.builder.create_block(), self.builder.create_block());
-            let cc = if ty.is_unsigned() {
-                CondCode::Ult
-            } else {
-                CondCode::Slt
-            };
-            let pivot = self.case_value(rest[0].0, ty);
-            let is_below = self.builder.icmp(cc, value, pivot);
-            self.builder.branch(is_below, low, high, &[], &[]);
-            for (block, half) in [(low, below), (high, rest)] {
-                self.builder.seal_block(block);
-                self.builder.set_block(block);
-                self.dispatch(value, ty, half, otherwise);
-            }
-            return;
-        }
-        for &(case, block) in cases {
-            let next = self.builder.create_block();
-            let case = self.case_value(case, ty);
-            let is_case = self.builder.icmp(CondCode::Eq, value, case);
-            self.builder.branch(is_case, block, next, &[], &[]);
-            self.builder.seal_block(next);
-            self.builder.set_block(next);
-        }
-        self.builder.jump(otherwise, &[]);
-    }
-
-    fn case_value(&mut self, case: i128, ty: &CType) -> Value {
-        self.int_constant(&IntConst {
-            bits: case as i64,
-            ty: ty.clone(),
-        })
     }
 
     pub(super) fn compile_case(&mut self, value: Option<i64>, span: Span) -> Result<(), TinyErr> {

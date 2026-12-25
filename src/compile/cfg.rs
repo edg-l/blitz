@@ -532,23 +532,26 @@ pub(super) fn commit_terminator_arg_vregs(
         // A `Ret`'s value is not a block argument, but it is resolved with the
         // same two answers in the same order: a parameter of this block whose
         // VReg linearization minted fresh is not in the snapshot, which predates
-        // it. The blocks that end in a `Ret` have no successors, so the back-edge
-        // half of `overrides` is empty for them and this sees the fresh-parameter
-        // half alone.
-        if let EffectfulOp::Ret { vals, .. } = term {
-            for val in vals {
-                let canon = egraph.unionfind.find_immutable(val.class());
-                let vreg = overrides
-                    .get(&canon)
-                    .copied()
-                    .or_else(|| snapshot.lookup(canon, exit_point))
-                    .ok_or_else(|| {
-                        format!(
-                            "block {block_idx}: Ret value class {canon:?} has no VReg at block exit"
-                        )
-                    })?;
-                *val = EffOperand::Committed { class: canon, vreg };
-            }
+        // it. A block that ends in a `Ret` or a `Switch` passes no arguments on, so
+        // the back-edge half of `overrides` is empty for it and this sees the
+        // fresh-parameter half alone. The index of a `Switch` is read the same way.
+        let read = match term {
+            EffectfulOp::Ret { vals, .. } => vals.as_mut_slice(),
+            EffectfulOp::Switch { index, .. } => std::slice::from_mut(index),
+            _ => &mut [],
+        };
+        for val in read {
+            let canon = egraph.unionfind.find_immutable(val.class());
+            let vreg = overrides
+                .get(&canon)
+                .copied()
+                .or_else(|| snapshot.lookup(canon, exit_point))
+                .ok_or_else(|| {
+                    format!(
+                        "block {block_idx}: {canon:?}, which its terminator reads, has no VReg at block exit"
+                    )
+                })?;
+            *val = EffOperand::Committed { class: canon, vreg };
         }
     }
     Ok(())

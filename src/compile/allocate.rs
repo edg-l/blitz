@@ -39,6 +39,7 @@ struct FixedInputs {
     call_arg_precolors: Vec<(VReg, Reg)>,
     call_args: CallArgVRegs,
     cfg_succs: Vec<smallvec::SmallVec<[usize; 2]>>,
+    terminator_reads: Vec<bool>,
     loop_depths: BTreeMap<VReg, u32>,
 }
 
@@ -102,6 +103,17 @@ pub(super) fn allocate(st: &mut FnState) -> Result<Allocated, CompileError> {
         call_arg_precolors: call_precolors(func),
         call_args: call_arg_vregs(func),
         cfg_succs: cfg::successor_indices(func),
+        terminator_reads: func
+            .blocks
+            .iter()
+            .map(|block| {
+                let terminator = block.ops.last();
+                matches!(
+                    terminator,
+                    Some(EffectfulOp::Ret { .. } | EffectfulOp::Switch { .. })
+                )
+            })
+            .collect(),
         loop_depths: cfg::compute_loop_depths(func, &st.schedules),
     };
     split_stack_arguments(st, &mut fixed.call_args);
@@ -156,6 +168,8 @@ fn run_allocator(
         func_name: &st.func.name,
         schedules: &st.schedules,
         cfg_succs: &fixed.cfg_succs,
+        terminator_reads: &fixed.terminator_reads,
+        calls_returning_twice: st.func.calls_returning_twice,
         param_vregs: &fixed.param_vregs,
         arg_locs: &st.arg_locs,
         call_arg_precolors: &fixed.call_arg_precolors,

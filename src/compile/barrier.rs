@@ -261,7 +261,10 @@ pub(crate) fn role_operand_count(op: &EffectfulOp) -> usize {
         EffectfulOp::Load { addr, .. } => address_role_count(addr),
         EffectfulOp::Store { addr, .. } => address_role_count(addr) + 1,
         EffectfulOp::Sync { .. } | EffectfulOp::Call { .. } => op.reads().len(),
-        EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => 0,
+        EffectfulOp::Branch { .. }
+        | EffectfulOp::Jump { .. }
+        | EffectfulOp::Switch { .. }
+        | EffectfulOp::Ret { .. } => 0,
     }
 }
 
@@ -493,7 +496,11 @@ fn defining_inst<'a>(
         .unwrap_or_else(|| panic!("no instruction defines {vreg:?}, the result {result:?}"))
 }
 
-/// The successor edges a terminator has, each with the arguments it passes.
+/// What the edges of a `Switch` pass.
+static NO_ARGS: TermArgs = TermArgs::Classes(Vec::new());
+
+/// The successor edges a terminator has, each with the arguments it passes. Several entries of
+/// a `Switch` that lead to one block are one edge.
 pub(crate) fn terminator_edges(terminator: &EffectfulOp) -> SmallVec<[(BlockId, &TermArgs); 2]> {
     match terminator {
         EffectfulOp::Jump { target, args } => smallvec![(*target, args)],
@@ -504,11 +511,16 @@ pub(crate) fn terminator_edges(terminator: &EffectfulOp) -> SmallVec<[(BlockId, 
             false_args,
             ..
         } => smallvec![(*bb_true, true_args), (*bb_false, false_args)],
+        EffectfulOp::Switch { targets, .. } => {
+            let mut seen = BTreeSet::new();
+            let distinct = targets.iter().filter(|&&target| seen.insert(target));
+            distinct.map(|&target| (target, &NO_ARGS)).collect()
+        }
         _ => SmallVec::new(),
     }
 }
 
-/// The successor edges a terminator has, mutably.
+/// The successor edges that can pass arguments, mutably. Those of a `Switch` cannot.
 pub(crate) fn terminator_edges_mut(
     terminator: &mut EffectfulOp,
 ) -> SmallVec<[(BlockId, &mut TermArgs); 2]> {
@@ -528,7 +540,7 @@ pub(crate) fn terminator_edges_mut(
 /// The `(successor, parameter index)` each terminator argument feeds, in the
 /// argument numbering [`append_terminator_args`] defines.
 ///
-/// A `Ret`'s value feeds no parameter, so a `Ret` yields nothing.
+/// A `Ret`'s value and a `Switch`'s index feed no parameter, so those yield nothing.
 pub(crate) fn terminator_arg_destinations(terminator: &EffectfulOp) -> Vec<(BlockId, u32)> {
     terminator_edges(terminator)
         .into_iter()
@@ -555,7 +567,7 @@ pub(crate) fn terminator_arg_classes(terminator: &EffectfulOp) -> Vec<ClassId> {
 ///
 /// This is where the argument numbering every pass indexes by is defined: one
 /// flat sequence per terminator, a Jump's args, then a Branch's `true_args`
-/// followed by its `false_args`, or a Ret's values.
+/// followed by its `false_args`, a Switch's index, or a Ret's values.
 ///
 /// ONE OP CARRYING ALL ARGUMENTS, not one op per argument. Lowering emits an
 /// edge's phi copies as a parallel copy (`sequentialize_copies`), which really
@@ -601,6 +613,10 @@ pub(super) fn append_terminator_args(
                 })?;
                 operands.extend(committed.iter().map(|a| a.vreg));
             }
+        }
+        EffectfulOp::Switch { index, .. } => {
+            let vreg = index.vreg();
+            operands.push(vreg.ok_or("the index of a Switch was never committed to a VReg")?);
         }
         EffectfulOp::Ret { vals, .. } => {
             // A value with no VReg has nothing for the return move to read.
@@ -702,8 +718,7 @@ pub(crate) fn terminator_arg_operands(schedule: &[ScheduledInst]) -> Vec<(u32, V
 /// What each block's terminator consumes, per block index.
 ///
 /// `Op::TerminatorArgs` is the record of that: a Jump's and a Branch's
-/// arguments and a `Ret`'s value alike, since [`terminator_arg_classes`]
-/// numbers all three the same way. Every pass that rewrites an operand rewrites
+/// arguments, a `Switch`'s index and a `Ret`'s value alike. Every pass that rewrites an operand rewrites
 /// it there -- the splitter routes an argument through a slot and drops it, the
 /// allocator's spill loop rematerializes one and renames it -- so the set is a
 /// function of the schedules at the moment it is asked, and asking it of a

@@ -182,6 +182,7 @@ fn reg_dead_from(insts: &[MachInst], start: usize, reg: Reg) -> bool {
                 | MachInst::CallIndirect { .. }
                 | MachInst::Jmp { .. }
                 | MachInst::Jcc { .. }
+                | MachInst::TableJmp { .. }
                 | MachInst::Ret
         ) {
             return false;

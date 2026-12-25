@@ -4,7 +4,7 @@ use super::cfg::{block_id_to_idx, successor_ids};
 use super::licm::ExtraRoots;
 use crate::egraph::egraph::EGraph;
 use crate::egraph::extract::ExtractionResult;
-use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp};
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 
@@ -84,6 +84,19 @@ pub(super) fn fold_constant_branches(
         let Some(terminator) = block.ops.last_mut() else {
             continue;
         };
+
+        if let EffectfulOp::Switch { index, targets, .. } = terminator
+            && let Some((index, _)) = egraph.get_constant(index.class())
+        {
+            // Out of range only in code that never runs.
+            let target = usize::try_from(index).ok().and_then(|at| targets.get(at));
+            *terminator = EffectfulOp::Jump {
+                target: *target.unwrap_or(&targets[0]),
+                args: TermArgs::default(),
+            };
+            folded += 1;
+            continue;
+        }
 
         if let EffectfulOp::Branch {
             cond,
@@ -192,6 +205,7 @@ fn collect_consumed_class_ids(
                 EffectfulOp::Jump { args, .. } => {
                     seeds.extend(args.expect_classes().iter().copied());
                 }
+                EffectfulOp::Switch { index, .. } => seeds.push(index.class()),
                 EffectfulOp::Ret { vals, .. } => seeds.extend(vals.iter().map(EffOperand::class)),
             }
         }
@@ -299,6 +313,7 @@ pub(super) fn pure_functions(functions: &[Function]) -> BTreeSet<String> {
                 EffectfulOp::Load { .. }
                 | EffectfulOp::Branch { .. }
                 | EffectfulOp::Jump { .. }
+                | EffectfulOp::Switch { .. }
                 | EffectfulOp::Ret { .. } => false,
             });
             if impure {

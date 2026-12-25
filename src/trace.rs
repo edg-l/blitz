@@ -619,7 +619,7 @@ pub fn classify_copies(
     let boundaries: BTreeSet<usize> = insts
         .iter()
         .enumerate()
-        .filter(|(_, i)| matches!(i, MachInst::Jmp { .. } | MachInst::Jcc { .. }))
+        .filter(|(_, i)| !i.jump_targets().is_empty())
         .map(|(i, _)| i)
         .chain(label_positions.values().copied())
         .collect();

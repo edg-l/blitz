@@ -1,0 +1,14 @@
+A pair half that another block reads shares its slot with that block's values.
+check: bash tests/lit/run_diff.sh
+
+--- a/src/regalloc/fast.rs
++++ b/src/regalloc/fast.rs
+@@ -110,7 +110,7 @@ impl<'a> SlotPool<'a> {
+             if matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1))
+                 && kept.contains(&inst.dst)
+             {
+-                kept.extend(inst.operands.first());
++                
+             }
+         }
+         SlotPool {

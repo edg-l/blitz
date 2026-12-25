@@ -323,7 +323,7 @@ impl FunctionBuilder {
     }
 
     /// Return the result type of `val` by inspecting its e-class.
-    fn type_of(&self, val: Value) -> Type {
+    pub(super) fn type_of(&self, val: Value) -> Type {
         let canon = self.egraph.unionfind.find_immutable(val.0);
         self.egraph.class(canon).ty.clone()
     }
@@ -1080,13 +1080,7 @@ impl FunctionBuilder {
         };
         let (cond, cc) = self.canonical_flags(cc, cond);
         let line = self.egraph.line;
-        let block = self.current_block_mut();
-        assert!(
-            !block.terminated,
-            "block {} already has a terminator",
-            block.id
-        );
-        block.ops.push(EffectfulOp::Branch {
+        self.terminate(EffectfulOp::Branch {
             line,
             cond: EffOperand::Class(cond.0),
             cc,
@@ -1095,7 +1089,6 @@ impl FunctionBuilder {
             true_args: TermArgs::classes(true_args.iter().map(|v| v.0)),
             false_args: TermArgs::classes(false_args.iter().map(|v| v.0)),
         });
-        block.terminated = true;
 
         // Record predecessor edges.
         self.predecessors
@@ -1114,17 +1107,10 @@ impl FunctionBuilder {
     /// at `finalize()` time (deferred to support the SSA variable API).
     pub fn jump(&mut self, target: BlockId, args: &[Value]) {
         let current = self.current_block.expect("no current block set");
-        let block = self.current_block_mut();
-        assert!(
-            !block.terminated,
-            "block {} already has a terminator",
-            block.id
-        );
-        block.ops.push(EffectfulOp::Jump {
+        self.terminate(EffectfulOp::Jump {
             target,
             args: TermArgs::classes(args.iter().map(|v| v.0)),
         });
-        block.terminated = true;
 
         // Record predecessor edge.
         self.predecessors
@@ -1145,17 +1131,35 @@ impl FunctionBuilder {
     /// Panics if the block is already terminated.
     pub fn ret_values(&mut self, vals: &[Value]) {
         let line = self.egraph.line;
+        self.terminate(EffectfulOp::Ret {
+            line,
+            vals: vals.iter().map(|v| EffOperand::Class(v.0)).collect(),
+        });
+    }
+
+    /// Ends the current block with an op whose edges the caller records.
+    pub(crate) fn terminate(&mut self, terminator: EffectfulOp) {
         let block = self.current_block_mut();
         assert!(
             !block.terminated,
             "block {} already has a terminator",
             block.id
         );
-        block.ops.push(EffectfulOp::Ret {
-            line,
-            vals: vals.iter().map(|v| EffOperand::Class(v.0)).collect(),
-        });
+        block.ops.push(terminator);
         block.terminated = true;
+    }
+
+    /// The line that what is built now is for.
+    pub(crate) fn current_line(&self) -> Line {
+        self.egraph.line
+    }
+
+    /// Records the current block as the one way into `target`, by a [`EffectfulOp::Switch`].
+    pub(crate) fn enter_only_from_here(&mut self, target: BlockId) {
+        let current = self.current_block.expect("no current block set");
+        self.predecessors
+            .insert(target, vec![(current, PredEdge::Switch)]);
+        self.seal_block(target);
     }
 
     // ── Finalize ──────────────────────────────────────────────────────────────

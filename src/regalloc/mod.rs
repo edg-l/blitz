@@ -86,6 +86,12 @@ pub struct AllocRequest<'a> {
     /// Each block's instructions in emission order, by block index.
     pub schedules: &'a [Vec<ScheduledInst>],
     pub cfg_succs: &'a [smallvec::SmallVec<[usize; 2]>],
+    /// Whether each block's terminator itself reads what `Op::TerminatorArgs` names, as a
+    /// `Ret` and a `Switch` do. The copies on the edges of any other read it.
+    pub terminator_reads: &'a [bool],
+    /// Whether a call in the function can return again after what follows it has run, as
+    /// `setjmp` does.
+    pub calls_returning_twice: bool,
     /// The parameters pinned to the register the ABI passes them in.
     pub param_vregs: &'a [(VReg, Reg)],
     /// Where the ABI puts each parameter.

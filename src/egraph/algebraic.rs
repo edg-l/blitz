@@ -155,10 +155,13 @@ fn select_of_zero_test(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 
 // ── Identity rules ────────────────────────────────────────────────────────────
 
-/// `Add/Or/Xor(a, 0) = a`, `Mul(a, 1) = a`, `And(a, -1) = a`, in either operand order.
+/// `Add/Or/Xor(a, 0) = a`, `Mul(a, 1) = a`, `And(a, -1) = a`, in either operand order, and
+/// `Shl/Shr/Sar(a, 0) = a`.
 fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let is_shift = matches!(snap.op, Op::Pure(PureOp::Shl | PureOp::Shr | PureOp::Sar));
     let neutral = match &snap.op {
         Op::Pure(PureOp::Add | PureOp::Or | PureOp::Xor) => 0,
+        _ if is_shift => 0,
         Op::Pure(PureOp::Mul) => 1,
         Op::Pure(PureOp::And) => -1,
         _ => return smallvec![],
@@ -171,7 +174,7 @@ fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     if is_constant(egraph, rhs, neutral) {
         equal.push(lhs);
     }
-    if is_constant(egraph, lhs, neutral) {
+    if !is_shift && is_constant(egraph, lhs, neutral) {
         equal.push(rhs);
     }
     equal
@@ -845,6 +848,26 @@ mod tests {
         let result = add(&mut g, x, zero);
         g.rebuild();
         assert_eq!(g.find(result), g.find(x));
+    }
+
+    #[test]
+    fn a_shift_by_zero_is_its_operand_and_a_shifted_zero_is_not_the_count() {
+        for op in [PureOp::Shl, PureOp::Shr, PureOp::Sar] {
+            let mut g = EGraph::with_rules();
+            let param = |g: &mut EGraph, n| {
+                g.add(ENode {
+                    op: Op::Pure(PureOp::Param(n, Type::I64)),
+                    children: smallvec![],
+                })
+            };
+            let (x, count) = (param(&mut g, 0), param(&mut g, 1));
+            let zero = iconst(&mut g, 0, Type::I64);
+            let by_zero = g.add_op(op.clone(), &[x, zero]);
+            let of_zero = g.add_op(op, &[zero, count]);
+            g.rebuild();
+            assert_eq!(g.find(by_zero), g.find(x));
+            assert_ne!(g.find(of_zero), g.find(count));
+        }
     }
 
     // Mul(x, 0) merges with Iconst(0)

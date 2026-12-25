@@ -104,6 +104,7 @@ fn acts(inst: &MachInst) -> bool {
             inst,
             MachInst::Jmp { .. }
                 | MachInst::Jcc { .. }
+                | MachInst::TableJmp { .. }
                 | MachInst::Ret
                 | MachInst::TailCallDirect { .. }
                 | MachInst::TailCallIndirect { .. }

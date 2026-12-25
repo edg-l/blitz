@@ -481,6 +481,16 @@ pub enum EffectfulOp {
     /// Unconditional jump to `target` with block arguments.
     Jump { target: BlockId, args: TermArgs },
 
+    /// Go to `targets[index]`, through a table of their addresses.
+    ///
+    /// `index` is an `I64` below `targets.len()`: whoever builds this has checked it. The
+    /// edges pass no arguments, so a target has no parameters.
+    Switch {
+        index: EffOperand,
+        targets: Vec<BlockId>,
+        line: Line,
+    },
+
     /// Return from the function, with a value for each of its return types.
     Ret {
         vals: Vec<EffOperand>,
@@ -535,6 +545,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids().for_each(&mut f),
+            EffectfulOp::Switch { index, .. } => f(index.class()),
             EffectfulOp::Ret { vals, .. } => vals.iter().for_each(|v| f(v.class())),
         }
     }
@@ -585,6 +596,7 @@ impl EffectfulOp {
                 }
             }
             EffectfulOp::Jump { args, .. } => args.class_ids_mut().for_each(&mut f),
+            EffectfulOp::Switch { index, .. } => f(index.class_mut()),
             EffectfulOp::Ret { vals, .. } => vals.iter_mut().for_each(|v| f(v.class_mut())),
         }
     }
@@ -600,9 +612,10 @@ impl EffectfulOp {
             EffectfulOp::Store { addr, val, .. } => smallvec![addr, val],
             EffectfulOp::Sync { args, .. } => args.iter().collect(),
             EffectfulOp::Call { callee, args, .. } => args.iter().chain(callee.value()).collect(),
-            EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
-                smallvec![]
-            }
+            EffectfulOp::Branch { .. }
+            | EffectfulOp::Jump { .. }
+            | EffectfulOp::Switch { .. }
+            | EffectfulOp::Ret { .. } => smallvec![],
         }
     }
 
@@ -617,6 +630,7 @@ impl EffectfulOp {
             EffectfulOp::Store { .. }
             | EffectfulOp::Branch { .. }
             | EffectfulOp::Jump { .. }
+            | EffectfulOp::Switch { .. }
             | EffectfulOp::Ret { .. } => &[],
         }
     }
@@ -631,6 +645,7 @@ impl EffectfulOp {
                 f(bb_false);
             }
             EffectfulOp::Jump { target, .. } => f(target),
+            EffectfulOp::Switch { targets, .. } => targets.iter_mut().for_each(f),
             EffectfulOp::Load { .. }
             | EffectfulOp::Store { .. }
             | EffectfulOp::Sync { .. }
@@ -648,6 +663,7 @@ impl EffectfulOp {
             | EffectfulOp::Sync { line, .. }
             | EffectfulOp::Call { line, .. }
             | EffectfulOp::Branch { line, .. }
+            | EffectfulOp::Switch { line, .. }
             | EffectfulOp::Ret { line, .. } => *line,
             EffectfulOp::Jump { .. } => Line::NONE,
         }
@@ -660,6 +676,7 @@ impl EffectfulOp {
             | EffectfulOp::Sync { line, .. }
             | EffectfulOp::Call { line, .. }
             | EffectfulOp::Branch { line, .. }
+            | EffectfulOp::Switch { line, .. }
             | EffectfulOp::Ret { line, .. } => Some(line),
             EffectfulOp::Jump { .. } => None,
         }
@@ -681,7 +698,10 @@ impl EffectfulOp {
     pub fn is_terminator(&self) -> bool {
         matches!(
             self,
-            EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. }
+            EffectfulOp::Branch { .. }
+                | EffectfulOp::Jump { .. }
+                | EffectfulOp::Switch { .. }
+                | EffectfulOp::Ret { .. }
         )
     }
 

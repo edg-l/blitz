@@ -74,7 +74,7 @@ add:
 A block is created with `create_block()`, or `create_block_with_params(&[types])`
 when it needs to receive values; the second form hands back a `Value` per
 parameter. `set_block(id)` chooses where subsequent ops are appended. Each block
-ends with exactly one terminator: `jump`, `branch` or `ret`.
+ends with exactly one terminator: `jump`, `branch`, `switch` or `ret`.
 
 Both `jump` and `branch` carry the arguments for their targets, which is where
 a phi would otherwise go. A loop is then just a block that jumps back to itself
@@ -121,6 +121,30 @@ let func = b.finalize()?;
 
 `sum_to(100)` returns 5050. Note that nothing here mentions a register or a
 stack slot, and the loop-carried values are ordinary parameters.
+
+### One of many blocks
+
+`switch` goes to the block of the case that an integer equals, or to a default. Its targets
+take no arguments:
+
+```rust
+# use blitzgen::ir::builder::FunctionBuilder;
+# use blitzgen::ir::types::Type;
+let mut b = FunctionBuilder::new("days_in", &[Type::I32], &[Type::I32]);
+let month = b.params()[0];
+let (short, shorter, long) = (b.create_block(), b.create_block(), b.create_block());
+b.switch(month, &[(2, shorter), (4, short), (6, short), (9, short), (11, short)], long);
+for (block, days) in [(short, 30), (shorter, 28), (long, 31)] {
+    b.set_block(block);
+    let days = b.iconst(days, Type::I32);
+    b.ret(Some(days));
+}
+let func = b.finalize()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Eight or more cases that lie close together become a jump through a table of addresses.
+Fewer, or cases far apart, are found by comparing.
 
 ### Variables, if you would rather not place parameters
 

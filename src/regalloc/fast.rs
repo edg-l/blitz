@@ -12,7 +12,8 @@
 //! 2. **Locals at fixed frame offsets is what debug info describes**, which is
 //!    the shape `-O0` wants once DWARF exists.
 //!
-//! **The model.** Every value gets a slot. Before each instruction its operands
+//! **The model.** Every value gets a slot, which values of other blocks share when only one
+//! block names each of them ([`SlotPool`]). Before each instruction its operands
 //! are loaded into fresh VRegs, the instruction writes another fresh VReg, and
 //! that is stored back. Nothing is held across an instruction, so no live range
 //! is longer than one expansion and the same handful of registers serves the
@@ -72,10 +73,74 @@ use super::{
     class_of, first_unused_vreg, slot_bytes,
 };
 
+/// Hands out the slots, and gives one slot to values that are never there at once.
+///
+/// A value that only one block names is dead outside of it, so its slot serves another value
+/// in every other block. That needs no liveness, and it keeps the frame of a function with
+/// thousands of values small enough to recurse with.
+struct SlotPool<'a> {
+    slots: &'a mut SlotAllocator,
+    /// The values that keep a slot to themselves.
+    kept: BTreeSet<VReg>,
+    /// Whether every value does. A call that returns twice resumes its block after others
+    /// have run, which would have written over what the block still reads.
+    keep_all: bool,
+    /// The slots that blocks share, by their width in bytes.
+    shared: BTreeMap<u32, Vec<u32>>,
+    /// How many of those each block has taken.
+    taken: BTreeMap<(usize, u32), usize>,
+}
+
+impl<'a> SlotPool<'a> {
+    fn new(request: &AllocRequest, slots: &'a mut SlotAllocator) -> Self {
+        let params = request.block_params.iter().flat_map(VRegSet::iter);
+        let mut kept: BTreeSet<VReg> = params.map(|v| VReg(v as u32)).collect();
+        let mut named_in: BTreeMap<VReg, usize> = BTreeMap::new();
+        for (block, insts) in request.schedules.iter().enumerate() {
+            for inst in insts {
+                for &v in inst.operands.iter().chain([&inst.dst]) {
+                    if *named_in.entry(v).or_insert(block) != block {
+                        kept.insert(v);
+                    }
+                }
+            }
+        }
+        // What produces a pair writes the slots of its halves.
+        for inst in request.schedules.iter().flatten() {
+            if matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1))
+                && kept.contains(&inst.dst)
+            {
+                kept.extend(inst.operands.first());
+            }
+        }
+        SlotPool {
+            slots,
+            kept,
+            keep_all: request.calls_returning_twice,
+            shared: BTreeMap::new(),
+            taken: BTreeMap::new(),
+        }
+    }
+
+    /// A slot of `bytes` for `value`, which `block` writes.
+    fn claim(&mut self, value: VReg, block: usize, bytes: u32) -> u32 {
+        if self.keep_all || self.kept.contains(&value) {
+            return self.slots.alloc_bytes(SlotOwner::Allocator, bytes);
+        }
+        let shared = self.shared.entry(bytes).or_default();
+        let taken = self.taken.entry((block, bytes)).or_default();
+        if *taken == shared.len() {
+            shared.push(self.slots.alloc_bytes(SlotOwner::Allocator, bytes));
+        }
+        *taken += 1;
+        shared[*taken - 1]
+    }
+}
+
 /// Where every value of the function lives, and what the scratch VRegs minted
 /// to move it resolve to.
 struct Frame<'a> {
-    /// One slot per value. Flags-class VRegs are absent: EFLAGS is in no
+    /// The slot of each value. Flags-class VRegs are absent: EFLAGS is in no
     /// register file and no store can reach it.
     slot: BTreeMap<VReg, u32>,
     /// The ABI register a value must occupy where it is read, from function
@@ -135,6 +200,7 @@ pub fn allocate_fast(
         func_name,
         schedules: block_schedules,
         cfg_succs,
+        terminator_reads,
         arg_locs,
         block_params,
         ..
@@ -156,16 +222,17 @@ pub fn allocate_fast(
         emitted_pair: BTreeMap::new(),
     };
 
+    let mut pool = SlotPool::new(request, slots);
     // A pair VReg holds neither of the halves it names, so it gets one slot per
     // projected half rather than one of its own.
-    let pairs = plan_pairs(block_schedules, &mut frame, slots, &classes);
+    let pairs = plan_pairs(block_schedules, &mut frame, &mut pool, &classes);
 
     // Every value that is defined gets a slot, and so does every block
     // parameter -- a parameter is written by the phi copies on its edges rather
     // than by an instruction, so there is no definition in the block to find.
     // Flags are excluded: `RegClass::Flags` is EFLAGS, which no store reaches
     // and which the colouring allocator also leaves without a register.
-    for insts in block_schedules {
+    for (block_idx, insts) in block_schedules.iter().enumerate() {
         for inst in insts {
             if inst.op.has_no_result()
                 || inst.op.produces_flags()
@@ -174,14 +241,14 @@ pub fn allocate_fast(
             {
                 continue;
             }
-            claim_slot(&mut frame, slots, inst.dst);
+            claim_slot(&mut frame, &mut pool, inst.dst, block_idx);
         }
     }
-    for params in block_params {
+    for (block_idx, params) in block_params.iter().enumerate() {
         for v in params.iter() {
             let v = VReg(v as u32);
             if !is_flags(&classes, v) {
-                claim_slot(&mut frame, slots, v);
+                claim_slot(&mut frame, &mut pool, v, block_idx);
             }
         }
     }
@@ -198,13 +265,11 @@ pub fn allocate_fast(
 
     let mut out: Vec<Vec<ScheduledInst>> = Vec::with_capacity(block_schedules.len());
     for (block_idx, insts) in block_schedules.iter().enumerate() {
-        // A block with no successors ends in `Ret`, and `Op::TerminatorArgs`
-        // there names the returned value, which the return-register move reads
-        // out of a register. Everywhere else it names the arguments of a jump or
+        // `Op::TerminatorArgs` names what a `Ret` returns or a `Switch` goes by, which is
+        // read out of a register. Everywhere else it names the arguments of a jump or
         // a branch, which phi copies read out of their slots -- so those are
         // left in their slots, and a block with more parameters than the machine
         // has registers costs no registers at all.
-        let returns = cfg_succs.get(block_idx).is_none_or(|s| s.is_empty());
         // The parameters of every block this one jumps to. An argument naming
         // one of them is the rotation a back edge can write -- see
         // `pass_through_terminator_args`.
@@ -243,14 +308,16 @@ pub fn allocate_fast(
             expand(inst, &mut block, &mut frame, &ctx)?;
         }
         for inst in insts.iter().filter(|i| !is_param(i)) {
-            if !returns && matches!(inst.op, Op::Pseudo(PseudoOp::TerminatorArgs(_))) {
+            if !terminator_reads[block_idx]
+                && matches!(inst.op, Op::Pseudo(PseudoOp::TerminatorArgs(_)))
+            {
                 pass_through_terminator_args(
                     inst,
                     &mut block,
                     &mut frame,
                     &ctx,
                     &successor_params,
-                    slots,
+                    (&mut pool, block_idx),
                 )?;
                 continue;
             }
@@ -375,7 +442,7 @@ struct Pairs {
 fn plan_pairs(
     block_schedules: &[Vec<ScheduledInst>],
     frame: &mut Frame<'_>,
-    slots: &mut SlotAllocator,
+    pool: &mut SlotPool,
     classes: &BTreeMap<VReg, RegClass>,
 ) -> Pairs {
     let produced: BTreeSet<VReg> = block_schedules
@@ -388,7 +455,9 @@ fn plan_pairs(
     let mut halves: BTreeMap<VReg, Vec<Projected>> = BTreeMap::new();
     let mut slot_of: BTreeMap<(VReg, u8), u32> = BTreeMap::new();
     let mut projections = BTreeSet::new();
-    for inst in block_schedules.iter().flatten() {
+    let insts = (0..).zip(block_schedules);
+    let insts = insts.flat_map(|(block, insts)| insts.iter().map(move |inst| (block, inst)));
+    for (block_idx, inst) in insts {
         let half = match inst.op {
             Op::Pure(PureOp::Proj0) => PureOp::Proj0,
             Op::Pure(PureOp::Proj1) => PureOp::Proj1,
@@ -407,7 +476,7 @@ fn plan_pairs(
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => {
                 let bytes = slot_bytes(inst.dst, frame.types);
-                let slot = *e.insert(slots.alloc_bytes(SlotOwner::Allocator, bytes));
+                let slot = *e.insert(pool.claim(pair, block_idx, bytes));
                 halves
                     .entry(pair)
                     .or_default()
@@ -430,12 +499,13 @@ fn plan_pairs(
     }
 }
 
-fn claim_slot(frame: &mut Frame, slots: &mut SlotAllocator, v: VReg) {
+/// Gives `v`, which `block` writes, a slot unless it has one.
+fn claim_slot(frame: &mut Frame, pool: &mut SlotPool, v: VReg, block: usize) {
     let bytes = slot_bytes(v, frame.types);
     frame
         .slot
         .entry(v)
-        .or_insert_with(|| slots.alloc_bytes(SlotOwner::Allocator, bytes));
+        .or_insert_with(|| pool.claim(v, block, bytes));
 }
 
 /// A jump's or a branch's arguments, named where they already are.
@@ -457,7 +527,7 @@ fn pass_through_terminator_args(
     frame: &mut Frame<'_>,
     ctx: &Ctx<'_>,
     successor_params: &VRegSet,
-    slots: &mut SlotAllocator,
+    (pool, block_idx): (&mut SlotPool, usize),
 ) -> Result<(), String> {
     let mut args = Vec::with_capacity(inst.operands.len());
     for &op in &inst.operands {
@@ -484,7 +554,7 @@ fn pass_through_terminator_args(
             line: Line::NONE,
         });
         let shadow = frame.fresh_like(op);
-        let shadow_slot = slots.alloc_bytes(SlotOwner::Allocator, slot_bytes(shadow, frame.types));
+        let shadow_slot = pool.claim(shadow, block_idx, slot_bytes(shadow, frame.types));
         frame
             .assignment
             .insert(shadow, Assignment::Slot(shadow_slot));
@@ -785,4 +855,32 @@ fn expand_pair(
         out.push(frame.store(half, slot, class));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pool for one value named in blocks 0 and 1, and two that are named only in one each.
+    fn claims(keep_all: bool) -> [u32; 4] {
+        let mut slots = SlotAllocator::new();
+        let mut pool = SlotPool {
+            slots: &mut slots,
+            kept: [VReg(0)].into(),
+            keep_all,
+            shared: BTreeMap::new(),
+            taken: BTreeMap::new(),
+        };
+        [(0, 0), (1, 0), (2, 0), (3, 1)].map(|(value, block)| pool.claim(VReg(value), block, 8))
+    }
+
+    #[test]
+    fn a_slot_serves_one_value_in_each_block() {
+        assert_eq!(claims(false), [0, 1, 2, 1]);
+    }
+
+    #[test]
+    fn no_slot_is_shared_under_a_call_that_returns_twice() {
+        assert_eq!(claims(true), [0, 1, 2, 3]);
+    }
 }

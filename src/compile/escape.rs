@@ -46,6 +46,7 @@ pub(super) fn escaped_slots(func: &Function, egraph: &EGraph) -> BTreeSet<u32> {
             EffectfulOp::Load { .. }
             | EffectfulOp::Branch { .. }
             | EffectfulOp::Jump { .. }
+            | EffectfulOp::Switch { .. }
             | EffectfulOp::Ret { .. } => {}
         }
     }

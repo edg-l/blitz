@@ -428,6 +428,7 @@ fn steering_classes(
                 EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
                     roots.push(addr.class());
                 }
+                EffectfulOp::Switch { index, .. } => roots.push(index.class()),
                 EffectfulOp::Sync { op, args, .. } if op.has_address() => {
                     roots.extend(args.first().map(EffOperand::class));
                 }

@@ -14,8 +14,8 @@ use super::BlockItem;
 ///
 /// A block is "empty" if its items contain only a single `Jmp { target }` (no phi
 /// copies, no labels). For any such block, we record `block_id -> target` and then
-/// rewrite all `Jcc` and `Jmp` instructions that point to it to jump directly to
-/// the final destination. Repeated until no changes occur (handles chains).
+/// rewrite every jump and table entry that points to it to go directly to the final
+/// destination. Repeated until no changes occur (handles chains).
 pub(super) fn thread_branches(
     block_items: &mut [Vec<BlockItem>],
     func: &Function,
@@ -64,20 +64,23 @@ pub(super) fn thread_branches(
             redirect.insert(k, dest);
         }
 
-        // Rewrite Jcc/Jmp targets in all blocks. A rewrite that lands on the
+        // Rewrite the targets in all blocks. A rewrite that lands on the
         // target the jump already had is not a change: a cycle of trampolines
         // redirects onto itself, and counting that as progress means the outer
         // loop rebuilds the same map forever.
         let mut changed = false;
         for items in block_items.iter_mut() {
             for item in items.iter_mut() {
-                if let BlockItem::Inst(MachInst::Jmp { target } | MachInst::Jcc { target, .. }, _) =
-                    item
-                    && let Some(&new_target) = redirect.get(target)
-                    && new_target != *target
-                {
-                    *target = new_target;
-                    changed = true;
+                let BlockItem::Inst(inst, _) = item else {
+                    continue;
+                };
+                for target in inst.jump_targets_mut() {
+                    if let Some(&new_target) = redirect.get(target)
+                        && new_target != *target
+                    {
+                        *target = new_target;
+                        changed = true;
+                    }
                 }
             }
         }

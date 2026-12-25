@@ -67,9 +67,10 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
 
                 // Terminators end the block; successors (or the caller) may
                 // observe the pending stores.
-                EffectfulOp::Branch { .. } | EffectfulOp::Jump { .. } | EffectfulOp::Ret { .. } => {
-                    pending.clear()
-                }
+                EffectfulOp::Branch { .. }
+                | EffectfulOp::Jump { .. }
+                | EffectfulOp::Switch { .. }
+                | EffectfulOp::Ret { .. } => pending.clear(),
             }
         }
 
