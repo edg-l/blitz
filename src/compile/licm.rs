@@ -475,7 +475,10 @@ pub(super) fn run_licm(func: &mut Function, egraph: &mut EGraph) -> ExtraRoots {
 
         let invariant_classes = find_invariant_classes(func, egraph, loop_info);
         let found = invariant_classes.len();
-        let invariant_classes = within_budget(func, egraph, loop_info, invariant_classes, trace);
+        let mut invariant_classes =
+            within_budget(func, egraph, loop_info, invariant_classes, trace);
+        // Flags do not outlive their block. What is hoisted and reads them has its own there.
+        invariant_classes.retain(|&c| egraph.class(egraph.find_immutable(c)).ty != Type::Flags);
 
         if trace {
             eprintln!(

@@ -1,0 +1,14 @@
+A difference loses its sign when the first side cancels.
+unit: a_term_of_both_sides_cancels
+
+--- a/src/egraph/algebraic.rs
++++ b/src/egraph/algebraic.rs
+@@ -267,7 +267,7 @@
+                 (None, Some(taken)) => {
+                     let ty = class_type(egraph, snap.class_id);
+                     let zero = make_iconst(egraph, 0, ty);
+-                    equal.push(egraph.add_op(PureOp::Sub, &[zero, taken]));
++                    equal.push(egraph.add_op(PureOp::Add, &[zero, taken]));
+                 }
+                 (Some(kept), Some(taken)) => {
+                     equal.push(egraph.add_op(PureOp::Sub, &[kept, taken]));

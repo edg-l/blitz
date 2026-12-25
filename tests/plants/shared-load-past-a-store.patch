@@ -1,0 +1,14 @@
+A load is shared although the round stores ahead of it.
+check: bash tests/lit/run_diff.sh vectorize_shared_load
+
+--- a/src/compile/vectorize/repeat.rs
++++ b/src/compile/vectorize/repeat.rs
+@@ -96,7 +96,7 @@
+     };
+     let mut shared = Vec::new();
+     for &(first, at) in &loads {
+-        if first_store.is_some_and(|store| store < at) {
++        if first_store.is_some_and(|store| store < at && false) {
+             continue;
+         }
+         let same =

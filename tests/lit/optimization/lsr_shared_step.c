@@ -5,9 +5,10 @@
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # spread
 // CHECK: movdqu {{xmm[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}+0x10]
-// CHECK: movdqu {{xmm[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*1
-// CHECK: movdqu {{xmm[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*1
+// CHECK: movdqu {{xmm[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*{{[18]}}
+// CHECK: movdqu {{xmm[0-9]+}},XMMWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*{{[18]}}
 // CHECK: movdqu XMMWORD PTR [{{[a-z0-9]+}}+{{[a-z0-9]+}}*1
+// CHECK: movdqu XMMWORD PTR
 // CHECK-NEXT: add
 // CHECK-NEXT: lea
 // CHECK-NEXT: cmp

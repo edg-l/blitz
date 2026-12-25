@@ -465,7 +465,11 @@ class Gen:
                 env["s"] = (env["s"] + ((k * width) & 255)) & 65535
 
     def through_pointers(self, ty, arrays, env, out):
-        """`h(a + 3, a, n, x)`: a loop over pointers that may overlap."""
+        """`h(a + 3, a, n, x)`: a loop over pointers that may overlap.
+
+        Some read one of them twice, a vector's elements apart, which is a load two vectors
+        of one round can share as long as no store comes between them.
+        """
         r = self.r
         mask = WIDTH_MASK[ty]
         count = r.choice([2, 2, 3])
@@ -478,8 +482,12 @@ class Gen:
             a = base if r.random() < 0.7 else r.choice(arrays)
             at[name] = (a, 6 + r.choice([-5, -4, -3, -2, -1, 0, 0, 1, 2, 3, 4, 5]))
         n = r.choice([0, 1, 3, 5, 8, 11, 16, 17, 19])
+        lanes = {"int": 4, "short": 8}.get(ty)
+        apart = lanes if lanes and r.random() < 0.4 else 0
+        if apart:
+            n = min(r.choice([n, 16, 17, 19]), N - 12 - apart)
         down = r.random() < 0.25
-        step = 1 if down else r.choice([1, 1, 1, 1, 2, 3, 4])
+        step = 1 if down or apart else r.choice([1, 1, 1, 1, 2, 3, 4])
         # In 0..=30 once the offset is added: at most 11 + 18 + 1.
         values = range(n - 1, -1, -1) if down else range(0, n, step)
 
@@ -500,8 +508,27 @@ class Gen:
         total = r.random() < 0.4
         acc = {"v": env["x"]}
         statements = r.choice([1, 1, 2])
+        # `d[i] = f(d[i + 4]); q[i] = g(d[i + 4]); s += d[i]`: the element a vector on is
+        # read, then written, then read again as the next vector's own.
+        others = [a for a in arrays if a != at["d"][0]]
+        behind = bool(apart and others) and r.random() < 0.3
+        if behind:
+            at["q"] = (r.choice(others), at["q"][1])
+            total, statements = True, 3
+        # `d[i + 4] = f(d[i], d[i + 4])`: one vector may run at a time, and the next reads
+        # what it stored. The entry checks on two pointers never let a loop get that far.
+        ahead = bool(apart) and not behind and r.random() < 0.3
+        if ahead:
+            total, statements = False, 1
         for j in range(statements):
             sources = [read(r.choice(names), r.choice([0, 0, 0, 1])) for _ in range(r.choice([1, 2]))]
+            if apart and j == 0:
+                twice = "d" if ahead else r.choice(names)
+                sources = [read(twice, 0), read(twice, apart)] + sources[1:]
+            if ahead:
+                sources = sources[:2]
+            if behind:
+                sources = [read("d", 0 if j == 2 else apart)]
             k = r.randrange(1, 9)
             text = " + ".join(t for t, _ in sources) + f" * {k}"
 
@@ -518,12 +545,13 @@ class Gen:
                         acc["v"] &= bits
                 run.append(fold)
             else:
-                dest = r.choice(["d", "d", "d", names[-1]])
-                body.append(f"{dest}[{here}] = ({text}) & {mask};")
+                dest = "dq"[j] if behind else "d" if ahead else r.choice(["d", "d", "d", names[-1]])
+                past = apart if ahead else 0
+                body.append(f"{dest}[{here}{f' + {past}' if past else ''}] = ({text}) & {mask};")
 
-                def store(i, dest=dest, value=value):
+                def store(i, dest=dest, value=value, past=past):
                     a, off = at[dest]
-                    env[a][off + i] = value(i) & mask
+                    env[a][off + i + past] = value(i) & mask
                 run.append(store)
         params = ", ".join(f"{ty}* {name}" for name in names)
         fixed = r.random() < 0.3

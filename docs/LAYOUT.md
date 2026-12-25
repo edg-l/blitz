@@ -132,7 +132,7 @@ Source (C via tinyc)
     and the index-range pass; reads `PureOp`s, since all run before the rewrite
   - `vectorize/` -- Counted loops a vector at a time (`mod.rs` the driver
     and the loop's shape; `splice.rs` the vector loop put in front of the scalar
-    one; `repeat.rs` up to four copies of its body per test of the counter, in a loop of its own in front where the length is unknown;
+    one; `repeat.rs` up to four copies of its body per test of the counter, in a loop of its own in front where the length is unknown, and the loads two copies share;
     `reduce.rs` reductions; `group.rs` records and their
     lane permutations; `translate.rs` a scalar value said over lanes;
     `widen.rs` a narrow store computed in lanes twice as wide and packed;
@@ -156,7 +156,7 @@ Source (C via tinyc)
     `overlap_checks` is the vectorizer's whole legality rule: no access may
     see a later access's effect from an earlier iteration of the same window
   - `carry.rs` -- Loop-carried store-to-load forwarding: a load of what the previous iteration stored becomes a header parameter the store's value is passed into, seeded by one load in the preheader proved inside its stack slot. After LICM, before LSR. On at -O1 (`BLITZ_PASSES=-carry`)
-  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. The step is a constant or a value the loop does not change (`lsr/step.rs`). Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). In innermost loops a multiple of the counter, by a constant or such a value, that is a plain value becomes a running sum. On at -O1 (`BLITZ_PASSES=-lsr` turns it off) An address the encoding holds is carried too when that rids the loop of its counter. `lsr/exit_test.rs` moves the exit test onto a pointer, as a plan that changes nothing and a step that applies it
+  - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. The step is a constant or a value the loop does not change (`lsr/step.rs`). Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). In innermost loops a multiple of the counter, by a constant or such a value, that is a plain value becomes a running sum. On at -O1 (`BLITZ_PASSES=-lsr` turns it off) An address the encoding holds is carried too when that rids the loop of its counter. A loop that goes on where another stops starts from the pointers of that one (`start_from_pointers`). `lsr/exit_test.rs` moves the exit test onto a pointer, as a plan that changes nothing and a step that applies it
   - `accesses.rs` -- Pending memory accesses by base and offset, for forwarding and DSE
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Store-to-load and load-to-load forwarding, across blocks where every predecessor agrees. Runs first and again after SCCP

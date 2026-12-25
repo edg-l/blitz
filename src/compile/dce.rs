@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::cfg::{block_id_to_idx, successor_ids};
 use super::licm::ExtraRoots;
 use crate::egraph::egraph::EGraph;
-use crate::egraph::extract::ExtractionResult;
+use crate::egraph::extract::{ExtractedNode, ExtractionResult};
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
+use crate::ir::types::Type;
 
 /// Remove blocks not reachable from the entry block via CFG edges.
 ///
@@ -510,13 +511,46 @@ pub(super) fn run_dce2(
     // the same set that decided which loads are dead, and asks it last.
     let mut kept = ExtraRoots::new();
     for (idx, block) in func.blocks.iter().enumerate() {
-        let mut roots = roots_of.remove(&block.id).unwrap_or_default();
-        roots.retain(|&root| consumed.contains(&egraph.unionfind.find_immutable(root)));
+        let hoisted = roots_of.remove(&block.id).unwrap_or_default();
+        let roots = still_read(egraph, extraction, &consumed, hoisted);
         if !roots.is_empty() {
             kept.insert(idx, roots);
         }
     }
     kept
+}
+
+/// The values of `hoisted` that something reads, and for one that nothing reads, those of
+/// its operands that something does.
+///
+/// An index hoisted as `i * 8` is read as `i` by an address that scales it, and `i` would be
+/// computed in the loop if only `i * 8` counted as hoisted.
+fn still_read(
+    egraph: &EGraph,
+    extraction: &ExtractionResult,
+    consumed: &BTreeSet<ClassId>,
+    hoisted: Vec<ClassId>,
+) -> Vec<ClassId> {
+    let mut roots = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut left: Vec<ClassId> = hoisted.into_iter().rev().collect();
+    while let Some(root) = left.pop() {
+        let root = egraph.find_immutable(root);
+        if !seen.insert(root) {
+            continue;
+        }
+        // Flags and the pairs they come in stay in the block that computes them.
+        let stays = matches!(egraph.class(root).ty, Type::Flags | Type::Pair(..));
+        if consumed.contains(&root) && !stays {
+            roots.push(root);
+        } else if let Some(node) = extraction.choices.get(&root) {
+            // A constant or a parameter is no work to hoist.
+            let computed = |n: &ExtractedNode| !n.children.is_empty();
+            let operands = node.children.iter().copied();
+            left.extend(operands.filter(|c| extraction.choices.get(c).is_some_and(computed)));
+        }
+    }
+    roots
 }
 
 #[cfg(test)]

@@ -16,11 +16,15 @@
 //! once a round, since the next round waits for the total alone. `compile::reassociate` does
 //! the same for a sum, where the wait is what limits the loop. It cannot see that a compare
 //! and a blend are one operation.
+//!
+//! Where two loads are one vector apart, as `a[i - 1]` and `a[i + 1]` of doubles are, a copy
+//! takes the first from what the copy before it loaded for the second ([`shared_loads`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::compile::copy_loop::{MAX_COPIED_OPS, definitions, name_results, rebuild_op};
-use crate::compile::indvar::rebuild_at_entry;
+use crate::compile::dependence::Access;
+use crate::compile::indvar::{InductionVar, rebuild_at_entry};
 use crate::egraph::EGraph;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
@@ -29,8 +33,9 @@ use crate::ir::op::{ClassId, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::Lanes;
 
+use super::group::Group;
 use super::reduce::Combine;
-use super::splice::{block_params, enter_instead};
+use super::splice::{Spliced, block_params, enter_instead};
 
 /// The most vectors done per test. Eight gain another 1% to 4% on short bodies and cost 15%
 /// where a body's constants no longer fit in the registers.
@@ -40,6 +45,9 @@ const MAX_COPIES: i64 = 4;
 /// front of it when it carries no total. The copies then save the test and the jump alone:
 /// 9% of a body of two, and nothing measurable of one of five.
 const MAX_SHORT_BODY: usize = 2;
+
+/// The vectors a round of a longer body whose copies share a load.
+const SHARING_COPIES: i64 = 2;
 
 /// Returns how many copies a loop of `vectors` whole vectors takes, each of `ops`
 /// operations, or 1. The copies divide the loop, leave it at least two rounds and hold no
@@ -55,10 +63,49 @@ pub(super) fn copies(vectors: i64, ops: usize) -> i64 {
 
 /// Returns how many vectors a round a loop in front of one of unknown length does, or `None`
 /// where it is not worth its bytes. A vector takes `accesses` loads and stores and is
-/// combined into `totals` totals.
-pub(super) fn copies_in_front(accesses: usize, totals: usize) -> Option<i64> {
-    let fits = (accesses + totals) * MAX_COPIES as usize <= MAX_COPIED_OPS;
-    (fits && (totals > 0 || accesses <= MAX_SHORT_BODY)).then_some(MAX_COPIES)
+/// combined into `totals` totals. `shares` says that a copy finds one of its loads done.
+pub(super) fn copies_in_front(accesses: usize, totals: usize, shares: bool) -> Option<i64> {
+    let fits = |copies: &i64| (accesses + totals) * *copies as usize <= MAX_COPIED_OPS;
+    let many = (totals > 0 || accesses <= MAX_SHORT_BODY).then_some(MAX_COPIES);
+    let sharing = shares.then_some(SHARING_COPIES);
+    many.filter(fits).or(sharing.filter(fits))
+}
+
+/// Returns the pairs of `groups` of which the first loads, in one vector iteration, what the
+/// second loaded in the one before.
+///
+/// The first comes before every store of the body. Nothing but the stores of the iteration
+/// before is then between the two, and [`overlap_checks`] over both iterations has those
+/// miss it.
+///
+/// [`overlap_checks`]: crate::compile::dependence::overlap_checks
+pub(super) fn shared_loads(
+    groups: &[Group],
+    accesses: &[Access],
+    iv: &InductionVar,
+    per_vector: i64,
+) -> Vec<(usize, usize)> {
+    let whole_load = |g: &Group| !g.is_store && !g.gathered && !g.pair && g.fields == 1;
+    let loads = |(at, g): (usize, &Group)| whole_load(g).then(|| (at, g.position()));
+    let loads: Vec<(usize, usize)> = groups.iter().enumerate().filter_map(loads).collect();
+    let first_store = accesses.iter().position(|a| a.is_store);
+    let one_vector_on = |a: &Access, b: &Access| {
+        let ahead = b.form.as_ref()?.minus(a.form.as_ref()?)?;
+        let moved = a.per_iteration(iv)?.checked_mul(per_vector)?;
+        Some(moved != 0 && ahead.terms.is_empty() && ahead.constant == moved)
+    };
+    let mut shared = Vec::new();
+    for &(first, at) in &loads {
+        if first_store.is_some_and(|store| store < at) {
+            continue;
+        }
+        let same =
+            |&&(_, b): &&(usize, usize)| one_vector_on(&accesses[at], &accesses[b]) == Some(true);
+        if let Some(&(second, _)) = loads.iter().find(same) {
+            shared.push((first, second));
+        }
+    }
+    shared
 }
 
 /// A largest or smallest the vector loop carries.
@@ -105,15 +152,13 @@ struct Round<'a> {
     /// What the header and the body define.
     defined: BTreeSet<ClassId>,
     extremes: &'a [Extreme],
+    /// Two loaded values of the body, the first of which is the second of the round before.
+    shared: &'a [(ClassId, ClassId)],
 }
 
 impl<'a> Round<'a> {
-    fn of(
-        func: &Function,
-        egraph: &EGraph,
-        header: BlockId,
-        extremes: &'a [Extreme],
-    ) -> Option<Self> {
+    fn of(func: &Function, egraph: &EGraph, spliced: &'a Spliced) -> Option<Self> {
+        let header = spliced.header;
         let at = |id| func.blocks.iter().position(|b| b.id == id);
         let header_idx = at(header)?;
         let Some(EffectfulOp::Branch { bb_true, .. }) = func.blocks[header_idx].ops.last() else {
@@ -126,7 +171,8 @@ impl<'a> Round<'a> {
             body_idx,
             body: func.blocks[body_idx].clone(),
             defined: definitions(func, egraph, &BTreeSet::from([header_idx, body_idx]))?,
-            extremes,
+            extremes: &spliced.extremes,
+            shared: &spliced.shared,
         })
     }
 
@@ -143,6 +189,7 @@ impl<'a> Round<'a> {
         let mut now = params.to_vec();
         let mut addends: Vec<Option<Found>> = vec![None; self.extremes.len()];
         let mut uid = egraph.fresh_effect_uid();
+        let mut before: Option<BTreeMap<ClassId, ClassId>> = None;
         for _ in 0..copies {
             let mut names: BTreeMap<ClassId, ClassId> = BTreeMap::new();
             for (i, &value) in now.iter().enumerate() {
@@ -151,11 +198,23 @@ impl<'a> Round<'a> {
                 }
             }
             name_results(egraph, &self.body, &mut uid, &mut names);
+            let mut loaded = BTreeSet::new();
+            if let Some(before) = &before {
+                for (first, second) in self.shared {
+                    names.insert(*first, before[second]);
+                    loaded.insert(*first);
+                }
+            }
             let mut memo = HashMap::new();
             let mut rebuild = |egraph: &mut EGraph, c| {
                 rebuild_at_entry(egraph, c, &names, &self.defined, &mut memo)
             };
             for op in work {
+                if let EffectfulOp::Load { result, .. } = op
+                    && loaded.contains(&egraph.find_immutable(result.class()))
+                {
+                    continue;
+                }
                 let mut op = op.clone();
                 rebuild_op(egraph, &mut op, &mut rebuild)?;
                 ops.push(op);
@@ -177,6 +236,7 @@ impl<'a> Round<'a> {
                 return None;
             };
             now = args.class_ids().collect();
+            before = Some(names);
         }
         for (extreme, addend) in self.extremes.iter().zip(addends) {
             let place = extreme.position.map(|(param, _)| param);
@@ -191,16 +251,16 @@ impl<'a> Round<'a> {
     }
 }
 
-/// Makes the vector loop at `header` do the work of `copies` a round, or returns `None` and
+/// Makes the vector loop `spliced` do the work of `copies` a round, or returns `None` and
 /// leaves it as it is.
 pub(super) fn repeat(
     func: &mut Function,
     egraph: &mut EGraph,
-    header: BlockId,
-    extremes: &[Extreme],
+    spliced: &Spliced,
     copies: i64,
 ) -> Option<()> {
-    let round = Round::of(func, egraph, header, extremes)?;
+    let header = spliced.header;
+    let round = Round::of(func, egraph, spliced)?;
     let params: Option<Vec<ClassId>> = (0..round.types.len())
         .map(|i| egraph.block_param_class(header, i as u32))
         .collect();
@@ -214,16 +274,17 @@ pub(super) fn repeat(
 }
 
 /// Puts a loop that does `copies` vectors a round between the block `preheader_idx` and the
-/// vector loop at `header`. Returns its header, or `None` where nothing was changed.
+/// vector loop `spliced`. Returns its header, or `None` where nothing was changed.
 pub(super) fn in_front(
     func: &mut Function,
     egraph: &mut EGraph,
-    (preheader_idx, header): (usize, BlockId),
-    extremes: &[Extreme],
+    preheader_idx: usize,
+    spliced: &Spliced,
     test: &WideTest,
     copies: i64,
 ) -> Option<BlockId> {
-    let round = Round::of(func, egraph, header, extremes)?;
+    let header = spliced.header;
+    let round = Round::of(func, egraph, spliced)?;
     let wide = func.fresh_block_id();
     let work = func.fresh_block_id();
     let params = block_params(egraph, wide, &round.types);
@@ -291,11 +352,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_loop_goes_in_front_for_a_total_or_a_short_body() {
-        assert_eq!(copies_in_front(2, 0), Some(4));
-        assert_eq!(copies_in_front(3, 0), None);
-        assert_eq!(copies_in_front(3, 1), Some(4));
-        assert_eq!(copies_in_front(16, 1), None);
+    fn a_loop_goes_in_front_for_a_total_a_short_body_or_a_shared_load() {
+        assert_eq!(copies_in_front(2, 0, false), Some(4));
+        assert_eq!(copies_in_front(3, 0, false), None);
+        assert_eq!(copies_in_front(3, 1, false), Some(4));
+        assert_eq!(copies_in_front(16, 1, false), None);
+        assert_eq!(copies_in_front(2, 0, true), Some(4));
+        assert_eq!(copies_in_front(3, 0, true), Some(2));
+        assert_eq!(copies_in_front(16, 1, true), Some(2));
+        assert_eq!(copies_in_front(33, 0, true), None);
     }
 
     #[test]

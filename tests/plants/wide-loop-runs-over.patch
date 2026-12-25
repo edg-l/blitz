@@ -1,14 +1,14 @@
-The loop of four vectors in front is entered with one vector left.
+The loop of several vectors in front is entered with one vector left.
 check: bash tests/fuzz/run_fuzz.sh 200 index
 
 --- a/src/compile/vectorize/mod.rs
 +++ b/src/compile/vectorize/mod.rs
-@@ -681,7 +681,7 @@ fn vectorize_loop(
-     let vectors = counter.vectors(per_vector, over_reads);
-     let in_front = match (vectors, repeat::copies_in_front(accesses, reductions.len())) {
-         (None, Some(copies)) => counter
--            .vector_bound(copies * per_vector, over_reads)
-+            .vector_bound(per_vector, over_reads)
-             .ok()
-             .map(|bound| (copies, bound)),
-         _ => None,
+@@ -710,7 +710,7 @@
+             return None;
+         }
+         let copies = repeat::copies_in_front(per_round, reductions.len(), shares)?;
+-        let bound = counter.vector_bound(copies * per_vector, over_reads);
++        let bound = counter.vector_bound(per_vector, over_reads);
+         bound.ok().map(|bound| (copies, bound))
+     };
+     let mut shared = repeat::shared_loads(&groups, &accesses, &iv, per_vector);

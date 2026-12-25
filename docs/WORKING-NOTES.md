@@ -43,9 +43,6 @@ wrong.
 
 ## Waiting for Edgar
 
-- **0.8.0.** Unreleased: Lua, zlib and stb_image compile, jump tables, a new choice of what stays in
-  registers across calls, and faster compiles of large functions. A hunt of ten minutes found no wrong code. A longer one
-  first is the safer order, since the choice across calls is a large change to the allocator.
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
@@ -99,16 +96,11 @@ where one target and one e-graph can do what gcc and clang do not.
   `crc_bits`, `big_multiply`, `funnel_mix`, `transpose`, `tail_recursion`, `sieve`, `hash_mix` and `call_in_pressure`. Open:
   - `sort_search`: `x1.05` of gcc in two rankings. Noise is 3 to 4% on it.
   - `pointer_chase`: `x1.05` of both, the same noise. It has also measured `x1.00` and `x0.93`.
-  - `heat_grid`: `x1.04` of clang, 8% to gain. Its loop reads `from[at - 1]` and `from[at + 1]`, and one round's second
-    is the next round's first. clang does two vectors a round and loads it once
-    ([measured](MEASURED.md#four-pointers-that-step-alike-are-one-pointer-14-on-heat_grid)).
   - `edit_distance`, `x1.06` of clang: "A counter is worth removing". A compare that becomes 0 or 1 is a `cmovne` with
     both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
   - `struct_fields`: `x1.04` of clang.
-  *First*: `heat_grid`. Let `vectorize::repeat::copies_in_front` allow two vectors a round where two of the loop's loads are one
-  vector apart, and see whether the second load of the pair goes away by itself. The store between them is in the
-  way: the overlap checks on entry have to cover both vectors, and the loads have to come before the first store. The games and renders on this
-  laptop disturb timings: repeat rows marked `disturbed`.
+  *First*: `edit_distance`. Time by hand `setne` over a zero made by `xor` ahead of the compare, then `struct_fields` against
+  clang's loop. The games and renders on this laptop disturb timings: repeat rows marked `disturbed`.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says").
 

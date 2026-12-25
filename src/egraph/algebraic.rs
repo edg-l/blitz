@@ -45,6 +45,7 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("annihilation", annihilation),
     ("idempotence", idempotence),
     ("inverse", inverse),
+    ("cancellation", cancellation),
     ("double_negation", double_negation),
     ("constant_folding", constant_folding),
     ("float_constant_conversion", float_constant_conversion),
@@ -232,6 +233,51 @@ fn inverse(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
     let ty = class_type(egraph, snap.class_id);
     smallvec![make_iconst(egraph, 0, ty)]
+}
+
+// ── Cancellation ──────────────────────────────────────────────────────────────
+
+/// `(a + b) - a = b`, `a - (a + b) = 0 - b` and `(a + b) - (a + c) = b - c`.
+fn cancellation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Sub) || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    // What a side is with one of its terms taken out: the term and the rest. A side that is
+    // the term itself leaves nothing.
+    let parts = |egraph: &EGraph, side: ClassId| {
+        let side = egraph.unionfind.find_immutable(side);
+        let mut parts = vec![(side, None)];
+        for node in class_nodes(egraph, side) {
+            if node.op == Op::Pure(PureOp::Add) && node.children.len() == 2 {
+                let [a, b] = [0, 1].map(|i| egraph.unionfind.find_immutable(node.children[i]));
+                parts.extend([(a, Some(b)), (b, Some(a))]);
+            }
+        }
+        parts
+    };
+    let (left, right) = (
+        parts(egraph, snap.children[0]),
+        parts(egraph, snap.children[1]),
+    );
+    let mut equal = Equivalents::new();
+    for &(term, kept) in &left {
+        for &(_, taken) in right.iter().filter(|(other, _)| *other == term) {
+            match (kept, taken) {
+                (Some(kept), None) => equal.push(kept),
+                (None, Some(taken)) => {
+                    let ty = class_type(egraph, snap.class_id);
+                    let zero = make_iconst(egraph, 0, ty);
+                    equal.push(egraph.add_op(PureOp::Sub, &[zero, taken]));
+                }
+                (Some(kept), Some(taken)) => {
+                    equal.push(egraph.add_op(PureOp::Sub, &[kept, taken]));
+                }
+                // `inverse` has this one.
+                (None, None) => {}
+            }
+        }
+    }
+    equal
 }
 
 // ── Double negation ───────────────────────────────────────────────────────────
@@ -1403,6 +1449,28 @@ mod tests {
         let not_b = g.add_op(PureOp::Xor, &[b, neg1]);
         let and_not = g.add_op(PureOp::And, &[not_a, not_b]);
         assert_eq!(g.find(not_or), g.find(and_not));
+    }
+
+    // ── Cancellation ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_term_of_both_sides_cancels() {
+        let mut g = EGraph::with_rules();
+        let [p, a, b] = [0, 1, 2].map(|i| g.add_op(PureOp::Param(i, Type::I64), &[]));
+        let zero = iconst(&mut g, 0, Type::I64);
+        let p_a = g.add_op(PureOp::Add, &[p, a]);
+        let b_p = g.add_op(PureOp::Add, &[b, p]);
+        let pairs = [
+            ([p_a, p], a),
+            ([p, p_a], g.add_op(PureOp::Sub, &[zero, a])),
+            ([p_a, b_p], g.add_op(PureOp::Sub, &[a, b])),
+            ([b_p, p_a], g.add_op(PureOp::Sub, &[b, a])),
+        ];
+        for (i, (sides, left)) in pairs.into_iter().enumerate() {
+            let difference = g.add_op(PureOp::Sub, &sides);
+            g.rebuild();
+            assert_eq!(g.find(difference), g.find(left), "pair {i}");
+        }
     }
 
     // ── Tests against zero ───────────────────────────────────────────────────

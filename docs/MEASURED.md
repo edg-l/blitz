@@ -120,6 +120,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Several vectors a round in a loop of unknown length: 45% on `min_max`](#several-vectors-a-round-in-a-loop-of-unknown-length-45-on-min_max)
 - [The position of the largest, in lanes: 67% on `best_position`](#the-position-of-the-largest-in-lanes-67-on-best_position)
 - [Four pointers that step alike are one pointer: 14% on `heat_grid`](#four-pointers-that-step-alike-are-one-pointer-14-on-heat_grid)
+- [Two vectors that share a load, and what stood in the way: 12% on `heat_grid`](#two-vectors-that-share-a-load-and-what-stood-in-the-way-12-on-heat_grid)
 - [A search that leaves early runs one round a cycle: `early_exit`](#a-search-that-leaves-early-runs-one-round-a-cycle-early_exit)
 - [Return-tail duplication](#return-tail-duplication)
 
@@ -2652,7 +2653,7 @@ bytes       +12.8% over the changed codesize rows
 
 Two vectors a round gave 39.5% on `min_max`, and four 8% more. Without a total to carry, what is saved is a test and a jump, so only a
 body of at most two loads and stores gets the loop. For all of them it cost `particles` and `heat_grid`, of five each,
-73% and 57% more bytes and changed no cycles. `heat_grid`'s gap to clang is not the number of vectors a round.
+73% and 57% more bytes and changed no cycles. A body whose vectors share a load gets two a round.
 
 Calls with few elements, in cycles for `a[i] = a[i] + b[i] * 4`:
 
@@ -2687,6 +2688,54 @@ The way out is about 40 instructions. Cycles a call by length:
 
 A loop that takes an equal value too (`>=`) has the last position. It stays scalar: a lane that found nothing cannot be told from one that found
 the lowest value there is.
+
+## Two vectors that share a load, and what stood in the way: 12% on `heat_grid`
+
+`from[at + 1]` of one vector is `from[at - 1]` of the next. A loop whose loads are exactly one vector apart now does two
+vectors a round and loads the common one once (`repeat::shared_loads`). The entry checks then ask that the stores miss both
+vectors, and a load behind a store of its round is not shared. By hand that was worth 8%. Built, it first cost 10%:
+
+```
+before                                                        12.60M cycles   69.4M instructions
+two vectors, the load shared                                  13.80M          73.1M
+the later loops start from the earlier one's pointers         13.10M          63.1M
+the second bound derived from the first                       12.76M          62.5M
+no flags hoisted out of loops                                 12.42M          60.7M
+one base for all three loops, distances kept out of them      11.14M          57.5M
+by hand                                                       11.61M          59.2M
+clang -O2                                                     12.08M          52.6M
+```
+
+The wide loop was as fast as the hand-written one from the start. What cost was around it. A row is 46 cells, so the
+loops are entered once for every 11 rounds, and each computed its addresses from the counter again.
+
+- `lsr::start_from_pointers` enters a loop with what the one before it held. Only the later loop is rewritten. As an equality in
+  the e-graph the address and the pointer are one class, extraction has one form for a class, and it chose the form
+  with the counter for the earlier loop too, where the counter does not exist yet.
+- The bound of the one-vector loop was a second chain of three compares over the overlap checks. It is the wide bound plus a
+  constant (`Counter::bound_past`). Taking the chain out by hand gained 1%. What it cost was the three
+  registers its inputs held through the wide loop: 2.6M reloads, and six times the loads held up by a store.
+- LICM hoisted comparisons. Flags do not leave their block, so they were dead `cmp`s that kept their operands alive.
+  83 of the codesize rows lost instructions with this and the item before the last.
+- `lsr::group_by_base` takes the address that serves the most accesses as the one the others are a distance from. It was the
+  first in the graph, the load in one loop and the store in another.
+- A distance hoisted as `d * 8` is read as `d` by an address that scales it. `dce` dropped the root nothing read, and `d` was
+  computed every round (`dce::still_read`).
+
+The rule `(a + b) - a = b` (`algebraic::cancellation`) is what makes the distances of two loops the same value.
+
+**A spill that frees nothing.** `split::victims::relieve` reloaded a value at its uses in the crowded block, also when a later
+block read it. It then stayed in its register to the end of the block, and the next round chose it again: one test stored
+`n` to 45 slots in a row. A value that outlives its block now leaves at every use. Only 5 of 1210 programs changed, one
+of them from 89 spills to 33.
+
+**Where the checks of a shared load decide.** Two different pointers never get there: the ranges of one pair of pointers are merged
+to one interval, which holds every distance that would hurt. It takes one pointer, as `p[i + 4] = p[i] + p[i + 4]`, or a read of
+`p[i]` behind a store to it. `gen_index.py` makes both on purpose. Left to chance, the plants for them were caught or missed by the seed.
+
+Over the 40 kernels `heat_grid` is -11.6% and the geometric mean -0.12%, the rest within noise. Over the codesize rows that
+changed: instructions -1.2%, reloads -19%, spills -62%. Stencils grow by about 20 instructions for the loop in front. Folding the
+second store's address into it (`lea rbp,[a+b]` and `[rbp+0x10]`) was timed by hand and changed nothing.
 
 ## A search that leaves early runs one round a cycle: `early_exit`
 
@@ -3701,18 +3750,7 @@ now (`linearize::own_steps`), worth 3 of the 14 points. `heat_grid` is `x1.02` o
 `transpose` changed within noise. Each array past the first costs a `sub` before the loop: +0.23% instructions over
 the 14 rows of the codesize table that changed.
 
-Not built: a second vector a round is 1% here without sharing the load, and sharing or carrying it is worth 3 to 8%
-more on a loop that reads a neighbour. Timed again by hand on the code of today. Every compiler
-saved since slots keep their alignment (+2.1%) emits the same code for it:
-
-```
-blitz                                        12.59M
-the same loop, assembled by hand             12.83M
-two vectors a round, the load done twice     12.73M
-one vector, the load carried to the next     12.08M
-two vectors, the load done once              11.59M
-clang -O2, which does the last               12.07M
-```
+Sharing the load is the next section.
 
 
 ## Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping

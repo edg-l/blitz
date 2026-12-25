@@ -1,0 +1,14 @@
+Loops whose arrays are one vector apart share a load a store has changed.
+check: bash tests/fuzz/run_fuzz.sh 400 index
+
+--- a/src/compile/vectorize/mod.rs
++++ b/src/compile/vectorize/mod.rs
+@@ -811,7 +811,7 @@
+     apart: impl Fn(i64) -> Result<Checks, String>,
+ ) -> Result<(Vec<(usize, usize)>, Checks), String> {
+     if !shared.is_empty()
+-        && let Ok(checks) = apart(2)
++        && let Ok(checks) = apart(1)
+     {
+         return Ok((shared, checks));
+     }

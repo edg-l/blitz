@@ -73,6 +73,8 @@ pub(super) struct Spliced {
     /// Whether it carries an induction vector.
     pub(super) induction: bool,
     pub(super) extremes: Vec<Extreme>,
+    /// The values [`Plan::shared`] loads.
+    pub(super) shared: Vec<(ClassId, ClassId)>,
     /// The bound of a loop doing [`Plan::in_front`] vectors a round.
     pub(super) wide_bound: Option<ClassId>,
 }
@@ -131,6 +133,9 @@ pub(super) fn splice(
     if tr.pairs.keys().any(|&c| egraph.class(c).ty == Type::I64) {
         crate::trace::fired("vec-wide-integer");
     }
+    let loaded = |group: &usize| Some(egraph.find_immutable(tr.group_fields.get(group)?[0]));
+    let pair = |(first, second): &(usize, usize)| loaded(first).zip(loaded(second));
+    let shared = plan.shared.iter().filter_map(pair).collect();
     let induction = tr.induction;
     if induction.is_some() && counter.step.abs() != 1 {
         return Err("a value that reads a counter stepping by more than one".into());
@@ -148,11 +153,20 @@ pub(super) fn splice(
     let bound_of = |egraph: &mut EGraph, bound: &VecBound| {
         entry_bound(egraph, counter, bound, &entry, &plan.checks, &plan.ranges)
     };
-    let bound = bound_of(egraph, &plan.vec_bound)?;
     let in_front = plan.in_front.as_ref();
     let wide_bound = in_front
         .map(|(_, wide)| bound_of(egraph, wide))
         .transpose()?;
+    // From the wide bound where that says as much, so that what the checks found does not
+    // have to be kept for a second bound while the wide loop runs.
+    let past_wide = in_front.and_then(|(_, wide)| counter.bound_past(wide, &plan.vec_bound));
+    let bound = match (wide_bound, past_wide) {
+        (Some(wide), Some(past)) => {
+            let past = constant(egraph, past, &counter.ty);
+            egraph.add_op(PureOp::Add, &[wide, past])
+        }
+        _ => bound_of(egraph, &plan.vec_bound)?,
+    };
     // Leaving for the scalar loop when the test does not hold.
     let keep_going = counter.vector_test();
     let cond = egraph.add_op(PureOp::Icmp(keep_going), &[vec_i, bound]);
@@ -224,6 +238,7 @@ pub(super) fn splice(
         header: vec_header_id,
         induction: induction.is_some(),
         extremes,
+        shared,
         wide_bound,
     })
 }

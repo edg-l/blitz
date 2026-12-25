@@ -242,9 +242,11 @@ pub(super) fn relieve(
     for &victim in &victims {
         plan.claim(victim);
         // A split in the block rewrites the victim's uses there, so it needs a
-        // definition and a use to work with.
+        // definition and a use to work with. A value read in a later block would keep its
+        // register up to the end of this one all the same.
         let local = scan.def_at.contains_key(&victim)
-            && round.uses(victim).in_block(scan.idx).next().is_some();
+            && round.uses(victim).in_block(scan.idx).next().is_some()
+            && !scan.live[scan.schedule.len()].contains(victim);
         match overshoot.scope {
             SplitScope::InBlock if local => {
                 let kind = choose_split_kind(

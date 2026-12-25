@@ -450,6 +450,31 @@ impl Counter {
         }
     }
 
+    /// How far the bound `next` is past `wide`, where the two differ by a constant and
+    /// [`entry_bound`](splice::entry_bound) may put [`Counter::never`] in place of `wide`.
+    ///
+    /// `next` is then as far past that, where the start has to fail the test too. It does
+    /// where the floors are the same: neither is then the lowest value plus its own reach,
+    /// so both are the start, which is at least the reach of `wide` above the lowest value.
+    fn bound_past(&self, wide: &VecBound, next: &VecBound) -> Option<i64> {
+        let (
+            VecBound::Below {
+                limit,
+                floor,
+                reach: wide,
+            },
+            VecBound::Below {
+                limit: next_limit,
+                floor: next_floor,
+                reach: next,
+            },
+        ) = (wide, next)
+        else {
+            return None;
+        };
+        ((limit, floor) == (next_limit, next_floor)).then_some(wide - next)
+    }
+
     /// `c` over the counter, where it is the counter plus a constant, widened by a
     /// zero extension that cannot tell a wrapped sum from a whole one.
     ///
@@ -505,6 +530,9 @@ struct Plan {
     vec_bound: VecBound,
     /// How many vectors a round of a loop in front does, and that loop's bound.
     in_front: Option<(i64, VecBound)>,
+    /// Which groups a copy of the body finds loaded by the copy before it
+    /// ([`repeat::shared_loads`]).
+    shared: Vec<(usize, usize)>,
     /// What must not hold on entry for the vector loop to run at all.
     checks: Vec<OverlapCheck>,
     ranges: Vec<RangeCheck>,
@@ -659,17 +687,6 @@ fn vectorize_loop(
     if let Some(why) = groups.iter().find_map(|g| group_moves(g, &effects)) {
         return Err(why.into());
     }
-    let mut ranges = Vec::new();
-    let mut apart = |a: &Access, b: &Access| {
-        let check =
-            apart_in(egraph, &counter, &iv, a, b).filter(|_| ranges.len() < MAX_RANGE_CHECKS);
-        let settled = check.is_some();
-        ranges.extend(check);
-        settled
-    };
-    let checks = overlap_checks(&accesses, &iv, per_vector, &frame.alias, egraph, &mut apart)
-        .map_err(|conflict| conflict.to_string())?;
-
     // A group that reads past its last member reads into the record after the
     // last iteration, which can be past the array: leave that iteration to the
     // scalar loop, whose own accesses then bound everything a vector read.
@@ -677,21 +694,30 @@ fn vectorize_loop(
     let vec_bound = counter.vector_bound(per_vector, over_reads)?;
     let lane_loads = gathers * lanes.count() as usize;
     let pairs = groups.iter().filter(|g| g.pair).count();
-    let accesses = effects.len() + lane_loads + pairs;
-    let ops = accesses + reductions.len();
+    let per_round = effects.len() + lane_loads + pairs;
+    let ops = per_round + reductions.len();
     let vectors = counter.vectors(per_vector, over_reads);
     if vectors.is_some_and(|n| n < MIN_VECTORS_FOR_POSITION)
         && reductions.iter().any(|r| r.position.is_some())
     {
         return Err("a position, which so few vectors do not pay for".into());
     }
-    let in_front = match (vectors, repeat::copies_in_front(accesses, reductions.len())) {
-        (None, Some(copies)) => counter
-            .vector_bound(copies * per_vector, over_reads)
-            .ok()
-            .map(|bound| (copies, bound)),
-        _ => None,
+    let in_place = vectors.map_or(1, |n| repeat::copies(n, ops));
+    let in_front = |shares: bool| {
+        if vectors.is_some() {
+            return None;
+        }
+        let copies = repeat::copies_in_front(per_round, reductions.len(), shares)?;
+        let bound = counter.vector_bound(copies * per_vector, over_reads);
+        bound.ok().map(|bound| (copies, bound))
     };
+    let mut shared = repeat::shared_loads(&groups, &accesses, &iv, per_vector);
+    shared.retain(|_| in_place > 1 || in_front(true).is_some());
+    let (shared, (checks, ranges)) = checks_on_entry(shared, |vectors| {
+        let window = vectors * per_vector;
+        apart_over(&accesses, &counter, &iv, window, frame, egraph)
+    })?;
+    let in_front = in_front(!shared.is_empty());
     let stores = groups
         .iter()
         .filter(|g| g.is_store)
@@ -716,6 +742,7 @@ fn vectorize_loop(
         loop_defined,
         vec_bound,
         in_front,
+        shared,
         checks,
         ranges,
         joins,
@@ -739,7 +766,6 @@ fn vectorize_loop(
     if branch_store {
         crate::trace::fired("vec-branch-store");
     }
-    let in_place = vectors.map_or(1, |n| repeat::copies(n, ops));
     let (vec_headers, copies) = several_a_round(
         func,
         egraph,
@@ -771,6 +797,47 @@ fn vectorize_loop(
             },
         ),
     ))
+}
+
+/// What has to hold on entry, as `apart` finds it for so many vectors, and which loads are
+/// `shared` then.
+///
+/// A copy that takes a load from the one before needs the stores of both to miss it. Loops
+/// that cannot be asked that on entry share none.
+fn checks_on_entry(
+    shared: Vec<(usize, usize)>,
+    apart: impl Fn(i64) -> Result<Checks, String>,
+) -> Result<(Vec<(usize, usize)>, Checks), String> {
+    if !shared.is_empty()
+        && let Ok(checks) = apart(2)
+    {
+        return Ok((shared, checks));
+    }
+    Ok((Vec::new(), apart(1)?))
+}
+
+/// What must not hold on entry for a vector loop to run.
+type Checks = (Vec<OverlapCheck>, Vec<RangeCheck>);
+
+/// What has to hold on entry for `accesses` to run `window` iterations at a time.
+fn apart_over(
+    accesses: &[Access],
+    counter: &Counter,
+    iv: &InductionVar,
+    window: i64,
+    frame: &Frame,
+    egraph: &EGraph,
+) -> Result<Checks, String> {
+    let mut ranges = Vec::new();
+    let mut apart = |a: &Access, b: &Access| {
+        let check = apart_in(egraph, counter, iv, a, b).filter(|_| ranges.len() < MAX_RANGE_CHECKS);
+        let settled = check.is_some();
+        ranges.extend(check);
+        settled
+    };
+    let checks = overlap_checks(accesses, iv, window, &frame.alias, egraph, &mut apart)
+        .map_err(|conflict| conflict.to_string())?;
+    Ok((checks, ranges))
 }
 
 /// The lanes the body of a loop is said in: one vector has to cover the same rounds for
@@ -835,7 +902,7 @@ fn several_a_round(
     let mut vec_headers = vec![spliced.header];
     let mut copies = in_place;
     if copies > 1 {
-        if repeat::repeat(func, egraph, spliced.header, &spliced.extremes, copies).is_some() {
+        if repeat::repeat(func, egraph, spliced, copies).is_some() {
             crate::trace::fired("vec-repeat");
         } else {
             copies = 1;
@@ -847,8 +914,7 @@ fn several_a_round(
             cc: plan.counter.vector_test(),
             bound,
         };
-        let between = (preheader_idx, spliced.header);
-        let wide = repeat::in_front(func, egraph, between, &spliced.extremes, &test, *per_round);
+        let wide = repeat::in_front(func, egraph, preheader_idx, spliced, &test, *per_round);
         if let Some(wide) = wide {
             crate::trace::fired("vec-repeat-runtime");
             if plan.reductions.iter().any(|r| r.position.is_some()) {
@@ -884,6 +950,7 @@ fn count_shape(plan: &Plan, egraph: &EGraph, counter_in_lanes: bool) {
     let picks = |r: &Reduction| matches!(r.combine, reduce::Combine::Pick(_));
     let cases = [
         ("vec-constant-length", counter.range().is_some()),
+        ("vec-shared-load", !plan.shared.is_empty()),
         ("vec-overlap-check", !plan.checks.is_empty()),
         ("vec-range-check", !plan.ranges.is_empty()),
         ("vec-runtime-end", matches!(counter.limit, End::Value(_))),

@@ -26,13 +26,19 @@
 - At `-O1`, a value computed again in a block serves every block below it.
 - At `-O1`, a value computed as an address no longer keeps its operands in registers up to a call that takes it or a store
   that writes it.
-
 - At `-O1`, where more values are live across a call than registers survive it, the ones read least go to the stack, and no
   more of them than needed. Lua takes 21% fewer cycles.
+- At `-O1`, a float total that is not read after a call stays in its register when a call follows its loop.
+- At `-O1`, two vectors a round share a load where a loop reads its neighbours, and a loop that goes on where another stopped
+  uses that one's pointers. The benchmark that spreads heat over a grid takes 12% fewer cycles.
+- At `-O1`, a value moved to the stack leaves its register in every block, where it could be stored many times over and
+  keep the register all the same.
 
 ### Fixed
 
 - Compile time grew with the square of the number of functions in a module.
+- Compile time grew with the square of a function's size in many passes. A function of 26,000 lines that took 39 seconds at
+  `-O1` takes 3.5.
 - A call with many arguments failed to compile when it passed values on the stack that it, or another call, also passes in
   registers.
 

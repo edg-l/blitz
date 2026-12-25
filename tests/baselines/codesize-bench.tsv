@@ -19,13 +19,13 @@ matmul.c	O1	158	657	0	0	18	1
 nbody_step.c	O0	700	3798	175	232	115	121
 nbody_step.c	O1	182	907	2	2	18	2
 queens.c	O0	390	1861	102	142	57	58
-queens.c	O1	125	564	4	8	19	5
+queens.c	O1	124	564	4	8	19	5
 sieve.c	O0	247	1086	61	84	40	44
 sieve.c	O1	69	328	0	0	9	1
 sort_insert.c	O0	428	2077	102	140	85	89
 sort_insert.c	O1	92	410	0	0	18	3
 sort_quick.c	O0	485	2229	120	170	83	85
-sort_quick.c	O1	119	445	0	0	29	3
+sort_quick.c	O1	118	443	0	0	29	3
 strops.c	O0	556	2455	135	177	105	111
 strops.c	O1	136	602	0	0	16	2
 struct_walk.c	O0	393	1825	91	124	79	83

@@ -119,23 +119,134 @@ pub(super) fn run_lsr(func: &mut Function, egraph: &mut EGraph, extra_roots: &mu
     }
 
     let trace = crate::trace::enabled_for("lsr", &func.name);
+    let idom = compute_idom(func, &compute_rpo(func));
     let shape = Shape {
         headers: loops.iter().map(|l| l.header_idx).collect(),
-        order: DomOrder::new(&compute_idom(func, &compute_rpo(func))),
+        order: DomOrder::new(&idom),
         preds: predecessor_indices(func),
     };
     let mut reduced = 0usize;
+    let mut stepped = BTreeMap::new();
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
     // nested loop's header follows the one that contains it.
     for loop_info in loops.iter().rev() {
-        reduced += reduce_loop(func, egraph, loop_info, &shape, extra_roots, trace);
+        let stepped = &mut stepped;
+        reduced += reduce_loop(func, egraph, loop_info, &shape, extra_roots, stepped, trace);
     }
+    start_from_pointers(func, egraph, &mut stepped, &idom, extra_roots);
     egraph.rebuild();
+    for root in extra_roots.values_mut().flatten() {
+        *root = egraph.find_immutable(*root);
+    }
 
     if trace {
         eprintln!("[lsr] fn={}: {reduced} value(s) reduced", func.name);
     }
+}
+
+/// A loop whose addresses were made pointers.
+struct Stepped {
+    preheader_idx: usize,
+    body: BTreeSet<usize>,
+    loop_defined: BTreeSet<ClassId>,
+    /// What the header holds: its parameters, each as itself, and every address a pointer
+    /// has the value of, as that pointer.
+    held: BTreeMap<ClassId, ClassId>,
+}
+
+/// Starts each loop that goes on where another stops from the pointers of that one.
+///
+/// The loops a vectorized one is split into hand the counter on, and each computed its
+/// first addresses from it again. Only what the later loop is entered with is rewritten. As
+/// an equality of the address and the pointer it would hold in the earlier loop too, and
+/// extraction, which has one form for a value, would undo the pointers there.
+fn start_from_pointers(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    stepped: &mut BTreeMap<usize, Stepped>,
+    idom: &[Option<usize>],
+    extra_roots: &mut ExtraRoots,
+) {
+    // In this order a loop is entered with what the one before it was made to hold.
+    for header in compute_rpo(func) {
+        let Some(next) = stepped.get(&header) else {
+            continue;
+        };
+        let above = std::iter::successors(Some(next.preheader_idx), |&b| idom.get(b).copied()?);
+        let Some(before) = above.filter_map(|b| stepped.get(&b)).next() else {
+            continue;
+        };
+        if before.body.contains(&next.preheader_idx) || before.held.is_empty() {
+            continue;
+        }
+        let mut memo = HashMap::new();
+        let mut from_pointers = |egraph: &mut EGraph, c| {
+            rebuild_at_entry(egraph, c, &before.held, &before.loop_defined, &mut memo)
+        };
+        // The distances between the addresses, which the loop reads as well.
+        let mut distances = BTreeMap::new();
+        for root in extra_roots.get(&next.preheader_idx).into_iter().flatten() {
+            let root = egraph.find_immutable(*root);
+            if let Some(same) = from_pointers(egraph, root)
+                && same != root
+            {
+                distances.insert(root, same);
+            }
+        }
+        if let Some(end) = func.blocks[next.preheader_idx].ops.last_mut() {
+            end.for_each_class_id_mut(|c| {
+                if let Some(same) = from_pointers(egraph, *c)
+                    && same != egraph.find_immutable(*c)
+                {
+                    crate::trace::fired("lsr-from-pointer");
+                    *c = same;
+                }
+            });
+        }
+        if distances.is_empty() {
+            continue;
+        }
+        let all = read_instead(func, egraph, &next.body, &distances);
+        let roots = extra_roots.entry(next.preheader_idx).or_default();
+        if all {
+            roots.retain(|&root| !distances.contains_key(&egraph.find_immutable(root)));
+        }
+        roots.extend(distances.values());
+        let (nothing, mut memo) = (BTreeSet::new(), HashMap::new());
+        let next = stepped.get_mut(&header).expect("found above");
+        for pointer in next.held.values_mut() {
+            let same = rebuild_at_entry(egraph, *pointer, &distances, &nothing, &mut memo);
+            *pointer = same.unwrap_or(*pointer);
+        }
+    }
+}
+
+/// Makes the operations of `body` read `instead[c]` wherever they read `c`, however deep in
+/// an expression. Returns whether every operation could be rewritten.
+fn read_instead(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    body: &BTreeSet<usize>,
+    instead: &BTreeMap<ClassId, ClassId>,
+) -> bool {
+    let mut all = true;
+    // No value counts as the loop's own, so parameters and loads stay as they are.
+    let (nothing, mut memo) = (BTreeSet::new(), HashMap::new());
+    for &block in body {
+        for op in &mut func.blocks[block].ops {
+            op.for_each_class_id_mut(|c| {
+                if *c == ClassId::NONE {
+                    return;
+                }
+                match rebuild_at_entry(egraph, *c, instead, &nothing, &mut memo) {
+                    Some(new) => *c = new,
+                    None => all = false,
+                }
+            });
+        }
+    }
+    all
 }
 
 /// How the function's blocks connect.
@@ -160,12 +271,15 @@ struct LoopFacts<'a> {
 }
 
 /// Reduce one loop, returning how many addresses and multiples it now carries.
+///
+/// Adds it to `stepped`, by its header, for [`start_from_pointers`].
 fn reduce_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
     shape: &Shape,
     extra_roots: &mut ExtraRoots,
+    stepped: &mut BTreeMap<usize, Stepped>,
     trace: bool,
 ) -> usize {
     // The entry block has no predecessor outside the loop, so there is nowhere
@@ -258,6 +372,7 @@ fn reduce_loop(
     let carried = groups.len();
     let pointers = reduce_groups(func, egraph, &facts, groups, &mut room, extra_roots, trace);
     let mut reduced = pointers.len();
+    let mut counter_stays = true;
 
     let constant = pointers.iter().find_map(|p| match p.step {
         Step::Const(step) => Some((p, step)),
@@ -283,6 +398,7 @@ fn reduce_loop(
         };
         report_exit_test(&test, pointer, trace);
         if let Ok(test) = test {
+            counter_stays = false;
             test.apply(func, egraph, &facts, pointer.class, extra_roots);
         }
     }
@@ -290,6 +406,29 @@ fn reduce_loop(
     if has_multiples {
         reduced += reduce_multiples(func, egraph, &facts, room, extra_roots, trace);
     }
+    let header = &func.blocks[loop_info.header_idx];
+    let mut held = BTreeMap::new();
+    // Nothing after the loop reads a counter that is gone.
+    if counter_stays {
+        for i in 0..header.param_types.len() {
+            held.extend(
+                egraph
+                    .block_param_class(header.id, i as u32)
+                    .map(|c| (c, c)),
+            );
+        }
+        let constant = pointers.iter().filter(|p| matches!(p.step, Step::Const(_)));
+        held.extend(constant.map(|p| (egraph.find_immutable(p.addr), p.class)));
+    }
+    stepped.insert(
+        loop_info.header_idx,
+        Stepped {
+            preheader_idx: facts.edges.preheader_idx,
+            body: loop_info.body.clone(),
+            loop_defined: facts.loop_defined,
+            held,
+        },
+    );
     reduced
 }
 
@@ -839,8 +978,11 @@ struct Group {
     encoded: usize,
 }
 
-/// The candidates grouped by the address they are a constant away from, in
-/// the order their first member appears.
+/// The candidates grouped by the address they are a constant away from.
+///
+/// Groups of one step stay where the first of them appears, the one with the most members in
+/// front. The others are a fixed distance from that one, and an access through it takes no
+/// index. Loops over the same arrays then agree on it too, and with it on the distances.
 ///
 /// `recs[i].a`, `.b`, `.c` and `.total` are one address plus 0, 4, 8 and 12:
 /// linear forms with the same terms and different constants. A pointer for
@@ -871,7 +1013,11 @@ fn group_by_base<'a>(candidates: impl Iterator<Item = &'a Candidate>) -> Vec<Gro
             )),
         }
     }
-    groups.into_iter().map(|(g, _)| g).collect()
+    let mut groups: Vec<Group> = groups.into_iter().map(|(g, _)| g).collect();
+    let steps: Vec<Step> = groups.iter().map(|g| g.step).collect();
+    let first_of = |step| steps.iter().position(|&s| s == step);
+    groups.sort_by_key(|g| (first_of(g.step), std::cmp::Reverse(g.members.len())));
+    groups
 }
 
 /// The address `addr` recomputed each iteration, had instead as `class`: a header parameter
