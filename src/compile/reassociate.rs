@@ -566,6 +566,7 @@ fn latency(op: &Op) -> u32 {
         PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem | PureOp::Fdiv => 12,
         PureOp::Fsqrt => 20,
         PureOp::MulHi { .. }
+        | PureOp::MulLow { .. }
         | PureOp::Lookup(_)
         | PureOp::Fadd
         | PureOp::Fsub

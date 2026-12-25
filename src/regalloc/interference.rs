@@ -351,7 +351,7 @@ pub fn instruction_clobbers(op: &Op) -> RegSet {
             SyncOp::Fetch(AluOp::And | AluOp::Or | AluOp::Xor),
             _,
         )) => COMPARE_EXCHANGE,
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => SHIFT,
+        Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol) => SHIFT,
         _ => RegSet::EMPTY,
     }
 }
@@ -369,7 +369,7 @@ pub fn gathers_operands(op: &Op) -> bool {
 pub fn fixed_operand(op: &Op) -> Option<(usize, Reg)> {
     match op {
         op if op.uses_rax_rdx() => Some((0, Reg::RAX)),
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => {
+        Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol) => {
             Some((1, Reg::RCX))
         }
         Op::Pseudo(PseudoOp::SyncResult(_, SyncOp::CompareExchange, _)) => Some((1, Reg::RAX)),
@@ -399,7 +399,7 @@ pub fn op_clobbers(op: &Op, reg: Reg) -> bool {
 pub fn result_avoids_clobbers(op: &Op) -> bool {
     matches!(
         op,
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar)
+        Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol)
     )
 }
 
@@ -457,7 +457,7 @@ pub fn clobber_exempt_operands(inst: &ScheduledInst, live_after: &VRegSet) -> BT
                 dying(&[expected])
             }
         }
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => inst
+        Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol) => inst
             .operands
             .get(1)
             .map(|v| v.0 as usize)

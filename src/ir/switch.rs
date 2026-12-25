@@ -127,13 +127,22 @@ impl FunctionBuilder {
         } else {
             self.zext(index, Type::I64)
         };
-        // Nothing but the switch enters its targets, which lets the blocks they lead to have
-        // parameters.
-        let mut landings: BTreeMap<BlockId, BlockId> = BTreeMap::new();
         let mut targets = vec![default; entries];
         for &(case, block) in cases {
             targets[case.wrapping_sub(first) as usize] = block;
         }
+        self.jump_table(index, &targets);
+        self.set_block(outside);
+    }
+
+    /// Ends the block with a jump to `targets[index]`. `index` is an `I64` that has to be less
+    /// than their number: nothing checks it, and any other goes anywhere. The blocks take no
+    /// arguments, and one can be there more than once.
+    pub fn jump_table(&mut self, index: Value, targets: &[BlockId]) {
+        // Nothing but the switch enters its targets, which lets the blocks they lead to have
+        // parameters.
+        let mut landings: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+        let mut targets = targets.to_vec();
         for target in &mut targets {
             *target = *landings
                 .entry(*target)
@@ -149,7 +158,6 @@ impl FunctionBuilder {
             self.set_block(landing);
             self.jump(target, &[]);
         }
-        self.set_block(outside);
     }
 
     /// Branches on `condition` to two new blocks that nothing else enters.

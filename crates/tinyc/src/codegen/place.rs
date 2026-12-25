@@ -13,7 +13,7 @@ use crate::layout::Bits;
 use crate::lexer::Span;
 
 use super::structs::{emit_struct_copy, resolve_field};
-use super::{FnCtx, Storage, err};
+use super::{FnCtx, Storage, ThreadLocal, err};
 
 /// An object an lvalue designates.
 pub(super) enum Place {
@@ -97,13 +97,18 @@ impl<'b> FnCtx<'b> {
                     Ok(Place::Local(var, self.local_types[name].clone()))
                 } else if let Some(global) = self.global_types.get(name) {
                     let address = match global.thread_local {
-                        Some(model) => self.builder.thread_local_addr(name, model),
-                        None => self.builder.global_addr(name),
+                        Some(ThreadLocal::InProgram(model)) => {
+                            self.builder.thread_local_addr(name, model)
+                        }
+                        Some(ThreadLocal::InLibrary) => {
+                            self.builder.thread_local_addr_in_library(name)
+                        }
+                        None => self.symbol_address(name),
                     };
                     Ok(Place::memory(address, &global.ty))
                 } else if let Some(function) = self.fn_signatures.get(name) {
                     let ty = CType::Function(Box::new(function.clone()));
-                    Ok(Place::memory(self.builder.global_addr(name), &ty))
+                    Ok(Place::memory(self.symbol_address(name), &ty))
                 } else {
                     Err(err(span, format!("undefined variable '{name}'")))
                 }

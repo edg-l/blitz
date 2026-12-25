@@ -187,7 +187,7 @@ fn drop_in_range<T>(offsets: &mut BTreeMap<i64, Vec<Access<T>>>, place: &Place) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::op::{PseudoOp, PureOp};
+    use crate::ir::op::{PseudoOp, PureOp, SymbolModel};
 
     /// Every pair of accesses off a few bases, judged by the table and by
     /// `store_clobbers_load`.
@@ -197,7 +197,10 @@ mod tests {
         let index = eg.add_op(PureOp::Param(0, Type::I64), &[]);
         let slot = eg.add_op(PseudoOp::StackAddr(0), &[]);
         let mut roots = vec![index, slot, eg.add_op(PseudoOp::StackAddr(1), &[])];
-        roots.push(eg.add_op(PseudoOp::GlobalAddr("g".to_string()), &[]));
+        roots.push(eg.add_op(
+            PseudoOp::GlobalAddr("g".to_string(), SymbolModel::Direct),
+            &[],
+        ));
         roots.push(eg.add_op(PureOp::Add, &[slot, index]));
         let mut addrs = roots.clone();
         for root in roots {

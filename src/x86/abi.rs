@@ -346,6 +346,8 @@ pub struct FrameLayout {
     /// The callee-saved XMM registers it overwrites, and where in the frame each is kept.
     pub saved_xmm: Vec<(Reg, Addr)>,
     pub uses_frame_pointer: bool,
+    /// Whether RSP can be lower in the body than the prologue left it.
+    pub moves_stack: bool,
     /// Space reserved for stack arguments passed to callees.
     pub outgoing_arg_space: u32,
     /// True if the function has no calls, no callee-saved registers, and no spills.
@@ -384,6 +386,8 @@ pub struct FrameRules {
     /// The function and what it calls may use SSE registers.
     pub sse: bool,
     pub conv: CallConv,
+    /// RSP moves while the function runs, which takes a frame pointer.
+    pub moves_stack: bool,
 }
 
 impl Default for FrameRules {
@@ -393,6 +397,7 @@ impl Default for FrameRules {
             red_zone: true,
             sse: true,
             conv: CallConv::SysV,
+            moves_stack: false,
         }
     }
 }
@@ -453,7 +458,11 @@ pub fn compute_frame_layout(
     let n_callee = pushed.len() as u32;
     // A wide slot needs the area below it to start at a multiple of 16.
     let has_wide = user_stack_slots.iter().any(is_wide);
-    let outgoing_arg_space = if has_wide {
+    assert!(
+        rules.frame_pointer || !rules.moves_stack,
+        "no way back to the frame"
+    );
+    let outgoing_arg_space = if has_wide || rules.moves_stack {
         align_up(outgoing_arg_space, STACK_ALIGN)
     } else {
         outgoing_arg_space
@@ -535,6 +544,7 @@ pub fn compute_frame_layout(
         callee_saved: pushed,
         saved_xmm: saved_xmm.collect(),
         uses_frame_pointer,
+        moves_stack: rules.moves_stack,
         outgoing_arg_space,
         is_leaf,
         use_red_zone,
@@ -611,6 +621,7 @@ pub fn prologue(layout: &FrameLayout) -> Vec<MachInst> {
 /// callee-saved registers back as the caller had them.
 ///
 ///   movdqu `<callee-saved XMM>`, [frame]…
+///   lea rsp, [rbp - …]    (only if RSP moved, to where the prologue left it)
 ///   add rsp, frame_size   (if non-zero and not using red zone)
 ///   pop `<callee-saved>`…   (reverse order)
 ///   pop rbp               (only if `uses_frame_pointer`)
@@ -634,6 +645,14 @@ pub fn frame_teardown(layout: &FrameLayout) -> Vec<MachInst> {
                 addr,
             }),
     );
+    if layout.moves_stack {
+        let below = layout.callee_saved.len() as i32 * 8 + layout.frame_size as i32;
+        insts.push(MachInst::Lea {
+            size: OpSize::S64,
+            dst: Operand::Reg(Reg::RSP),
+            addr: Addr::new(Some(Reg::RBP), None, 1, -below),
+        });
+    }
     if layout.frame_size > 0 && !layout.use_red_zone {
         insts.push(MachInst::AddRI {
             size: OpSize::S64,
@@ -1109,6 +1128,7 @@ mod tests {
         red_zone: true,
         sse: true,
         conv: CallConv::SysV,
+        moves_stack: false,
     };
 
     #[test]

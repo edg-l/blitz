@@ -389,6 +389,7 @@ impl<'a> Body<'a> {
             }],
             code: encoder.buf,
             globals: vec![],
+            weak_references: BTreeSet::new(),
             rodata: vector_constants(&insts)
                 .into_iter()
                 .chain(self.xor_tables())

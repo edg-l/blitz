@@ -14,9 +14,10 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp};
 
 /// Whether other code can still need the function's frame when its last call starts: it has the
-/// address of a slot, or returns there a second time.
+/// address of a slot or can have that of what the function allocated on the stack, or returns
+/// there a second time.
 pub(super) fn frame_is_needed(func: &Function, egraph: &EGraph) -> bool {
-    func.calls_returning_twice || !escaped_slots(func, egraph).is_empty()
+    func.calls_returning_twice || func.moves_stack() || !escaped_slots(func, egraph).is_empty()
 }
 
 /// Every slot whose address other code may have.

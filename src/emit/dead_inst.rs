@@ -84,6 +84,10 @@ fn is_pure_value_move(inst: &MachInst, frame_pointer: bool) -> bool {
             dst: Operand::Reg(d),
             ..
         }
+        | MachInst::LoadGotEntry {
+            dst: Operand::Reg(d),
+            ..
+        }
         | MachInst::LoadThreadPointer {
             dst: Operand::Reg(d),
         }
@@ -612,6 +616,7 @@ mod tests {
             lea(Reg::RDI),
             lea(Reg::RDX),
             MachInst::CallDirect {
+                thread_local: false,
                 target: "f".to_string(),
                 conv: CallConv::SysV,
                 reads: vec![Reg::RDI],

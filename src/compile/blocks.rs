@@ -82,21 +82,21 @@ pub(super) fn lower_blocks(
             )?
         };
 
+        // The terminator's own instructions, up to its first label, are
+        // context: the phi copies end a register's live range and the branch
+        // reads the flags. Past a label, code is reachable from elsewhere.
+        let tail: Vec<MachInst> = term_items
+            .iter()
+            .map_while(|item| match item {
+                BlockItem::Inst(inst, _) => Some(inst.clone()),
+                BlockItem::BindLabel(_) => None,
+            })
+            .collect();
         if ctx.st.opts.enable_peephole {
-            // The terminator's own instructions, up to its first label, are
-            // context: the phi copies end a register's live range and the branch
-            // reads the flags. Past a label, code is reachable from elsewhere.
-            let tail: Vec<MachInst> = term_items
-                .iter()
-                .map_while(|item| match item {
-                    BlockItem::Inst(inst, _) => Some(inst.clone()),
-                    BlockItem::BindLabel(_) => None,
-                })
-                .collect();
             insts = peephole(insts, &tail);
         }
         if ctx.st.opts.enable_const_mul {
-            insts = expand_const_muls(insts, ctx.latency_bound.contains(&block_idx));
+            insts = expand_const_muls(insts, &tail, ctx.latency_bound.contains(&block_idx));
         }
         let mut items: Vec<BlockItem> = insts
             .into_iter()

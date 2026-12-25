@@ -186,7 +186,7 @@ impl<'a> PlanBuilder<'a> {
         let shared = !matches!(
             op,
             Op::Pure(PureOp::Iconst(..))
-                | Op::Pseudo(PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_))
+                | Op::Pseudo(PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(..))
         );
         let mut run: Option<(VReg, usize)> = None;
         for (inst, operand) in uses.in_block(block) {

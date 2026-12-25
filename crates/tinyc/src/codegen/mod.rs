@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use blitzgen::emit::object::GlobalInfo;
+use blitzgen::emit::object::{GlobalAddress, GlobalInfo};
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
-use blitzgen::ir::function::{Function, Placement, StackSlot};
-use blitzgen::ir::op::TlsModel;
+use blitzgen::ir::function::{Function, Linkage, Placement, StackSlot};
+use blitzgen::ir::op::{SymbolModel, TlsModel};
 use blitzgen::ir::source::{GlobalVariable, SourceType};
 use blitzgen::ir::types::Type;
 
-use crate::ast::{CType, FunctionType, NakedFn, Program};
+use crate::ast::{CType, FunctionType, Jumps, NakedFn, Program, StartFunction};
 use crate::error::TinyErr;
 use crate::layout::StructRegistry;
 use crate::lexer::Span;
@@ -24,6 +24,7 @@ pub(super) fn err(span: Span, msg: impl Into<String>) -> TinyErr {
 
 mod asm;
 mod atomics;
+pub(crate) mod builtins;
 mod convention;
 mod describe;
 mod instructions;
@@ -46,7 +47,26 @@ mod variadic;
 pub(super) struct Global {
     pub(super) ty: CType,
     /// How to find it, when every thread has its own.
-    pub(super) thread_local: Option<TlsModel>,
+    pub(super) thread_local: Option<ThreadLocal>,
+}
+
+/// How the code finds a variable that every thread has its own of.
+#[derive(Clone, Copy)]
+pub(super) enum ThreadLocal {
+    /// By a distance from the thread's block, which the program's loading settles.
+    InProgram(TlsModel),
+    /// By a call, wherever the module that holds it was loaded from.
+    InLibrary,
+}
+
+/// What the code is for.
+#[derive(Clone, Copy)]
+pub struct Target {
+    /// Its functions may use SSE registers.
+    pub sse: bool,
+    /// It can be in a shared library: it finds what another module can define by the global
+    /// offset table.
+    pub pic: bool,
 }
 
 pub struct Codegen {
@@ -54,6 +74,8 @@ pub struct Codegen {
     pub globals: Vec<GlobalInfo>,
     pub rodata: Vec<GlobalInfo>,
     pub naked_functions: Vec<NakedFn>,
+    /// The names that may be left without a definition.
+    pub weak: HashSet<String>,
     /// What debuggers are told of the variables, when [`Variables::Described`].
     pub source_types: Vec<SourceType>,
     pub source_globals: Vec<GlobalVariable>,
@@ -102,8 +124,12 @@ impl StringPool {
 }
 
 impl Codegen {
-    /// Compiles `program`. `sse` says whether the target's functions may use SSE registers.
-    pub fn generate(program: Program, variables: Variables, sse: bool) -> Result<Codegen, TinyErr> {
+    pub fn generate(
+        program: Program,
+        variables: Variables,
+        target: Target,
+    ) -> Result<Codegen, TinyErr> {
+        let elsewhere = found_by_table(&program, target.pic);
         let struct_registry = program.structs;
         let mut source_types = (variables == Variables::Described).then(SourceTypes::default);
         let mut source_globals = Vec::new();
@@ -149,7 +175,9 @@ impl Codegen {
         for ext_gvar in &program.extern_globals {
             let global = Global {
                 ty: ext_gvar.ty.clone(),
-                thread_local: ext_gvar.thread_local.then_some(TlsModel::InitialExec),
+                thread_local: ext_gvar
+                    .thread_local
+                    .then_some(target.thread_local(TlsModel::InitialExec)),
             };
             global_types.insert(ext_gvar.name.clone(), global);
         }
@@ -176,7 +204,9 @@ impl Codegen {
             // An initializer can hold its own variable's address.
             let global = Global {
                 ty: gvar.ty.clone(),
-                thread_local: gvar.thread_local.then_some(TlsModel::LocalExec),
+                thread_local: gvar
+                    .thread_local
+                    .then_some(target.thread_local(TlsModel::LocalExec)),
             };
             global_types.insert(gvar.name.clone(), global);
 
@@ -224,11 +254,14 @@ impl Codegen {
             }
         }
 
+        globals.extend(program.start_functions.iter().map(called_by_loader));
+
         let declared = Declared {
             functions: &fn_signatures,
             structs: &struct_registry,
             globals: &global_types,
             returning_twice: &program.returning_twice,
+            elsewhere: &elsewhere,
         };
         for func in &program.functions {
             functions.push(compile_fn(
@@ -236,7 +269,7 @@ impl Codegen {
                 declared,
                 &mut strings,
                 source_types.as_mut(),
-                sse,
+                target.sse,
             )?);
         }
         Ok(Codegen {
@@ -244,9 +277,61 @@ impl Codegen {
             globals,
             rodata: strings.rodata,
             naked_functions: program.naked_functions,
+            weak: program.weak,
             source_types: source_types.map(|types| types.types).unwrap_or_default(),
             source_globals,
         })
+    }
+}
+
+impl Target {
+    fn thread_local(self, in_program: TlsModel) -> ThreadLocal {
+        if self.pic {
+            ThreadLocal::InLibrary
+        } else {
+            ThreadLocal::InProgram(in_program)
+        }
+    }
+}
+
+/// The functions and variables whose addresses the code reads from the global offset table: the
+/// weak ones that nothing may define, and in a library (`pic`) those another module can.
+fn found_by_table(program: &Program, pic: bool) -> HashSet<String> {
+    let variables = program.global_vars.iter().map(|g| (&g.name, g.linkage));
+    let functions = program.functions.iter().map(|f| (&f.name, f.linkage));
+    let naked = program.naked_functions.iter().map(|f| (&f.name, f.linkage));
+    let defined: HashMap<&String, Linkage> = variables.chain(functions).chain(naked).collect();
+
+    let declared = program.extern_decls.iter().map(|f| &f.name);
+    let declared = declared.chain(program.extern_globals.iter().map(|g| &g.name));
+    let names = defined.keys().copied().chain(declared);
+    let is_elsewhere = |name: &&String| match defined.get(name) {
+        Some(Linkage::Local | Linkage::Hidden) => false,
+        Some(Linkage::Global | Linkage::Weak) => pic,
+        None if program.weak.contains(*name) => true,
+        None => pic && !program.hidden.contains(*name),
+    };
+    names.filter(is_elsewhere).cloned().collect()
+}
+
+/// The entry of the loader's list that makes it call `function`.
+fn called_by_loader(function: &StartFunction) -> GlobalInfo {
+    let StartFunction { name, section } = function;
+    GlobalInfo {
+        name: format!("{section}.{name}"),
+        size: 8,
+        linkage: Linkage::Local,
+        placement: Placement {
+            align: 8,
+            section: Some(section.clone()),
+        },
+        init: Some(vec![0; 8]),
+        addresses: vec![GlobalAddress {
+            offset: 0,
+            symbol: name.clone(),
+            addend: 0,
+        }],
+        ..Default::default()
     }
 }
 
@@ -254,6 +339,8 @@ pub(super) struct LoopContext {
     /// Where `continue` goes. None in a switch that no loop is around.
     pub(super) continue_block: Option<BlockId>,
     pub(super) exit_block: BlockId,
+    /// How many arrays of variable length are in scope there.
+    pub(super) varying: usize,
 }
 
 /// What a whole file declares.
@@ -264,6 +351,8 @@ pub(super) struct Declared<'b> {
     pub(super) globals: &'b HashMap<String, Global>,
     /// The functions that can return a second time.
     pub(super) returning_twice: &'b HashSet<String>,
+    /// What [`found_by_table`] returns.
+    pub(super) elsewhere: &'b HashSet<String>,
 }
 
 /// Where a variable in memory is.
@@ -296,12 +385,16 @@ pub(super) struct FnCtx<'b> {
     pub(super) labels: BTreeMap<String, (BlockId, Span)>,
     pub(super) defined_labels: HashSet<String>,
     pub(super) entry: BlockId,
-    /// Whether the function has a label or a switch.
-    pub(super) jumps_past_declarations: bool,
+    pub(super) jumps: &'b Jumps,
+    /// The block that jumps to a label by its number, and the variable with that.
+    dispatch: Option<(BlockId, Variable)>,
+    /// Where the stack ended before each array of variable length that is in scope.
+    pub(super) varying: Vec<Variable>,
     pub(super) strings: &'b mut StringPool,
     /// The types described to debuggers, when variables are.
     source_types: Option<&'b mut SourceTypes>,
     returning_twice: &'b HashSet<String>,
+    elsewhere: &'b HashSet<String>,
     /// Whether one of those is called.
     pub(super) calls_returning_twice: bool,
 }
@@ -313,6 +406,7 @@ impl<'b> FnCtx<'b> {
         returning: Returning,
         declared: Declared<'b>,
         addressed_vars: HashSet<String>,
+        jumps: &'b Jumps,
         strings: &'b mut StringPool,
     ) -> Self {
         let entry = builder
@@ -332,16 +426,29 @@ impl<'b> FnCtx<'b> {
             struct_registry: declared.structs,
             global_types: declared.globals,
             returning_twice: declared.returning_twice,
+            elsewhere: declared.elsewhere,
             calls_returning_twice: false,
             loop_stack: Vec::new(),
             switches: Vec::new(),
             labels: BTreeMap::new(),
             defined_labels: HashSet::new(),
             entry,
-            jumps_past_declarations: false,
+            jumps,
+            dispatch: None,
+            varying: Vec::new(),
             strings,
             source_types: None,
         }
+    }
+
+    /// The address of the function or variable `name`.
+    pub(super) fn symbol_address(&mut self, name: &str) -> Value {
+        let model = if self.elsewhere.contains(name) {
+            SymbolModel::Got
+        } else {
+            SymbolModel::Direct
+        };
+        self.builder.symbol_addr(name, model)
     }
 
     /// Whether the variable `name` has to be in a stack slot.

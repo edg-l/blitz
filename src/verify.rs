@@ -1127,7 +1127,7 @@ fn verify_spill_slots(
                 }
                 match insts[i].stack_growth() {
                     Some(d) => drift += d,
-                    None => tracked = false,
+                    None => tracked = spill_base != Reg::RSP,
                 }
             }
             for &s in &succs[b] {
@@ -1172,7 +1172,7 @@ fn verify_spill_slots(
             }
             match insts[i].stack_growth() {
                 Some(d) => drift += d,
-                None => tracked = false,
+                None => tracked = spill_base != Reg::RSP,
             }
         }
     }
@@ -1518,6 +1518,7 @@ mod machine_tests {
     #[test]
     fn a_call_can_lose_a_register_the_caller_expects_back() {
         let insts = [MachInst::CallDirect {
+            thread_local: false,
             target: "f".to_string(),
             conv: CallConv::SysV,
             reads: vec![],
@@ -1541,6 +1542,7 @@ mod machine_tests {
     fn call_defines_caller_saved_registers() {
         let insts = vec![
             MachInst::CallDirect {
+                thread_local: false,
                 target: "f".to_string(),
                 conv: CallConv::SysV,
                 reads: vec![],

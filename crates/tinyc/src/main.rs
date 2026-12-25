@@ -1,5 +1,5 @@
 // Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]
-//        [-O0] [-O1]
+//        [-O0] [-O1] [-fPIC] [-shared]
 // Compiles one or more .c files to a native executable via Blitz backend + ld/cc linker.
 //
 // The optimization level is the whole pipeline configuration. To deviate from one
@@ -10,7 +10,9 @@ use blitzgen::compile::CompileOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use tinyc::Options;
 use tinyc::error::TinyErr;
+use tinyc::link::Output;
 
 enum Mode {
     Compile,
@@ -23,7 +25,7 @@ fn usage() -> ! {
     eprintln!(
         "Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]"
     );
-    eprintln!("       [-O0] [-O1] [-mno-red-zone] [-mno-sse]");
+    eprintln!("       [-O0] [-O1] [-fPIC] [-shared] [-mno-red-zone] [-mno-sse]");
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");
     eprintln!("  BLITZ_PASSES=-licm  |  BLITZ_PASSES=+inlining,-dse   (signed deltas)");
@@ -37,7 +39,9 @@ struct Args {
     output: String,
     mode: Mode,
     debug: bool,
-    opts: CompileOptions,
+    /// What the linker makes.
+    makes: Output,
+    opts: Options,
 }
 
 fn parse_args() -> Args {
@@ -46,6 +50,8 @@ fn parse_args() -> Args {
     let mut mode = Mode::Compile;
     let mut compile_only = false;
     let mut debug = false;
+    let mut pic = false;
+    let mut makes = Output::Program;
     let mut opts = CompileOptions::o1();
     let mut without: Vec<fn(&mut CompileOptions)> = Vec::new();
 
@@ -57,6 +63,8 @@ fn parse_args() -> Args {
             "-O0" => opts = CompileOptions::o0(),
             "-O1" => opts = CompileOptions::o1(),
             "-g" => debug = true,
+            "-fPIC" | "-fpic" => pic = true,
+            "-shared" => makes = Output::Library,
             "-mno-red-zone" => without.push(|opts| opts.red_zone = false),
             "-mno-sse" => without.push(|opts| opts.sse = false),
             "-c" => compile_only = true,
@@ -81,7 +89,8 @@ fn parse_args() -> Args {
         output,
         mode,
         debug,
-        opts,
+        makes,
+        opts: Options { backend: opts, pic },
     }
 }
 
@@ -92,10 +101,11 @@ fn main() {
         output: output_path,
         mode,
         debug,
+        makes,
         mut opts,
     } = parse_args();
     let compile_only = matches!(mode, Mode::CompileOnly);
-    if let Err(e) = opts.apply_pass_overrides() {
+    if let Err(e) = opts.backend.apply_pass_overrides() {
         eprintln!("tinyc: {e}");
         exit(1);
     }
@@ -108,7 +118,8 @@ fn main() {
     // afterwards, so a module is the whole program only when it is the only
     // one and this run produces the executable. Under `-c`, or beside a second
     // input, an unreferenced definition here may be what another object needs.
-    opts.whole_program = !compile_only && input_paths.len() == 1;
+    opts.backend.whole_program =
+        !compile_only && input_paths.len() == 1 && makes == Output::Program;
 
     // Validate flag combinations
     if matches!(mode, Mode::EmitIr | Mode::EmitAsm) && input_paths.len() > 1 {
@@ -134,7 +145,7 @@ fn main() {
         Mode::EmitAsm => {
             let input = &input_paths[0];
             let src = read_source(input);
-            let obj = tinyc::compile_to_object_with_opts(&src, &opts).unwrap_or_else(|e| {
+            let obj = tinyc::compile_file(&src, &opts).unwrap_or_else(|e| {
                 eprintln!("tinyc: {}: {}", input, e);
                 exit(1);
             });
@@ -186,7 +197,7 @@ fn main() {
 
             // Link all object files into the output executable
             let output = Path::new(&output_path);
-            if let Err(e) = tinyc::link::link(&tmp_objs, output) {
+            if let Err(e) = tinyc::link::link(&tmp_objs, output, makes) {
                 cleanup(&tmp_objs);
                 eprintln!("tinyc: {}", e);
                 exit(1);
@@ -199,17 +210,12 @@ fn main() {
 
 /// Compiles the text `src` of the file `input` to an object file, which names that file
 /// when `debug` is set.
-fn compile_file(
-    src: &str,
-    input: &str,
-    opts: &CompileOptions,
-    debug: bool,
-) -> Result<Vec<u8>, TinyErr> {
+fn compile_file(src: &str, input: &str, opts: &Options, debug: bool) -> Result<Vec<u8>, TinyErr> {
     let object = if debug {
         let directory = std::env::current_dir().unwrap_or_default();
         tinyc::compile_for_debugger(src, &directory.to_string_lossy(), input, opts)?
     } else {
-        tinyc::compile_to_object_with_opts(src, opts)?
+        tinyc::compile_file(src, opts)?
     };
     Ok(object.finalize())
 }

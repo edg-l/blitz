@@ -4,7 +4,7 @@ use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::condcode::CondCode;
-use crate::ir::op::{ClassId, MachOp, Op, PureOp};
+use crate::ir::op::{Arith, ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
 /// Every isel rule, in the order a round runs them.
@@ -26,6 +26,11 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("div", div),
     ("lookup", lookup),
     ("multiply_high", multiply_high),
+    ("arith_flags", arith_flags),
+    ("carry", carry),
+    ("byte_swap", byte_swap),
+    ("rotate", rotate),
+    ("rotate_of_shifts", rotate_of_shifts),
     ("bit_scan", bit_scan),
     ("vector", super::vector::isel),
 ];
@@ -39,13 +44,165 @@ fn bit_scan(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     smallvec![egraph.add_op(PureOp::Proj0, &[scan])]
 }
 
-/// MulHi(a, b) -> Proj1(X86MulWide(a, b))
+/// MulHi(a, b) -> Proj1(X86MulWide(a, b)), MulLow(a, b) -> Proj0(X86MulWide(a, b))
 fn multiply_high(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    let Op::Pure(PureOp::MulHi { signed }) = snap.op else {
-        return smallvec![];
+    let (signed, half) = match snap.op {
+        Op::Pure(PureOp::MulHi { signed }) => (signed, PureOp::Proj1),
+        Op::Pure(PureOp::MulLow { signed }) => (signed, PureOp::Proj0),
+        _ => return smallvec![],
     };
     let product = egraph.add_op(MachOp::X86MulWide { signed }, &snap.children);
-    smallvec![egraph.add_op(PureOp::Proj1, &[product])]
+    smallvec![egraph.add_op(half, &[product])]
+}
+
+/// ArithFlags(op)(a, b) -> Proj1 of the instruction that computes `a op b`, which is the one
+/// that value's own forms name. A constant `b` gives the immediate form too.
+fn arith_flags(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::ArithFlags(op)) = snap.op else {
+        return smallvec![];
+    };
+    let (a, b) = (snap.children[0], snap.children[1]);
+    let (registers, immediate): (MachOp, fn(i32) -> MachOp) = match op {
+        Arith::Add => (MachOp::X86Add, MachOp::X86AddI),
+        Arith::Sub => (MachOp::X86Sub, MachOp::X86SubI),
+        Arith::Mul => (MachOp::X86Imul3, MachOp::X86ImulI),
+    };
+    let pair = egraph.add_op(registers, &[a, b]);
+    let mut equal = smallvec![egraph.add_op(PureOp::Proj1, &[pair])];
+    if let Some(imm) = immediate_of(egraph, b) {
+        let pair = egraph.add_op(immediate(imm), &[a]);
+        equal.push(egraph.add_op(PureOp::Proj1, &[pair]));
+    }
+    equal
+}
+
+/// AddCarry(flags, a, b) -> Proj0(X86Adc(flags, a, b)), and SubBorrow to X86Sbb, with an
+/// immediate form where an operand is a constant.
+fn carry(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let is_add = match snap.op {
+        Op::Pure(PureOp::AddCarry) => true,
+        Op::Pure(PureOp::SubBorrow) => false,
+        _ => return smallvec![],
+    };
+    let (flags, a, b) = (snap.children[0], snap.children[1], snap.children[2]);
+    let (registers, immediate): (MachOp, fn(i32) -> MachOp) = if is_add {
+        (MachOp::X86Adc, MachOp::X86AdcI)
+    } else {
+        (MachOp::X86Sbb, MachOp::X86SbbI)
+    };
+    let pair = egraph.add_op(registers, &[flags, a, b]);
+    let mut equal = smallvec![egraph.add_op(PureOp::Proj0, &[pair])];
+    let with_constant = match immediate_of(egraph, b) {
+        Some(imm) => Some((a, imm)),
+        None if is_add => immediate_of(egraph, a).map(|imm| (b, imm)),
+        None => None,
+    };
+    if let Some((value, imm)) = with_constant {
+        let pair = egraph.add_op(immediate(imm), &[flags, value]);
+        equal.push(egraph.add_op(PureOp::Proj0, &[pair]));
+    }
+    equal
+}
+
+/// The constant `class` is, where an instruction can hold it.
+fn immediate_of(egraph: &EGraph, class: ClassId) -> Option<i32> {
+    let (value, _) = egraph.get_constant(class)?;
+    i32::try_from(value).ok()
+}
+
+/// ByteSwap(x) -> X86Bswap(x), and the value it is of a constant.
+fn byte_swap(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::ByteSwap) {
+        return smallvec![];
+    }
+    if let Some((value, ty)) = egraph.get_constant(snap.children[0]) {
+        let swapped = match ty {
+            Type::I32 => i64::from((value as i32).swap_bytes()),
+            _ => value.swap_bytes(),
+        };
+        return smallvec![egraph.add_op(PureOp::Iconst(swapped, ty), &[])];
+    }
+    smallvec![egraph.add_op(MachOp::X86Bswap, &snap.children)]
+}
+
+/// Rotl(x, n) -> Proj0(X86Rol(x, n)), or by an immediate where `n` is a constant.
+fn rotate(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::Rotl) {
+        return smallvec![];
+    }
+    let (x, by) = (snap.children[0], snap.children[1]);
+    let Some(width) = infer_class_type(egraph, x).map(|ty| ty.bit_width()) else {
+        return smallvec![];
+    };
+    let rotated = match egraph.get_constant(by) {
+        Some((by, _)) => match by.rem_euclid(i64::from(width)) {
+            0 => return smallvec![x],
+            by => egraph.add_op(MachOp::X86RolImm(by as u8), &[x]),
+        },
+        None => egraph.add_op(MachOp::X86Rol, &[x, by]),
+    };
+    smallvec![egraph.add_op(PureOp::Proj0, &[rotated])]
+}
+
+/// `Or(Shl(x, n), Shr(x, m))` -> `Rotl(x, n)`, where `n` and `m` add up to a multiple of the
+/// width whatever they are: one is `width - other`, each perhaps masked to below the width. A
+/// constant amount is [`funnel_shift`]'s.
+///
+/// A count of the whole width has no meaning as a shift, so the two agree wherever the shifts
+/// have one.
+fn rotate_of_shifts(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    fn operands(egraph: &EGraph, class: ClassId, want: &PureOp) -> Option<(ClassId, ClassId)> {
+        let class = egraph.unionfind.find_immutable(class);
+        let mut nodes = egraph.class(class).nodes.iter();
+        nodes.find_map(|node| match (&node.op, &node.children[..]) {
+            (Op::Pure(op), &[a, b]) if op == want => Some((
+                egraph.unionfind.find_immutable(a),
+                egraph.unionfind.find_immutable(b),
+            )),
+            _ => None,
+        })
+    }
+    /// `count` without a mask that leaves it alone modulo `width`.
+    fn unmasked(egraph: &EGraph, count: ClassId, width: i64) -> ClassId {
+        let is_mask = |c| egraph.get_constant(c).is_some_and(|(v, _)| v == width - 1);
+        match operands(egraph, count, &PureOp::And) {
+            Some((n, mask)) if is_mask(mask) => n,
+            Some((mask, n)) if is_mask(mask) => n,
+            _ => count,
+        }
+    }
+    /// Whether `a` is a multiple of `width` less `b`.
+    fn completes(egraph: &EGraph, a: ClassId, b: ClassId, width: i64) -> bool {
+        operands(egraph, a, &PureOp::Sub).is_some_and(|(whole, n)| {
+            let whole = egraph.get_constant(whole);
+            whole.is_some_and(|(v, _)| v % width == 0) && unmasked(egraph, n, width) == b
+        })
+    }
+
+    if snap.op != Op::Pure(PureOp::Or) || snap.children.len() != 2 {
+        return smallvec![];
+    }
+    let Some(ty) = infer_class_type(egraph, snap.class_id).filter(Type::is_integer) else {
+        return smallvec![];
+    };
+    let width = i64::from(ty.bit_width());
+    let (a, b) = (snap.children[0], snap.children[1]);
+    for (left, right) in [(a, b), (b, a)] {
+        let (Some((x, n)), Some((y, m))) = (
+            operands(egraph, left, &PureOp::Shl),
+            operands(egraph, right, &PureOp::Shr),
+        ) else {
+            continue;
+        };
+        if x != y || egraph.get_constant(n).is_some() {
+            continue;
+        }
+        let (n, m) = (unmasked(egraph, n, width), unmasked(egraph, m, width));
+        if completes(egraph, m, n, width) || completes(egraph, n, m, width) {
+            return smallvec![egraph.add_op(PureOp::Rotl, &[x, n])];
+        }
+    }
+    smallvec![]
 }
 
 /// Lookup(address, i) -> X86Lookup(address, i)

@@ -6,19 +6,38 @@ use crate::ast::{Expr, SpannedExpr, Stmt};
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Vec<Stmt>, TinyErr> {
         self.expect(Token::LBrace)?;
-        self.in_scope(|parser| {
-            let mut stmts = Vec::new();
-            while !parser.eat(Token::RBrace) {
-                // `name:` is a label, whatever the name means elsewhere (6.2.3).
-                let is_label = *parser.peek_second() == Token::Colon;
-                if parser.starts_type(parser.peek()) && !is_label {
-                    stmts.extend(parser.parse_declaration()?);
-                } else {
-                    parser.parse_stmt(&mut stmts)?;
-                }
+        self.in_scope(Self::parse_block_items)
+    }
+
+    /// `({ ... })` behind its first parenthesis.
+    pub(super) fn parse_block_expr(&mut self) -> Result<Expr, TinyErr> {
+        self.expect(Token::LBrace)?;
+        let expr = self.in_scope(|parser| {
+            let body = parser.parse_block_items()?;
+            // The names of the block mean what they do in it until here.
+            let ty = match body.last() {
+                Some(Stmt::ExprStmt(value, _)) => parser.typing(|typing| typing.value(value)),
+                _ => Some(CType::Void),
+            };
+            Ok(Expr::Block { body, ty })
+        })?;
+        self.expect(Token::RParen)?;
+        Ok(expr)
+    }
+
+    /// What is in a block, through its closing brace.
+    fn parse_block_items(&mut self) -> Result<Vec<Stmt>, TinyErr> {
+        let mut stmts = Vec::new();
+        while !self.eat(Token::RBrace) {
+            // `name:` is a label, whatever the name means elsewhere (6.2.3).
+            let is_label = *self.peek_second() == Token::Colon;
+            if self.starts_type(self.peek()) && !is_label {
+                stmts.extend(self.parse_declaration()?);
+            } else {
+                self.parse_stmt(&mut stmts)?;
             }
-            Ok(stmts)
-        })
+        }
+        Ok(stmts)
     }
 
     /// What a loop or an `if` governs: a block, or one statement in a scope of its own.
@@ -110,11 +129,19 @@ impl Parser {
             Token::Ident(name) if *self.peek_second() == Token::Colon => {
                 self.advance();
                 self.advance();
+                self.jumps.has_targets = true;
+                self.jumps.varying.insert(name.clone(), self.varying);
                 stmts.push(Stmt::Label(name, span));
                 return self.parse_labelled(stmts);
             }
             Token::Goto => {
                 self.advance();
+                if self.eat(Token::Star) {
+                    let address = self.parse_expr()?;
+                    self.expect(Token::Semi)?;
+                    stmts.push(Stmt::GotoAddress(address, span));
+                    return Ok(());
+                }
                 let label = self.expect_ident("a label")?;
                 self.expect(Token::Semi)?;
                 Stmt::Goto(label, span)
@@ -156,6 +183,7 @@ impl Parser {
             }
             Token::Switch => {
                 self.advance();
+                self.jumps.has_targets = true;
                 let value = self.parse_condition()?;
                 let body = self.parse_body()?;
                 Stmt::Switch { value, body, span }

@@ -4,7 +4,6 @@
 use blitzgen::ir::builder::Value;
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::instruction::Instruction;
-use blitzgen::ir::op::BitEnd;
 use blitzgen::ir::types::Type;
 
 use crate::ast::{CType, FunctionType, SpannedExpr};
@@ -55,47 +54,6 @@ pub(super) fn library_builtin(name: &str) -> Option<(&str, FunctionType)> {
 }
 
 impl FnCtx<'_> {
-    /// Compiles a call of a gcc built-in that is no library function, or returns `None` if
-    /// `name` is not one. As there, the number of zeros in 0 is any value.
-    pub(super) fn compile_builtin(
-        &mut self,
-        name: &str,
-        args: &[SpannedExpr],
-        span: Span,
-    ) -> Result<Option<(Value, CType)>, TinyErr> {
-        let (end, ty) = match name {
-            // Says that control never gets here, which nothing makes use of.
-            "__builtin_unreachable" => {
-                return Ok(Some((self.builder.iconst(0, Type::I32), CType::Int)));
-            }
-            "__builtin_ctz" => (BitEnd::Low, CType::UInt),
-            "__builtin_ctzl" | "__builtin_ctzll" => (BitEnd::Low, CType::ULong),
-            "__builtin_clz" => (BitEnd::High, CType::UInt),
-            "__builtin_clzl" | "__builtin_clzll" => (BitEnd::High, CType::ULong),
-            _ => return Ok(None),
-        };
-        let [arg] = args else {
-            let message = format!("'{name}' expects 1 argument(s), got {}", args.len());
-            return Err(err(span, message));
-        };
-        let (value, from) = self.compile_expr(arg)?;
-        let value = self.emit_convert(value, &from, &ty);
-        let bit = match end {
-            BitEnd::Low => self.builder.lowest_bit(value),
-            BitEnd::High => self.builder.highest_bit(value),
-        };
-        let bit = self.emit_convert(bit, &ty, &CType::Int);
-        let count = match end {
-            BitEnd::Low => bit,
-            BitEnd::High => {
-                let last = i64::from(ty.bit_width() - 1);
-                let last = self.builder.iconst(last, Type::I32);
-                self.builder.xor(bit, last)
-            }
-        };
-        Ok(Some((count, CType::Int)))
-    }
-
     /// Compiles a call of a function that is an instruction, or returns `None` if `name` is
     /// not one.
     pub(super) fn compile_instruction(

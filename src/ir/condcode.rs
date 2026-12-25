@@ -25,6 +25,10 @@ pub enum CondCode {
     Parity,
     /// Parity clear (PF=0) -- used for "ordered" check after ucomisd/ucomiss
     NotParity,
+    /// The signed result does not fit (OF=1). Read of [`PureOp::ArithFlags`](crate::ir::op::PureOp::ArithFlags).
+    Overflow,
+    /// The signed result fits (OF=0)
+    NoOverflow,
     /// Ordered equal: ZF=1 AND PF=0. Used for IEEE float == after ucomisd/ucomiss.
     /// Lowered to: sete + setnp + and (or cmove + cmovnp).
     OrdEq,
@@ -49,6 +53,8 @@ impl CondCode {
             CondCode::Uge => CondCode::Ult,
             CondCode::Parity => CondCode::NotParity,
             CondCode::NotParity => CondCode::Parity,
+            CondCode::Overflow => CondCode::NoOverflow,
+            CondCode::NoOverflow => CondCode::Overflow,
             CondCode::OrdEq => CondCode::UnordNe,
             CondCode::UnordNe => CondCode::OrdEq,
         }
@@ -72,7 +78,12 @@ impl CondCode {
             CondCode::Ule => CondCode::Uge,
             CondCode::Ugt => CondCode::Ult,
             CondCode::Uge => CondCode::Ule,
-            CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => {
+            CondCode::Parity
+            | CondCode::NotParity
+            | CondCode::Overflow
+            | CondCode::NoOverflow
+            | CondCode::OrdEq
+            | CondCode::UnordNe => {
                 return None;
             }
         })

@@ -445,9 +445,12 @@ pub(super) fn compare_lanes(
         CondCode::Sle | CondCode::Ule => (VecOp::Gt(lanes), [a, b], false),
         CondCode::Slt | CondCode::Ult => (VecOp::Gt(lanes), [b, a], true),
         CondCode::Sge | CondCode::Uge => (VecOp::Gt(lanes), [b, a], false),
-        CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => {
-            return None;
-        }
+        CondCode::Parity
+        | CondCode::NotParity
+        | CondCode::Overflow
+        | CondCode::NoOverflow
+        | CondCode::OrdEq
+        | CondCode::UnordNe => return None,
     };
     Some((Translator::vec(egraph, op, &args), holds))
 }
@@ -477,7 +480,9 @@ fn compare_float_lanes(
         | CondCode::Slt
         | CondCode::Sle
         | CondCode::Sgt
-        | CondCode::Sge => return None,
+        | CondCode::Sge
+        | CondCode::Overflow
+        | CondCode::NoOverflow => return None,
     };
     let mask = Translator::vec(egraph, VecOp::FloatCmp(cmp, lanes), &args);
     Some((mask, holds))

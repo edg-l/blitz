@@ -1,5 +1,6 @@
 use blitzgen::ir::builder::{FunctionBuilder, Value, Variable};
 use blitzgen::ir::function::Function;
+use blitzgen::ir::types::Type;
 
 use crate::addr_analysis::find_addressed_vars;
 use crate::ast::{CType, FnDef, SpannedExpr, Stmt};
@@ -38,10 +39,10 @@ pub(super) fn compile_fn(
         convention.returning.clone(),
         declared,
         addressed_vars,
+        &fn_def.jumps,
         strings,
     );
     ctx.source_types = source_types;
-    ctx.jumps_past_declarations = fn_def.body.iter().any(Stmt::has_jump_target);
     if let Some(types) = &mut ctx.source_types
         && fn_def.return_type != CType::Void
     {
@@ -142,9 +143,7 @@ pub(super) fn compile_stmts(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
                 }
                 Stmt::Label(..) | Stmt::Case(..) | Stmt::Default(_) => {}
                 stmt if stmt.holds_label() => {
-                    let unreachable = ctx.builder.create_block();
-                    ctx.builder.seal_block(unreachable);
-                    ctx.builder.set_block(unreachable);
+                    ctx.go_on_unreachable();
                 }
                 _ => continue,
             }
@@ -174,6 +173,36 @@ type Shadowed = Vec<(
 /// Only the block's own declarations need saving. A nested block restores its
 /// own on the way out, so nothing below this one can leak past it.
 pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyErr> {
+    in_block(ctx, stmts, compile_stmts)
+}
+
+/// Compiles `({ ... })` and returns its value.
+pub(super) fn compile_block_expr(
+    ctx: &mut FnCtx,
+    stmts: &[Stmt],
+) -> Result<(Value, CType), TinyErr> {
+    in_block(ctx, stmts, |ctx, stmts| {
+        let (value, before) = match stmts.split_last() {
+            Some((Stmt::ExprStmt(value, _), before)) => (Some(value), before),
+            _ => (None, stmts),
+        };
+        compile_stmts(ctx, before)?;
+        if ctx.is_terminated() {
+            ctx.go_on_unreachable();
+        }
+        match value {
+            Some(value) => ctx.compile_expr(value),
+            None => Ok((ctx.builder.iconst(0, Type::I32), CType::Void)),
+        }
+    })
+}
+
+/// Runs `compile` on `stmts` as a block, which [`compile_block`] describes.
+fn in_block<T>(
+    ctx: &mut FnCtx,
+    stmts: &[Stmt],
+    compile: impl FnOnce(&mut FnCtx, &[Stmt]) -> Result<T, TinyErr>,
+) -> Result<T, TinyErr> {
     let mut shadowed: Shadowed = Vec::new();
     for stmt in stmts {
         if let Stmt::VarDecl { name, .. } = stmt {
@@ -190,7 +219,12 @@ pub(super) fn compile_block(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
     if is_described {
         ctx.builder.open_scope();
     }
-    let result = compile_stmts(ctx, stmts);
+    let varying = ctx.varying.len();
+    let result = compile(ctx, stmts);
+    if !ctx.is_terminated() {
+        ctx.free_arrays(varying);
+    }
+    ctx.varying.truncate(varying);
     if is_described {
         ctx.builder.close_scope();
     }
@@ -267,20 +301,26 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::Label(name, span) => ctx.compile_label(name, *span)?,
         Stmt::Goto(name, span) => {
             let target = ctx.label_block(name, *span);
+            if let Some(&varying) = ctx.jumps.varying.get(name) {
+                ctx.free_arrays(varying);
+            }
             ctx.builder.jump(target, &[]);
         }
+        Stmt::GotoAddress(address, span) => ctx.compile_goto_address(address, *span)?,
+        Stmt::Allocate { name, size, .. } => ctx.compile_allocate(name, size)?,
         Stmt::Break(span) => {
             let context = ctx.loop_stack.last();
-            let exit = context
-                .ok_or_else(|| err(*span, "'break' outside of loop"))?
-                .exit_block;
+            let context = context.ok_or_else(|| err(*span, "'break' outside of loop"))?;
+            let (exit, varying) = (context.exit_block, context.varying);
+            ctx.free_arrays(varying);
             ctx.builder.jump(exit, &[]);
         }
         Stmt::Continue(span) => {
             let context = ctx.loop_stack.last();
-            let target = context
-                .and_then(|context| context.continue_block)
+            let (target, varying) = context
+                .and_then(|context| Some((context.continue_block?, context.varying)))
                 .ok_or_else(|| err(*span, "'continue' outside of loop"))?;
+            ctx.free_arrays(varying);
             ctx.builder.jump(target, &[]);
         }
     }
@@ -343,6 +383,7 @@ fn compile_while(ctx: &mut FnCtx, cond: &SpannedExpr, body: &[Stmt]) -> Result<(
     ctx.loop_stack.push(LoopContext {
         continue_block: Some(header_block),
         exit_block,
+        varying: ctx.varying.len(),
     });
     let body_result = compile_block(ctx, body);
     ctx.loop_stack.pop();
@@ -377,6 +418,7 @@ fn compile_for(
     ctx.loop_stack.push(LoopContext {
         continue_block: Some(latch_block),
         exit_block,
+        varying: ctx.varying.len(),
     });
     let body_result = compile_block(ctx, body);
     ctx.loop_stack.pop();
@@ -415,6 +457,7 @@ fn compile_do_while(ctx: &mut FnCtx, body: &[Stmt], cond: &SpannedExpr) -> Resul
     ctx.loop_stack.push(LoopContext {
         continue_block: Some(cond_block),
         exit_block,
+        varying: ctx.varying.len(),
     });
     let body_result = compile_block(ctx, body);
     ctx.loop_stack.pop();

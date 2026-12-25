@@ -16,6 +16,8 @@ pub const SHT_STRTAB: u32 = 3;
 pub const SHT_RELA: u32 = 4;
 pub const SHT_NOTE: u32 = 7;
 pub const SHT_NOBITS: u32 = 8;
+pub const SHT_INIT_ARRAY: u32 = 14;
+pub const SHT_FINI_ARRAY: u32 = 15;
 
 // Section flags
 pub const SHF_WRITE: u64 = 0x1;
@@ -27,6 +29,11 @@ pub const SHF_TLS: u64 = 0x400;
 // Symbol binding
 pub const STB_LOCAL: u8 = 0;
 pub const STB_GLOBAL: u8 = 1;
+pub const STB_WEAK: u8 = 2;
+
+// Symbol visibility
+pub const STV_DEFAULT: u8 = 0;
+pub const STV_HIDDEN: u8 = 2;
 
 // Symbol type
 pub const STT_NOTYPE: u8 = 0;
@@ -42,8 +49,10 @@ pub const R_X86_64_PLT32: u32 = 4;
 pub const R_X86_64_32: u32 = 10;
 pub const R_X86_64_32S: u32 = 11;
 pub const R_X86_64_DTPOFF64: u32 = 17;
+pub const R_X86_64_TLSGD: u32 = 19;
 pub const R_X86_64_GOTTPOFF: u32 = 22;
 pub const R_X86_64_TPOFF32: u32 = 23;
+pub const R_X86_64_REX_GOTPCRELX: u32 = 42;
 
 pub const SHN_UNDEF: u16 = 0;
 
@@ -258,11 +267,12 @@ impl SymbolTable {
         index
     }
 
-    /// Adds a symbol defined elsewhere, whose `kind` is `STT_NOTYPE` or `STT_TLS`.
-    pub fn add_external(&mut self, name_idx: u32, kind: u8) {
+    /// Adds a symbol defined elsewhere, whose `kind` is `STT_NOTYPE` or `STT_TLS`. One whose
+    /// `binding` is `STB_WEAK` may be defined nowhere.
+    pub fn add_external(&mut self, name_idx: u32, kind: u8, binding: u8) {
         let sym = Elf64Sym {
             st_name: name_idx,
-            st_info: (STB_GLOBAL << 4) | kind,
+            st_info: (binding << 4) | kind,
             st_other: 0,
             st_shndx: SHN_UNDEF,
             st_value: 0,

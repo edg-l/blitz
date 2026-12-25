@@ -1,6 +1,6 @@
 //! Expressions (C17, section 6.5).
 
-use crate::ast::{BinOp, Expr, IntConst, SpannedExpr, UnaryOp};
+use crate::ast::{BinOp, CType, Expr, IntConst, SpannedExpr, UnaryOp};
 use crate::error::TinyErr;
 use crate::lexer::{Span, Token};
 
@@ -229,10 +229,65 @@ impl Parser {
             Token::Bang => self.parse_operand(UnaryOp::Not, span),
             Token::Tilde => self.parse_operand(UnaryOp::BitNot, span),
             Token::Star => self.parse_operand(UnaryOp::Deref, span),
-            Token::Amp => self.parse_operand(UnaryOp::AddrOf, span),
+            Token::Amp => {
+                let expr = self.parse_operand(UnaryOp::AddrOf, span)?;
+                if let Expr::UnaryOp { expr: of, .. } = &expr.expr
+                    && self.varying_array(of).is_some()
+                {
+                    let msg = "the address of an array of variable length is not supported";
+                    return Err(TinyErr::at(span, msg));
+                }
+                Ok(expr)
+            }
+            // The address of a label, gcc's "Labels as Values".
+            Token::And => {
+                self.advance();
+                let label = self.expect_ident("a label")?;
+                Ok(SpannedExpr::new(self.label_address(label, span), span))
+            }
             Token::Sizeof => self.parse_sizeof(span),
             _ => self.parse_primary(),
         }
+    }
+
+    /// The address of `label`, which only `goto *` gives a meaning: the label's number.
+    fn label_address(&mut self, label: String, span: Span) -> Expr {
+        let addressed = &mut self.jumps.addressed;
+        let known = addressed.iter().position(|(name, _)| *name == label);
+        let number = known.unwrap_or_else(|| {
+            addressed.push((label, span));
+            addressed.len() - 1
+        });
+        let number = Expr::IntLit(IntConst::int(number as i32 + 1));
+        Expr::Cast {
+            ty: CType::Ptr(Box::new(CType::Void)),
+            expr: Box::new(SpannedExpr::new(number, span)),
+        }
+    }
+
+    /// The rest of `_Generic(value, type: expression, default: expression)`, which is the
+    /// expression next to the type of `value` (C17, section 6.5.1.1).
+    fn parse_generic(&mut self, span: Span) -> Result<SpannedExpr, TinyErr> {
+        self.expect(Token::LParen)?;
+        let value = self.parse_assignment_expr()?;
+        let ty = self.typing(|typing| typing.value(&value));
+        let msg = "the type of what _Generic chooses by is not known";
+        let ty = ty.ok_or_else(|| TinyErr::at(value.span, msg))?;
+        let (mut chosen, mut default) = (None, None);
+        while self.eat(Token::Comma) {
+            let found = if self.eat(Token::Default) {
+                &mut default
+            } else if self.parse_type()? == ty && chosen.is_none() {
+                &mut chosen
+            } else {
+                &mut None
+            };
+            self.expect(Token::Colon)?;
+            *found = Some(self.parse_assignment_expr()?);
+        }
+        self.expect(Token::RParen)?;
+        let msg = || format!("_Generic has nothing for {ty:?}");
+        chosen.or(default).ok_or_else(|| TinyErr::at(span, msg()))
     }
 
     /// The rest of `__builtin_va_arg(list, type)`.
@@ -265,6 +320,9 @@ impl Parser {
                 if name == "__builtin_va_arg" {
                     return self.parse_va_arg(span);
                 }
+                if name == "_Generic" {
+                    return self.parse_generic(span);
+                }
                 if let Some(order) = memory_order(&name) {
                     Ok(SpannedExpr::new(Expr::IntLit(IntConst::int(order)), span))
                 } else {
@@ -289,6 +347,9 @@ impl Parser {
                         },
                         span,
                     ))
+                } else if *self.peek_second() == Token::LBrace {
+                    self.advance();
+                    Ok(SpannedExpr::new(self.parse_block_expr()?, span))
                 } else {
                     self.advance(); // consume '('
                     let e = self.parse_expr()?;

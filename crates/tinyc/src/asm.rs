@@ -6,6 +6,7 @@ use blitzgen::x86::reg::{Reg, RegSet};
 use crate::ast::SpannedExpr;
 
 /// `asm("text" : outputs : inputs : clobbers)`.
+#[derive(Clone)]
 pub struct AsmStmt {
     pub text: String,
     /// Whether it has a colon. The text of one without is taken as it is, `%` and all.
@@ -22,6 +23,7 @@ impl AsmStmt {
 }
 
 /// `[name] "constraint" (value)`.
+#[derive(Clone)]
 pub struct AsmOperand {
     pub name: Option<String>,
     pub constraint: Constraint,
@@ -29,7 +31,7 @@ pub struct AsmOperand {
 }
 
 /// Where a constraint lets its operand be.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Constraint {
     /// `+`: an output that is read as well.
     pub is_read: bool,
@@ -130,6 +132,7 @@ pub enum Place {
 }
 
 /// Hands out the registers of one statement.
+#[derive(Clone)]
 pub struct Registers {
     taken: RegSet,
 }

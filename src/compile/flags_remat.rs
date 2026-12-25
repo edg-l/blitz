@@ -84,6 +84,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | MachOp::X86Lea4 { .. }
                 | MachOp::X86Cmov(..)
                 | MachOp::X86Setcc(..)
+                | MachOp::X86Bswap
                 | MachOp::X86Movsx { .. }
                 | MachOp::X86Movzx { .. }
                 | MachOp::X86Addsd

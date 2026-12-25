@@ -33,6 +33,10 @@ pub enum RelocKind {
     TpOff32,
     /// 32-bit PC-relative, to where that distance is stored
     GotTpOff,
+    /// 32-bit PC-relative, to where a symbol's address is stored
+    RexGotPcRelX,
+    /// 32-bit PC-relative, to what `__tls_get_addr` takes for a thread-local variable
+    TlsGd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,18 +337,20 @@ impl Encoder {
 
     pub(super) fn cc_byte(cc: CondCode) -> u8 {
         match cc {
-            CondCode::Eq => 0x4,        // JE/JZ
-            CondCode::Ne => 0x5,        // JNE/JNZ
-            CondCode::Ult => 0x2,       // JB/JNAE/JC
-            CondCode::Uge => 0x3,       // JAE/JNB/JNC
-            CondCode::Ule => 0x6,       // JBE/JNA
-            CondCode::Ugt => 0x7,       // JA/JNBE
-            CondCode::Slt => 0xC,       // JL/JNGE
-            CondCode::Sge => 0xD,       // JGE/JNL
-            CondCode::Sle => 0xE,       // JLE/JNG
-            CondCode::Sgt => 0xF,       // JG/JNLE
-            CondCode::Parity => 0xA,    // JP/JPE
-            CondCode::NotParity => 0xB, // JNP/JPO
+            CondCode::Eq => 0x4,         // JE/JZ
+            CondCode::Ne => 0x5,         // JNE/JNZ
+            CondCode::Ult => 0x2,        // JB/JNAE/JC
+            CondCode::Uge => 0x3,        // JAE/JNB/JNC
+            CondCode::Ule => 0x6,        // JBE/JNA
+            CondCode::Ugt => 0x7,        // JA/JNBE
+            CondCode::Slt => 0xC,        // JL/JNGE
+            CondCode::Sge => 0xD,        // JGE/JNL
+            CondCode::Sle => 0xE,        // JLE/JNG
+            CondCode::Sgt => 0xF,        // JG/JNLE
+            CondCode::Parity => 0xA,     // JP/JPE
+            CondCode::NotParity => 0xB,  // JNP/JPO
+            CondCode::Overflow => 0x0,   // JO
+            CondCode::NoOverflow => 0x1, // JNO
             CondCode::OrdEq | CondCode::UnordNe => {
                 unreachable!("OrdEq/UnordNe must be expanded before encoding")
             }
@@ -491,6 +497,12 @@ impl Encoder {
             MachInst::BtrRI { size, dst, imm } => self.encode_btr_ri(*size, reg(dst), *imm),
             MachInst::BtcRI { size, dst, imm } => self.encode_btc_ri(*size, reg(dst), *imm),
             MachInst::ShlRCL { size, dst } => self.encode_shl_rcl(*size, reg(dst)),
+            MachInst::RolRCL { size, dst } => self.encode_rol_rcl(*size, reg(dst)),
+            MachInst::Bswap { size, dst } => self.encode_bswap(*size, reg(dst)),
+            MachInst::AdcRR { size, dst, src } => self.encode_adc_rr(*size, reg(dst), reg(src)),
+            MachInst::AdcRI { size, dst, imm } => self.encode_adc_ri(*size, reg(dst), *imm),
+            MachInst::SbbRR { size, dst, src } => self.encode_sbb_rr(*size, reg(dst), reg(src)),
+            MachInst::SbbRI { size, dst, imm } => self.encode_sbb_ri(*size, reg(dst), *imm),
             MachInst::ShrRCL { size, dst } => self.encode_shr_rcl(*size, reg(dst)),
             MachInst::SarRCL { size, dst } => self.encode_sar_rcl(*size, reg(dst)),
             MachInst::Imul2RR { size, dst, src } => self.encode_imul2_rr(*size, reg(dst), reg(src)),
@@ -514,6 +526,11 @@ impl Encoder {
             MachInst::Push { src } => self.encode_push(reg(src)),
             MachInst::PushM { addr } => self.encode_push_m(addr),
             MachInst::Pop { dst } => self.encode_pop(reg(dst)),
+            MachInst::CallDirect {
+                target,
+                thread_local: true,
+                ..
+            } => self.encode_call_thread_local(target),
             MachInst::CallDirect { target, .. } => self.encode_call_direct(target),
             MachInst::CallIndirect { target, .. } => self.encode_call_indirect(reg(target)),
             MachInst::Ret => self.encode_ret(),
@@ -612,6 +629,7 @@ impl Encoder {
             MachInst::LeaRipRelative { dst, symbol } => {
                 self.encode_lea_rip_relative(reg(dst), symbol)
             }
+            MachInst::LoadGotEntry { dst, symbol } => self.encode_load_got_entry(reg(dst), symbol),
             MachInst::LoadThreadPointer { dst } => self.encode_load_thread_pointer(reg(dst)),
             MachInst::LeaThreadLocal { dst, symbol } => {
                 self.encode_lea_thread_local(reg(dst), symbol)

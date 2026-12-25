@@ -5,7 +5,7 @@ use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::{Linkage, Placement};
 use blitzgen::ir::types::Type;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CType {
@@ -359,6 +359,20 @@ pub struct Program {
     pub global_vars: Vec<GlobalVar>,
     /// The functions that are `__attribute__((returns_twice))`.
     pub returning_twice: HashSet<String>,
+    /// The names declared `__attribute__((weak))`.
+    pub weak: HashSet<String>,
+    /// The names declared `__attribute__((visibility("hidden")))`.
+    pub hidden: HashSet<String>,
+    pub start_functions: Vec<StartFunction>,
+}
+
+/// A function that runs before `main` or after it: `__attribute__((constructor))` or
+/// `destructor`.
+pub struct StartFunction {
+    pub name: String,
+    /// The section whose addresses the loader calls, which orders them by the priority in its
+    /// name.
+    pub section: String,
 }
 
 /// A function whose body is only assembly: `__attribute__((naked))`.
@@ -384,8 +398,21 @@ pub struct FnDef {
     pub span: Span,
     /// Where the body opens.
     pub body_span: Span,
+    pub jumps: Jumps,
 }
 
+/// The labels and switches of a function, for what a jump to one of them passes by.
+#[derive(Default)]
+pub struct Jumps {
+    /// Whether there are any.
+    pub has_targets: bool,
+    /// How many arrays of variable length are in scope at each label.
+    pub varying: HashMap<String, usize>,
+    /// The labels whose address is taken. That address is the label's number here, from 1.
+    pub addressed: Vec<(String, Span)>,
+}
+
+#[derive(Clone)]
 pub enum Stmt {
     Return(Option<SpannedExpr>, Span),
     If {
@@ -426,6 +453,15 @@ pub enum Stmt {
     Default(Span),
     Label(String, Span),
     Goto(String, Span),
+    /// `goto *label;`, where `label` is the address of one.
+    GotoAddress(SpannedExpr, Span),
+    /// Points the variable `name` at `size` bytes of stack, which are freed at the end of the
+    /// block.
+    Allocate {
+        name: String,
+        size: SpannedExpr,
+        span: Span,
+    },
     Break(Span),
     Continue(Span),
     ExprStmt(SpannedExpr, Span),
@@ -462,11 +498,6 @@ impl Stmt {
         self.holds(|stmt| matches!(stmt, Stmt::Label(..))) || self.holds_case()
     }
 
-    /// Whether it has a label of any kind.
-    pub fn has_jump_target(&self) -> bool {
-        self.holds(|stmt| matches!(stmt, Stmt::Label(..) | Stmt::Switch { .. }))
-    }
-
     fn holds(&self, is_wanted: fn(&Stmt) -> bool) -> bool {
         let inside = |body: &[Stmt]| body.iter().any(|stmt| stmt.holds(is_wanted));
         is_wanted(self) || self.bodies().into_iter().any(inside)
@@ -494,6 +525,8 @@ impl Stmt {
             | Stmt::Default(span)
             | Stmt::Label(_, span)
             | Stmt::Goto(_, span)
+            | Stmt::GotoAddress(_, span)
+            | Stmt::Allocate { span, .. }
             | Stmt::Return(_, span)
             | Stmt::Break(span)
             | Stmt::Continue(span)
@@ -581,6 +614,13 @@ pub enum Expr {
     /// Returns the value of the right operand. Left-to-right associativity.
     /// Example: `(a = 1, b = 2, a + b)` returns `a + b` after both assignments.
     Comma(Box<SpannedExpr>, Box<SpannedExpr>),
+    /// `({ ... })`, gcc's statement expression. Its value is that of the last statement, when
+    /// that is an expression.
+    Block {
+        body: Vec<Stmt>,
+        /// The type of the value, where it is known without compiling it.
+        ty: Option<CType>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]

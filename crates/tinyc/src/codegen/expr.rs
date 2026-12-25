@@ -7,8 +7,10 @@ use crate::ast::{BinOp, CType, Expr, FunctionType, IntConst, SpannedExpr, UnaryO
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
+use super::builtins::expected_condition;
 use super::convention::{Convention, Passing, Returning};
 use super::instructions::library_builtin;
+use super::stmts::compile_block_expr;
 use super::{FnCtx, err};
 
 impl<'b> FnCtx<'b> {
@@ -118,6 +120,9 @@ impl<'b> FnCtx<'b> {
                 op: UnaryOp::Not,
                 expr: inner,
             } => self.compile_cond_branch(inner, else_block, then_block),
+            expr if let Some(condition) = expected_condition(expr) => {
+                self.compile_cond_branch(condition, then_block, else_block)
+            }
             _ => {
                 let flags = self.compile_cond(sexpr)?;
                 self.builder.branch(flags, then_block, else_block, &[], &[]);
@@ -342,6 +347,7 @@ impl<'b> FnCtx<'b> {
                 self.compile_expr(left)?;
                 self.compile_expr(right)
             }
+            Expr::Block { body, .. } => compile_block_expr(self, body),
         }
     }
 

@@ -189,6 +189,7 @@ pub fn compile(
             red_zone: opts.red_zone,
             sse: opts.sse,
             conv: func.conv,
+            moves_stack: func.moves_stack(),
         },
         &func.stack_slots,
     );

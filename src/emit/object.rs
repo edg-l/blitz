@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::x86::encode::{Reloc, RelocKind};
 
@@ -6,10 +6,11 @@ use super::debug_info::{DebugFields, DebugInfo, DebugSection, DebugTarget, debug
 use super::elf::{
     ELFCLASS64, ELFDATA2LSB, EM_X86_64, ET_REL, EV_CURRENT, Elf64Ehdr, Elf64Shdr, Elf64Sym,
     R_X86_64_32, R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF64, R_X86_64_GOTTPOFF, R_X86_64_PC32,
-    R_X86_64_PLT32, R_X86_64_TPOFF32, RelocationTable, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK,
-    SHF_TLS, SHF_WRITE, SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB,
-    SHT_SYMTAB, STB_GLOBAL, STB_LOCAL, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS, StringTable,
-    SymbolTable,
+    R_X86_64_PLT32, R_X86_64_REX_GOTPCRELX, R_X86_64_TLSGD, R_X86_64_TPOFF32, RelocationTable,
+    SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_TLS, SHF_WRITE, SHT_FINI_ARRAY, SHT_INIT_ARRAY,
+    SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL,
+    STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS, STV_DEFAULT, STV_HIDDEN,
+    StringTable, SymbolTable,
 };
 use super::lines::{SourceMap, debug_line};
 use super::placement::{Contents, Layout, PlacedSection};
@@ -26,6 +27,8 @@ fn reloc_kind_to_elf(kind: &RelocKind) -> u32 {
         RelocKind::Abs32 => R_X86_64_32,
         RelocKind::TpOff32 => R_X86_64_TPOFF32,
         RelocKind::GotTpOff => R_X86_64_GOTTPOFF,
+        RelocKind::RexGotPcRelX => R_X86_64_REX_GOTPCRELX,
+        RelocKind::TlsGd => R_X86_64_TLSGD,
     }
 }
 
@@ -82,6 +85,10 @@ pub struct ObjectFile {
     pub globals: Vec<GlobalInfo>,
     /// Read-only data, such as string literals. All of it is [`Linkage::Local`], whatever it says.
     pub rodata: Vec<GlobalInfo>,
+    /// What the code or the data names and may be defined nowhere. Its address is then 0, which
+    /// code sees that asks for it with
+    /// [`SymbolModel::Got`](crate::ir::op::SymbolModel::Got).
+    pub weak_references: BTreeSet<String>,
     /// What it was compiled from. With it, the object has debug sections.
     pub module_source: Option<ModuleSource>,
 }
@@ -160,6 +167,8 @@ impl Sections {
             None if placed.contents != Contents::Code => SHT_NOBITS,
             // Which a linker gathers by their type (gABI, "Special Sections").
             _ if placed.name.starts_with(".note") => SHT_NOTE,
+            _ if placed.name.starts_with(".init_array") => SHT_INIT_ARRAY,
+            _ if placed.name.starts_with(".fini_array") => SHT_FINI_ARRAY,
             _ => SHT_PROGBITS,
         };
         let content = placed.bytes.unwrap_or_default();
@@ -293,6 +302,7 @@ impl ObjectFile {
                 ..func
             }));
         self.globals.extend(other.globals);
+        self.weak_references.extend(other.weak_references);
         for constant in other.rodata {
             if !self.rodata.iter().any(|known| known.name == constant.name) {
                 self.rodata.push(constant);
@@ -436,13 +446,18 @@ impl ObjectFile {
         });
         let defined: Vec<_> = constants.chain(functions).chain(globals).collect();
         // The local ones of a symbol table come first.
-        for (linkage, binding) in [(Linkage::Local, STB_LOCAL), (Linkage::Global, STB_GLOBAL)] {
+        for (linkage, binding, visibility) in [
+            (Linkage::Local, STB_LOCAL, STV_DEFAULT),
+            (Linkage::Global, STB_GLOBAL, STV_DEFAULT),
+            (Linkage::Hidden, STB_GLOBAL, STV_HIDDEN),
+            (Linkage::Weak, STB_WEAK, STV_DEFAULT),
+        ] {
             for (name, _, kind, section, offset, size) in defined.iter().filter(|d| d.1 == linkage)
             {
                 let index = symtab.add_defined(Elf64Sym {
                     st_name: names.add(name),
                     st_info: (binding << 4) | kind,
-                    st_other: 0,
+                    st_other: visibility,
                     st_shndx: placed[*section],
                     st_value: *offset as u64,
                     st_size: *size as u64,
@@ -453,7 +468,7 @@ impl ObjectFile {
         // What the code or the data names and nothing here defines is for the linker to find.
         let in_code = self.relocations.iter().map(|reloc| {
             let kind = match reloc.kind {
-                RelocKind::TpOff32 | RelocKind::GotTpOff => STT_TLS,
+                RelocKind::TpOff32 | RelocKind::GotTpOff | RelocKind::TlsGd => STT_TLS,
                 _ => STT_NOTYPE,
             };
             (&reloc.symbol, kind)
@@ -466,7 +481,12 @@ impl ObjectFile {
         for (symbol, kind) in in_code.chain(in_data) {
             if !indices.contains_key(symbol.as_str()) {
                 indices.insert(symbol, symtab.len() as u32);
-                symtab.add_external(names.add(symbol), kind);
+                let binding = if self.weak_references.contains(symbol) {
+                    STB_WEAK
+                } else {
+                    STB_GLOBAL
+                };
+                symtab.add_external(names.add(symbol), kind, binding);
             }
         }
         (symtab, indices)
@@ -489,9 +509,24 @@ impl ObjectFile {
             let kind = reloc_kind_to_elf(&reloc.kind);
             tables[func.section].add(at as u64, symbol, kind, reloc.addend);
         }
+        let functions: HashMap<&str, _> = layout
+            .functions
+            .iter()
+            .map(|func| (func.item.name.as_str(), func))
+            .collect();
         for global in layout.rodata.iter().chain(&layout.globals) {
             for address in &global.item.addresses {
                 let at = (global.offset + address.offset) as u64;
+                // An address inside of a function is for this function's own code, as in a jump
+                // table, also where another library's of the same name takes its place.
+                if let Some(func) = functions.get(address.symbol.as_str())
+                    && address.addend != 0
+                {
+                    let addend = func.offset as i64 + address.addend;
+                    let symbol = section_symbol(func.section);
+                    tables[global.section].add(at, symbol, R_X86_64_64, addend);
+                    continue;
+                }
                 let symbol = indices[address.symbol.as_str()];
                 tables[global.section].add(at, symbol, R_X86_64_64, address.addend);
             }
@@ -547,6 +582,7 @@ mod tests {
         ObjectFile {
             code,
             relocations: vec![],
+            weak_references: BTreeSet::new(),
             functions: vec![FunctionInfo {
                 name: "add_two".into(),
                 offset: 0,
@@ -656,6 +692,7 @@ mod tests {
         let obj = ObjectFile {
             code,
             relocations: vec![],
+            weak_references: BTreeSet::new(),
             functions: vec![FunctionInfo {
                 name: "add_two".into(),
                 offset: 0,
@@ -770,6 +807,7 @@ mod tests {
     fn relocation_table_populated() {
         let code = vec![0xe8, 0x00, 0x00, 0x00, 0x00, 0xc3];
         let obj = ObjectFile {
+            weak_references: BTreeSet::new(),
             code,
             relocations: vec![Reloc {
                 offset: 1,

@@ -7,6 +7,7 @@
 //! one instruction with one operand until every register is assigned.
 
 use super::lines::LinedInst;
+use super::peephole::flags_dead_after;
 use crate::x86::addr::Addr;
 use crate::x86::inst::{MachInst, OpSize, Operand};
 use crate::x86::reg::Reg;
@@ -54,12 +55,26 @@ fn two_leas(factor: u32) -> Option<Leas> {
 /// Replaces `imul dst, src, imm` by `lea` where one does it, and where `latency_bound` is
 /// set by the other two-cycle forms too.
 ///
-/// The flags need no care: `imul` leaves them undefined, so nothing reads them after it.
-pub fn expand_const_muls(insts: Vec<LinedInst>, latency_bound: bool) -> Vec<LinedInst> {
+/// A multiply whose overflow flag is read stays. `tail` is what follows `insts` in the
+/// block.
+pub fn expand_const_muls(
+    insts: Vec<LinedInst>,
+    tail: &[MachInst],
+    latency_bound: bool,
+) -> Vec<LinedInst> {
+    if !insts.iter().any(|(inst, _)| expansion(inst).is_some()) {
+        return insts;
+    }
+    let block: Vec<MachInst> = insts
+        .iter()
+        .map(|(inst, _)| inst)
+        .chain(tail)
+        .cloned()
+        .collect();
     let mut out = Vec::with_capacity(insts.len());
-    for (inst, line) in insts {
+    for (at, (inst, line)) in insts.into_iter().enumerate() {
         match expansion(&inst) {
-            Some(form) if latency_bound || form.len() == 1 => {
+            Some(form) if (latency_bound || form.len() == 1) && flags_dead_after(&block, at) => {
                 crate::trace::fired("const-mul");
                 out.extend(form.into_iter().map(|inst| (inst, line)));
             }

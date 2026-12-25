@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::{MachOp, Op, PseudoOp, PureOp};
+use super::{Arith, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::condcode::CondCode;
 use crate::ir::types::Type;
 
@@ -89,6 +89,20 @@ impl<'a> Operands<'a> {
         a
     }
 
+    /// Flags, then as many integers of one type, which is returned.
+    #[track_caller]
+    fn behind_flags(&self, integers: usize) -> &'a Type {
+        self.count(integers + 1);
+        let ty = &self.types[1];
+        self.require(
+            self.types[0] == Type::Flags
+                && ty.is_integer()
+                && self.types[1..].iter().all(|t| t == ty),
+            format_args!("requires flags and integers of one type"),
+        );
+        ty
+    }
+
     /// Flags, then two values of one type, which is returned.
     #[track_caller]
     fn choice(&self) -> &'a Type {
@@ -125,11 +139,20 @@ impl Op {
 fn pure(op: &PureOp, operands: &Operands) -> Type {
     match op {
         PureOp::Vec(v) => v.result_type(operands.types),
-        PureOp::MulHi { .. } => {
+        PureOp::MulHi { .. } | PureOp::MulLow { .. } => {
             operands.all::<2>(&Type::I64);
             Type::I64
         }
-        PureOp::BitScan(_) => operands.integer().clone(),
+        PureOp::BitScan(_) | PureOp::ByteSwap => operands.integer().clone(),
+        PureOp::ArithFlags(op) => {
+            let ty = operands.same_integers();
+            operands.require(
+                *op != Arith::Mul || has_lea(ty),
+                format_args!("multiplies I32 or I64"),
+            );
+            Type::Flags
+        }
+        PureOp::AddCarry | PureOp::SubBorrow => operands.behind_flags(2).clone(),
         PureOp::Lookup(table) => {
             operands.all::<2>(&Type::I64);
             table.ty.clone()
@@ -145,7 +168,7 @@ fn pure(op: &PureOp, operands: &Operands) -> Type {
         | PureOp::And
         | PureOp::Or
         | PureOp::Xor => operands.same_integers().clone(),
-        PureOp::Shl | PureOp::Shr | PureOp::Sar => operands.shifted().clone(),
+        PureOp::Shl | PureOp::Shr | PureOp::Sar | PureOp::Rotl => operands.shifted().clone(),
         PureOp::Icmp(_) => {
             operands.same_integers();
             Type::Flags
@@ -226,6 +249,7 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         MachOp::X86Shl
         | MachOp::X86Sar
         | MachOp::X86Shr
+        | MachOp::X86Rol
         | MachOp::X86Bts
         | MachOp::X86Btr
         | MachOp::X86Btc => with_flags(operands.shifted()),
@@ -244,6 +268,13 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         | MachOp::X86BtrI(_)
         | MachOp::X86BtcI(_)
         | MachOp::X86Neg => with_flags(operands.integer()),
+        MachOp::X86Bswap => {
+            let ty = operands.integer();
+            operands.require(has_lea(ty), format_args!("swaps I32 or I64"));
+            ty.clone()
+        }
+        MachOp::X86Adc | MachOp::X86Sbb => with_flags(operands.behind_flags(2)),
+        MachOp::X86AdcI(_) | MachOp::X86SbbI(_) => with_flags(operands.behind_flags(1)),
         MachOp::X86CmpI { .. } => {
             operands.integer();
             Type::Flags
@@ -373,7 +404,7 @@ fn pseudo(op: &PseudoOp, operands: &Operands) -> Type {
             operands.count(0);
             ty.clone()
         }
-        PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_) | PseudoOp::ThreadLocalAddr(..) => {
+        PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(..) | PseudoOp::ThreadLocalAddr(..) => {
             operands.count(0);
             Type::I64
         }

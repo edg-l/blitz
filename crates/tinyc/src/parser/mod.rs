@@ -7,7 +7,8 @@ use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::{Linkage, Placement};
 
 use crate::ast::{
-    CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, NakedFn, Program,
+    CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, Jumps, NakedFn,
+    Program, SpannedExpr, StartFunction,
 };
 use crate::codegen::VA_LIST_TAG;
 use crate::error::TinyErr;
@@ -30,6 +31,10 @@ struct Attributes {
     packed: bool,
     conv: Option<CallConv>,
     placement: Placement,
+    weak: bool,
+    hidden: bool,
+    /// The sections that the function's address goes in, to run before `main` or after it.
+    runs_from: Vec<String>,
 }
 
 impl Attributes {
@@ -67,6 +72,12 @@ enum Meaning {
     Global(String),
     /// A variable or a function of this type.
     Declared(CType),
+    /// An array of `element`s whose length the variable `length` holds. The name is that of a
+    /// pointer to the first.
+    Varying {
+        element: CType,
+        length: String,
+    },
 }
 
 pub struct Parser {
@@ -80,6 +91,14 @@ pub struct Parser {
     local: HashSet<String>,
     /// The function whose body is being parsed.
     function: String,
+    /// The labels and switches of that function so far.
+    jumps: Jumps,
+    /// How many arrays of variable length are in scope.
+    varying: usize,
+    /// Whether the array lengths parsed next may start with one that varies.
+    may_vary: bool,
+    /// That length, once it has been parsed.
+    varying_length: Option<SpannedExpr>,
     program: Program,
 }
 
@@ -92,6 +111,10 @@ impl Parser {
             next_unique: 0,
             local: HashSet::new(),
             function: String::new(),
+            jumps: Jumps::default(),
+            varying: 0,
+            may_vary: false,
+            varying_length: None,
             program: Program::default(),
         };
         parser.declare_va_list()?;
@@ -141,6 +164,7 @@ impl Parser {
     fn typing<T>(&self, ask: impl FnOnce(Typing) -> T) -> T {
         let names = |name: &str| match self.meaning(name)? {
             Meaning::Declared(ty) => Some(ty.clone()),
+            Meaning::Varying { element, .. } => Some(CType::Ptr(Box::new(element.clone()))),
             Meaning::Global(global) => match self.scopes[0].get(global)? {
                 Meaning::Declared(ty) => Some(ty.clone()),
                 _ => None,
@@ -164,7 +188,9 @@ impl Parser {
         parse: impl FnOnce(&mut Self) -> Result<T, TinyErr>,
     ) -> Result<T, TinyErr> {
         self.scopes.push(HashMap::new());
+        let varying = self.varying;
         let parsed = parse(self);
+        self.varying = varying;
         self.scopes.pop();
         parsed
     }
@@ -270,16 +296,49 @@ impl Parser {
             msg,
         };
         let name = self.expect_ident("attribute")?;
-        match name.as_str() {
+        // Each has a name that no macro of a program can take, `__weak__` for `weak`.
+        let plain = name
+            .strip_prefix("__")
+            .and_then(|name| name.strip_suffix("__"));
+        let name = plain.unwrap_or(&name);
+        match name {
             "noinline" => attributes.noinline = true,
             // Changes nothing a program can see.
             "always_inline" | "noreturn" | "unused" => {}
             "returns_twice" => attributes.returns_twice = true,
             "naked" => attributes.naked = true,
-            "packed" | "__packed__" => attributes.packed = true,
+            "packed" => attributes.packed = true,
             "ms_abi" => attributes.conv = Some(CallConv::Win64),
             "sysv_abi" => attributes.conv = Some(CallConv::SysV),
             "interrupt" => attributes.conv = Some(CallConv::Interrupt { error_code: false }),
+            "weak" => attributes.weak = true,
+            "visibility" => {
+                self.expect(Token::LParen)?;
+                let visibility = self.parse_strings()?;
+                attributes.hidden = match visibility.as_str() {
+                    // An internal function is a hidden one that no other module enters by its
+                    // address.
+                    "hidden" | "internal" => true,
+                    "default" => false,
+                    other => return Err(error(format!("unsupported visibility: {other}"))),
+                };
+                self.expect(Token::RParen)?;
+            }
+            "constructor" | "destructor" => {
+                let section = if name == "constructor" {
+                    ".init_array"
+                } else {
+                    ".fini_array"
+                };
+                let section = if self.eat(Token::LParen) {
+                    let priority = self.parse_constant()?;
+                    self.expect(Token::RParen)?;
+                    format!("{section}.{priority:05}")
+                } else {
+                    section.to_string()
+                };
+                attributes.runs_from.push(section);
+            }
             "section" => {
                 self.expect(Token::LParen)?;
                 attributes.placement.section = Some(self.parse_strings()?);

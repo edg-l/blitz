@@ -19,26 +19,29 @@ pub enum Callee {
     Symbol(Symbol),
     /// The function whose address this value is.
     Value(EffOperand),
+    /// The one that returns the address of the running thread's copy of this thread-local
+    /// variable. It takes no arguments and returns an `I64`.
+    ThreadLocal(Symbol),
 }
 
 impl Callee {
     pub fn symbol(&self) -> Option<&Symbol> {
         match self {
             Callee::Symbol(name) => Some(name),
-            Callee::Value(_) => None,
+            Callee::Value(_) | Callee::ThreadLocal(_) => None,
         }
     }
 
     pub fn value(&self) -> Option<&EffOperand> {
         match self {
-            Callee::Symbol(_) => None,
+            Callee::Symbol(_) | Callee::ThreadLocal(_) => None,
             Callee::Value(address) => Some(address),
         }
     }
 
     pub fn value_mut(&mut self) -> Option<&mut EffOperand> {
         match self {
-            Callee::Symbol(_) => None,
+            Callee::Symbol(_) | Callee::ThreadLocal(_) => None,
             Callee::Value(address) => Some(address),
         }
     }
@@ -49,6 +52,7 @@ impl std::fmt::Display for Callee {
         match self {
             Callee::Symbol(name) => write!(f, "{name}"),
             Callee::Value(address) => write!(f, "*{:?}", address.class()),
+            Callee::ThreadLocal(name) => write!(f, "thread_local({name})"),
         }
     }
 }
@@ -331,6 +335,14 @@ pub enum SyncOp {
     /// store may be seen after a later load. The processor does that unasked, so it holds
     /// back the compiler alone.
     CompilerFence,
+    /// Moves RSP down by operand 0 bytes, rounded up to a multiple of 16, and returns the
+    /// address of that memory. It is the function's until it returns or restores RSP.
+    StackAllocate,
+    /// Returns what RSP holds.
+    StackSave,
+    /// Sets RSP to operand 0, which a `StackSave` returned. That frees all that was allocated
+    /// since.
+    StackRestore,
     /// Runs a [`MachineCode`](super::machine_code::MachineCode) on its operands.
     Asm(AsmOp),
 }
@@ -338,19 +350,33 @@ pub enum SyncOp {
 impl SyncOp {
     pub fn has_result(self) -> bool {
         match self {
-            SyncOp::Load | SyncOp::Exchange | SyncOp::CompareExchange | SyncOp::Fetch(_) => true,
+            SyncOp::Load
+            | SyncOp::Exchange
+            | SyncOp::CompareExchange
+            | SyncOp::Fetch(_)
+            | SyncOp::StackAllocate
+            | SyncOp::StackSave => true,
             SyncOp::Store
             | SyncOp::AtomicStore
             | SyncOp::Update(_)
             | SyncOp::Fence
-            | SyncOp::CompilerFence => false,
+            | SyncOp::CompilerFence
+            | SyncOp::StackRestore => false,
             SyncOp::Asm(asm) => asm.has_output,
         }
     }
 
     /// Whether its first operand is the address of the one place in memory it accesses.
     pub fn has_address(self) -> bool {
-        !matches!(self, SyncOp::Fence | SyncOp::CompilerFence | SyncOp::Asm(_))
+        !matches!(
+            self,
+            SyncOp::Fence
+                | SyncOp::CompilerFence
+                | SyncOp::StackAllocate
+                | SyncOp::StackSave
+                | SyncOp::StackRestore
+                | SyncOp::Asm(_)
+        )
     }
 
     /// The number of operands it has.
@@ -372,12 +398,14 @@ impl SyncOp {
     /// The number of values it reads besides the address.
     pub fn value_count(self) -> usize {
         match self {
-            SyncOp::Load | SyncOp::Fence | SyncOp::CompilerFence => 0,
+            SyncOp::Load | SyncOp::Fence | SyncOp::CompilerFence | SyncOp::StackSave => 0,
             SyncOp::Store
             | SyncOp::AtomicStore
             | SyncOp::Exchange
             | SyncOp::Fetch(_)
-            | SyncOp::Update(_) => 1,
+            | SyncOp::Update(_)
+            | SyncOp::StackAllocate
+            | SyncOp::StackRestore => 1,
             SyncOp::CompareExchange => 2,
             SyncOp::Asm(asm) => usize::from(asm.inputs),
         }

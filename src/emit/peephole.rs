@@ -44,6 +44,12 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::BtcRI { .. }
             | MachInst::ShlRCL { .. }
             | MachInst::ShrRCL { .. }
+            | MachInst::RolRCL { .. }
+            | MachInst::AdcRR { .. }
+            | MachInst::AdcRI { .. }
+            | MachInst::SbbRR { .. }
+            | MachInst::SbbRI { .. }
+            | MachInst::SbbSelf { .. }
             | MachInst::SarRCL { .. }
             | MachInst::Imul2RR { .. }
             | MachInst::Imul3RRI { .. }
@@ -73,13 +79,9 @@ fn writes_flags(inst: &MachInst) -> bool {
 ///   that successor emitted, never this block's. A block ending in an
 ///   unconditional jump reaches this case whenever its tail is only phi copies.
 pub fn flags_dead_after(insts: &[MachInst], idx: usize) -> bool {
-    // Jmp is a terminator; treat Jcc/Cmov/Setcc as flag readers.
-    // Don't count Jmp itself as a flag reader for this analysis.
     for inst in &insts[idx + 1..] {
         match inst {
-            MachInst::Jcc { .. } | MachInst::Cmov { .. } | MachInst::Setcc { .. } => {
-                return false;
-            }
+            _ if inst.reads_flags() => return false,
             // No flags value lives across a call.
             MachInst::CallDirect { .. } | MachInst::CallIndirect { .. } => return true,
             _ if writes_flags(inst) => {
@@ -1145,6 +1147,7 @@ mod tests {
         let insts = vec![
             lea(Reg::RDI, Reg::RSP, 8),
             MachInst::CallDirect {
+                thread_local: false,
                 target: "f".to_string(),
                 conv: CallConv::SysV,
                 reads: vec![Reg::RDI],

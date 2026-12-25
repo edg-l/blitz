@@ -7,12 +7,22 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Link one or more object files into an executable.
+/// What to link objects into.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Program,
+    /// A shared library, which `cc` links.
+    Library,
+}
+
+/// Link one or more object files into `output`.
 ///
 /// Tries direct `ld` first (finding CRT objects automatically).
 /// Falls back to `cc` if CRT objects are not found or `ld` fails.
-pub fn link(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
-    if let Some(crt) = find_crt_paths() {
+pub fn link(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Result<(), String> {
+    if output == Output::Program
+        && let Some(crt) = find_crt_paths()
+    {
         let mut cmd = Command::new("ld");
         // The index a running program finds its own unwind tables by.
         cmd.arg("--eh-frame-hdr")
@@ -40,13 +50,16 @@ pub fn link(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
         }
     }
 
-    link_with_cc(obj_paths, output_path)
+    link_with_cc(obj_paths, output_path, output)
 }
 
-fn link_with_cc(obj_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
+fn link_with_cc(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Result<(), String> {
     let mut cmd = Command::new("cc");
-    // The code reaches symbols by distances fixed at link time.
-    cmd.arg("-no-pie");
+    cmd.arg(match output {
+        // The code reaches symbols by distances fixed at link time.
+        Output::Program => "-no-pie",
+        Output::Library => "-shared",
+    });
     for obj in obj_paths {
         cmd.arg(obj);
     }

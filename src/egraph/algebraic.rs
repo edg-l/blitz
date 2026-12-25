@@ -665,8 +665,13 @@ pub(crate) fn eval_icmp(cc: &CondCode, a: i64, b: i64) -> Option<bool> {
         CondCode::Ule => Some((a as u64) <= (b as u64)),
         CondCode::Ugt => Some((a as u64) > (b as u64)),
         CondCode::Uge => Some((a as u64) >= (b as u64)),
-        // Float-specific conditions: can't evaluate for integers
-        CondCode::Parity | CondCode::NotParity | CondCode::OrdEq | CondCode::UnordNe => None,
+        // Not conditions on how two integers compare.
+        CondCode::Parity
+        | CondCode::NotParity
+        | CondCode::Overflow
+        | CondCode::NoOverflow
+        | CondCode::OrdEq
+        | CondCode::UnordNe => None,
     }
 }
 

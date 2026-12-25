@@ -66,6 +66,7 @@ impl<'a> FnState<'a> {
             block_param_map: &linear.block_param_map,
             cost_model: CostModel::new(),
             frame_pointer: opts.force_frame_pointer
+                || func.moves_stack()
                 || func.machine_code.iter().any(|code| code.uses_stack),
             arg_locs: func.conv.assign_args(&func.param_types),
             schedules,

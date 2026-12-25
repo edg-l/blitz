@@ -28,7 +28,7 @@ pub fn addresses_taken(func: &Function) -> BTreeSet<&String> {
     let nodes = func.egraph.iter().flat_map(|egraph| &egraph.classes);
     let ops = nodes.flat_map(|class| &class.nodes).map(|node| &node.op);
     ops.filter_map(|op| match op {
-        Op::Pseudo(PseudoOp::GlobalAddr(symbol)) => Some(symbol),
+        Op::Pseudo(PseudoOp::GlobalAddr(symbol, _)) => Some(symbol),
         _ => None,
     })
     .collect()
@@ -209,7 +209,7 @@ fn op_cost(op: &Op) -> u32 {
         | Op::Mach(MachOp::X86And)
         | Op::Mach(MachOp::X86Or)
         | Op::Mach(MachOp::X86Xor) => 1,
-        Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Shr) | Op::Mach(MachOp::X86Sar) => 1,
+        Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol) => 1,
         Op::Mach(MachOp::X86Imul3) => 2,
 
         // Anything else (address modes, lea, etc.): 1
@@ -305,7 +305,7 @@ const MAX_INLINE_COPY: u32 = 128;
 
 /// Decide whether a callee should be inlined.
 pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptions) -> bool {
-    if callee.noinline || callee.calls_returning_twice {
+    if !callee.can_be_inlined() {
         return false;
     }
     if callee.egraph.is_none() {

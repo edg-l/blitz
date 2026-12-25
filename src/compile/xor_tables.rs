@@ -37,7 +37,7 @@ use crate::egraph::EGraph;
 use crate::egraph::known_bits::type_mask;
 use crate::ir::condcode::CondCode;
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp, XorTable};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp, SymbolModel, XorTable};
 use crate::ir::types::Type;
 
 use super::cfg::{collect_block_roots, natural_loops};
@@ -510,7 +510,10 @@ impl Plan {
             let last = (1 << XorTable::BITS) - 1;
             let mask = egraph.add_op(PureOp::Iconst(last, Type::I64), &[]);
             let index = egraph.add_op(PureOp::And, &[low, mask]);
-            let address = egraph.add_op(PseudoOp::GlobalAddr(table.symbol()), &[]);
+            let address = egraph.add_op(
+                PseudoOp::GlobalAddr(table.symbol(), SymbolModel::Direct),
+                &[],
+            );
             parts.push(egraph.add_op(PureOp::Lookup(table.clone()), &[address, index]));
         }
         if let Some(by) = self.shift {

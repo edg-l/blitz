@@ -1,7 +1,7 @@
 //! The instructions of one pure op, given the registers the allocator chose.
 
 use crate::ir::condcode::CondCode;
-use crate::ir::op::{MachOp, Op, PseudoOp, PureOp, TlsModel};
+use crate::ir::op::{MachOp, Op, PseudoOp, PureOp, SymbolModel, TlsModel};
 use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, SseOp};
 use crate::x86::abi::SCRATCH_GPR;
@@ -70,10 +70,18 @@ impl PlacedOp<'_> {
         match self.op {
             Op::Pure(op) => self.pure(op),
             Op::Mach(op) => self.mach(op),
-            Op::Pseudo(PseudoOp::GlobalAddr(symbol)) => Ok(vec![MachInst::LeaRipRelative {
-                dst: Operand::Reg(self.dst()?),
-                symbol: symbol.clone(),
-            }]),
+            Op::Pseudo(PseudoOp::GlobalAddr(symbol, SymbolModel::Got)) => {
+                Ok(vec![MachInst::LoadGotEntry {
+                    dst: Operand::Reg(self.dst()?),
+                    symbol: symbol.clone(),
+                }])
+            }
+            Op::Pseudo(PseudoOp::GlobalAddr(symbol, SymbolModel::Direct)) => {
+                Ok(vec![MachInst::LeaRipRelative {
+                    dst: Operand::Reg(self.dst()?),
+                    symbol: symbol.clone(),
+                }])
+            }
             Op::Pseudo(PseudoOp::ThreadLocalAddr(symbol, model)) => {
                 Ok(thread_local_addr(self.dst()?, symbol, *model))
             }
@@ -157,6 +165,30 @@ impl PlacedOp<'_> {
             MachOp::X86Shl => self.shift_by_cl(|dst| MachInst::ShlRCL { size, dst }),
             MachOp::X86Shr => self.shift_by_cl(|dst| MachInst::ShrRCL { size, dst }),
             MachOp::X86Sar => self.shift_by_cl(|dst| MachInst::SarRCL { size, dst }),
+
+            MachOp::X86Rol => self.shift_by_cl(|dst| MachInst::RolRCL { size, dst }),
+            MachOp::X86Bswap => self.unary(|dst| MachInst::Bswap { size, dst }),
+
+            MachOp::X86Adc => self.with_carry(true),
+            MachOp::X86Sbb => self.with_carry(false),
+            &MachOp::X86AdcI(imm) => {
+                let (dst, src) = (self.dst()?, self.src(1)?);
+                let add = MachInst::AdcRI {
+                    size,
+                    dst: Operand::Reg(dst),
+                    imm,
+                };
+                Ok(self.copied(dst, src, vec![add]))
+            }
+            &MachOp::X86SbbI(imm) => {
+                let (dst, src) = (self.dst()?, self.src(1)?);
+                let subtract = MachInst::SbbRI {
+                    size,
+                    dst: Operand::Reg(dst),
+                    imm,
+                };
+                Ok(self.copied(dst, src, vec![subtract]))
+            }
 
             MachOp::X86Imul3 => self.multiply(),
             &MachOp::X86BitScan(end) => Ok(vec![MachInst::BitScan {
@@ -285,6 +317,32 @@ impl PlacedOp<'_> {
         Ok(vec![
             mov(self.size, SCRATCH_GPR, b),
             mov(self.size, dst, a),
+            make(SCRATCH_GPR),
+        ])
+    }
+
+    /// `adc` or `sbb` of operands 1 and 2, behind the flags. The copies in front of it leave
+    /// those alone.
+    fn with_carry(&self, is_add: bool) -> Lowered {
+        let (dst, a, b) = (self.dst()?, self.src(1)?, self.src(2)?);
+        let size = self.size;
+        let make = |src| {
+            let (dst, src) = (Operand::Reg(dst), Operand::Reg(src));
+            if is_add {
+                MachInst::AdcRR { size, dst, src }
+            } else {
+                MachInst::SbbRR { size, dst, src }
+            }
+        };
+        if dst != b || dst == a {
+            return Ok(self.copied(dst, a, vec![make(b)]));
+        }
+        if is_add {
+            return Ok(vec![make(a)]);
+        }
+        Ok(vec![
+            mov(size, SCRATCH_GPR, b),
+            mov(size, dst, a),
             make(SCRATCH_GPR),
         ])
     }

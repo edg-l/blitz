@@ -120,7 +120,7 @@ fn eliminate_dead_functions(
     // A linker script or the ends of a section can lead to what has one of its own.
     let is_root = |f: &Function| {
         f.name == "main" && only_main
-            || f.linkage == Linkage::Global && !only_main
+            || f.linkage != Linkage::Local && !only_main
             || f.placement.section.is_some()
             || in_data.contains(f.name.as_str())
     };

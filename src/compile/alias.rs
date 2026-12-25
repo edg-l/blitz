@@ -91,7 +91,7 @@ impl AliasInfo {
         match op {
             // ── Address-producing ops: propagate base ─────────────────────────
             Op::Pseudo(PseudoOp::StackAddr(n)) => AddrBase::StackSlot(*n),
-            Op::Pseudo(PseudoOp::GlobalAddr(sym) | PseudoOp::ThreadLocalAddr(sym, _)) => {
+            Op::Pseudo(PseudoOp::GlobalAddr(sym, _) | PseudoOp::ThreadLocalAddr(sym, _)) => {
                 AddrBase::Global(sym.clone())
             }
 
@@ -264,7 +264,24 @@ impl AliasInfo {
             | Op::Mach(MachOp::X86Idiv(..))
             | Op::Mach(MachOp::X86Div(..))
             | Op::Mach(MachOp::X86MulWide { .. })
-            | Op::Pure(PureOp::MulHi { .. }) => AddrBase::Unknown,
+            | Op::Pure(PureOp::MulHi { .. } | PureOp::MulLow { .. }) => AddrBase::Unknown,
+
+            // Byte swaps, rotates, and what goes over more than one register
+            Op::Pure(
+                PureOp::ByteSwap
+                | PureOp::Rotl
+                | PureOp::ArithFlags(_)
+                | PureOp::AddCarry
+                | PureOp::SubBorrow,
+            )
+            | Op::Mach(
+                MachOp::X86Rol
+                | MachOp::X86Bswap
+                | MachOp::X86Adc
+                | MachOp::X86Sbb
+                | MachOp::X86AdcI(_)
+                | MachOp::X86SbbI(_),
+            ) => AddrBase::Unknown,
 
             // x86 conditional move / setcc / carry mask
             Op::Mach(MachOp::X86Cmov(_))
@@ -501,7 +518,7 @@ fn types_overlap(a: Type, b: Type) -> bool {
 mod tests {
     use super::*;
     use crate::egraph::egraph::EGraph;
-
+    use crate::ir::op::SymbolModel;
     use crate::ir::types::Type;
 
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {
@@ -509,7 +526,10 @@ mod tests {
     }
 
     fn global_addr(eg: &mut EGraph, name: &str) -> ClassId {
-        eg.add_op(PseudoOp::GlobalAddr(name.to_string()), &[])
+        eg.add_op(
+            PseudoOp::GlobalAddr(name.to_string(), SymbolModel::Direct),
+            &[],
+        )
     }
 
     fn iconst(eg: &mut EGraph, v: i64) -> ClassId {

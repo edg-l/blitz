@@ -120,6 +120,19 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Mach(MachOp::X86Div(..)) => "x86_div".into(),
         Op::Mach(MachOp::X86MulWide { signed: true }) => "x86_imul_wide".into(),
         Op::Mach(MachOp::X86MulWide { signed: false }) => "x86_mul_wide".into(),
+        Op::Pure(PureOp::MulLow { signed: true }) => "smullow".into(),
+        Op::Pure(PureOp::MulLow { signed: false }) => "umullow".into(),
+        Op::Pure(PureOp::ByteSwap) => "bswap".into(),
+        Op::Pure(PureOp::Rotl) => "rotl".into(),
+        Op::Pure(PureOp::ArithFlags(op)) => format!("flags_of({op:?})"),
+        Op::Pure(PureOp::AddCarry) => "add_carry".into(),
+        Op::Pure(PureOp::SubBorrow) => "sub_borrow".into(),
+        Op::Mach(MachOp::X86Rol) => "x86_rol".into(),
+        Op::Mach(MachOp::X86Bswap) => "x86_bswap".into(),
+        Op::Mach(MachOp::X86Adc) => "x86_adc".into(),
+        Op::Mach(MachOp::X86Sbb) => "x86_sbb".into(),
+        Op::Mach(MachOp::X86AdcI(n)) => format!("x86_adc_imm({n})"),
+        Op::Mach(MachOp::X86SbbI(n)) => format!("x86_sbb_imm({n})"),
         Op::Pure(PureOp::MulHi { signed: true }) => "smulhi".into(),
         Op::Pure(PureOp::MulHi { signed: false }) => "umulhi".into(),
 
@@ -178,7 +191,7 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Pseudo(PseudoOp::StackAddr(slot)) => format!("stack_addr({slot})"),
 
         // Global address
-        Op::Pseudo(PseudoOp::GlobalAddr(name)) => format!("global_addr(\"{}\")", name),
+        Op::Pseudo(PseudoOp::GlobalAddr(name, _)) => format!("global_addr(\"{}\")", name),
         Op::Pseudo(PseudoOp::ThreadLocalAddr(name, _)) => format!("thread_local_addr(\"{name}\")"),
 
         // x86 conversion ops
@@ -301,6 +314,7 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             match callee {
                 Callee::Symbol(name) => name.clone(),
                 Callee::Value(address) => format!("*{}", names.name(address.class())),
+                Callee::ThreadLocal(name) => format!("thread_local({name})"),
             },
             names.list(args.iter().map(|a| a.class())),
             names.list(results.iter().map(|r| r.class()))

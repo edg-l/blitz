@@ -297,9 +297,10 @@ fn avoidable_copy(
 /// Whether `inst` reads or writes `reg` because the encoding names it.
 fn fixes(inst: &MachInst, reg: Reg) -> bool {
     match inst {
-        MachInst::ShlRCL { .. } | MachInst::ShrRCL { .. } | MachInst::SarRCL { .. } => {
-            reg == Reg::RCX
-        }
+        MachInst::ShlRCL { .. }
+        | MachInst::ShrRCL { .. }
+        | MachInst::SarRCL { .. }
+        | MachInst::RolRCL { .. } => reg == Reg::RCX,
         MachInst::Idiv { .. }
         | MachInst::Div { .. }
         | MachInst::MulWide { .. }

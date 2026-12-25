@@ -76,7 +76,7 @@ impl FnCtx<'_> {
                 .declare_var(ty.to_ir_type().expect("a scalar type"));
             // What a use reads that a jump past the declaration leads to is indeterminate
             // (C17, section 6.2.4p6), and here it is zero.
-            if self.jumps_past_declarations
+            if self.jumps.has_targets
                 && let Some(current) = self.builder.current_block()
             {
                 self.builder.set_block(self.entry);

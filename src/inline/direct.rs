@@ -46,7 +46,7 @@ fn known_callee(egraph: &EGraph, op: &EffectfulOp) -> Option<String> {
     let address = callee.value().map(EffOperand::class)?;
     let nodes = &egraph.class(egraph.find_immutable(address)).nodes;
     nodes.iter().find_map(|node| match &node.op {
-        Op::Pseudo(PseudoOp::GlobalAddr(name)) => Some(name.clone()),
+        Op::Pseudo(PseudoOp::GlobalAddr(name, _)) => Some(name.clone()),
         _ => None,
     })
 }

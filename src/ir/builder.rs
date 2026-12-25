@@ -12,7 +12,7 @@ use crate::ir::function::{BasicBlock, Function, Linkage, Placement, StackSlot, S
 use crate::ir::instruction::Instruction;
 use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
-use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp, TlsModel};
+use crate::ir::op::{Arith, BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp, SymbolModel, TlsModel};
 use crate::ir::source::{
     FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
 };
@@ -657,6 +657,151 @@ impl FunctionBuilder {
         self.add_op(PureOp::BitScan(end), &[val.0])
     }
 
+    /// The bytes of `val`, an integer of 16, 32 or 64 bits, in the opposite order.
+    pub fn byte_swap(&mut self, val: Value) -> Value {
+        if self.type_of(val) == Type::I16 {
+            let eight = self.iconst(8, Type::I64);
+            return self.rotate_left(val, eight);
+        }
+        self.add_op(PureOp::ByteSwap, &[val.0])
+    }
+
+    /// `val` with its bits moved up by `by`, those that leave at the top coming back in at the
+    /// bottom. `by` is taken modulo the width of `val`.
+    pub fn rotate_left(&mut self, val: Value, by: Value) -> Value {
+        self.add_op(PureOp::Rotl, &[val.0, by.0])
+    }
+
+    /// [`Self::rotate_left`] the other way.
+    pub fn rotate_right(&mut self, val: Value, by: Value) -> Value {
+        let ty = self.type_of(by);
+        let zero = self.iconst(0, ty);
+        let back = self.sub(zero, by);
+        self.rotate_left(val, back)
+    }
+
+    /// How many bits of `val` are set, in its own type. `val` has 32 or 64 bits.
+    ///
+    /// Baseline x86-64 has no instruction for it, so this counts pairs, then nibbles, then
+    /// bytes in place, and adds the bytes with a multiply.
+    pub fn count_ones(&mut self, val: Value) -> Value {
+        let ty = self.type_of(val);
+        assert!(matches!(ty, Type::I32 | Type::I64), "a count of {ty:?}");
+        let repeated = |byte: u8| match ty {
+            Type::I32 => i64::from(i32::from_ne_bytes([byte; 4])),
+            _ => i64::from_ne_bytes([byte; 8]),
+        };
+        let every = |b: &mut Self, byte| b.iconst(repeated(byte), ty.clone());
+        let down = |b: &mut Self, x, by| {
+            let by = b.iconst(by, ty.clone());
+            b.shr(x, by)
+        };
+
+        let half = down(self, val, 1);
+        let odd = every(self, 0x55);
+        let high = self.and(half, odd);
+        let pairs = self.sub(val, high);
+
+        let two_of_four = every(self, 0x33);
+        let low = self.and(pairs, two_of_four);
+        let high = down(self, pairs, 2);
+        let high = self.and(high, two_of_four);
+        let nibbles = self.add(low, high);
+
+        let high = down(self, nibbles, 4);
+        let both = self.add(nibbles, high);
+        let low_nibble = every(self, 0x0f);
+        let bytes = self.and(both, low_nibble);
+
+        let ones = every(self, 0x01);
+        let sum = self.mul(bytes, ones);
+        down(self, sum, i64::from(ty.bit_width()) - 8)
+    }
+
+    // ── Arithmetic that can overflow ──────────────────────────────────────────
+
+    /// `a op b`, and flags under which a condition holds exactly when the result did not fit
+    /// its type, read as signed or as unsigned. Give both to [`Self::branch`] or
+    /// [`Self::select`].
+    pub fn overflowing(
+        &mut self,
+        op: Arith,
+        is_signed: bool,
+        a: Value,
+        b: Value,
+    ) -> (Value, Value, CondCode) {
+        let result = match op {
+            Arith::Add => self.add(a, b),
+            Arith::Sub => self.sub(a, b),
+            Arith::Mul => return self.overflowing_mul(is_signed, a, b),
+        };
+        let flags = self.add_op(PureOp::ArithFlags(op), &[a.0, b.0]);
+        let lost = if is_signed {
+            CondCode::Overflow
+        } else {
+            CondCode::Ult
+        };
+        (result, flags, lost)
+    }
+
+    fn overflowing_mul(&mut self, is_signed: bool, a: Value, b: Value) -> (Value, Value, CondCode) {
+        let ty = self.type_of(a);
+        if is_signed && matches!(ty, Type::I32 | Type::I64) {
+            let flags = self.add_op(PureOp::ArithFlags(Arith::Mul), &[a.0, b.0]);
+            return (self.mul(a, b), flags, CondCode::Overflow);
+        }
+        if ty == Type::I64 {
+            let low = self.add_op(PureOp::MulLow { signed: false }, &[a.0, b.0]);
+            let high = self.add_op(PureOp::MulHi { signed: false }, &[a.0, b.0]);
+            let zero = self.iconst(0, Type::I64);
+            return (low, self.icmp(CondCode::Ne, high, zero), CondCode::Ne);
+        }
+        // Twice the width holds any product.
+        let wide_ty = match ty {
+            Type::I32 => Type::I64,
+            _ => Type::I32,
+        };
+        let widen = |f: &mut Self, x, to: Type| {
+            if is_signed {
+                f.sext(x, to)
+            } else {
+                f.zext(x, to)
+            }
+        };
+        let (wide_a, wide_b) = (
+            widen(self, a, wide_ty.clone()),
+            widen(self, b, wide_ty.clone()),
+        );
+        let wide = self.mul(wide_a, wide_b);
+        let result = self.trunc(wide, ty);
+        let back = widen(self, result, wide_ty);
+        (result, self.icmp(CondCode::Ne, back, wide), CondCode::Ne)
+    }
+
+    /// `a + b` of two integers twice as wide as a register, each as its low and high `I64`.
+    pub fn add_wide(&mut self, a: [Value; 2], b: [Value; 2]) -> [Value; 2] {
+        let low = self.add(a[0], b[0]);
+        let flags = self.add_op(PureOp::ArithFlags(Arith::Add), &[a[0].0, b[0].0]);
+        let high = self.add_op(PureOp::AddCarry, &[flags.0, a[1].0, b[1].0]);
+        [low, high]
+    }
+
+    /// `a - b`, as [`Self::add_wide`] adds.
+    pub fn sub_wide(&mut self, a: [Value; 2], b: [Value; 2]) -> [Value; 2] {
+        let low = self.sub(a[0], b[0]);
+        let flags = self.add_op(PureOp::ArithFlags(Arith::Sub), &[a[0].0, b[0].0]);
+        let high = self.add_op(PureOp::SubBorrow, &[flags.0, a[1].0, b[1].0]);
+        [low, high]
+    }
+
+    /// The whole product of two `I64`s, its low and high halves.
+    pub fn mul_wide(&mut self, is_signed: bool, a: Value, b: Value) -> [Value; 2] {
+        let signed = is_signed;
+        let low = self.add_op(PureOp::MulLow { signed }, &[a.0, b.0]);
+        let high = self.add_op(PureOp::MulHi { signed }, &[a.0, b.0]);
+        [low, high]
+    }
+
     /// Square root of a float.
     pub fn fsqrt(&mut self, val: Value) -> Value {
         self.add_op(PureOp::Fsqrt, &[val.0])
@@ -766,15 +911,30 @@ impl FunctionBuilder {
         self.add_op(PseudoOp::StackAddr(slot.0), &[])
     }
 
-    /// Return the address of a global variable as an I64 value.
+    /// Return the address of a global variable or a function as an I64 value. It has to be in the
+    /// same program or shared library.
     pub fn global_addr(&mut self, name: &str) -> Value {
-        self.add_op(PseudoOp::GlobalAddr(name.to_string()), &[])
+        self.symbol_addr(name, SymbolModel::Direct)
+    }
+
+    /// [`Self::global_addr`], for a symbol that may be anywhere `model` can reach. Code for a
+    /// shared library needs [`SymbolModel::Got`] for what is neither
+    /// [`Linkage::Local`] nor [`Linkage::Hidden`]. A call by name needs nothing.
+    pub fn symbol_addr(&mut self, name: &str, model: SymbolModel) -> Value {
+        self.add_op(PseudoOp::GlobalAddr(name.to_string(), model), &[])
     }
 
     /// Return the address of the running thread's copy of a thread-local variable as an I64
     /// value. One the module defines has to say so in its `GlobalInfo`.
     pub fn thread_local_addr(&mut self, name: &str, model: TlsModel) -> Value {
         self.add_op(PseudoOp::ThreadLocalAddr(name.to_string(), model), &[])
+    }
+
+    /// [`Self::thread_local_addr`], for the code of a shared library, wherever the variable is.
+    /// This is a call at every use, of the C library's `__tls_get_addr`.
+    pub fn thread_local_addr_in_library(&mut self, name: &str) -> Value {
+        let callee = Callee::ThreadLocal(name.to_string());
+        self.push_call(callee, &[], &[Type::I64], CallConv::SysV, false)[0]
     }
 
     // ── Effectful op builders ─────────────────────────────────────────────────
@@ -902,6 +1062,26 @@ impl FunctionBuilder {
     /// Emits a fence with acquire and release order, which takes no instruction.
     pub fn compiler_fence(&mut self) {
         self.push_sync(SyncOp::CompilerFence, Vec::new(), Type::I64);
+    }
+
+    /// Takes `bytes` bytes, an `I64`, from the stack and returns their address, a multiple of
+    /// 16. They are the function's until it returns or calls [`Self::stack_restore`].
+    pub fn stack_allocate(&mut self, bytes: Value) -> Value {
+        let args = vec![EffOperand::Class(bytes.0)];
+        self.push_sync(SyncOp::StackAllocate, args, Type::I64)
+            .expect("an allocation has an address")
+    }
+
+    /// Where the stack ends now, for [`Self::stack_restore`].
+    pub fn stack_save(&mut self) -> Value {
+        self.push_sync(SyncOp::StackSave, Vec::new(), Type::I64)
+            .expect("the stack ends somewhere")
+    }
+
+    /// Frees what [`Self::stack_allocate`] took since `saved` was.
+    pub fn stack_restore(&mut self, saved: Value) {
+        let args = vec![EffOperand::Class(saved.0)];
+        self.push_sync(SyncOp::StackRestore, args, Type::I64);
     }
 
     /// Runs machine code from outside the compiler on `args`, each in the register that

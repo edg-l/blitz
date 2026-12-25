@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::egraph::EGraph;
 use crate::egraph::extract::VReg;
 use crate::ir::call_conv::{ArgType, CallConv};
-use crate::ir::effectful::{BlockId, EffectfulOp};
+use crate::ir::effectful::{BlockId, EffectfulOp, SyncOp};
 use crate::ir::machine_code::MachineCode;
 use crate::ir::op::ClassId;
 use crate::ir::source::{FunctionSource, Line};
@@ -25,9 +25,15 @@ pub struct StackSlot(pub u32);
 /// Which object files can name a function or a global.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Linkage {
-    /// All that it is linked with.
+    /// All that it is linked with. A program can put its own in place of a shared library's.
     #[default]
     Global,
+    /// Those it is linked with into one program or shared library, and no other of either.
+    Hidden,
+    /// All that it is linked with, unless another object defines one of the name that is not
+    /// weak, which is then used everywhere. The function is not inlined, since its body may not
+    /// be the one that runs.
+    Weak,
     /// The one that defines it, as with C's `static`. Another can have its own of the same
     /// name. A function that nothing in the module leads to is not emitted.
     Local,
@@ -206,6 +212,29 @@ impl Function {
     pub fn machine_code_symbols(&self) -> impl Iterator<Item = &String> {
         let relocations = self.machine_code.iter().flat_map(|asm| &asm.relocations);
         relocations.map(|reloc| &reloc.symbol)
+    }
+
+    /// Whether it allocates on the stack while it runs, so that RSP is not where its
+    /// prologue left it.
+    pub fn moves_stack(&self) -> bool {
+        self.blocks.iter().flat_map(|block| &block.ops).any(|op| {
+            matches!(
+                op,
+                EffectfulOp::Sync {
+                    op: SyncOp::StackAllocate | SyncOp::StackRestore,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Whether its body can take the place of a call of it. What it allocates on the stack
+    /// would be freed later than when it returns.
+    pub fn can_be_inlined(&self) -> bool {
+        !self.noinline
+            && !self.calls_returning_twice
+            && self.linkage != Linkage::Weak
+            && !self.moves_stack()
     }
 
     /// Create a new function with no blocks.

@@ -42,7 +42,7 @@ impl Pins {
         };
         let params = renamed(request.param_vregs);
         let shift_counts = schedules.iter().flatten().filter_map(|inst| match inst.op {
-            Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar) => {
+            Op::Mach(MachOp::X86Shl | MachOp::X86Shr | MachOp::X86Sar | MachOp::X86Rol) => {
                 Some((*inst.operands.get(1)?, Reg::RCX))
             }
             _ => None,

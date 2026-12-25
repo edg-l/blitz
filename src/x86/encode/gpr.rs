@@ -199,6 +199,18 @@ impl Encoder {
         self.encode_alu_rr(size, 0x19, dst, src);
     }
 
+    pub fn encode_sbb_ri(&mut self, size: OpSize, dst: Reg, imm: i32) {
+        self.encode_alu_ri(size, 3, 0x1D, dst, imm);
+    }
+
+    pub fn encode_adc_rr(&mut self, size: OpSize, dst: Reg, src: Reg) {
+        self.encode_alu_rr(size, 0x11, dst, src);
+    }
+
+    pub fn encode_adc_ri(&mut self, size: OpSize, dst: Reg, imm: i32) {
+        self.encode_alu_ri(size, 2, 0x15, dst, imm);
+    }
+
     pub fn encode_sub_ri(&mut self, size: OpSize, dst: Reg, imm: i32) {
         self.encode_alu_ri(size, 5, 0x2D, dst, imm);
     }
@@ -362,6 +374,22 @@ impl Encoder {
 
     pub fn encode_shl_rcl(&mut self, size: OpSize, dst: Reg) {
         self.encode_shift_cl(size, 4, dst);
+    }
+
+    pub fn encode_rol_rcl(&mut self, size: OpSize, dst: Reg) {
+        self.encode_shift_cl(size, 0, dst);
+    }
+
+    /// `BSWAP r` -- 0F C8+r, of 32 or 64 bits.
+    pub fn encode_bswap(&mut self, size: OpSize, dst: Reg) {
+        assert!(
+            matches!(size, OpSize::S32 | OpSize::S64),
+            "a byte swap of {size:?}"
+        );
+        let d = dst.hw_enc();
+        self.emit_rex_for_size(size, 0, 0, d);
+        self.emit_byte(0x0F);
+        self.emit_byte(0xC8 | (d & 7));
     }
 
     pub fn encode_shr_rcl(&mut self, size: OpSize, dst: Reg) {

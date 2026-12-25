@@ -17,17 +17,38 @@ pub use error::TinyErr;
 use blitzgen::compile::{CompileOptions, OptLevel};
 use blitzgen::ir::function::Linkage;
 use blitzgen::ir::source::{Line, ModuleSource};
-use codegen::{Codegen, Variables};
+use codegen::{Codegen, Target, Variables};
+
+/// How to compile a file.
+#[derive(Clone)]
+pub struct Options {
+    pub backend: CompileOptions,
+    /// The code can be in a shared library.
+    pub pic: bool,
+}
+
+impl From<CompileOptions> for Options {
+    fn from(backend: CompileOptions) -> Self {
+        Options {
+            backend,
+            pic: false,
+        }
+    }
+}
 
 fn default_opts() -> CompileOptions {
     CompileOptions::o1()
 }
 
 /// Run the tinyc frontend: tokenize, parse, and generate IR.
-fn frontend(src: &str, variables: Variables, opts: &CompileOptions) -> Result<Codegen, TinyErr> {
+fn frontend(src: &str, variables: Variables, opts: &Options) -> Result<Codegen, TinyErr> {
     let tokens = lexer::tokenize(src)?;
     let program = parser::Parser::parse(tokens)?;
-    Codegen::generate(program, variables, opts.sse)
+    let target = Target {
+        sse: opts.backend.sse,
+        pic: opts.pic,
+    };
+    Codegen::generate(program, variables, target)
 }
 
 /// Compile a TinyC source string to object file bytes.
@@ -50,7 +71,15 @@ pub fn compile_to_object_with_opts(
     src: &str,
     opts: &CompileOptions,
 ) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
-    backend(frontend(src, Variables::Undescribed, opts)?, opts)
+    compile_file(src, &opts.clone().into())
+}
+
+/// Compiles the text of a file to an object.
+pub fn compile_file(
+    src: &str,
+    opts: &Options,
+) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
+    backend(frontend(src, Variables::Undescribed, opts)?, &opts.backend)
 }
 
 /// Compiles the text `src` of the file `name`, relative to `directory`, to an object that
@@ -59,11 +88,11 @@ pub fn compile_for_debugger(
     src: &str,
     directory: &str,
     name: &str,
-    opts: &CompileOptions,
+    opts: &Options,
 ) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
     /// The code for C11 (DWARF 5, table 7.17).
     const DW_LANG_C11: u16 = 0x1d;
-    let variables = match opts.opt_level {
+    let variables = match opts.backend.opt_level {
         OptLevel::O0 => Variables::Described,
         OptLevel::O1 => Variables::Undescribed,
     };
@@ -75,7 +104,7 @@ pub fn compile_for_debugger(
         types: std::mem::take(&mut cg.source_types),
         globals: std::mem::take(&mut cg.source_globals),
     };
-    let mut object = backend(cg, opts)?;
+    let mut object = backend(cg, &opts.backend)?;
     object.module_source = Some(source);
     Ok(object)
 }
@@ -84,6 +113,7 @@ fn backend(
     cg: Codegen,
     opts: &CompileOptions,
 ) -> Result<blitzgen::emit::object::ObjectFile, TinyErr> {
+    let weak = cg.weak;
     let mut functions = cg.functions;
     let mut assembled = Vec::new();
     for naked in cg.naked_functions {
@@ -120,18 +150,19 @@ fn backend(
             Line::new(naked.span.line),
         );
     }
+    object.weak_references.extend(weak);
     Ok(object)
 }
 
 /// Compile a TinyC source string to IR text.
 pub fn compile_to_ir(src: &str) -> Result<String, TinyErr> {
-    compile_to_ir_with_opts(src, &default_opts())
+    compile_to_ir_with_opts(src, &default_opts().into())
 }
 
 /// Compile a TinyC source string to IR text with custom options.
-pub fn compile_to_ir_with_opts(src: &str, opts: &CompileOptions) -> Result<String, TinyErr> {
+pub fn compile_to_ir_with_opts(src: &str, opts: &Options) -> Result<String, TinyErr> {
     let cg = frontend(src, Variables::Undescribed, opts)?;
-    let ir = blitzgen::compile::compile_module_to_ir(cg.functions, opts)?;
+    let ir = blitzgen::compile::compile_module_to_ir(cg.functions, &opts.backend)?;
     Ok(ir)
 }
 

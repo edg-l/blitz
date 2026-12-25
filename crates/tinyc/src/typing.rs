@@ -1,6 +1,7 @@
 //! The type an expression has, found without compiling it.
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
+use crate::codegen::builtins::builtin_type;
 use crate::layout::{Field, StructRegistry};
 
 pub(crate) struct Typing<'a> {
@@ -20,6 +21,12 @@ impl Typing<'_> {
             Expr::FloatLit(_, false) => CType::Double,
             Expr::StringLit(bytes) => CType::Array(Box::new(CType::Char), bytes.len() + 1),
             Expr::Var(name) => (self.names)(name)?,
+            Expr::Call { callee, .. }
+                if let Expr::Var(name) = &callee.expr
+                    && let Some(ty) = builtin_type(name) =>
+            {
+                ty
+            }
             Expr::Call { callee, .. } => match self.target_of(callee)? {
                 CType::Function(ty) => ty.ret,
                 _ => return None,
@@ -59,6 +66,7 @@ impl Typing<'_> {
             | Expr::PostDecrement(of) => self.value(of)?,
             Expr::Assign { target, .. } => self.value(target)?,
             Expr::Comma(_, right) => self.value(right)?,
+            Expr::Block { ty, .. } => ty.clone()?,
         })
     }
 
@@ -77,7 +85,7 @@ impl Typing<'_> {
     }
 
     /// The type of the value of `expr`, which is never an array or a function and has no qualifier.
-    fn value(&self, expr: &SpannedExpr) -> Option<CType> {
+    pub(crate) fn value(&self, expr: &SpannedExpr) -> Option<CType> {
         Some(self.of(expr)?.decay().unqualified().clone())
     }
 

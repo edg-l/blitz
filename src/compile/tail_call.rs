@@ -15,7 +15,7 @@
 
 use super::escape::frame_is_needed;
 use crate::egraph::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp};
+use crate::ir::effectful::{Callee, EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::x86::abi::ArgLoc;
 use crate::x86::inst::LabelId;
@@ -71,6 +71,10 @@ fn in_tail_position(func: &Function, egraph: &EGraph, ops: &[EffectfulOp]) -> Op
     else {
         return None;
     };
+    // This one is a sequence that the linker has to know.
+    if matches!(callee, Callee::ThreadLocal(_)) {
+        return None;
+    }
     // Its caller expects this function's registers back, and the callee's shadow space
     // is the one this function's caller left.
     if *conv != func.conv {

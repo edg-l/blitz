@@ -1,7 +1,7 @@
 //! Declarations (C17, section 6.7) and what stands outside of functions (6.9).
 
 use super::*;
-use crate::ast::{Expr, SpannedExpr, Stmt};
+use crate::ast::{BinOp, Expr, SpannedExpr, Stmt};
 use crate::constant::{Constant, evaluate};
 use crate::initializer::{Designator, Initializer, Item, Member, flatten};
 use crate::layout::{MemberDecl, RecordKind};
@@ -244,15 +244,27 @@ impl Parser {
 
     /// Any number of `[N]` behind an element type. The first is the outermost:
     /// `int m[2][3]` is 2 arrays of 3 (6.5.2.1p3). It may be empty, and its length is then
-    /// zero until an initializer gives it.
+    /// zero until an initializer gives it. So it is where it varies, and goes to
+    /// `varying_length`.
     fn parse_array_dims(&mut self, element: CType) -> Result<CType, TinyErr> {
+        let may_vary = std::mem::take(&mut self.may_vary);
         let mut dims = Vec::new();
         while self.eat(Token::LBracket) {
             let span = *self.span();
             if self.at(Token::RBracket) && dims.is_empty() {
                 dims.push(0);
             } else {
-                let length = self.parse_constant()?;
+                let length = self.parse_assignment_expr()?;
+                let length = match evaluate(&length, self.structs()) {
+                    Some(Constant::Int(value)) => value.bits,
+                    _ if may_vary && dims.is_empty() => {
+                        self.varying_length = Some(length);
+                        self.expect(Token::RBracket)?;
+                        dims.push(0);
+                        continue;
+                    }
+                    _ => return Err(TinyErr::at(span, "expected an integer constant")),
+                };
                 if length <= 0 {
                     let msg = format!("array size must be positive, got {length}");
                     return Err(TinyErr::at(span, msg));
@@ -363,6 +375,75 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    /// Runs `parse` on a declarator that can be an array of variable length, and returns the
+    /// length if it is.
+    fn varying<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, TinyErr>,
+    ) -> Result<(T, Option<SpannedExpr>), TinyErr> {
+        let outer = std::mem::replace(&mut self.may_vary, true);
+        let parsed = parse(self);
+        self.may_vary = outer;
+        Ok((parsed?, self.varying_length.take()))
+    }
+
+    /// Declares the array `declarator` of variable length: a variable for the length, and a
+    /// pointer to memory that the function allocates here.
+    fn declare_varying(
+        &mut self,
+        declarator: Declarator,
+        length: SpannedExpr,
+        storage: Storage,
+    ) -> Result<[Stmt; 3], TinyErr> {
+        let Declarator { name, ty, span, .. } = declarator;
+        let error = |msg: &str| Err(TinyErr::at(span, msg));
+        let element = match ty {
+            CType::Array(element, 0) if storage == Storage::Default => *element,
+            _ => return error("only a local array itself can have a variable length"),
+        };
+        if self.at(Token::Assign) {
+            return error("an array of variable length has no initializer");
+        }
+        self.structs().check_complete(&element, span)?;
+        let length_name = format!("{name}.{}", self.unique());
+        let spanned = |expr| SpannedExpr::new(expr, span);
+        let init = Initializer::Value(length);
+        let (ty, init) = self.initialized(CType::ULong, &init, span)?;
+        let length = Stmt::VarDecl {
+            ty,
+            name: length_name.clone(),
+            init: Some(init),
+            span,
+        };
+        self.declare(&length_name, Meaning::Declared(CType::ULong));
+        let size = spanned(varying_size(&length_name, &element, span));
+        let pointer = Stmt::VarDecl {
+            ty: CType::Ptr(Box::new(element.clone())),
+            name: name.clone(),
+            init: None,
+            span,
+        };
+        let meaning = Meaning::Varying {
+            element,
+            length: length_name,
+        };
+        self.declare(&name, meaning);
+        self.varying += 1;
+        Ok([length, pointer, Stmt::Allocate { name, size, span }])
+    }
+
+    /// The type of the elements and the variable with the length of the array of variable length
+    /// that `expr` is, if it is one.
+    pub(super) fn varying_array(&self, expr: &SpannedExpr) -> Option<(&CType, &String)> {
+        let Expr::Var(name) = &expr.expr else {
+            return None;
+        };
+        match self.meaning(name)? {
+            Meaning::Varying { element, length } => Some((element, length)),
+            _ => None,
+        }
     }
 
     /// The parameters or the array lengths behind a name, which make a function or an array
@@ -531,7 +612,13 @@ impl Parser {
     fn parse_param(&mut self, span: Span) -> Result<ParsedParam, TinyErr> {
         let specifiers = self.parse_specifiers()?;
         let mut attributes = specifiers.attributes;
-        let declarator = self.parse_any_declarator(specifiers.ty, &mut attributes)?;
+        let (declarator, length) =
+            self.varying(|parser| parser.parse_any_declarator(specifiers.ty, &mut attributes))?;
+        // Its own length means nothing for an array that is a pointer (6.7.6.3p7).
+        if length.is_some() && !matches!(declarator.ty, CType::Array(_, 0)) {
+            let msg = "a parameter with a variable length in its type is not supported";
+            return Err(TinyErr::at(span, msg));
+        }
         let name = Some(declarator.name).filter(|name| !name.is_empty());
         let mut ty = declarator.ty.decay();
         attributes.apply_conv(&mut ty, span)?;
@@ -632,9 +719,18 @@ impl Parser {
         let mut decls = Vec::new();
         while !self.at(Token::Semi) {
             let mut attributes = specifiers.attributes.clone();
-            let declarator = self.parse_declarator(&specifiers.ty, &mut attributes)?;
+            let (declarator, length) =
+                self.varying(|parser| parser.parse_declarator(&specifiers.ty, &mut attributes))?;
+            if let Some(length) = length {
+                decls.extend(self.declare_varying(declarator, length, specifiers.storage)?);
+                if !self.eat(Token::Comma) {
+                    break;
+                }
+                continue;
+            }
             let is_linked = declarator.ty.is_function() || specifiers.storage == Storage::Extern;
             if is_linked && specifiers.storage != Storage::Typedef {
+                self.note_symbol(&declarator, &mut attributes)?;
                 self.declare_linked(&declarator, &attributes, &specifiers)?;
                 if !self.eat(Token::Comma) {
                     break;
@@ -737,6 +833,41 @@ impl Parser {
         Ok(())
     }
 
+    /// Notes what `attributes` say of the symbol `name`, on whichever of its declarations they
+    /// are.
+    fn note_symbol(
+        &mut self,
+        declarator: &Declarator,
+        attributes: &mut Attributes,
+    ) -> Result<(), TinyErr> {
+        let name = &declarator.name;
+        let program = &mut self.program;
+        if attributes.returns_twice {
+            program.returning_twice.insert(name.clone());
+        }
+        if attributes.weak {
+            program.weak.insert(name.clone());
+        }
+        if attributes.hidden {
+            program.hidden.insert(name.clone());
+        }
+        let runs_from = std::mem::take(&mut attributes.runs_from);
+        if !runs_from.is_empty() && !declarator.ty.is_function() {
+            let msg = "only a function can be a constructor or a destructor";
+            return Err(TinyErr::at(declarator.span, msg));
+        }
+        for section in runs_from {
+            let name = name.clone();
+            let known = |f: &StartFunction| f.name == name && f.section == section;
+            if !program.start_functions.iter().any(known) {
+                program
+                    .start_functions
+                    .push(StartFunction { name, section });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `name` means what it does outside of functions.
     fn is_global(&self, name: &str) -> bool {
         self.scopes[1..]
@@ -759,10 +890,7 @@ impl Parser {
                 if specifiers.storage == Storage::Static {
                     self.local.insert(declarator.name.clone());
                 }
-                if attributes.returns_twice {
-                    let name = declarator.name.clone();
-                    self.program.returning_twice.insert(name);
-                }
+                self.note_symbol(&declarator, &mut attributes)?;
                 if !declarator.ty.is_function() {
                     self.finish_global(declarator, attributes, &specifiers)?;
                 } else if specifiers.thread_local {
@@ -820,7 +948,7 @@ impl Parser {
             return Err(TinyErr::at(span, msg));
         }
         self.program.global_vars.push(GlobalVar {
-            linkage: self.linkage(&name),
+            linkage: self.linkage(&name, span)?,
             name,
             declared_in: None,
             ty,
@@ -847,7 +975,7 @@ impl Parser {
         if attributes.naked {
             let text = self.parse_asm_block()?;
             self.program.naked_functions.push(NakedFn {
-                linkage: self.linkage(&declarator.name),
+                linkage: self.linkage(&declarator.name, span)?,
                 name: declarator.name,
                 text,
                 placement: attributes.placement,
@@ -864,6 +992,7 @@ impl Parser {
         }
         let body_span = *self.span();
         self.function.clone_from(&declarator.name);
+        self.jumps = Jumps::default();
         let body = self.in_scope(|parser| {
             for (ty, name) in &params {
                 parser.declare(name, Meaning::Declared(ty.clone()));
@@ -871,7 +1000,7 @@ impl Parser {
             parser.parse_block()
         })?;
         self.program.functions.push(FnDef {
-            linkage: self.linkage(&declarator.name),
+            linkage: self.linkage(&declarator.name, span)?,
             name: declarator.name,
             return_type: declared.ty.ret,
             params,
@@ -882,18 +1011,25 @@ impl Parser {
             placement: attributes.placement,
             span,
             body_span,
+            jumps: std::mem::take(&mut self.jumps),
         });
         Ok(())
     }
 
     /// The linkage of the definition of `name` outside of functions. One declaration that says
     /// `static` is enough: those after it need not repeat it (6.2.2p5).
-    fn linkage(&self, name: &str) -> Linkage {
-        if self.local.contains(name) {
-            Linkage::Local
-        } else {
-            Linkage::Global
-        }
+    fn linkage(&self, name: &str, span: Span) -> Result<Linkage, TinyErr> {
+        let error = |msg: &str| Err(TinyErr::at(span, format!("'{name}' is {msg}")));
+        let is_local = self.local.contains(name);
+        let is_weak = self.program.weak.contains(name);
+        Ok(match (is_weak, self.program.hidden.contains(name)) {
+            (true, true) => return error("both weak and hidden, which is not supported"),
+            (true, false) if is_local => return error("weak, and has to be public"),
+            (true, false) => Linkage::Weak,
+            _ if is_local => Linkage::Local,
+            (false, true) => Linkage::Hidden,
+            (false, false) => Linkage::Global,
+        })
     }
 
     /// What `name` is in an expression.
@@ -919,11 +1055,25 @@ impl Parser {
             if self.typing(|typing| typing.is_bit_field(&value)) {
                 return Err(TinyErr::at(value.span, "sizeof of a bit-field"));
             }
+            if let Some((element, length)) = self.varying_array(&value) {
+                let size = varying_size(length, element, span);
+                return Ok(SpannedExpr::new(size, span));
+            }
             let ty = self.typing(|typing| typing.of(&value));
             let msg = "the type of this operand of sizeof is not known";
             Expr::Sizeof(ty.ok_or_else(|| TinyErr::at(value.span, msg))?)
         };
         Ok(SpannedExpr::new(expr, span))
+    }
+}
+
+/// How many bytes an array has whose length the variable `length` holds.
+fn varying_size(length: &str, element: &CType, span: Span) -> Expr {
+    let boxed = |expr| Box::new(SpannedExpr::new(expr, span));
+    Expr::BinOp {
+        op: BinOp::Mul,
+        lhs: boxed(Expr::Var(length.to_string())),
+        rhs: boxed(Expr::Sizeof(element.clone())),
     }
 }
 

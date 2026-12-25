@@ -117,7 +117,7 @@ impl CostModel {
             Op::Pseudo(PseudoOp::StackAddr(..)) => 0.0,
 
             // ── Global variable address: free (LEA [RIP+disp32] emitted during lowering) ──
-            Op::Pseudo(PseudoOp::GlobalAddr(_) | PseudoOp::ThreadLocalAddr(..)) => 0.0,
+            Op::Pseudo(PseudoOp::GlobalAddr(..) | PseudoOp::ThreadLocalAddr(..)) => 0.0,
 
             // ── Block parameters: free (value comes from predecessor block) ──────────
             Op::Pure(PureOp::BlockParam(..)) => 0.0,
@@ -137,7 +137,9 @@ impl CostModel {
             Op::Pure(PureOp::Proj0) | Op::Pure(PureOp::Proj1) => 0.0,
 
             // ── x86-64 ALU: latency=1, throughput=0.25, size=3 ──────────────────
-            Op::Mach(MachOp::X86Add)
+            Op::Mach(MachOp::X86Adc)
+            | Op::Mach(MachOp::X86Sbb)
+            | Op::Mach(MachOp::X86Add)
             | Op::Mach(MachOp::X86Sub)
             | Op::Mach(MachOp::X86And)
             | Op::Mach(MachOp::X86Or)
@@ -165,7 +167,9 @@ impl CostModel {
             // at `size * 0.1` outweighs the two bytes. A wash in aggregate that
             // gives up an x86-64 form for a generic one is the wrong trade, so
             // the relative pricing stays.
-            Op::Mach(MachOp::X86AddI(imm))
+            Op::Mach(MachOp::X86AdcI(imm))
+            | Op::Mach(MachOp::X86SbbI(imm))
+            | Op::Mach(MachOp::X86AddI(imm))
             | Op::Mach(MachOp::X86SubI(imm))
             | Op::Mach(MachOp::X86AndI(imm))
             | Op::Mach(MachOp::X86OrI(imm))
@@ -177,14 +181,18 @@ impl CostModel {
             .weighted(),
 
             // ── x86-64 shifts (variable count via CL): latency=1, throughput=0.5, size=3 ──
-            Op::Mach(MachOp::X86Shl) | Op::Mach(MachOp::X86Sar) | Op::Mach(MachOp::X86Shr) => {
-                CostTuple {
-                    latency: 1.0,
-                    throughput: 0.5,
-                    size: 3.0,
-                }
-                .weighted()
+            Op::Mach(
+                MachOp::X86Shl
+                | MachOp::X86Sar
+                | MachOp::X86Shr
+                | MachOp::X86Rol
+                | MachOp::X86Bswap,
+            ) => CostTuple {
+                latency: 1.0,
+                throughput: 0.5,
+                size: 3.0,
             }
+            .weighted(),
 
             // ── x86-64 immediate-form shifts: slightly cheaper (no CL constraint) ─
             Op::Mach(MachOp::X86ShlImm(_))

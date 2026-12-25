@@ -38,7 +38,7 @@ use crate::egraph::egraph::NodeHasher;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, Callee, EffOperand, EffectfulOp, SyncOp, TermArgs};
 use crate::ir::function::Function;
-use crate::ir::op::{BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
+use crate::ir::op::{Arith, BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes, SseOp, VecOp};
 use crate::x86::inst::AluOp;
@@ -660,7 +660,9 @@ impl<'a> Run<'a> {
                             vals.push(self.need(a.class(), "a call's argument")?);
                         }
                         let callee = match callee {
-                            Callee::Symbol(name) => symbol_address(name),
+                            Callee::Symbol(name) | Callee::ThreadLocal(name) => {
+                                symbol_address(name)
+                            }
                             Callee::Value(address) => {
                                 match self.need(address.class(), "the address a call goes to")? {
                                     Value::Int(address) => address,
@@ -708,7 +710,9 @@ impl<'a> Run<'a> {
                         };
                         let Some(target) = target else {
                             let why = format!("a switch of {} to {index:?}", targets.len());
-                            return Err(Stop::Wrong(why));
+                            // Whoever built it says that this cannot be. A pass that made it
+                            // possible shows in an input that was judged before.
+                            return Err(unjudged(&why));
                         };
                         self.enter(*target, &TermArgs::default())?;
                     }
@@ -743,8 +747,12 @@ impl<'a> Run<'a> {
         ty: &Type,
         result: Option<&EffOperand>,
     ) -> Result<(), Stop> {
-        if matches!(op, SyncOp::Asm(_)) {
-            return Err(unjudged("it runs machine code"));
+        match op {
+            SyncOp::Asm(_) => return Err(unjudged("it runs machine code")),
+            SyncOp::StackAllocate | SyncOp::StackSave | SyncOp::StackRestore => {
+                return Err(unjudged("it allocates on the stack"));
+            }
+            _ => {}
         }
         let Some((addr, values)) = args.split_first() else {
             return Ok(());
@@ -758,7 +766,13 @@ impl<'a> Run<'a> {
         }
         let old = (0..bytes).fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
         let new = match op {
-            SyncOp::Load | SyncOp::Fence | SyncOp::CompilerFence | SyncOp::Asm(_) => None,
+            SyncOp::Load
+            | SyncOp::Fence
+            | SyncOp::CompilerFence
+            | SyncOp::StackAllocate
+            | SyncOp::StackSave
+            | SyncOp::StackRestore
+            | SyncOp::Asm(_) => None,
             SyncOp::Store | SyncOp::AtomicStore | SyncOp::Exchange => Some(operands[0]),
             SyncOp::CompareExchange => (old == operands[0]).then(|| operands[1]),
             SyncOp::Fetch(op) | SyncOp::Update(op) => {
@@ -1133,7 +1147,7 @@ impl<'a> Run<'a> {
                 PseudoOp::LoadResult(..) | PseudoOp::CallResult(..) | PseudoOp::SecondResult(..),
             ) => None,
             Op::Pseudo(PseudoOp::StackAddr(slot)) => Some(Value::Int(self.shape.slot_base(*slot))),
-            Op::Pseudo(PseudoOp::GlobalAddr(name) | PseudoOp::ThreadLocalAddr(name, _)) => {
+            Op::Pseudo(PseudoOp::GlobalAddr(name, _) | PseudoOp::ThreadLocalAddr(name, _)) => {
                 Some(Value::Int(symbol_address(name)))
             }
             op => {
@@ -1301,6 +1315,8 @@ fn holds(f: &Flags, cc: CondCode) -> Option<bool> {
         CondCode::Ugt => !f.cf? && !f.zf?,
         CondCode::Parity => f.pf?,
         CondCode::NotParity => !f.pf?,
+        CondCode::Overflow => f.of?,
+        CondCode::NoOverflow => !f.of?,
         CondCode::OrdEq => f.zf? && !f.pf?,
         CondCode::UnordNe => !f.zf? || f.pf?,
     })
@@ -1326,6 +1342,17 @@ fn sub_flags(a: u64, b: u64, w: u32) -> (u64, Flags) {
     let r = mask(a.wrapping_sub(b), w);
     let of = (a ^ b) & (a ^ r) & (1 << (w - 1)) != 0;
     (r, result_flags(r, w, Some(a < b), Some(of)))
+}
+
+fn multiply_flags(a: u64, b: u64, w: u32) -> (u64, Flags) {
+    let r = mask(a.wrapping_mul(b), w);
+    let lost = signed(a, w) as i128 * signed(b, w) as i128 != signed(r, w) as i128;
+    let flags = Flags {
+        cf: Some(lost),
+        of: Some(lost),
+        ..Flags::default()
+    };
+    (r, flags)
 }
 
 fn float_flags(a: f64, b: f64) -> Value {
@@ -1524,10 +1551,73 @@ fn apply(op: &Op, args: &[Value], widths: &[u32], ty: &Type) -> Result<Option<Va
                 Value::Int(if b { mask(u64::MAX, t.bit_width()) } else { 0 })
             }))
         }
+        Op::Pure(PureOp::AddCarry) | Op::Mach(MachOp::X86Adc) => {
+            with_carry(op, args, int(args, 2), u64::wrapping_add, ty)?
+        }
+        Op::Pure(PureOp::SubBorrow) | Op::Mach(MachOp::X86Sbb) => {
+            with_carry(op, args, int(args, 2), u64::wrapping_sub, ty)?
+        }
+        Op::Mach(MachOp::X86AdcI(imm)) => with_carry(
+            op,
+            args,
+            Some(i64::from(*imm) as u64),
+            u64::wrapping_add,
+            ty,
+        )?,
+        Op::Mach(MachOp::X86SbbI(imm)) => with_carry(
+            op,
+            args,
+            Some(i64::from(*imm) as u64),
+            u64::wrapping_sub,
+            ty,
+        )?,
         Op::Pure(op) => pure(op, args, widths, ty),
         Op::Mach(op) => mach(op, args, widths, ty),
         Op::Pseudo(_) => None,
     })
+}
+
+/// `args[1]` and `by`, added or subtracted by `how`, and then the carry of the flags in
+/// `args[0]`. A machine form gives a pair, whose flags are more than this models.
+fn with_carry(
+    op: &Op,
+    args: &[Value],
+    by: Option<u64>,
+    how: fn(u64, u64) -> u64,
+    ty: &Type,
+) -> Result<Option<Value>, String> {
+    let Some(carry) = test(&args[0], CondCode::Ult)? else {
+        return Ok(Some(Value::Poison));
+    };
+    let Some((a, by)) = int(args, 1).zip(by) else {
+        return Ok(None);
+    };
+    let (ty, is_pair) = match ty {
+        Type::Pair(value, _) => (&**value, true),
+        ty => (ty, false),
+    };
+    debug_assert_eq!(is_pair, matches!(op, Op::Mach(_)));
+    let value = Value::Int(mask(how(how(a, by), u64::from(carry)), ty.bit_width()));
+    Ok(Some(if is_pair {
+        let flags = Value::Flags(vec![Flags::default()]);
+        Value::Pair(Box::new(value), Box::new(flags))
+    } else {
+        value
+    }))
+}
+
+/// The low `w` bits of `x`, whose bytes trade places.
+fn swap_bytes(x: u64, w: u32) -> u64 {
+    x.swap_bytes() >> (64 - w)
+}
+
+fn rotate_left(x: u64, by: u64, w: u32) -> u64 {
+    let by = (by % u64::from(w)) as u32;
+    if by == 0 {
+        x
+    } else {
+        mask(x << by | x >> (w - by), w)
+    }
 }
 
 fn int(args: &[Value], i: usize) -> Option<u64> {
@@ -1721,7 +1811,24 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
             let (_, high) = wide_product(int(args, 0)?, int(args, 1)?, *signed);
             Some(Value::Int(high))
         }
+        PureOp::MulLow { signed } => {
+            let (low, _) = wide_product(int(args, 0)?, int(args, 1)?, *signed);
+            Some(Value::Int(low))
+        }
+        PureOp::ByteSwap => Some(Value::Int(swap_bytes(int(args, 0)?, w))),
+        PureOp::Rotl => Some(Value::Int(rotate_left(int(args, 0)?, int(args, 1)?, w))),
+        PureOp::ArithFlags(op) => {
+            let (a, b) = (int(args, 0)?, int(args, 1)?);
+            let flags = match op {
+                Arith::Add => add_flags(a, b, w).1,
+                Arith::Sub => sub_flags(a, b, w).1,
+                Arith::Mul => multiply_flags(a, b, w).1,
+            };
+            Some(Value::Flags(vec![flags]))
+        }
         PureOp::Lookup(table) => table.entry(int(args, 1)?).map(Value::Int),
+        // `apply` reads the flags of these.
+        PureOp::AddCarry | PureOp::SubBorrow => None,
         PureOp::Param(..) | PureOp::BlockParam(..) | PureOp::Select(_) => None,
     }
 }
@@ -1807,16 +1914,7 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
     };
     let two = || Some((int(args, 0)?, int(args, 1)?));
     let imm = |i: i32| mask(i as i64 as u64, w);
-    let multiply = |a: u64, b: u64| {
-        let r = mask(a.wrapping_mul(b), w);
-        let lost = signed(a, w) as i128 * signed(b, w) as i128 != signed(r, w) as i128;
-        let flags = Flags {
-            cf: Some(lost),
-            of: Some(lost),
-            ..Flags::default()
-        };
-        with_flags((r, flags))
-    };
+    let multiply = |a: u64, b: u64| with_flags(multiply_flags(a, b, w));
     let shifted = |by: u64, how: &MachOp| {
         let a = int(args, 0)?;
         // The hardware reads the count modulo 32 or 64, which for a narrow
@@ -1868,10 +1966,9 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86ShlImm(by) => shifted(*by as u64, &MachOp::X86Shl),
         MachOp::X86ShrImm(by) => shifted(*by as u64, &MachOp::X86Shr),
         MachOp::X86SarImm(by) => shifted(*by as u64, &MachOp::X86Sar),
-        MachOp::X86RolImm(by) => {
-            let (a, by) = (int(args, 0)?, *by as u32 % w);
-            value_only(if by == 0 { a } else { a << by | a >> (w - by) })
-        }
+        MachOp::X86RolImm(by) => value_only(rotate_left(int(args, 0)?, u64::from(*by), w)),
+        MachOp::X86Rol => value_only(rotate_left(int(args, 0)?, int(args, 1)?, w)),
+        MachOp::X86Bswap => Some(Value::Int(swap_bytes(int(args, 0)?, w))),
         MachOp::X86ShldImm(by) => {
             let ((a, b), by) = (two()?, *by as u32);
             value_only(if by == 0 { a } else { a << by | b >> (w - by) })
@@ -1918,7 +2015,13 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86Trunc { to, .. } => Some(Value::Int(mask(int(args, 0)?, to.bit_width()))),
         MachOp::X86Bitcast { to, .. } => Some(from_bits(to_bits(&args[0]), to)),
         MachOp::X86Sse(sse) => packed(sse, args, ty),
-        MachOp::X86Cmov(_) | MachOp::X86Setcc(_) | MachOp::X86SbbSelf(_) => None,
+        MachOp::X86Cmov(_)
+        | MachOp::X86Setcc(_)
+        | MachOp::X86SbbSelf(_)
+        | MachOp::X86Adc
+        | MachOp::X86Sbb
+        | MachOp::X86AdcI(_)
+        | MachOp::X86SbbI(_) => None,
     }
 }
 

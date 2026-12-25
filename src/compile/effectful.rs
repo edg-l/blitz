@@ -12,8 +12,8 @@ use crate::ir::op::{Op, PureOp};
 use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
-    ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, SCRATCH_GPR, return_regs, sequentialize_copies,
-    setup_call_args,
+    ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, SCRATCH_GPR, STACK_ALIGN, return_regs,
+    sequentialize_copies, setup_call_args,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, MachInst, OpSize, Operand};
@@ -224,6 +224,40 @@ impl Site<'_> {
         })
     }
 
+    /// Takes memory from the stack, above the space the frame keeps for calls. RSP stays a
+    /// multiple of 16.
+    fn stack_allocate(&self) -> Result<Vec<MachInst>, CompileError> {
+        let bytes = self.role_reg(0, "the size")?;
+        let size = OpSize::S64;
+        let scratch = Operand::Reg(SCRATCH_GPR);
+        let rounding = STACK_ALIGN as i32;
+        let below = self.ctx.frame.outgoing_arg_space as i32;
+        let address = Addr::new(Some(Reg::RSP), None, 1, below);
+        let result = Operand::Reg(self.result_reg()?);
+        Ok(vec![
+            MachInst::Lea {
+                size,
+                dst: scratch.clone(),
+                addr: Addr::new(Some(bytes), None, 1, rounding - 1),
+            },
+            MachInst::AndRI {
+                size,
+                dst: scratch.clone(),
+                imm: -rounding,
+            },
+            MachInst::SubRR {
+                size,
+                dst: Operand::Reg(Reg::RSP),
+                src: scratch,
+            },
+            MachInst::Lea {
+                size,
+                dst: result,
+                addr: address,
+            },
+        ])
+    }
+
     /// Lowers a volatile or atomic access. A value the instruction overwrites is
     /// first copied to the scratch register, since its own may be read again.
     fn sync(&self, op: SyncOp, ty: &Type) -> Result<Vec<MachInst>, CompileError> {
@@ -231,6 +265,14 @@ impl Site<'_> {
             SyncOp::Fence => return Ok(vec![MachInst::Mfence]),
             SyncOp::CompilerFence => return Ok(Vec::new()),
             SyncOp::Asm(asm) => return self.machine_code(asm, ty),
+            SyncOp::StackAllocate => return self.stack_allocate(),
+            SyncOp::StackSave => {
+                return Ok(vec![copy_word(self.result_reg()?, Reg::RSP)]);
+            }
+            SyncOp::StackRestore => {
+                let saved = self.role_reg(0, "the stack pointer")?;
+                return Ok(vec![copy_word(Reg::RSP, saved)]);
+            }
             _ => {}
         }
         let addr = at(self.role_reg(0, "the address")?);
@@ -250,11 +292,7 @@ impl Site<'_> {
             _ => {}
         }
         let size = OpSize::from_int_type(ty);
-        let copy = |dst: Reg, src: Reg| MachInst::MovRR {
-            size: OpSize::S64,
-            dst: Operand::Reg(dst),
-            src: Operand::Reg(src),
-        };
+        let copy = copy_word;
         let reg = Operand::Reg(SCRATCH_GPR);
         let mut insts = Vec::new();
         let old = match op {
@@ -362,7 +400,7 @@ impl Site<'_> {
                 || *variadic && (reg == Reg::RAX || conv.int_args().contains(&reg))
         };
         let target = match callee {
-            Callee::Symbol(name) => CallTarget::Symbol(name),
+            Callee::Symbol(name) | Callee::ThreadLocal(name) => CallTarget::Symbol(name),
             Callee::Value(_) => {
                 let from = self.role_reg(locs.len(), "the address it calls")?;
                 let at_call = if is_overwritten(from) {
@@ -415,6 +453,7 @@ impl Site<'_> {
         insts.push(match target {
             CallTarget::Symbol(name) => MachInst::CallDirect {
                 target: name.clone(),
+                thread_local: matches!(callee, Callee::ThreadLocal(_)),
                 conv: *conv,
                 reads,
             },
@@ -513,5 +552,13 @@ impl Site<'_> {
             Some(to) => value_move(ty, return_regs(slice::from_ref(ty))[0], to),
             None => Vec::new(),
         }
+    }
+}
+
+fn copy_word(dst: Reg, src: Reg) -> MachInst {
+    MachInst::MovRR {
+        size: OpSize::S64,
+        dst: Operand::Reg(dst),
+        src: Operand::Reg(src),
     }
 }

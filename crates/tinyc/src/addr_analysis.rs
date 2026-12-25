@@ -88,6 +88,11 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
             walk_expr(left, set);
             walk_expr(right, set);
         }
+        Expr::Block { body, .. } => {
+            for stmt in body {
+                walk_stmt(stmt, set);
+            }
+        }
         Expr::Assign { target, value, .. } => {
             walk_expr(target, set);
             walk_expr(value, set);
@@ -99,7 +104,9 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
     match stmt {
         Stmt::Return(Some(expr), _) => walk_expr(expr, set),
         Stmt::Return(None, _) => {}
-        Stmt::ExprStmt(expr, _) => walk_expr(expr, set),
+        Stmt::ExprStmt(expr, _)
+        | Stmt::GotoAddress(expr, _)
+        | Stmt::Allocate { size: expr, .. } => walk_expr(expr, set),
         Stmt::Asm(stmt, _) => {
             for operand in stmt.operands() {
                 if operand.constraint.is_memory() {

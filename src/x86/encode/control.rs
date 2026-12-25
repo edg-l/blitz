@@ -26,6 +26,17 @@ impl Encoder {
         self.emit_symbol(RelocKind::PC32, symbol);
     }
 
+    /// MOV dst, [RIP + disp32] with a REX_GOTPCRELX relocation for `symbol`. The linker makes
+    /// it `lea dst, [RIP + symbol]` where the symbol is in what it links (System V AMD64 ABI,
+    /// section B.2).
+    pub fn encode_load_got_entry(&mut self, dst: Reg, symbol: &str) {
+        let d = dst.hw_enc();
+        self.emit_rex(true, d, 0, 0);
+        self.emit_byte(0x8B);
+        self.emit_modrm(0b00, d, 5);
+        self.emit_symbol(RelocKind::RexGotPcRelX, symbol);
+    }
+
     // ── Thread-local variables ─────────────────────────────────────────────
 
     /// MOV dst, FS:[0]. Encoding: 64 REX.W 8B /r with a SIB byte that has neither a base nor
@@ -66,6 +77,21 @@ impl Encoder {
         self.emit_byte(0x8B);
         self.emit_modrm(0b00, d, 5);
         self.emit_symbol(RelocKind::GotTpOff, symbol);
+    }
+
+    /// The call for the address of a thread-local variable, `lea rdi, [RIP + symbol@tlsgd]` and
+    /// `call __tls_get_addr`. The linker writes shorter code over the two where it can, and the
+    /// prefixes make the 16 bytes that this needs (ELF Handling for Thread-Local Storage,
+    /// section 4.1).
+    pub fn encode_call_thread_local(&mut self, symbol: &str) {
+        for byte in [0x66, 0x48, 0x8D, 0x3D] {
+            self.emit_byte(byte);
+        }
+        self.emit_symbol(RelocKind::TlsGd, symbol);
+        for byte in [0x66, 0x66, 0x48, 0xE8] {
+            self.emit_byte(byte);
+        }
+        self.emit_symbol(RelocKind::PLT32, "__tls_get_addr");
     }
 
     // ── PUSH / POP ────────────────────────────────────────────────────────

@@ -436,6 +436,38 @@ pub enum MachInst {
         size: OpSize,
         dst: Operand,
     },
+    /// Rotate left by CL
+    RolRCL {
+        size: OpSize,
+        dst: Operand,
+    },
+    /// Reverses the order of the bytes of `dst`. Writes no flags.
+    Bswap {
+        size: OpSize,
+        dst: Operand,
+    },
+    /// Add with the carry flag
+    AdcRR {
+        size: OpSize,
+        dst: Operand,
+        src: Operand,
+    },
+    AdcRI {
+        size: OpSize,
+        dst: Operand,
+        imm: i32,
+    },
+    /// Subtract, and the carry flag with it
+    SbbRR {
+        size: OpSize,
+        dst: Operand,
+        src: Operand,
+    },
+    SbbRI {
+        size: OpSize,
+        dst: Operand,
+        imm: i32,
+    },
     /// Shift right (logical) by CL
     ShrRCL {
         size: OpSize,
@@ -505,8 +537,12 @@ pub enum MachInst {
     /// `reads` is every argument register this call passes a value in, and
     /// `RAX` for a variadic callee's vector count in `AL`: the signature is
     /// known where the call is lowered and nowhere after, so it rides here.
+    ///
+    /// Where `thread_local`, the target is a variable, and the call is the sequence that
+    /// returns the address of the running thread's copy.
     CallDirect {
         target: Symbol,
+        thread_local: bool,
         conv: CallConv,
         reads: Vec<Reg>,
     },
@@ -881,6 +917,12 @@ pub enum MachInst {
         dst: Operand,
         symbol: String,
     },
+    /// MOV dst, [RIP + symbol@GOTPCREL] — load the address of a global symbol from the global
+    /// offset table.
+    LoadGotEntry {
+        dst: Operand,
+        symbol: String,
+    },
 
     // ── Thread-local variables ───────────────────────────────────────────────
     /// MOV dst, FS:[0] -- the thread pointer, which is stored where it points to.
@@ -996,6 +1038,21 @@ impl MachInst {
         }
     }
 
+    /// Whether this instruction reads EFLAGS, a jump on a condition included.
+    pub fn reads_flags(&self) -> bool {
+        matches!(
+            self,
+            MachInst::Jcc { .. }
+                | MachInst::Cmov { .. }
+                | MachInst::Setcc { .. }
+                | MachInst::SbbSelf { .. }
+                | MachInst::AdcRR { .. }
+                | MachInst::AdcRI { .. }
+                | MachInst::SbbRR { .. }
+                | MachInst::SbbRI { .. }
+        )
+    }
+
     /// The operands this instruction reads and does not write, where any general register of
     /// the same width does as well. A register an address reads is in [`Self::addr_mut`].
     pub fn sources_mut(&mut self) -> Vec<&mut Operand> {
@@ -1013,6 +1070,8 @@ impl MachInst {
             | MachInst::AndRR { src, .. }
             | MachInst::OrRR { src, .. }
             | MachInst::XorRR { src, .. }
+            | MachInst::AdcRR { src, .. }
+            | MachInst::SbbRR { src, .. }
             | MachInst::Imul2RR { src, .. }
             | MachInst::Imul3RRI { src, .. }
             | MachInst::BitScan { src, .. }
@@ -1124,7 +1183,13 @@ impl MachInst {
             MachInst::Inc { dst, .. } => collect(&[dst]),
             MachInst::Dec { dst, .. } => collect(&[dst]),
             MachInst::ShlRCL { dst, .. } => collect(&[dst]),
-            MachInst::ShrRCL { dst, .. } => collect(&[dst]),
+            MachInst::ShrRCL { dst, .. }
+            | MachInst::RolRCL { dst, .. }
+            | MachInst::Bswap { dst, .. }
+            | MachInst::AdcRR { dst, .. }
+            | MachInst::AdcRI { dst, .. }
+            | MachInst::SbbRR { dst, .. }
+            | MachInst::SbbRI { dst, .. } => collect(&[dst]),
             MachInst::SarRCL { dst, .. } => collect(&[dst]),
             MachInst::MovRI { dst, .. } => collect(&[dst]),
             MachInst::Setcc { dst, .. } => collect(&[dst]),
@@ -1159,6 +1224,7 @@ impl MachInst {
             MachInst::Div { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::MulWide { .. } => vec![Reg::RAX, Reg::RDX],
             MachInst::LeaRipRelative { dst, .. }
+            | MachInst::LoadGotEntry { dst, .. }
             | MachInst::LoadThreadPointer { dst }
             | MachInst::LeaThreadLocal { dst, .. }
             | MachInst::LoadThreadOffset { dst, .. } => collect(&[dst]),
@@ -1294,7 +1360,13 @@ impl MachInst {
                 v.push(Reg::RCX);
                 v
             }
-            MachInst::ShrRCL { dst, .. } => {
+            MachInst::Bswap { dst, .. }
+            | MachInst::AdcRI { dst, .. }
+            | MachInst::SbbRI { dst, .. } => collect(&[dst]),
+            MachInst::AdcRR { dst, src, .. } | MachInst::SbbRR { dst, src, .. } => {
+                collect(&[dst, src])
+            }
+            MachInst::ShrRCL { dst, .. } | MachInst::RolRCL { dst, .. } => {
                 let mut v = collect(&[dst]);
                 v.push(Reg::RCX);
                 v
@@ -1371,6 +1443,7 @@ impl MachInst {
                 v
             }
             MachInst::LeaRipRelative { .. }
+            | MachInst::LoadGotEntry { .. }
             | MachInst::LoadThreadPointer { .. }
             | MachInst::LoadThreadOffset { .. } => Vec::new(),
             MachInst::LeaThreadLocal { dst, .. } => collect(&[dst]),

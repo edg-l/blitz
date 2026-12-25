@@ -46,6 +46,12 @@ impl MachOp {
             | MachOp::X86Shl
             | MachOp::X86Sar
             | MachOp::X86Shr
+            | MachOp::X86Rol
+            | MachOp::X86Bswap
+            | MachOp::X86Adc
+            | MachOp::X86Sbb
+            | MachOp::X86AdcI(_)
+            | MachOp::X86SbbI(_)
             | MachOp::X86CmpI { .. }
             | MachOp::X86Lookup(_)
             | MachOp::X86AddI(_)
@@ -155,6 +161,12 @@ impl PureOp {
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
             | PureOp::BitScan(_)
+            | PureOp::MulLow { .. }
+            | PureOp::ByteSwap
+            | PureOp::Rotl
+            | PureOp::ArithFlags(_)
+            | PureOp::AddCarry
+            | PureOp::SubBorrow
             | PureOp::Addr { .. } => GPR,
         }
     }
@@ -201,6 +213,12 @@ impl PureOp {
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
             | PureOp::BitScan(_)
+            | PureOp::MulLow { .. }
+            | PureOp::ByteSwap
+            | PureOp::Rotl
+            | PureOp::ArithFlags(_)
+            | PureOp::AddCarry
+            | PureOp::SubBorrow
             | PureOp::Addr { .. } => Some(GPR),
         }
     }
@@ -215,7 +233,7 @@ impl PseudoOp {
             | PseudoOp::SyncResult(_, _, ty) => ty.reg_class(),
             PseudoOp::XmmSpillLoad(_) => XMM,
             PseudoOp::StackAddr(_)
-            | PseudoOp::GlobalAddr(_)
+            | PseudoOp::GlobalAddr(..)
             | PseudoOp::ThreadLocalAddr(..)
             | PseudoOp::SpillLoad(_)
             | PseudoOp::SpillStore(_)
@@ -234,7 +252,7 @@ impl PseudoOp {
             PseudoOp::LoadResult(..) | PseudoOp::SpillStore(_) => Some(GPR),
             PseudoOp::XmmSpillStore(_) => Some(XMM),
             PseudoOp::StackAddr(_)
-            | PseudoOp::GlobalAddr(_)
+            | PseudoOp::GlobalAddr(..)
             | PseudoOp::ThreadLocalAddr(..)
             | PseudoOp::SpillLoad(_)
             | PseudoOp::XmmSpillLoad(_)

@@ -5,6 +5,11 @@ use blitzgen::compile::CompileOptions;
 
 use super::*;
 
+const TARGET: codegen::Target = codegen::Target {
+    sse: true,
+    pic: false,
+};
+
 /// Compile TinyC source and return disassembly of all functions.
 #[allow(dead_code)]
 fn compile_and_disasm(src: &str) -> String {
@@ -51,7 +56,12 @@ fn compile_and_run(src: &str) -> Option<i32> {
     }
 
     // Link (tries ld directly, falls back to cc)
-    super::link::link(std::slice::from_ref(&obj_path), &bin_path).expect("linking failed");
+    super::link::link(
+        std::slice::from_ref(&obj_path),
+        &bin_path,
+        link::Output::Program,
+    )
+    .expect("linking failed");
 
     // Run the binary and capture exit code
     let status = Command::new(&bin_path).status().expect("run binary failed");
@@ -664,7 +674,7 @@ fn test_pointer_param_deref_read() {
     // Instead use a test that verifies the codegen compiles correctly:
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
-    crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+    crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, TARGET)
         .unwrap();
 }
 
@@ -678,7 +688,7 @@ fn test_pointer_return_type() {
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
     let cg =
-        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, TARGET)
             .unwrap();
     // Verify identity function was compiled (has 2 functions)
     assert_eq!(cg.functions.len(), 2);
@@ -735,7 +745,7 @@ fn test_pointer_param_write_through() {
     let tokens = crate::lexer::tokenize(src).unwrap();
     let program = crate::parser::Parser::parse(tokens).unwrap();
     let cg =
-        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, true)
+        crate::codegen::Codegen::generate(program, crate::codegen::Variables::Undescribed, TARGET)
             .unwrap();
     assert_eq!(cg.functions.len(), 2);
 }

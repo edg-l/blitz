@@ -28,6 +28,14 @@ pub enum BitEnd {
     High,
 }
 
+/// An operation on two integers of one type, for [`PureOp::ArithFlags`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+}
+
 /// Generic, target-independent IR operations.
 ///
 /// Every one of these **must be lowered by the e-graph's isel phases before
@@ -74,6 +82,23 @@ pub enum PureOp {
     /// integer of 32 or 64 bits. The result has the operand's type, and is any value when no
     /// bit is set.
     BitScan(BitEnd),
+    /// The bytes of an integer of 32 or 64 bits in the opposite order.
+    ByteSwap,
+    /// The first operand rotated left by the second, which may be of another width and is
+    /// taken modulo the first one's.
+    Rotl,
+
+    // ── Arithmetic that says more than its result ────────────────────────────
+    /// The flags of an operation on two integers, of 32 or 64 bits for a product. Of them,
+    /// [`CondCode::Overflow`] says whether the signed result did not fit, and
+    /// [`CondCode::Ult`] whether the unsigned one of an addition or a subtraction did not.
+    ArithFlags(Arith),
+    /// `(flags, a, b)`: `a + b`, and one more if the unsigned addition `flags` are of did not
+    /// fit.
+    AddCarry,
+    /// `(flags, a, b)`: `a - b`, and one less if the unsigned subtraction `flags` are of did
+    /// not fit.
+    SubBorrow,
 
     // ── Constants ────────────────────────────────────────────────────────────
     /// Typed integer constant; the `Type` determines the e-class type.
@@ -152,6 +177,11 @@ pub enum PureOp {
     MulHi {
         signed: bool,
     },
+    /// The low 64 bits of that product. This is [`PureOp::Mul`], said so that the instruction
+    /// that computes `MulHi` of the same operands computes it too.
+    MulLow {
+        signed: bool,
+    },
 }
 
 /// x86-64 machine operations: what instruction selection produces and what
@@ -168,6 +198,18 @@ pub enum MachOp {
     X86Shl,
     X86Sar,
     X86Shr,
+    /// `rol dst, cl`, as the shifts above.
+    X86Rol,
+
+    /// `bswap dst`; 1 child; produces its type. It leaves the flags alone.
+    X86Bswap,
+
+    /// `adc dst, src` and `sbb dst, src`: `(flags, a, b)`; produce `Pair(type of a, Flags)`.
+    X86Adc,
+    X86Sbb,
+    /// The same with a baked-in second operand: `(flags, a)`.
+    X86AdcI(i32),
+    X86SbbI(i32),
 
     /// Flag-only compare with immediate — `cmp reg, imm` (or `test reg, reg` when
     /// imm is 0); 1 child; produces `Flags` directly (no `Pair`). Emitted by isel
@@ -425,9 +467,21 @@ pub enum MachOp {
 /// barrier liveness and terminator arguments through scheduling and allocation.
 /// Several define no value at all (`Op::has_no_result`), and a structure that
 /// assumes an op defines one is where every bug in this area has come from.
+/// How a function finds the address of a global variable or a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SymbolModel {
+    /// By its distance from the code. It is in the same program or shared library.
+    Direct,
+    /// In the global offset table, where the program's start leaves it. It may be in another
+    /// library, or nowhere if it is [weak](crate::emit::object::ObjectFile::weak_references).
+    /// The linker makes this the direct form where it can.
+    Got,
+}
+
 /// How a function finds a thread-local variable's distance from the thread pointer (ELF
-/// Handling for Thread-Local Storage, chapter 4). Both are for a program's own code and not
-/// for a shared library's.
+/// Handling for Thread-Local Storage, chapter 4). Both are for a program's own code. That of
+/// a shared library calls for the address, with
+/// [`thread_local_addr_in_library`](crate::ir::builder::FunctionBuilder::thread_local_addr_in_library).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TlsModel {
     /// The program itself defines the variable, and the linker knows the distance.
@@ -445,8 +499,8 @@ pub enum PseudoOp {
 
     // ── Global variable address ───────────────────────────────────────────────
     /// Address of a global variable by name. Zero children, returns I64.
-    /// Lowered to LEA [RIP + symbol].
-    GlobalAddr(String),
+    /// Lowered to LEA [RIP + symbol], or to a load from the global offset table.
+    GlobalAddr(String, SymbolModel),
 
     /// Address of the running thread's copy of a thread-local variable. Zero children,
     /// returns I64. A function runs on one thread, so it is the same throughout.
@@ -843,6 +897,13 @@ impl Op {
         if self.is_cmov() {
             return Some(2);
         }
+        // The flags come first.
+        if matches!(
+            self,
+            Op::Mach(MachOp::X86Adc | MachOp::X86Sbb | MachOp::X86AdcI(_) | MachOp::X86SbbI(_))
+        ) {
+            return Some(1);
+        }
         matches!(
             self,
             Op::Mach(
@@ -860,6 +921,8 @@ impl Op {
                     | MachOp::X86Shl
                     | MachOp::X86Shr
                     | MachOp::X86Sar
+                    | MachOp::X86Rol
+                    | MachOp::X86Bswap
                     | MachOp::X86ShlImm(_)
                     | MachOp::X86ShrImm(_)
                     | MachOp::X86SarImm(_)
@@ -921,7 +984,7 @@ impl Op {
         matches!(
             self,
             Op::Pure(PureOp::Icmp(_))
-                | Op::Pure(PureOp::Fcmp(_))
+                | Op::Pure(PureOp::Fcmp(_) | PureOp::ArithFlags(_))
                 | Op::Mach(MachOp::X86CmpI { .. })
                 | Op::Mach(MachOp::X86Ucomisd)
                 | Op::Mach(MachOp::X86Ucomiss)
@@ -951,7 +1014,7 @@ impl Op {
                 | Op::Pure(PureOp::Fconst(_, _))
                 | Op::Mach(MachOp::X86Sse(SseOp::Const(_)))
                 | Op::Pseudo(PseudoOp::StackAddr(_))
-                | Op::Pseudo(PseudoOp::GlobalAddr(_))
+                | Op::Pseudo(PseudoOp::GlobalAddr(..))
                 | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))
         )
     }
