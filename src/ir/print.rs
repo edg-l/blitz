@@ -8,6 +8,7 @@ use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
 
 /// Format a single Op variant as a human-readable string.
+#[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
 pub fn fmt_op(op: &Op) -> String {
     match op {
         // Arithmetic

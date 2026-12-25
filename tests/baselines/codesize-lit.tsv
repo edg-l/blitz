@@ -22,12 +22,16 @@ arithmetic/add_i32.c	O0	4	16	1	1	0	0
 arithmetic/add_i32.c	O1	2	6	0	0	0	0
 arithmetic/add_i64.c	O0	4	16	1	1	0	0
 arithmetic/add_i64.c	O1	2	6	0	0	0	0
+arithmetic/bits_and_overflow.c	O0	2091	10617	489	687	431	429
+arithmetic/bits_and_overflow.c	O1	546	2352	25	32	113	30
 arithmetic/chain_ops.c	O0	4	16	1	1	0	0
 arithmetic/chain_ops.c	O1	2	6	0	0	0	0
 arithmetic/char_add.c	O0	4	16	1	1	0	0
 arithmetic/char_add.c	O1	2	6	0	0	0	0
 arithmetic/div_negative.c	O0	4	16	1	1	0	0
 arithmetic/div_negative.c	O1	2	3	0	0	0	0
+arithmetic/int128.c	O0	3991	20460	899	1379	828	775
+arithmetic/int128.c	O1	1375	5936	21	47	332	46
 arithmetic/mixed_width_add.c	O0	4	16	1	1	0	0
 arithmetic/mixed_width_add.c	O1	2	6	0	0	0	0
 arithmetic/mul_i32.c	O0	4	16	1	1	0	0
@@ -190,6 +194,8 @@ control/compound_assign.c	O0	107	445	28	31	12	13
 control/compound_assign.c	O1	9	35	0	0	0	0
 control/compound_assign_complex.c	O0	235	1097	54	77	30	31
 control/compound_assign_complex.c	O1	25	106	0	0	1	1
+control/computed_goto.c	O0	831	4053	220	285	132	140
+control/computed_goto.c	O1	148	601	0	0	19	12
 control/constant_index_stores_then_call.c	O0	70	313	17	21	10	10
 control/constant_index_stores_then_call.c	O1	13	62	0	0	1	0
 control/continue_basic.c	O0	72	311	20	25	8	9
@@ -292,8 +298,8 @@ csurface/bitwise.c	O0	180	874	45	44	35	33
 csurface/bitwise.c	O1	80	322	0	0	25	11
 csurface/block_scope.c	O0	151	603	33	49	22	25
 csurface/block_scope.c	O1	68	292	0	0	24	3
-csurface/builtins.c	O0	629	2931	155	195	127	122
-csurface/builtins.c	O1	211	842	3	3	56	18
+csurface/builtins.c	O0	645	3002	159	199	131	126
+csurface/builtins.c	O1	213	851	3	3	56	19
 csurface/call_arguments.c	O0	383	2093	107	107	57	52
 csurface/call_arguments.c	O1	74	319	0	0	12	7
 csurface/call_conversions.c	O0	493	2879	135	136	48	45
@@ -362,6 +368,8 @@ csurface/short_circuit.c	O0	375	1676	86	136	56	53
 csurface/short_circuit.c	O1	70	269	0	0	26	5
 csurface/stack_alignment.c	O0	440	2245	105	133	94	91
 csurface/stack_alignment.c	O1	84	378	0	0	18	4
+csurface/statement_expression.c	O0	492	2530	116	160	75	69
+csurface/statement_expression.c	O1	173	756	1	1	34	7
 csurface/struct_layout.c	O0	99	478	22	25	21	14
 csurface/struct_layout.c	O1	41	184	0	0	16	3
 csurface/structs.c	O0	477	2308	104	153	81	80
@@ -446,7 +454,7 @@ float/pointer_write.c	O0	16	89	4	4	0	0
 float/pointer_write.c	O1	5	27	0	0	0	0
 float/pointer_write_f32.c	O0	16	85	4	4	0	0
 float/pointer_write_f32.c	O1	5	23	0	0	0	0
-float/unsigned_conversions.c	O0	1047	5527	246	317	225	226
+float/unsigned_conversions.c	O0	1050	5547	247	318	225	226
 float/unsigned_conversions.c	O1	268	1143	4	6	51	16
 float/variadic_al_register.c	O0	25	126	7	6	2	2
 float/variadic_al_register.c	O1	8	44	0	0	0	0
@@ -460,7 +468,7 @@ functions/call_arg_remat_bug.c	O0	127	599	26	42	16	16
 functions/call_arg_remat_bug.c	O1	79	442	9	9	12	8
 functions/call_args_many_twice.c	O0	2330	14789	582	844	350	322
 functions/call_args_many_twice.c	O1	1246	7449	269	339	86	10
-functions/call_between_flag_uses.c	O0	193	866	49	63	25	22
+functions/call_between_flag_uses.c	O0	193	865	49	63	25	22
 functions/call_between_flag_uses.c	O1	80	322	0	0	34	5
 functions/call_through_pointer.c	O0	125	564	34	40	21	19
 functions/call_through_pointer.c	O1	64	233	0	0	38	4
@@ -477,7 +485,7 @@ functions/factorial.c	O1	29	139	0	0	8	2
 functions/fibonacci.c	O0	82	343	19	25	15	16
 functions/fibonacci.c	O1	34	174	0	0	12	3
 functions/fifteen_int_params.c	O0	300	1411	80	79	23	18
-functions/fifteen_int_params.c	O1	193	1265	61	10	10	4
+functions/fifteen_int_params.c	O1	134	810	11	2	9	4
 functions/forward_decl.c	O0	86	365	21	26	11	11
 functions/forward_decl.c	O1	24	95	0	0	0	0
 functions/fourteen_int_args.c	O0	280	1225	75	74	22	17
@@ -524,7 +532,7 @@ functions/tail_cycle.c	O0	467	2026	112	145	91	90
 functions/tail_cycle.c	O1	123	431	0	0	39	10
 functions/tail_self_call.c	O0	115	480	26	35	23	23
 functions/tail_self_call.c	O1	47	151	0	0	15	5
-functions/tail_self_loop.c	O0	335	1420	79	101	68	69
+functions/tail_self_loop.c	O0	339	1438	80	103	68	69
 functions/tail_self_loop.c	O1	101	400	0	0	24	6
 functions/ternary_in_printf.c	O0	69	296	16	21	12	12
 functions/ternary_in_printf.c	O1	22	92	0	0	9	4
@@ -534,7 +542,7 @@ functions/two_args.c	O0	20	89	6	6	2	2
 functions/two_args.c	O1	2	6	0	0	0	0
 functions/variadic_call.c	O0	225	1224	46	65	42	25
 functions/variadic_call.c	O1	122	529	4	11	32	13
-functions/variadic_define.c	O0	2961	16073	690	1001	442	416
+functions/variadic_define.c	O0	2964	16087	691	1002	442	416
 functions/variadic_define.c	O1	800	4225	30	58	91	26
 functions/void_call_multi_arg.c	O0	88	375	18	30	9	9
 functions/void_call_multi_arg.c	O1	38	182	0	0	7	3
@@ -750,7 +758,7 @@ operators/ternary_result_type.c	O0	256	1264	69	77	27	27
 operators/ternary_result_type.c	O1	83	369	0	0	16	9
 optimization/atomics.c	O0	848	4432	191	260	172	161
 optimization/atomics.c	O1	263	1005	2	4	77	27
-optimization/atomics_two_processes.c	O0	463	2030	115	150	80	79
+optimization/atomics_two_processes.c	O0	466	2044	116	151	80	79
 optimization/atomics_two_processes.c	O1	141	566	0	0	33	12
 optimization/block_join.c	O0	354	1673	95	112	55	59
 optimization/block_join.c	O1	166	725	2	2	19	6
@@ -844,7 +852,7 @@ optimization/specialize_irreducible.c	O0	265	1270	81	93	38	39
 optimization/specialize_irreducible.c	O1	57	183	0	0	14	3
 optimization/specialize_state_machine.c	O0	423	2059	127	147	59	60
 optimization/specialize_state_machine.c	O1	144	537	0	0	18	4
-optimization/store_in_arms.c	O0	1332	5843	351	440	211	225
+optimization/store_in_arms.c	O0	1332	5842	351	440	211	225
 optimization/store_in_arms.c	O1	704	3079	0	0	119	6
 optimization/string_dedup.c	O0	18	86	5	4	3	3
 optimization/string_dedup.c	O1	9	36	0	0	3	0
@@ -878,7 +886,7 @@ optimization/vectorize_int_to_float.c	O0	807	4079	200	252	140	142
 optimization/vectorize_int_to_float.c	O1	454	2053	1	1	42	5
 optimization/vectorize_lanes.c	O0	529	2389	131	167	102	110
 optimization/vectorize_lanes.c	O1	247	1154	0	0	35	3
-optimization/vectorize_min_max.c	O0	1045	4781	309	365	143	153
+optimization/vectorize_min_max.c	O0	1049	4799	310	366	144	154
 optimization/vectorize_min_max.c	O1	959	4035	2	6	203	16
 optimization/vectorize_mul32.c	O0	346	1517	87	106	66	70
 optimization/vectorize_mul32.c	O1	184	778	0	0	29	1
@@ -972,8 +980,10 @@ regalloc/dup_const_block_params.c	O0	711	3937	208	244	98	99
 regalloc/dup_const_block_params.c	O1	54	204	0	0	3	0
 regalloc/entry_param_parallel_copy.c	O0	179	780	46	50	43	36
 regalloc/entry_param_parallel_copy.c	O1	56	231	0	0	23	1
+regalloc/entry_params_stored.c	O0	2654	15250	560	916	291	287
+regalloc/entry_params_stored.c	O1	953	6196	68	68	78	31
 regalloc/entry_param_stack_scratch.c	O0	182	1040	43	41	2	2
-regalloc/entry_param_stack_scratch.c	O1	138	743	9	9	5	2
+regalloc/entry_param_stack_scratch.c	O1	140	750	9	9	4	2
 regalloc/float_sum_guard_seed23.c	O0	1861	10838	577	682	226	232
 regalloc/float_sum_guard_seed23.c	O1	380	1704	7	11	45	9
 regalloc/float_total_read_before_call.c	O0	123	551	33	38	17	19
@@ -1042,6 +1052,8 @@ stack/addr_taken_param.c	O0	14	66	4	4	0	0
 stack/addr_taken_param.c	O1	3	10	0	0	0	0
 stack/multi_stack_slot.c	O0	32	132	8	8	4	4
 stack/multi_stack_slot.c	O1	5	30	0	0	0	0
+stack/variable_length.c	O0	1465	7101	356	472	266	266
+stack/variable_length.c	O1	372	1552	5	9	76	14
 strings/hello.c	O0	9	49	3	2	0	0
 strings/hello.c	O1	4	23	0	0	0	0
 strings/hello_output.c	O0	9	49	3	2	0	0

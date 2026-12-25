@@ -228,6 +228,7 @@ fn pure(op: &PureOp, operands: &Operands) -> Type {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
 fn mach(op: &MachOp, operands: &Operands) -> Type {
     match op {
         MachOp::X86Sse(sse) => {

@@ -28,7 +28,7 @@ crc_bits.c	O0	327	1419	90	109	57	61
 crc_bits.c	O1	109	535	0	0	20	3
 early_exit.c	O0	422	2101	122	145	72	76
 early_exit.c	O1	130	586	1	2	14	0
-edit_distance.c	O0	567	2874	152	191	100	105
+edit_distance.c	O0	570	2895	153	192	100	105
 edit_distance.c	O1	160	654	2	6	26	5
 float_convert.c	O0	236	1140	63	74	44	46
 float_convert.c	O1	60	262	0	0	12	0
@@ -58,7 +58,7 @@ mixed_width.c	O0	507	2686	153	178	80	85
 mixed_width.c	O1	173	810	1	2	18	2
 nested_carried.c	O0	415	1961	110	139	79	84
 nested_carried.c	O1	133	581	0	0	11	0
-particles.c	O0	527	2703	139	169	92	95
+particles.c	O0	530	2729	140	170	92	95
 particles.c	O1	174	713	1	1	30	2
 pointer_chase.c	O0	285	1272	75	90	55	58
 pointer_chase.c	O1	115	562	0	0	20	0
