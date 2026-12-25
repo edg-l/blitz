@@ -12,3 +12,4 @@ int ispunct(int byte);
 int isupper(int byte);
 int tolower(int byte);
 int toupper(int byte);
+int isblank(int byte);

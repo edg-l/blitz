@@ -15,3 +15,14 @@ tinyexpr https://github.com/codeplea/tinyexpr ba2e32bbcc2d1e644a7e132d24c2f54282
 tweetnacl https://github.com/dominictarr/tweetnacl dc70db6d4c0659294c1bbb374166382945b73c1b
 stb https://github.com/nothings/stb 21866938dc8288aec83f31bb02e655a0d3847cd7
 zlib https://github.com/madler/zlib 99623ef7097352da7993ba614161fd6a311e046e
+bzip2 https://github.com/libarchive/bzip2 1ea1ac188ad4b9cb662e3f8314673c63df95a589
+cjson https://github.com/DaveGamble/cJSON 6d9f2443ab071f86e5d9b43025a40929ec41c46c
+kissfft https://github.com/mborgerding/kissfft de93ec32a1bed6360d6c37a71bea4d984394bb42
+lodepng https://github.com/lvandeve/lodepng e0ef5da96da641549292b5087f085d358c62f3bf
+miniz https://github.com/richgel999/miniz 347653fb1b4dec254f71cebe3b6ca40fdaeab458
+qbe git://c9x.me/qbe.git 180d2eb4157b706dc480bce50ff6d03a65ec334b
+quickjs https://github.com/bellard/quickjs 05ea3cca30c3219fa6fa279ddddad37bb1b6c40f
+sqlite https://github.com/azadkuh/sqlite-amalgamation 15d0ff10ebc7e7225eced1de84bb52137000899b
+wren https://github.com/wren-lang/wren 99d2f0b8fc2686134b32b18166e037639f7e9f2c
+yyjson https://github.com/ibireme/yyjson 40bb8a76e6bcd9f0635bb05b467e5eb783efc3cc
+zstd https://github.com/facebook/zstd 9943ea1f2693dc150750b9b90ab728544431091d

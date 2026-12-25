@@ -86,23 +86,25 @@ int main(int argc, char **argv) {
     outside_fill(input, SIZE);
     printf("%lx %lx\n", crc32(0, input, SIZE), adler32(1, input, SIZE));
     printf("%lx\n", crc32_combine(crc32(0, input, 999), crc32(0, input + 999, SIZE - 999), SIZE - 999));
-    for (int level = 0; level <= 9; level++) {
-        uLongf size = ROOM, back = SIZE;
-        int status = compress2(packed, &size, input, SIZE, level);
-        memset(unpacked, 0, SIZE);
-        printf("level %d: %d %lu", level, status, size);
-        status = uncompress(unpacked, &back, packed, size);
-        printf(" %d %lu %s\n", status, back, verdict());
-        outside_show("bytes", packed, size);
+    for (int round = outside_rounds(argc, argv); round > 0; round--) {
+        for (int level = 0; level <= 9; level++) {
+            uLongf size = ROOM, back = SIZE;
+            int status = compress2(packed, &size, input, SIZE, level);
+            memset(unpacked, 0, SIZE);
+            printf("level %d: %d %lu", level, status, size);
+            status = uncompress(unpacked, &back, packed, size);
+            printf(" %d %lu %s\n", status, back, verdict());
+            outside_show("bytes", packed, size);
+        }
+        for (int strategy = Z_DEFAULT_STRATEGY; strategy <= Z_FIXED; strategy++)
+            unpack(pack(6, 15, strategy, 777, 333), 15, 100, 1000);
+        unpack(pack(9, -9, 0, SIZE, ROOM), -9, 1, 7);
+        uLong size = pack(5, 15 + 16, 0, 10000, 50);
+        unpack(size, 15 + 32, 4000, SIZE);
+        dictionary();
+        size = pack(6, 15, 0, SIZE, ROOM);
+        for (int at = 100; at < 9000; at += 1000) packed[at] ^= 0x55;
+        unpack(size, 15, 500, 500);
     }
-    for (int strategy = Z_DEFAULT_STRATEGY; strategy <= Z_FIXED; strategy++)
-        unpack(pack(6, 15, strategy, 777, 333), 15, 100, 1000);
-    unpack(pack(9, -9, 0, SIZE, ROOM), -9, 1, 7);
-    uLong size = pack(5, 15 + 16, 0, 10000, 50);
-    unpack(size, 15 + 32, 4000, SIZE);
-    dictionary();
-    size = pack(6, 15, 0, SIZE, ROOM);
-    for (int at = 100; at < 9000; at += 1000) packed[at] ^= 0x55;
-    unpack(size, 15, 500, 500);
     return 0;
 }

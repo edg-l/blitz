@@ -36,3 +36,23 @@ static void outside_show(const char *what, const uint8_t *bytes, size_t size) {
     for (size_t i = 0; i < size; i++) digest = (digest ^ bytes[i]) * 1099511628211ul;
     printf("%s %lu %016lx\n", what, size, digest);
 }
+
+// How often to repeat the work: once, or as the third argument says, for a timing.
+static int outside_rounds(int argc, char **argv) { return argc > 3 ? atoi(argv[3]) : 1; }
+
+// The bytes of the file `path` with a zero behind them.
+static char *outside_read(const char *path, size_t *size) {
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        printf("cannot read %s\n", path);
+        exit(3);
+    }
+    fseek(file, 0, SEEK_END);
+    *size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    char *bytes = malloc(*size + 1);
+    *size = fread(bytes, 1, *size, file);
+    bytes[*size] = 0;
+    fclose(file);
+    return bytes;
+}

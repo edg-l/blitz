@@ -13,3 +13,7 @@
 #define LONG_MAX 0x7fffffffffffffffl
 #define LONG_MIN (-LONG_MAX - 1)
 #define ULONG_MAX 0xfffffffffffffffful
+#define SCHAR_MAX 127
+#define SCHAR_MIN (-128)
+#define CHAR_MIN (-128)
+#define CHAR_MAX 127

@@ -264,6 +264,7 @@ Source (C via tinyc)
 | `tests/run_library.sh` | Builds `tests/library/library.c` as a shared library and `program.c` against it, each by cc and by tinyc, and runs every mix |
 | `tests/run_abi.sh` | Links callers and callees from `gen_abi.py`, one side by cc and one by tinyc, SysV and `ms_abi`, with `tests/abi/probe.S` in between, which checks the registers a call has to preserve and overwrites the rest |
 | `tests/run_outside.sh` | Compiles programs that are not ours, by the drivers and small C headers of `tests/outside/`, and checks that they print what the C compiler's build prints. `--fetch` gets the sources, at the commits `tests/outside/sources` names |
+| `tests/run_outside_perf.sh` | Ranks 18 of those programs in cycles against gcc and clang: `build`, then `time` |
 | `tests/run_kernel.sh` | Boots `tests/kernel/kernel.c` in QEMU, where a page fault is mended and timer interrupts land in functions with small frames, and checks that it breaks when `-mno-red-zone` or `-mno-sse` is left out |
 | `tests/run_variables.sh` | Runs programs in gdb (`variables_seen.py`) and checks that the variables gdb shows for the `-O0 -g` build have the names, types and values that the C compiler's build gives them at the same line |
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |

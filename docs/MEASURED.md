@@ -4251,3 +4251,43 @@ before the call and never read again. It now asks what is live past the call. Th
 instructions, 59% fewer spills. No timed kernel has the shape in its hot loop, which is why none showed it.
 
 A total that *is* read after a call still lives in its slot through the whole loop, where one store on the way out would do.
+
+## Eighteen programs that are not ours
+
+`tests/run_outside_perf.sh`, `-O1` against `-O2` of gcc 14.2 and clang 23.1, baseline x86-64, on the laptop. Blender used a third of the
+processor meanwhile, and no row was disturbed.
+
+| program | Mcycles | against gcc | instructions | against clang | instructions |
+|---|---|---|---|---|---|
+| bzip2 | 2282 | x2.089 | x2.18 | x1.920 | x2.21 |
+| cjson | 1662 | x1.112 | x1.10 | x1.058 | x1.08 |
+| coremark | 3715 | x1.667 | x1.87 | x2.073 | x2.25 |
+| kissfft | 974 | x1.822 | x1.52 | x1.610 | x1.46 |
+| lodepng | 1144 | x1.240 | x1.37 | x1.308 | x1.54 |
+| lz4 | 3740 | x1.577 | x3.19 | x1.504 | x2.89 |
+| miniz | 4891 | x1.645 | x1.73 | x1.635 | x1.72 |
+| minimp3 | 1183 | x1.483 | x1.64 | x1.100 | x1.19 |
+| monocypher | 1975 | x1.430 | x1.46 | x1.432 | x1.51 |
+| qbe | 4719 | x1.586 | x1.57 | x1.660 | x1.61 |
+| quickjs | 4447 | x1.733 | x1.68 | x1.790 | x1.78 |
+| sqlite | 2406 | x1.301 | x1.48 | x1.280 | x1.51 |
+| stb_image | 1488 | x1.222 | x1.32 | x1.371 | x1.57 |
+| tweetnacl | 1315 | x1.291 | x1.35 | x2.121 | x2.61 |
+| wren | 8457 | x1.151 | x1.30 | x1.165 | x1.35 |
+| yyjson | 2880 | x1.466 | x1.59 | x1.465 | x1.59 |
+| zlib | 1333 | x1.189 | x1.48 | x1.263 | x1.88 |
+| zstd | 4955 | x2.224 | x2.48 | x2.278 | x2.50 |
+
+Geomean `x1.48` of gcc and `x1.52` of clang, where the 40 kernels of `tests/lit/live` say `x0.66` and `x0.87`. No program is
+faster than either compiler's.
+
+Mostly it is more instructions, not slower ones. What the profiles show:
+
+- zstd: `memmove` of the C library is 11% of the cycles, `ZSTD_count` 14% as a function of its own that gcc puts in its callers.
+  The object code calls `memcpy`, `memset`, `memmove` and `memcmp` 784 times, gcc's 76 times. In yyjson it is 518 against 96, in
+  SQLite 1088 against 354.
+- lz4 has as many of those calls as gcc's, and three times the instructions. 67% is in `LZ4HC_InsertAndGetWiderMatch`, which gcc
+  specializes for its callers: it is `always_inline`, and tinyc ignores that.
+- bzip2: 66% in `BZ2_decompress`, against 35% of half as many cycles.
+- quickjs: 49% in `JS_CallInternal`, its interpreter loop.
+- kissfft: 34% in `sin` and `cos`, which gcc calls as one `sincos`.

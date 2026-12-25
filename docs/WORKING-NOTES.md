@@ -24,8 +24,8 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
-  ours, and most mask their totals to stay clear of overflow, which blitz optimizes
+- **Faster than gcc on these kernels is not faster than gcc**: programs that are not ours take `x1.48` its cycles (item 7).
+  The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
   speed gcc cannot reach. Better choices of form and order were searched exhaustively
@@ -133,9 +133,20 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours.** `tests/run_outside.sh` checks what 21 of them print, not how fast. Every number above
-  is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
-  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own.
+7. **Programs that are not ours: `x1.48` of `gcc -O2` and `x1.52` of `clang -O2`** over 18 of them, each slower than both
+  (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). This is the ranking
+  that counts, and it comes before item 5. The table and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
+  ours". In order of what the profiles show:
+  - **`memcpy`, `memset` and `memcmp` of a few bytes are calls.** zstd's object code has 784 of them where gcc's has 76, and
+    `memmove` is 11% of zstd's cycles and 10% of yyjson's. *First*: expand a copy of a constant size up to 32 bytes in tinyc, to loads and
+    stores that may be unaligned, and time zstd, lz4 and yyjson.
+  - **`always_inline` is ignored**, and zstd and lz4 are written around it: one body is specialized by constant arguments.
+    *First*: give a function a flag that the inliner obeys whatever the size, then the same three. See whether `inline` should
+    raise the limit too.
+  - `bzip2`, `x2.09`: 66% is in `BZ2_decompress`, one large `switch` that keeps its state in a struct. *First*: `perf annotate` it
+    beside gcc's.
+  - `quickjs`, `x1.73`: half is its interpreter loop, as in Lua below.
+  - `coremark`, `x1.67`: `core_state_transition` and `matrix_test`. `kissfft`, `x1.82`: gcc joins `sin` and `cos` of one angle.
   **Lua is 1.3 times slower than gcc's**: 54.7M cycles against 42.4M, with its `goto *` loop, and about ten instructions
   more for nearly every opcode ("`goto *` in Lua" in `docs/MEASURED.md`). The largest is `trap`: each opcode loads it twice
   and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join, and the two

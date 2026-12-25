@@ -5,7 +5,7 @@
 int main(int argc, char **argv) {
     static uint8_t text[3000];
     static uint8_t cipher[3000];
-    for (int round = 0; round < argc; round++) {
+    for (int round = argc * outside_rounds(argc, argv); round > 0; round--) {
         outside_fill(text, sizeof text);
         uint8_t digest[64];
         for (size_t size = 1; size < 3000; size += 271) {

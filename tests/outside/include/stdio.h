@@ -1,4 +1,5 @@
 #pragma once
+#include <stdarg.h>
 #include <stddef.h>
 typedef struct FILE FILE;
 FILE *fopen(const char *path, const char *mode);
@@ -36,3 +37,15 @@ FILE *tmpfile(void);
 char *tmpnam(char *to);
 int remove(const char *path);
 int rename(const char *from, const char *to);
+int sprintf(char *to, const char *format, ...);
+int fputc(int byte, FILE *file);
+int putc(int byte, FILE *file);
+int sscanf(const char *from, const char *format, ...);
+FILE *open_memstream(char **to, size_t *size);
+void perror(const char *what);
+int vsnprintf(char *to, size_t size, const char *format, va_list list);
+int vfprintf(FILE *file, const char *format, va_list list);
+int vprintf(const char *format, va_list list);
+int vsprintf(char *to, const char *format, va_list list);
+int fgetc(FILE *file);
+int fscanf(FILE *file, const char *format, ...);

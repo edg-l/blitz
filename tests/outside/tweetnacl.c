@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     static uint8_t cipher[1200];
     static uint8_t plain[1200];
     unsigned long long size;
-    for (int round = 0; round < argc; round++) {
+    for (int round = argc * outside_rounds(argc, argv); round > 0; round--) {
         outside_fill(text, sizeof text);
         uint8_t digest[64];
         crypto_hash(digest, text, sizeof text);

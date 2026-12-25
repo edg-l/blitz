@@ -15,3 +15,12 @@ time_t mktime(struct tm *parts);
 struct tm *localtime(const time_t *time);
 struct tm *gmtime(const time_t *time);
 size_t strftime(char *to, size_t size, const char *format, const struct tm *parts);
+struct timespec {
+    long tv_sec, tv_nsec;
+};
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+int clock_gettime(int which, struct timespec *to);
+struct tm *localtime_r(const time_t *time, struct tm *to);
+struct tm *gmtime_r(const time_t *time, struct tm *to);
+char *ctime_r(const time_t *time, char *to);

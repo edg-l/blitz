@@ -17,7 +17,7 @@ int coremark(int argc, char *argv[]);
 
 int main(int argc, char **argv) {
     static const ee_s32 seeds[3][3] = {{0, 0, 0x66}, {0x3415, 0x3415, 0x66}, {8, 8, 8}};
-    seed4_volatile = 10 * argc;
+    seed4_volatile = 10 * argc * outside_rounds(argc, argv);
     for (int i = 0; i < 3; i++) {
         seed1_volatile = seeds[i][0];
         seed2_volatile = seeds[i][1];

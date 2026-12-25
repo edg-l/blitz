@@ -10,11 +10,13 @@
 # check, which the harness says and passes.
 #
 # Each `tests/outside/<name>.c` includes the files it needs of them. Those that cannot be
-# together in one it names on a `// WITH:` line, and each is compiled by itself. Both
-# compilers get the same preprocessed text.
+# together in one it names on a `// WITH:` line, and each is compiled by itself. A `// FLAGS:`
+# line has what the preprocessor is given for all of them. Both compilers get the same
+# preprocessed text.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/tests/lib.sh"
+. "$ROOT/tests/outside/units.sh"
 OUTSIDE="${OUTSIDE:-$HOME/.cache/blitz-outside}"
 HERE="$ROOT/tests/outside"
 
@@ -28,17 +30,7 @@ if [ "${1:-}" = --one ]; then
         head -3 "$work/said"
         exit 0
     }
-    # The driver, and the files that its `// WITH:` line names.
-    sources=("$file")
-    for source in $(sed -n 's|^// WITH: ||p' "$file"); do sources+=("$OUTSIDE/$source"); done
-    units=()
-    for source in "${sources[@]}"; do
-        unit="$work/$(basename "$source" .c)"
-        units+=("$unit")
-        "$CC" -E -P -nostdinc "-DOUTSIDE=\"$OUTSIDE\"" \
-            -I "$HERE/include" -I "$HERE" -I "$OUTSIDE" "$source" \
-            >"$unit.c" 2>"$work/said" || fail "does not preprocess"
-    done
+    outside_units "$file" "$work" || fail "does not preprocess"
     "$CC" -O1 -w "${units[@]/%/.c}" -o "$work/expects" -lm 2>"$work/said" || fail "$CC refuses it"
     limited 60 "$work/expects" 1 2 >"$work/expected"
     wanted=$?

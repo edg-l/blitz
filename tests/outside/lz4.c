@@ -30,18 +30,20 @@ static void stream(void) {
 
 int main(int argc, char **argv) {
     outside_fill((uint8_t *)input, SIZE);
-    check("fast", LZ4_compress_default(input, packed, SIZE, ROOM));
-    check("faster", LZ4_compress_fast(input, packed, SIZE, ROOM, 17));
-    for (int level = 3; level <= 12; level += 3) {
-        printf("level %d ", level);
-        check("high", LZ4_compress_HC(input, packed, SIZE, ROOM, level));
+    for (int round = outside_rounds(argc, argv); round > 0; round--) {
+        check("fast", LZ4_compress_default(input, packed, SIZE, ROOM));
+        check("faster", LZ4_compress_fast(input, packed, SIZE, ROOM, 17));
+        for (int level = 3; level <= 12; level += 3) {
+            printf("level %d ", level);
+            check("high", LZ4_compress_HC(input, packed, SIZE, ROOM, level));
+        }
+        int room = SIZE;
+        int size = LZ4_compress_destSize(input, packed, &room, 9000);
+        printf("to a size: %d from %d\n", size, room);
+        printf("a part: %d\n", LZ4_decompress_safe_partial(packed, unpacked, size, 5000, SIZE));
+        stream();
+        for (int at = 100; at < 9000; at += 1000) packed[at] ^= 0x55;
+        printf("broken: %d\n", LZ4_decompress_safe(packed, unpacked, size, SIZE) < 0);
     }
-    int room = SIZE;
-    int size = LZ4_compress_destSize(input, packed, &room, 9000);
-    printf("to a size: %d from %d\n", size, room);
-    printf("a part: %d\n", LZ4_decompress_safe_partial(packed, unpacked, size, 5000, SIZE));
-    stream();
-    for (int at = 100; at < 9000; at += 1000) packed[at] ^= 0x55;
-    printf("broken: %d\n", LZ4_decompress_safe(packed, unpacked, size, SIZE) < 0);
     return 0;
 }

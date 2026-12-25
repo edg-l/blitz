@@ -96,8 +96,10 @@ static void read_suite(void) {
 }
 
 int main(int argc, char **argv) {
-    written();
-    bright();
-    read_suite();
+    for (int round = outside_rounds(argc, argv); round > 0; round--) {
+        written();
+        bright();
+        read_suite();
+    }
     return 0;
 }
