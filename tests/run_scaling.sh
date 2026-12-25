@@ -18,6 +18,9 @@
 #   branches  One function of 1500 branches over 12 variables, and of 3000. Finds a pass that
 #           looks at every block for each block or edge, or at every value for each join.
 #
+#   checked   The same function at `-O0` under `BLITZ_VERIFY=1`. Finds a check that goes over
+#           every value in a stack slot at each instruction.
+#
 # `explore_scaling.py --check` adds some two dozen shapes.
 #
 # These flaws give right code and pass every other check. Counting instructions makes the
@@ -103,13 +106,17 @@ print('    printf("%d\\n", ' + " ^ ".join(names) + ");\n    return 0;\n}")
 PY
 }
 
+checked() {
+    branches "$@"
+}
+
 # cost <shape> <setting> <seeds>: the instructions to compile one program for each seed.
 cost() {
     local seed total=0 count
     for seed in $(seq "$3"); do
         "$1" "$2" "$seed" >"$dir/program.c"
         perf stat -x, -o "$dir/stat" -e instructions:u \
-            "$TINYC" "$dir/program.c" -O1 -c -o "$dir/program.o" || return 1
+            "$TINYC" "$dir/program.c" "${LEVEL:--O1}" -c -o "$dir/program.o" || return 1
         count=$(grep instructions "$dir/stat" | cut -d, -f1)
         total=$((total + count))
     done
@@ -138,5 +145,6 @@ compare loops 100 200 1 2.3 "something is rebuilt per loop" || status=1
 compare blocks 10 1 6 7 "something is redone for each overfull point" || status=1
 compare calls 300 600 1 2.3 "the call graph is walked again for each function" || status=1
 compare branches 1500 3000 1 2.3 "every block is looked at for each block or edge" || status=1
+LEVEL=-O0 BLITZ_VERIFY=1 compare checked 1500 3000 1 2.4 "a check goes over every value at each instruction" || status=1
 TINYC="$TINYC" python3 "$ROOT/tests/explore_scaling.py" --check || status=1
 exit $status

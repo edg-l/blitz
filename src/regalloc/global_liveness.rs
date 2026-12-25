@@ -90,7 +90,9 @@ pub fn compute_global_liveness_excluding(
                     uses.insert(op.0 as usize);
                 }
             }
-            def.insert(inst.dst.0 as usize);
+            if !slot_resident.contains(inst.dst.0 as usize) {
+                def.insert(inst.dst.0 as usize);
+            }
         }
 
         // phi_uses[b] are VRegs used in the block's terminator.

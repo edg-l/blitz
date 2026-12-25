@@ -892,7 +892,7 @@ pub fn verify_register_sharing(
     coalesce_aliases: &CoalesceAliases,
     copy_pairs: &[(VReg, VReg)],
 ) -> Vec<String> {
-    use crate::regalloc::global_liveness::compute_global_liveness_with_block_params;
+    use crate::regalloc::global_liveness::compute_global_liveness_excluding;
 
     let mut errors = Vec::new();
     if block_schedules.len() != block_params.len() || block_schedules.len() != cfg_succs.len() {
@@ -907,7 +907,19 @@ pub fn verify_register_sharing(
     // off those same operands and needs the same treatment: a merged-away VReg
     // there is a use with no def in any schedule, and liveness would carry it
     // back to the function entry and report a clash at every point on the way.
-    let rename_set = |set: &VRegSet| coalesce_aliases.apply_to_set(set);
+    //
+    // A value without a register cannot clash. At `-O0` that is nearly every value, and
+    // carrying them through liveness takes a gigabyte on a function of 60,000 lines.
+    let in_register = |v: usize| {
+        let assigned = assignment.get(&VReg(v as u32)).copied();
+        assigned
+            .and_then(crate::regalloc::Assignment::reg)
+            .is_some()
+    };
+    let rename_set = |set: &VRegSet| -> VRegSet {
+        let renamed = coalesce_aliases.apply_to_set(set);
+        renamed.iter().filter(|&v| in_register(v)).collect()
+    };
     let phi_uses_canon: Vec<VRegSet> = phi_uses.iter().map(rename_set).collect();
     let schedules_canon: Vec<Vec<ScheduledInst>> = block_schedules
         .iter()
@@ -920,11 +932,19 @@ pub fn verify_register_sharing(
     // predecessor reads as live across that predecessor, and every value holding
     // its register in between reads as a clash.
     let block_params_canon: Vec<VRegSet> = block_params.iter().map(rename_set).collect();
-    let liveness = compute_global_liveness_with_block_params(
+    let without_register: VRegSet = schedules_canon
+        .iter()
+        .flatten()
+        .flat_map(|inst| inst.operands.iter().chain([&inst.dst]))
+        .map(|v| v.0 as usize)
+        .filter(|&v| !in_register(v))
+        .collect();
+    let liveness = compute_global_liveness_excluding(
         &schedules_canon,
         cfg_succs,
         &phi_uses_canon,
         &block_params_canon,
+        &without_register,
     );
 
     // A phi copy's source and destination hold the SAME value, so sharing a
@@ -1031,7 +1051,9 @@ pub fn verify_register_sharing(
         for (i, inst) in schedule.iter().enumerate().rev() {
             live.remove(inst.dst.0 as usize);
             for &op in &inst.operands {
-                live.insert(op.0 as usize);
+                if !without_register.contains(op.0 as usize) {
+                    live.insert(op.0 as usize);
+                }
             }
             check(
                 &live,
@@ -1090,89 +1112,119 @@ fn verify_spill_slots(
         (disp >= spill_lo && disp < spill_hi).then_some(disp)
     };
 
-    // The eight-byte cells an access starting at `slot` covers. A slot is
-    // eight bytes, and a `V128` lives in two consecutive ones that `movdqu`
-    // reads or writes at once: counting only the first, a copy of the second
-    // cell looked like a read of a slot nothing stored.
-    let cells = |inst: &MachInst, slot: i32| -> std::ops::Range<i32> {
-        let n = match inst {
+    // The eight-byte cells an access starting at `slot` covers, counted from `spill_lo`. A
+    // slot is one, and a `V128` lives in two consecutive ones that `movdqu` reads or writes
+    // at once.
+    let cells = |inst: &MachInst, slot: i32| -> std::ops::Range<usize> {
+        let count = match inst {
             MachInst::MovdquRM { .. } | MachInst::MovdquMR { .. } => 2,
             _ => 1,
         };
-        slot..slot + 8 * n
+        let first = (slot - spill_lo) as usize;
+        assert!(
+            first.is_multiple_of(8),
+            "{inst:?} is between two spill slots"
+        );
+        first / 8..first / 8 + count
+    };
+    // A `V128` in the last slot reaches one cell further.
+    let words = ((spill_hi - spill_lo) as usize / 8 + 1).div_ceil(64);
+    let write = |set: &mut [u64], cells: std::ops::Range<usize>| {
+        for c in cells {
+            set[c / 64] |= 1 << (c % 64);
+        }
     };
 
+    struct Access {
+        inst: usize,
+        cells: std::ops::Range<usize>,
+        stores: bool,
+    }
     let leaders = block_leaders(insts, labels);
     let (blocks, succs) = build_cfg(insts, labels, &leaders);
-    let mut entry_state: Vec<Option<BTreeSet<i32>>> = vec![None; blocks.len()];
+    let accesses_in = |range: &std::ops::Range<usize>| {
+        let mut accesses = Vec::new();
+        let mut drift = 0i32;
+        for i in range.clone() {
+            let inst = &insts[i];
+            // A load comes first, since an instruction that does both reads the old value.
+            for (addr, stores) in [(inst.mem_load_addr(), false), (inst.mem_store_addr(), true)] {
+                if let Some(slot) = addr.and_then(|addr| slot_of(addr, drift)) {
+                    let cells = cells(inst, slot);
+                    accesses.push(Access {
+                        inst: i,
+                        cells,
+                        stores,
+                    });
+                }
+            }
+            match inst.stack_growth() {
+                Some(d) => drift += d,
+                None if spill_base == Reg::RSP => break,
+                None => {}
+            }
+        }
+        accesses
+    };
+    let accesses: Vec<Vec<Access>> = blocks.iter().map(accesses_in).collect();
+    // What each block stores, as one bit for each cell.
+    let stored: Vec<Vec<u64>> = accesses
+        .iter()
+        .map(|block| {
+            let mut set = vec![0; words];
+            for access in block.iter().filter(|a| a.stores) {
+                write(&mut set, access.cells.clone());
+            }
+            set
+        })
+        .collect();
+
+    let mut entry_state: Vec<Option<Vec<u64>>> = vec![None; blocks.len()];
     if !blocks.is_empty() {
-        entry_state[0] = Some(BTreeSet::new());
+        entry_state[0] = Some(vec![0; words]);
     }
     let mut changed = true;
     while changed {
         changed = false;
         for b in 0..blocks.len() {
-            let Some(state) = entry_state[b].clone() else {
+            let Some(mut out) = entry_state[b].clone() else {
                 continue;
             };
-            let mut out = state;
-            let mut drift = 0i32;
-            let mut tracked = true;
-            for i in blocks[b].clone() {
-                if tracked
-                    && let Some(addr) = insts[i].mem_store_addr()
-                    && let Some(slot) = slot_of(addr, drift)
-                {
-                    out.extend(cells(&insts[i], slot).step_by(8));
-                }
-                match insts[i].stack_growth() {
-                    Some(d) => drift += d,
-                    None => tracked = spill_base != Reg::RSP,
-                }
+            for (word, stores) in out.iter_mut().zip(&stored[b]) {
+                *word |= stores;
             }
             for &s in &succs[b] {
-                let merged = match &entry_state[s] {
-                    Some(existing) => existing.intersection(&out).copied().collect(),
-                    None => out.clone(),
-                };
-                if entry_state[s].as_ref() != Some(&merged) {
-                    entry_state[s] = Some(merged);
+                let Some(state) = &mut entry_state[s] else {
+                    entry_state[s] = Some(out.clone());
                     changed = true;
+                    continue;
+                };
+                for (word, reaching) in state.iter_mut().zip(&out) {
+                    changed |= *word & !reaching != 0;
+                    *word &= reaching;
                 }
             }
         }
     }
 
     let mut errors = Vec::new();
-    for (b, range) in blocks.iter().enumerate() {
-        let Some(state) = entry_state[b].clone() else {
+    for (state, accesses) in entry_state.into_iter().zip(&accesses) {
+        let Some(mut written) = state else {
             continue;
         };
-        let mut written = state;
-        let mut drift = 0i32;
-        let mut tracked = true;
-        for i in range.clone() {
-            if tracked
-                && let Some(addr) = insts[i].mem_load_addr()
-                && let Some(slot) = slot_of(addr, drift)
-                && let Some(unwritten) = cells(&insts[i], slot)
-                    .step_by(8)
-                    .find(|c| !written.contains(c))
-            {
+        for access in accesses {
+            if access.stores {
+                write(&mut written, access.cells.clone());
+                continue;
+            }
+            let mut cells = access.cells.clone();
+            if let Some(unwritten) = cells.find(|c| written[c / 64] >> (c % 64) & 1 == 0) {
                 errors.push(format!(
-                    "inst {i}: reloads spill slot at {:?}{:+} on a path where nothing stored it: {:?}",
-                    spill_base, unwritten, insts[i]
+                    "inst {}: reloads spill slot at {spill_base:?}{:+} on a path where nothing stored it: {:?}",
+                    access.inst,
+                    spill_lo + 8 * unwritten as i32,
+                    insts[access.inst]
                 ));
-            }
-            if tracked
-                && let Some(addr) = insts[i].mem_store_addr()
-                && let Some(slot) = slot_of(addr, drift)
-            {
-                written.extend(cells(&insts[i], slot).step_by(8));
-            }
-            match insts[i].stack_growth() {
-                Some(d) => drift += d,
-                None => tracked = spill_base != Reg::RSP,
             }
         }
     }

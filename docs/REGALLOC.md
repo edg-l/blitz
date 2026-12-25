@@ -128,7 +128,8 @@ What has to hold, each from a miscompile:
   a slot each; jump arguments, which the phi copies read from their slots; and ABI
   registers, which matter at the call only.
 - **The call-crossing budget is what the allocator has.** When colouring fails, the
-  splitter retries with one register held back.
+  splitter retries with one register held back there, and then with one less
+  everywhere, up to three times.
 
 ## Closed, with the numbers
 
