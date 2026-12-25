@@ -262,6 +262,7 @@ Source (C via tinyc)
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
 | `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops or branches in a function, with the length of a block and with the number of calls |
+| `tests/explore_scaling.py` | Which kinds of program take more than their share of compile time as they grow: twenty shapes, each at three sizes. `--check` is part of `run_scaling.sh` |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |
 | `tests/loop_census.py` | What the innermost loops spend instructions on: spills, copies, index arithmetic |
 | `tests/profile.sh` | Where compile time goes |

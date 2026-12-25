@@ -330,6 +330,13 @@ pub(super) fn populate_effectful_operands(
         })
         .collect();
 
+    let defined_at: BTreeMap<VReg, usize> = schedule
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(at, inst)| (inst.dst, at))
+        .collect();
+
     // Collect markers to insert (for Store and void Call only).
     let mut markers: Vec<(usize, ScheduledInst)> = Vec::new();
     // An op reads nothing from a register only as a call or machine code without
@@ -410,7 +417,7 @@ pub(super) fn populate_effectful_operands(
         match carrier {
             Carrier::Result(result) => {
                 if !vregs.is_empty() {
-                    append_operands(defining_inst(schedule, result), vregs);
+                    append_operands(&mut schedule[defining_inst(&defined_at, result)], vregs);
                 }
             }
             // A constant stored to a fixed frame address reads no register.
@@ -433,19 +440,27 @@ pub(super) fn populate_effectful_operands(
 
     // Insert markers (StoreBarrier, VoidCallBarrier) at the correct positions.
     // Each marker goes at the END of its barrier group (same logic as EffectfulUse).
-    markers.reverse();
-    for (barrier_k, marker) in markers {
-        let insert_pos = schedule
-            .iter()
-            .rposition(|inst| {
-                let g = vreg_group.get(&inst.dst).copied().unwrap_or(0);
-                g <= barrier_k
-            })
-            .map(|p| p + 1)
-            .unwrap_or(0);
-        vreg_group.insert(marker.dst, barrier_k);
-        schedule.insert(insert_pos, marker);
+    // From the last marker to the first, each group ends no later than the one before.
+    let group_of = |inst: &ScheduledInst| vreg_group.get(&inst.dst).copied().unwrap_or(0);
+    let mut end = schedule.len();
+    let mut ends: Vec<usize> = Vec::with_capacity(markers.len());
+    for (barrier_k, _) in markers.iter().rev() {
+        while end > 0 && group_of(&schedule[end - 1]) > *barrier_k {
+            end -= 1;
+        }
+        ends.push(end);
     }
+    let mut placed = Vec::with_capacity(schedule.len() + markers.len());
+    let mut insts = schedule.drain(..);
+    let mut taken = 0;
+    for (end, (barrier_k, marker)) in ends.into_iter().rev().zip(markers) {
+        placed.extend(insts.by_ref().take(end - taken));
+        taken = end;
+        vreg_group.insert(marker.dst, barrier_k);
+        placed.push(marker);
+    }
+    placed.extend(insts);
+    *schedule = placed;
 }
 
 /// The instruction an effectful op's operands go on.
@@ -480,19 +495,15 @@ fn operands_and_carrier(op: &EffectfulOp) -> Option<(Vec<&EffOperand>, Carrier<'
     }
 }
 
-/// Returns the instruction defining an effectful op's result. Without it the op
+/// Returns where the instruction defining an effectful op's result is. Without it the op
 /// would lose its operands, and the registers they are in could be reused before
 /// the op reads them.
-fn defining_inst<'a>(
-    schedule: &'a mut [ScheduledInst],
-    result: &EffOperand,
-) -> &'a mut ScheduledInst {
+fn defining_inst(defined_at: &BTreeMap<VReg, usize>, result: &EffOperand) -> usize {
     let vreg = result
         .vreg()
         .unwrap_or_else(|| panic!("result {result:?} has no committed VReg"));
-    schedule
-        .iter_mut()
-        .find(|i| i.dst == vreg)
+    *defined_at
+        .get(&vreg)
         .unwrap_or_else(|| panic!("no instruction defines {vreg:?}, the result {result:?}"))
 }
 

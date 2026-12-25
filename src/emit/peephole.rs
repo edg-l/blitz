@@ -64,7 +64,8 @@ fn writes_flags(inst: &MachInst) -> bool {
 ///
 /// Scans forward from `idx + 1`:
 /// - If a flag-reading instruction is encountered first, flags are live (returns false).
-/// - If a flag-writing instruction is encountered first, the old flags are dead (returns true).
+/// - If a flag-writing instruction or a call is encountered first, the old flags are dead
+///   (returns true).
 /// - At the end of the slice, flags are dead: the slice ends at the block's own
 ///   boundary, and no flags value crosses one. Linearization re-emits every
 ///   `Type::Flags` class (and every division pair, whose halves live in RAX and
@@ -79,6 +80,8 @@ pub fn flags_dead_after(insts: &[MachInst], idx: usize) -> bool {
             MachInst::Jcc { .. } | MachInst::Cmov { .. } | MachInst::Setcc { .. } => {
                 return false;
             }
+            // No flags value lives across a call.
+            MachInst::CallDirect { .. } | MachInst::CallIndirect { .. } => return true,
             _ if writes_flags(inst) => {
                 return true;
             }

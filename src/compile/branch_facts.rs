@@ -18,7 +18,7 @@
 //!
 //! Runs after the loop passes, which read an index as the sign extension it is written as.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::egraph::divide::{quotient_up_to, remainder_up_to};
 use crate::egraph::known_bits::type_mask;
@@ -40,6 +40,10 @@ pub(super) fn run_branch_facts(
     egraph: &mut EGraph,
     hoisted: &ExtraRoots,
 ) -> bool {
+    let signed = computed_from_signed(func, egraph, hoisted);
+    if signed.is_empty() {
+        return false;
+    }
     let mut ranges = Ranges::new(func, egraph);
     let mut unsigned: BTreeMap<ClassId, Option<Unsigned>> = BTreeMap::new();
     for (b, block) in func.blocks.iter().enumerate() {
@@ -48,7 +52,7 @@ pub(super) fn run_branch_facts(
         let mut seen = BTreeSet::new();
         while let Some(c) = work.pop() {
             let c = egraph.unionfind.find_immutable(c);
-            if !seen.insert(c) {
+            if !signed.contains(&c) || !seen.insert(c) {
                 continue;
             }
             let form = single_node(egraph, c).and_then(|node| unsigned_form(egraph, node));
@@ -77,6 +81,44 @@ pub(super) fn run_branch_facts(
         }
     }
     true
+}
+
+/// The classes that are such a value or are computed from one. The question is asked in each
+/// block that uses a value, and most of what a block uses has none below it.
+fn computed_from_signed(
+    func: &Function,
+    egraph: &EGraph,
+    hoisted: &ExtraRoots,
+) -> HashSet<ClassId> {
+    let roots = func.blocks.iter();
+    let mut work: Vec<ClassId> = roots
+        .flat_map(|block| collect_block_roots(block, egraph))
+        .chain(hoisted.values().flatten().copied())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut read_by: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+    let mut signed = Vec::new();
+    while let Some(c) = work.pop() {
+        let c = egraph.unionfind.find_immutable(c);
+        if !seen.insert(c) {
+            continue;
+        }
+        if single_node(egraph, c).is_some_and(|node| unsigned_form(egraph, node).is_some()) {
+            signed.push(c);
+        }
+        for &child in egraph.class(c).nodes.iter().flat_map(|n| &n.children) {
+            let child = egraph.unionfind.find_immutable(child);
+            read_by.entry(child).or_default().push(c);
+            work.push(child);
+        }
+    }
+    let mut above = HashSet::new();
+    while let Some(c) = signed.pop() {
+        if above.insert(c) {
+            signed.extend(read_by.get(&c).into_iter().flatten());
+        }
+    }
+    above
 }
 
 /// The operation that gives a signed one's result while its operand is not negative.

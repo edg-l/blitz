@@ -1212,7 +1212,10 @@ pub(crate) fn build_cfg(
         let end = leaders.get(n + 1).copied().unwrap_or(insts.len());
         blocks.push(start..end);
     }
-    let block_of = |i: usize| blocks.iter().position(|r| r.contains(&i));
+    let block_of = |i: usize| {
+        let after = blocks.partition_point(|r| r.end <= i);
+        blocks.get(after).filter(|r| r.contains(&i)).map(|_| after)
+    };
     let mut succs = vec![Vec::new(); blocks.len()];
     for (b, range) in blocks.iter().enumerate() {
         let Some(last) = range.clone().last() else {

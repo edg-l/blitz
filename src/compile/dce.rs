@@ -299,33 +299,31 @@ fn eliminate_dead_loads(
 pub(super) fn pure_functions(functions: &[Function]) -> BTreeSet<String> {
     let defined: BTreeSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     let mut pure: BTreeSet<String> = functions.iter().map(|f| f.name.clone()).collect();
-    loop {
-        let mut lost: Option<String> = None;
-        for func in functions {
-            if !pure.contains(&func.name) {
-                continue;
-            }
-            let impure = func.blocks.iter().flat_map(|b| &b.ops).any(|op| match op {
-                EffectfulOp::Store { .. } | EffectfulOp::Sync { .. } => true,
-                EffectfulOp::Call { callee, .. } => callee
-                    .symbol()
-                    .is_none_or(|name| !defined.contains(name.as_str()) || !pure.contains(name)),
-                EffectfulOp::Load { .. }
-                | EffectfulOp::Branch { .. }
-                | EffectfulOp::Jump { .. }
-                | EffectfulOp::Switch { .. }
-                | EffectfulOp::Ret { .. } => false,
-            });
-            if impure {
-                lost = Some(func.name.clone());
-                break;
-            }
+    let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut lost: Vec<&str> = Vec::new();
+    for func in functions {
+        let impure = func.blocks.iter().flat_map(|b| &b.ops).any(|op| match op {
+            EffectfulOp::Store { .. } | EffectfulOp::Sync { .. } => true,
+            EffectfulOp::Call { callee, .. } => match callee.symbol() {
+                Some(name) if defined.contains(name.as_str()) => {
+                    callers.entry(name).or_default().push(&func.name);
+                    false
+                }
+                _ => true,
+            },
+            EffectfulOp::Load { .. }
+            | EffectfulOp::Branch { .. }
+            | EffectfulOp::Jump { .. }
+            | EffectfulOp::Switch { .. }
+            | EffectfulOp::Ret { .. } => false,
+        });
+        if impure {
+            lost.push(&func.name);
         }
-        match lost {
-            Some(name) => {
-                pure.remove(&name);
-            }
-            None => break,
+    }
+    while let Some(name) = lost.pop() {
+        if pure.remove(name) {
+            lost.extend(callers.get(name).into_iter().flatten());
         }
     }
     pure

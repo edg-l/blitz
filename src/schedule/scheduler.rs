@@ -1,7 +1,7 @@
 //! An instruction with its registers named, and a block of them before its order is
 //! decided (`compile::order`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::{VReg, VRegInst};
 use crate::ir::op::{Op, PureOp};
@@ -45,6 +45,11 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
                 .is_some_and(|v| divisions.contains(&v))
     };
 
+    let mut projections: BTreeMap<Option<VReg>, Vec<&VRegInst>> = BTreeMap::new();
+    for inst in insts.iter().filter(|inst| projects_division(inst)) {
+        projections.entry(inst.operands[0]).or_default().push(inst);
+    }
+
     let mut out = Vec::with_capacity(insts.len());
     for inst in insts {
         if projects_division(inst) {
@@ -52,12 +57,8 @@ pub fn schedule_in_order(insts: &[VRegInst]) -> Vec<ScheduledInst> {
         }
         out.push(to_scheduled(inst));
         if inst.op.uses_rax_rdx() {
-            out.extend(
-                insts
-                    .iter()
-                    .filter(|p| projects_division(p) && p.operands[0] == Some(inst.dst))
-                    .map(to_scheduled),
-            );
+            let of_it = projections.get(&Some(inst.dst)).into_iter().flatten();
+            out.extend(of_it.map(|p| to_scheduled(p)));
         }
     }
     debug_assert_eq!(

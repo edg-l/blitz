@@ -146,6 +146,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [A folded address took a register](#a-folded-address-took-a-register)
 - [One block of 1000 statements](#one-block-of-1000-statements)
 - [A function of 26,000 lines: 39 seconds to 3.5](#a-function-of-26000-lines-39-seconds-to-35)
+- [Nine more passes that grew with the square of the program](#nine-more-passes-that-grew-with-the-square-of-the-program)
 - [A float total on the stack because of a call after its loop: 3.8 times](#a-float-total-on-the-stack-because-of-a-call-after-its-loop-38-times)
 
 **Memory, calls and frames**
@@ -4059,6 +4060,27 @@ seconds. The code was right. Three things grew with the square of the function:
 The last two took 8 seconds to about 3.5. All 1210 outputs of `run_identity.sh` stayed the same, and `big.c` takes 2.5%
 fewer instructions. `tests/run_scaling.sh` had no shape with many blocks. It has `branches` now: twice the branches cost
 x4.21 before, x2.39 with the first fix alone and x2.16 with all three.
+
+## Nine more passes that grew with the square of the program
+
+Reading the source for scans inside loops named about a dozen suspects, and `tests/explore_scaling.py` measured them:
+twenty shapes of program at `n`, `2n` and `4n`. Instructions to compile a doubled program, before and after. The code did
+not change in any of 1210 comparisons.
+
+| shape | level | before | after | what it was |
+|---|---|---|---|---|
+| 1500 early returns | `-O0` | x6.29 | in step | `class_placement` went through everything a value is computed from, for each block that needs it |
+| 1500 early returns | `-O1` | x3.76 | in step | the same, `branch_facts` likewise, and `verify::build_cfg` looked for each jump's block from the first on |
+| 120 nests of constant length | `-O1` | x5.04 | x2.90 | `unroll` judged every loop again after each one it took apart |
+| 300 arrays, 800 stores in a block | `-O0` | x3.2 | in step | `populate_effectful_operands` looked for each store's place from the end of the block |
+| 500 divisions | both | x2.9 | in step | `schedule_in_order` looked for each division's results in the whole block |
+| 500 calls | `-O1` | x2.78 | in step | `resolve_precoloring_conflicts` compared every two pinned values |
+| 1000 `printf` | `-O1` | x2.77 | in step | `flags_dead_after` read on past calls, which end the flags |
+| 400 functions, each calling the next | `-O1` | x2.54 | in step | `pure_functions` started over for each function it ruled out |
+
+`class_placement` also visited the deepest blocks first, so each further block moved the home of every shared value up by one.
+Nearest the entry first, a home is soon where it ends. Two of the hunt's programs under `BLITZ_STRESS` at `-O0` went
+from about 20 seconds to 3, the third from 66 to 14, with the machine less busy the second time.
 
 ## A float total on the stack because of a call after its loop: 3.8 times
 

@@ -18,6 +18,8 @@
 #   branches  One function of 1500 branches over 12 variables, and of 3000. Finds a pass that
 #           looks at every block for each block or edge, or at every value for each join.
 #
+# `explore_scaling.py --check` adds twenty more shapes.
+#
 # These flaws give right code and pass every other check. Counting instructions makes the
 # answer the same on a busy machine, and a ratio needs no baseline.
 #
@@ -136,4 +138,5 @@ compare loops 100 200 1 2.3 "something is rebuilt per loop" || status=1
 compare blocks 10 1 6 7 "something is redone for each overfull point" || status=1
 compare calls 300 600 1 2.3 "the call graph is walked again for each function" || status=1
 compare branches 1500 3000 1 2.3 "every block is looked at for each block or edge" || status=1
+TINYC="$TINYC" python3 "$ROOT/tests/explore_scaling.py" --check || status=1
 exit $status

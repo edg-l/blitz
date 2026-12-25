@@ -28,7 +28,7 @@ use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::barrier::terminator_edges;
-use super::cfg::{self, collect_block_roots, compute_idom, compute_rpo};
+use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
 use super::licm::ExtraRoots;
 use super::program_point::ProgramPoint;
 
@@ -607,7 +607,8 @@ struct Home {
     needs_it: bool,
 }
 
-/// Adds `block`, which needs the class, to the homes the class has so far.
+/// Adds `block`, which needs the class, to the homes the class has so far. Returns whether that
+/// changed them, which it does not where one of them already dominates the block.
 ///
 /// Blocks share a home at their nearest common dominator, unless that ends in a `Switch` and
 /// each is behind a way out of its own. A run takes one of those ways, and what the others
@@ -616,8 +617,13 @@ fn add_home(
     homes: &mut SmallVec<[Home; 1]>,
     block: usize,
     common_dominator: impl Fn(usize, usize) -> Option<usize>,
+    dominates: impl Fn(usize, usize) -> bool,
     ends_in_switch: impl Fn(usize) -> bool,
-) {
+) -> bool {
+    let covers = |home: &Home| home.block != block && dominates(home.block, block);
+    if homes.iter().any(covers) {
+        return false;
+    }
     let mut home = Home {
         block,
         needs_it: true,
@@ -643,6 +649,7 @@ fn add_home(
         home = above;
     }
     homes.push(home);
+    true
 }
 
 /// The blocks each class is emitted in: the nearest common dominator of every
@@ -678,22 +685,19 @@ fn class_placement(
     for (pos, &b) in rpo_order.iter().enumerate() {
         rpo_pos[b] = pos;
     }
-    // The nearest block that dominates both, walking the two idom chains
-    // towards the entry. `None` where either block is unreachable and so in no
-    // dominator tree.
-    let ncd = |mut a: usize, mut b: usize| -> Option<usize> {
-        while a != b {
-            if rpo_pos[a] == usize::MAX || rpo_pos[b] == usize::MAX {
-                return None;
-            }
-            if rpo_pos[a] > rpo_pos[b] {
-                a = idom[a]?;
-            } else {
-                b = idom[b]?;
-            }
+    let dom = DomOrder::new(idom);
+    // The nearest block that dominates both, walking up from the home, which has moved up
+    // already. `None` where either block is unreachable and so in no dominator tree.
+    let ncd = |block: usize, mut home: usize| -> Option<usize> {
+        if block != home && (rpo_pos[block] == usize::MAX || rpo_pos[home] == usize::MAX) {
+            return None;
         }
-        Some(a)
+        while !dom.dominates(home, block) {
+            home = idom[home]?;
+        }
+        Some(home)
     };
+    let dominates = |a: usize, b: usize| dom.dominates(a, b);
 
     let ends_in_switch =
         |b: usize| matches!(func.blocks[b].ops.last(), Some(EffectfulOp::Switch { .. }));
@@ -702,7 +706,17 @@ fn class_placement(
     let mut stack: Vec<ClassId> = Vec::new();
     let mut seen_here: BTreeSet<ClassId> = BTreeSet::new();
 
-    for &block_idx in rpo_order {
+    // The blocks nearest the entry in the dominator tree come first. A home then soon is
+    // where it ends up. From the deepest block on, each further one would move the homes of
+    // everything it shares with the last by one step.
+    let mut depth = vec![0usize; func.blocks.len()];
+    for &block in rpo_order {
+        depth[block] = idom[block].map_or(0, |above| depth[above] + 1);
+    }
+    let mut outermost_first = rpo_order.to_vec();
+    outermost_first.sort_by_key(|&block| depth[block]);
+
+    for block_idx in outermost_first {
         let block = &func.blocks[block_idx];
         let mut roots = cfg::collect_block_roots(block, egraph);
         for pidx in 0..block.param_types.len() as u32 {
@@ -728,7 +742,11 @@ fn class_placement(
                 continue;
             }
             let homes = homes_of.entry(cid).or_default();
-            add_home(homes, block_idx, ncd, ends_in_switch);
+            // What it is computed from is needed wherever it is, so the homes of that cover
+            // this block too.
+            if !add_home(homes, block_idx, ncd, dominates, ends_in_switch) {
+                continue;
+            }
             if let Some(node) = extraction.choices.get(&cid) {
                 stack.extend(
                     node.children

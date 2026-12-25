@@ -57,21 +57,41 @@ const MAX_INNER_TRIPS: usize = 16;
 /// Unrolls every loop that qualifies. Returns whether any did.
 pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
     let mut changed = false;
+    // The headers of the loops that were turned down.
+    let mut refused: BTreeSet<BlockId> = BTreeSet::new();
     // Each round takes away a loop that holds another and copies only what is inside it.
     'again: loop {
         let loops = detect_loops(func);
         for outer in &loops {
+            let header = func.blocks[outer.header_idx].id;
+            if refused.contains(&header) {
+                continue;
+            }
             if let Some(plan) = plan(func, egraph, outer, &loops)
                 && replace(func, egraph, outer, &plan).is_some()
             {
+                // The answer for a loop depends on the ones around it and beside it.
+                let nest = nest_around(func, outer, &loops);
+                refused.retain(|id| !nest.contains(id));
                 eliminate_unreachable_blocks(func);
                 crate::trace::fired("unroll");
                 changed = true;
                 continue 'again;
             }
+            refused.insert(header);
         }
         return changed;
     }
+}
+
+/// The blocks of the largest loop that holds `inner`, which can be `inner` itself.
+fn nest_around(func: &Function, inner: &LoopInfo, loops: &[LoopInfo]) -> BTreeSet<BlockId> {
+    let around = loops
+        .iter()
+        .filter(|l| l.body.contains(&inner.header_idx))
+        .max_by_key(|l| l.body.len());
+    let blocks = around.into_iter().flat_map(|l| &l.body);
+    blocks.map(|&b| func.blocks[b].id).collect()
 }
 
 /// How a loop comes apart.

@@ -493,19 +493,14 @@ pub fn resolve_precoloring_conflicts(
     graph: &InterferenceGraph,
     param_vreg_indices: &BTreeSet<usize>,
 ) -> Vec<usize> {
-    let entries: Vec<(usize, u32)> = pre_coloring.iter().map(|(&v, &c)| (v, c)).collect();
     let mut dropped: BTreeSet<usize> = BTreeSet::new();
 
-    for (i, &(va, ca)) in entries.iter().enumerate() {
+    for (&va, ca) in pre_coloring {
         if dropped.contains(&va) || va >= graph.num_vregs {
             continue;
         }
-        for &(vb, cb) in &entries[i + 1..] {
-            if ca != cb
-                || dropped.contains(&vb)
-                || vb >= graph.num_vregs
-                || !graph.adj[va].contains(vb)
-            {
+        for vb in graph.adj[va].iter().filter(|&vb| vb > va) {
+            if pre_coloring.get(&vb) != Some(ca) || dropped.contains(&vb) {
                 continue;
             }
             let a_is_param = param_vreg_indices.contains(&va);
