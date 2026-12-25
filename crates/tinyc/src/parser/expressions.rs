@@ -246,6 +246,12 @@ impl Parser {
                 Ok(SpannedExpr::new(self.label_address(label, span), span))
             }
             Token::Sizeof => self.parse_sizeof(span),
+            Token::Ident(name)
+                if matches!(name.as_str(), "_Alignof" | "__alignof__" | "__alignof") =>
+            {
+                self.advance();
+                self.parse_alignof(span)
+            }
             _ => self.parse_primary(),
         }
     }

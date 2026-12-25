@@ -489,6 +489,8 @@ pub enum Stmt {
     VarDecl {
         ty: CType,
         name: String,
+        /// What `_Alignas` or `aligned` asks for past the alignment of the type, or zero.
+        align: u32,
         init: Option<Vec<Item>>,
         span: Span,
     },

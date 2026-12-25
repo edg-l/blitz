@@ -202,7 +202,6 @@ impl Codegen {
                 ));
             }
 
-            // An initializer can hold its own variable's address.
             let global = Global {
                 ty: gvar.ty.clone(),
                 thread_local: gvar
@@ -210,7 +209,10 @@ impl Codegen {
                     .then_some(target.thread_local(TlsModel::LocalExec)),
             };
             global_types.insert(gvar.name.clone(), global);
+        }
 
+        // An initializer can hold the address of any of them, its own variable's too.
+        for gvar in &program.global_vars {
             let size = struct_registry.size_of(&gvar.ty) as usize;
             let align = struct_registry.alignment_of(&gvar.ty) as usize;
             let value = gvar

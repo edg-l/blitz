@@ -7,6 +7,7 @@ use blitzgen::ir::op::Arith;
 use blitzgen::ir::types::Type;
 
 use crate::ast::{BinOp, CType, Expr, SpannedExpr, UnaryOp};
+use crate::constant::{Constant, evaluate};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
@@ -107,7 +108,10 @@ pub(crate) fn builtin_type(name: &str) -> Option<CType> {
     if name == "__builtin_expect" {
         return Some(CType::Long);
     }
-    if is_alloca(name) {
+    if name == "__builtin_constant_p" {
+        return Some(CType::Int);
+    }
+    if is_alloca(name) || name == "__builtin_frame_address" {
         return Some(CType::Ptr(Box::new(CType::Void)));
     }
     if overflow_builtin(name).is_some() {
@@ -163,6 +167,35 @@ impl FnCtx<'_> {
         // Says that control never gets here, which nothing makes use of.
         if name == "__builtin_unreachable" {
             return Ok(Some((self.builder.iconst(0, Type::I32), CType::Int)));
+        }
+        // Changes only how fast what follows is.
+        if name == "__builtin_prefetch" {
+            for arg in args {
+                self.compile_expr(arg)?;
+            }
+            return Ok(Some((self.builder.iconst(0, Type::I32), CType::Int)));
+        }
+        // An address in this function's frame, which is all that a check of the stack's depth
+        // needs. No register holds where the frame starts.
+        if name == "__builtin_frame_address" {
+            expects(1)?;
+            let level = evaluate(&args[0], self.struct_registry);
+            if !matches!(level, Some(Constant::Int(level)) if level.bits == 0) {
+                return Err(err(
+                    span,
+                    "only the frame of the function itself is supported",
+                ));
+            }
+            let slot = self.builder.create_stack_slot(8, 8);
+            let address = self.builder.stack_addr(slot);
+            return Ok(Some((address, CType::Ptr(Box::new(CType::Void)))));
+        }
+        // Its argument is not evaluated.
+        if name == "__builtin_constant_p" {
+            expects(1)?;
+            let is_constant = evaluate(&args[0], self.struct_registry).is_some();
+            let value = self.builder.iconst(is_constant.into(), Type::I32);
+            return Ok(Some((value, CType::Int)));
         }
         if name == "__builtin_expect" {
             expects(2)?;

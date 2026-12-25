@@ -31,7 +31,10 @@ impl Parser {
         while !self.eat(Token::RBrace) {
             // `name:` is a label, whatever the name means elsewhere (6.2.3).
             let is_label = *self.peek_second() == Token::Colon;
-            if self.starts_type(self.peek()) && !is_label {
+            if self.take_attributes_alone()? || self.take_static_assert()? {
+                continue;
+            }
+            if self.starts_type(self.peek()) && !is_label && !self.at_musttail() {
                 stmts.extend(self.parse_declaration()?);
             } else {
                 self.parse_stmt(&mut stmts)?;
@@ -106,8 +109,27 @@ impl Parser {
 
     /// Whether the `__attribute__` here is `((musttail))`, the one a statement can have.
     fn at_musttail(&self) -> bool {
-        let name = self.tokens.get(self.pos + 3).map(|t| &t.token);
-        matches!(name, Some(Token::Ident(name)) if name == "musttail" || name == "__musttail__")
+        let is_word = |ahead: usize, words: [&str; 2]| {
+            let token = self.tokens.get(self.pos + ahead).map(|t| &t.token);
+            matches!(token, Some(Token::Ident(name)) if words.contains(&name.as_str()))
+        };
+        is_word(0, ["__attribute__"; 2]) && is_word(3, ["musttail", "__musttail__"])
+    }
+
+    /// Reads the attributes of a statement that has nothing else, `__attribute__((fallthrough));`,
+    /// if this is one.
+    fn take_attributes_alone(&mut self) -> Result<bool, TinyErr> {
+        let is_attribute = |token: &Token| matches!(token, Token::Ident(n) if n == "__attribute__");
+        if !is_attribute(self.peek()) || self.at_musttail() {
+            return Ok(false);
+        }
+        let start = self.pos;
+        self.parse_attributes(&mut Attributes::default())?;
+        if self.eat(Token::Semi) {
+            return Ok(true);
+        }
+        self.pos = start;
+        Ok(false)
     }
 
     /// Reads `__attribute__((musttail)) return`.
@@ -133,9 +155,18 @@ impl Parser {
             }
             Token::Case => {
                 self.advance();
-                let value = self.parse_constant()?;
+                let first = self.parse_constant()?;
+                // gcc's `case 1 ... 5:`, with a space before the dots.
+                let last = if self.eat(Token::Ellipsis) {
+                    self.parse_constant()?
+                } else {
+                    first
+                };
+                if !(0..1 << 16).contains(&last.saturating_sub(first)) {
+                    return Err(TinyErr::at(span, "this range is empty or too long"));
+                }
                 self.expect(Token::Colon)?;
-                stmts.push(Stmt::Case(value, span));
+                stmts.extend((first..=last).map(|value| Stmt::Case(value, span)));
                 return self.parse_labelled(stmts);
             }
             Token::Default => {
@@ -144,7 +175,7 @@ impl Parser {
                 stmts.push(Stmt::Default(span));
                 return self.parse_labelled(stmts);
             }
-            Token::Ident(name) if name == "__attribute__" && self.at_musttail() => {
+            Token::Ident(_) if self.at_musttail() => {
                 self.expect_musttail()?;
                 let call = self.parse_expr()?;
                 self.expect(Token::Semi)?;

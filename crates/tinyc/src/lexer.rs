@@ -193,8 +193,8 @@ fn keyword(word: &str) -> Option<Token> {
         "union" => Token::Union,
         "enum" => Token::Enum,
         "volatile" | "__volatile__" => Token::Volatile,
-        "const" | "restrict" | "__restrict" | "inline" | "__inline" | "__inline__" | "register"
-        | "auto" => Token::Ignored,
+        "const" | "__const" | "__const__" | "restrict" | "__restrict" | "__restrict__"
+        | "inline" | "__inline" | "__inline__" | "register" | "auto" => Token::Ignored,
         _ => return None,
     })
 }
@@ -287,6 +287,10 @@ impl Lexer {
         }
         if c.is_alphabetic() || c == '_' {
             let word = self.take_while(is_word);
+            let word = match word.as_str() {
+                "__attribute" => "__attribute__".to_string(),
+                _ => word,
+            };
             return Ok(keyword(&word).unwrap_or(Token::Ident(word)));
         }
         match c {
@@ -315,10 +319,18 @@ impl Lexer {
         if self.peek(0) == Some('0') && matches!(self.peek(1), Some('x' | 'X')) {
             self.advance(2);
             let digits = self.take_while(|c| c.is_ascii_hexdigit());
+            if matches!(self.peek(0), Some('.' | 'p' | 'P')) {
+                return self.hex_float(span, &digits);
+            }
             if digits.is_empty() {
                 return Err(error(span, "expected hex digits after '0x'"));
             }
             return self.integer(span, &digits, 16);
+        }
+        if self.peek(0) == Some('0') && matches!(self.peek(1), Some('b' | 'B')) {
+            self.advance(2);
+            let digits = self.take_while(|c| c.is_ascii_digit());
+            return self.integer(span, &digits, 2);
         }
         let digits = self.take_while(|c| c.is_ascii_digit());
         // `1..` is no float: the second dot starts another token.
@@ -352,12 +364,44 @@ impl Lexer {
         Ok(Token::FloatLit(value.to_bits(), single))
     }
 
+    /// Lexes the rest of a hexadecimal floating constant whose digits before the point are
+    /// `whole` (6.4.4.2): a fraction, the exponent of two it must have, and an `f` suffix.
+    fn hex_float(&mut self, span: Span, whole: &str) -> Result<Token, TinyErr> {
+        let fraction = match self.take_if(|c| c == '.') {
+            Some(_) => self.take_while(|c| c.is_ascii_hexdigit()),
+            None => String::new(),
+        };
+        let digits = format!("{whole}{fraction}");
+        let has_exponent = self.take_if(|c| matches!(c, 'p' | 'P')).is_some();
+        let sign = self.take_if(|c| matches!(c, '+' | '-'));
+        let exponent = self.take_while(|c| c.is_ascii_digit()).parse::<i32>();
+        let (Ok(exponent), true, false) = (exponent, has_exponent, digits.is_empty()) else {
+            return Err(error(span, "invalid hexadecimal float literal"));
+        };
+        let exponent = if sign == Some('-') {
+            -exponent
+        } else {
+            exponent
+        };
+        let single = self.take_if(|c| matches!(c, 'f' | 'F')).is_some();
+        // A double holds 53 bits exactly, so what fits them is scaled without a rounding
+        // unless the result is subnormal.
+        let mantissa = u64::from_str_radix(&digits, 16)
+            .ok()
+            .filter(|&m| m >> m.trailing_zeros().min(63) < 1 << 53)
+            .ok_or_else(|| error(span, "hexadecimal float literal has more than 53 bits"))?;
+        let scale = exponent - 4 * fraction.len() as i32;
+        let value = scaled(mantissa as f64, scale);
+        Ok(Token::FloatLit(value.to_bits(), single))
+    }
+
     /// Lexes the suffix of the integer constant whose digits are `digits`.
     fn integer(&mut self, span: Span, digits: &str, radix: u32) -> Result<Token, TinyErr> {
         let value = u64::from_str_radix(digits, radix).map_err(|e| match e.kind() {
             std::num::IntErrorKind::PosOverflow => {
                 error(span, "integer constant does not fit in 64 bits")
             }
+            _ if radix == 2 => error(span, format!("invalid binary constant '0b{digits}'")),
             _ => error(span, format!("invalid digit in octal constant '0{digits}'")),
         })?;
         let (unsigned, long) = self.integer_suffix(span)?;
@@ -482,6 +526,16 @@ fn error(at: Span, msg: impl Into<String>) -> TinyErr {
     }
 }
 
+/// `value * 2^by`, in steps whose factors a double holds.
+fn scaled(mut value: f64, mut by: i32) -> f64 {
+    while by != 0 {
+        let step = by.clamp(-1000, 1000);
+        value *= 2f64.powi(step);
+        by -= step;
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +577,25 @@ mod tests {
         for (src, bits, ty) in cases {
             assert_eq!(constant(src), IntConst { bits, ty }, "{src}");
         }
+    }
+
+    #[test]
+    fn hexadecimal_floats() {
+        let cases = [
+            ("0x1p0", 1.0),
+            ("0x1p1008", 2f64.powi(1008)),
+            ("0x.8p1", 1.0),
+            ("0xA.8p-1", 5.25),
+            ("0x1.fffffffffffffp+1023", f64::MAX),
+            ("0x1p-1074", f64::from_bits(1)),
+        ];
+        for (src, value) in cases {
+            let Token::FloatLit(bits, false) = tokenize(src).expect(src)[0].token else {
+                panic!("{src}: lexed as something else");
+            };
+            assert_eq!(f64::from_bits(bits), value, "{src}");
+        }
+        assert!(error("0x1.8").contains("hexadecimal"));
     }
 
     #[test]

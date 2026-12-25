@@ -26,9 +26,10 @@ impl FnCtx<'_> {
         &mut self,
         name: &str,
         ty: &CType,
+        align: u32,
         init: Option<&[Item]>,
     ) -> Result<(), TinyErr> {
-        self.declare_variable(name, ty);
+        self.declare_variable(name, ty, align);
         if ty.is_array() || ty.is_struct() {
             let Some(items) = init else { return Ok(()) };
             let addr = self
@@ -55,8 +56,9 @@ impl FnCtx<'_> {
         Ok(())
     }
 
-    /// Gives the variable `name` its storage. It hides the one that had the name.
-    pub(super) fn declare_variable(&mut self, name: &str, ty: &CType) {
+    /// Gives the variable `name` its storage, at a multiple of `align` too if that is not zero.
+    /// It hides the one that had the name.
+    pub(super) fn declare_variable(&mut self, name: &str, ty: &CType, align: u32) {
         self.in_memory.remove(name);
         self.locals.remove(name);
         self.local_types.remove(name);
@@ -68,7 +70,7 @@ impl FnCtx<'_> {
                 8
             };
             let size = self.struct_registry.size_of(ty);
-            let slot = self.builder.create_stack_slot(size, alignment);
+            let slot = self.builder.create_stack_slot(size, alignment.max(align));
             self.bind_slot(name, ty, slot, false);
         } else {
             self.declare_local(name, ty);

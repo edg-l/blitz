@@ -13,6 +13,8 @@ pub struct MemberDecl {
     pub ty: CType,
     /// How many bits a bit-field has.
     pub width: Option<u32>,
+    /// What `_Alignas` or `aligned` asks for past the alignment of the type, or zero.
+    pub align: u32,
 }
 
 /// What there is to say of a struct or a union beside its members.
@@ -21,6 +23,8 @@ pub struct RecordKind {
     pub is_union: bool,
     /// Whether no member is aligned, as `__attribute__((packed))` asks for.
     pub packed: bool,
+    /// What `aligned` asks for past the alignment of its members, or zero.
+    pub align: u32,
 }
 
 /// A member of a struct or a union, and where it is.
@@ -96,19 +100,24 @@ impl StructRegistry {
         kind: RecordKind,
         span: Span,
     ) -> Result<(), TinyErr> {
-        let RecordKind { is_union, packed } = kind;
+        let RecordKind {
+            is_union,
+            packed,
+            align: asked,
+        } = kind;
         let error = |msg| Err(TinyErr::at(span, msg));
         if self.layouts.contains_key(name) {
             return error(format!("duplicate struct definition '{name}'"));
         }
         let mut seen = HashSet::new();
-        let (mut bit, mut end, mut alignment) = (0u32, 0, 1);
+        let (mut bit, mut end, mut alignment) = (0u32, 0, asked.max(1));
         let mut fields = Vec::new();
         for member in members {
             let MemberDecl {
                 name: field,
                 ty,
                 width,
+                align: asked,
             } = member;
             if !field.is_empty() && !seen.insert(field.clone()) {
                 return error(format!("duplicate field '{field}' in struct '{name}'"));
@@ -134,6 +143,7 @@ impl StructRegistry {
                 return error(format!("a bit-field in the packed struct '{name}'"));
             }
             let align = if packed { 1 } else { self.alignment_of(&ty) };
+            let align = align.max(asked);
             let size = self.size_of(&ty) * 8;
             if is_union {
                 bit = 0;

@@ -126,7 +126,8 @@ impl FnCtx<'_> {
                 }
                 Passing::Parts(parts) => {
                     let size = self.struct_registry.size_of(ty).next_multiple_of(8);
-                    let slot = self.builder.create_stack_slot(size, 8);
+                    let align = self.struct_registry.alignment_of(ty).max(8);
+                    let slot = self.builder.create_stack_slot(size, align);
                     let addr = self.builder.stack_addr(slot);
                     let values: Vec<Value> = parts.iter().map(|_| next()).collect();
                     self.store_parts(addr, parts, &values);
@@ -158,8 +159,10 @@ pub(super) fn compile_stmts(ctx: &mut FnCtx, stmts: &[Stmt]) -> Result<(), TinyE
             // Nothing runs on from here. What a jump can still reach is compiled, and a
             // name declared here is in scope there.
             match stmt {
-                Stmt::VarDecl { name, ty, .. } => {
-                    ctx.declare_variable(name, ty);
+                Stmt::VarDecl {
+                    name, ty, align, ..
+                } => {
+                    ctx.declare_variable(name, ty, *align);
                     continue;
                 }
                 Stmt::Label(..) | Stmt::Case(..) | Stmt::Default(_) => {}
@@ -295,8 +298,14 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
         Stmt::Block(stmts, _span) => {
             compile_block(ctx, stmts)?;
         }
-        Stmt::VarDecl { ty, name, init, .. } => {
-            ctx.compile_variable(name, ty, init.as_deref())?;
+        Stmt::VarDecl {
+            ty,
+            name,
+            align,
+            init,
+            ..
+        } => {
+            ctx.compile_variable(name, ty, *align, init.as_deref())?;
         }
         Stmt::If {
             cond,

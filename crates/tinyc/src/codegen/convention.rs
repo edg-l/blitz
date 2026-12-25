@@ -267,7 +267,8 @@ impl FnCtx<'_> {
     /// Makes room for an object of type `ty` in whole eightbytes, and returns its address.
     pub(super) fn make_room(&mut self, ty: &CType) -> Value {
         let size = self.struct_registry.size_of(ty).next_multiple_of(8);
-        let slot = self.builder.create_stack_slot(size, 8);
+        let align = self.struct_registry.alignment_of(ty).max(8);
+        let slot = self.builder.create_stack_slot(size, align);
         self.builder.stack_addr(slot)
     }
 

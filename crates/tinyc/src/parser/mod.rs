@@ -38,6 +38,15 @@ struct Attributes {
 }
 
 impl Attributes {
+    /// Refuses an alignment on the name of a type, which has none of its own.
+    fn check_type_name(&self, span: Span) -> Result<(), TinyErr> {
+        if self.placement.align > 0 {
+            let msg = "an alignment on a typedef is not supported";
+            return Err(TinyErr::at(span, msg));
+        }
+        Ok(())
+    }
+
     /// Gives `ty`, a function or a pointer to one, the calling convention that is named, if
     /// one is.
     fn apply_conv(&self, ty: &mut CType, span: Span) -> Result<(), TinyErr> {
@@ -119,7 +128,7 @@ impl Parser {
         };
         parser.declare_builtin_types()?;
         while !parser.at(Token::Eof) {
-            if !parser.eat(Token::Semi) {
+            if !parser.eat(Token::Semi) && !parser.take_static_assert()? {
                 parser.parse_external_declaration()?;
             }
         }
@@ -134,6 +143,7 @@ impl Parser {
             name: name.to_string(),
             ty,
             width: None,
+            align: 0,
         };
         let members = vec![
             member("gp_offset", CType::UInt),
@@ -291,6 +301,43 @@ impl Parser {
         Ok(())
     }
 
+    /// The parentheses of `_Alignas` or `aligned`, with a number or a type (6.7.5).
+    fn parse_alignment(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
+        self.expect(Token::LParen)?;
+        let span = *self.span();
+        let align = if self.starts_type(self.peek()) {
+            let ty = self.parse_type()?;
+            self.structs().check_complete(&ty, span)?;
+            self.structs().alignment_of(&ty) as usize
+        } else {
+            usize::try_from(self.parse_constant()?).unwrap_or(0)
+        };
+        if !align.is_power_of_two() {
+            return Err(TinyErr::at(span, "an alignment has to be a power of two"));
+        }
+        attributes.placement.align = attributes.placement.align.max(align);
+        self.expect(Token::RParen)?;
+        Ok(())
+    }
+
+    /// Passes over the arguments of an attribute, if it has any.
+    fn skip_arguments(&mut self) -> Result<(), TinyErr> {
+        if !self.eat(Token::LParen) {
+            return Ok(());
+        }
+        let mut open = 1;
+        while open > 0 {
+            match self.peek() {
+                Token::LParen => open += 1,
+                Token::RParen => open -= 1,
+                Token::Eof => return Err(TinyErr::at(*self.span(), "an attribute does not end")),
+                _ => {}
+            }
+            self.advance();
+        }
+        Ok(())
+    }
+
     fn parse_attribute(&mut self, attributes: &mut Attributes) -> Result<(), TinyErr> {
         let span = *self.span();
         let error = |msg| TinyErr {
@@ -298,7 +345,12 @@ impl Parser {
             col: span.col,
             msg,
         };
-        let name = self.expect_ident("attribute")?;
+        // `const` is a keyword everywhere else, which the lexer passes on without its name.
+        let name = if self.eat(Token::Ignored) {
+            "const".to_string()
+        } else {
+            self.expect_ident("attribute")?
+        };
         // Each has a name that no macro of a program can take, `__weak__` for `weak`.
         let plain = name
             .strip_prefix("__")
@@ -307,7 +359,10 @@ impl Parser {
         match name {
             "noinline" => attributes.noinline = true,
             // Changes nothing a program can see.
-            "always_inline" | "noreturn" | "unused" => {}
+            "always_inline" | "noreturn" | "unused" | "cold" | "hot" | "pure" | "const"
+            | "malloc" | "nonnull" | "returns_nonnull" | "warn_unused_result" | "deprecated"
+            | "format" | "alloc_size" | "no_sanitize" | "optimize" | "gnu_inline"
+            | "artificial" | "fallthrough" | "nothrow" | "leaf" => self.skip_arguments()?,
             "returns_twice" => attributes.returns_twice = true,
             "naked" => attributes.naked = true,
             "packed" => attributes.packed = true,
@@ -348,16 +403,12 @@ impl Parser {
                 self.expect(Token::RParen)?;
             }
             "aligned" => {
-                self.expect(Token::LParen)?;
-                let align = match self.advance().token {
-                    Token::IntLit(ref c) => usize::try_from(c.bits).unwrap_or(0),
-                    _ => 0,
-                };
-                if !align.is_power_of_two() {
-                    return Err(error("an alignment has to be a power of two".into()));
+                // Without a number, the most any type of the target needs.
+                if self.at(Token::LParen) {
+                    self.parse_alignment(attributes)?;
+                } else {
+                    attributes.placement.align = attributes.placement.align.max(16);
                 }
-                attributes.placement.align = attributes.placement.align.max(align);
-                self.expect(Token::RParen)?;
             }
             other => return Err(error(format!("unsupported attribute: {other}"))),
         }

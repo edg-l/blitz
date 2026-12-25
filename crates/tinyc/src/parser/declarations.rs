@@ -133,7 +133,12 @@ impl Parser {
             Token::Ident(name) => {
                 matches!(
                     name.as_str(),
-                    "_Thread_local" | "__thread" | "__extension__" | "__int128"
+                    "_Thread_local"
+                        | "__thread"
+                        | "__extension__"
+                        | "__int128"
+                        | "__attribute__"
+                        | "_Alignas"
                 ) || matches!(self.meaning(name), Some(Meaning::Type(_)))
             }
             Token::Struct
@@ -196,6 +201,11 @@ impl Parser {
                         self.parse_attributes(&mut attributes)?;
                         continue;
                     }
+                    ("_Alignas", _) => {
+                        self.advance();
+                        self.parse_alignment(&mut attributes)?;
+                        continue;
+                    }
                     ("_Thread_local" | "__thread", _) => thread_local = true,
                     ("__extension__", _) => {}
                     ("__int128", _) if named.is_none() => arithmetic.int128 += 1,
@@ -244,10 +254,11 @@ impl Parser {
     }
 
     fn qualify(&self, ty: CType, volatile: bool) -> Result<CType, TinyErr> {
-        if !volatile || ty.is_volatile() {
+        // No access has the type `void`, so its qualifier has nothing to say.
+        if !volatile || ty.is_volatile() || ty == CType::Void {
             return Ok(ty);
         }
-        if ty.is_struct() || ty.is_wide() || ty == CType::Void {
+        if ty.is_struct() || ty.is_wide() {
             let msg = format!("volatile {ty:?} is not supported");
             return Err(TinyErr::at(*self.span(), msg));
         }
@@ -266,6 +277,8 @@ impl Parser {
             if self.at(Token::RBracket) && dims.is_empty() {
                 dims.push(0);
             } else {
+                // `[static 9]` in a parameter promises as many elements (6.7.6.3p7).
+                self.eat(Token::Static);
                 let length = self.parse_assignment_expr()?;
                 let length = match evaluate(&length, self.structs()) {
                     Some(Constant::Int(value)) => value.bits as i64,
@@ -277,8 +290,9 @@ impl Parser {
                     }
                     _ => return Err(TinyErr::at(span, "expected an integer constant")),
                 };
-                if length <= 0 {
-                    let msg = format!("array size must be positive, got {length}");
+                // gcc's older way to write a length that is left open, `[]`.
+                if length < 0 {
+                    let msg = format!("array size must not be negative, got {length}");
                     return Err(TinyErr::at(span, msg));
                 }
                 dims.push(length as usize);
@@ -371,7 +385,10 @@ impl Parser {
     /// of a parameter list, which begins with a type or is empty.
     fn opens_declarator(&self) -> bool {
         let inside = self.peek_second();
-        self.at(Token::LParen) && *inside != Token::RParen && !self.starts_type(inside)
+        let has_attributes = matches!(inside, Token::Ident(name) if name == "__attribute__");
+        self.at(Token::LParen)
+            && *inside != Token::RParen
+            && (has_attributes || !self.starts_type(inside))
     }
 
     /// Skips the rest of what a parenthesis opened, and the one that closes it.
@@ -424,6 +441,7 @@ impl Parser {
         let init = Initializer::Value(length);
         let (ty, init) = self.initialized(CType::ULong, &init, span)?;
         let length = Stmt::VarDecl {
+            align: 0,
             ty,
             name: length_name.clone(),
             init: Some(init),
@@ -432,6 +450,7 @@ impl Parser {
         self.declare(&length_name, Meaning::Declared(CType::ULong));
         let size = spanned(varying_size(&length_name, &element, span));
         let pointer = Stmt::VarDecl {
+            align: 0,
             ty: CType::Ptr(Box::new(element.clone())),
             name: name.clone(),
             init: None,
@@ -472,6 +491,7 @@ impl Parser {
             let msg = "a function cannot return a function or an array";
             return Err(TinyErr::at(span, msg));
         }
+        self.check_on_stack(&ty, 0, span)?;
         let (params, variadic) = self.parse_param_list()?;
         let function = FunctionType {
             ret: ty.unqualified().clone(),
@@ -487,6 +507,7 @@ impl Parser {
     fn parse_record(&mut self, attributes: &mut Attributes) -> Result<CType, TinyErr> {
         let span = *self.span();
         let is_union = self.advance().token == Token::Union;
+        let of_declared = std::mem::take(&mut attributes.placement.align);
         self.parse_attributes(attributes)?;
         let name = if self.at(Token::LBrace) {
             format!("<unnamed {}>", self.unique())
@@ -496,41 +517,62 @@ impl Parser {
         if self.eat(Token::LBrace) {
             let mut members = Vec::new();
             while !self.eat(Token::RBrace) {
+                if self.take_static_assert()? {
+                    continue;
+                }
                 self.parse_members(&mut members)?;
             }
             self.parse_attributes(attributes)?;
             let kind = RecordKind {
                 is_union,
                 packed: std::mem::take(&mut attributes.packed),
+                align: std::mem::take(&mut attributes.placement.align) as u32,
             };
             self.program.structs.define(&name, members, kind, span)?;
         }
+        attributes.placement.align = attributes.placement.align.max(of_declared);
         Ok(CType::Struct(name))
     }
 
     fn parse_members(&mut self, members: &mut Vec<MemberDecl>) -> Result<(), TinyErr> {
-        let base = self.parse_specifiers()?.ty;
+        let Specifiers {
+            ty: base,
+            attributes,
+            ..
+        } = self.parse_specifiers()?;
         if base.is_struct() && self.at(Token::Semi) {
             members.push(MemberDecl {
                 name: String::new(),
                 ty: base.clone(),
                 width: None,
+                align: attributes.placement.align as u32,
             });
         }
         while !self.at(Token::Semi) {
             let span = *self.span();
+            let mut attributes = attributes.clone();
             // Only a bit-field can be without a name.
             let (name, ty) = if self.at(Token::Colon) {
                 (String::new(), base.clone())
             } else {
-                let declarator = self.parse_declarator(&base, &mut Attributes::default())?;
+                let declarator = self.parse_declarator(&base, &mut attributes)?;
                 (declarator.name, declarator.ty)
             };
             if ty.is_function() {
                 return Err(TinyErr::at(span, "a member cannot be a function"));
             }
             let width = self.parse_width(&name, &ty, span)?;
-            members.push(MemberDecl { name, ty, width });
+            self.parse_attributes(&mut attributes)?;
+            let align = attributes.placement.align as u32;
+            if width.is_some() && align > 0 {
+                return Err(TinyErr::at(span, "an aligned bit-field is not supported"));
+            }
+            members.push(MemberDecl {
+                name,
+                ty,
+                width,
+                align,
+            });
             if !self.eat(Token::Comma) {
                 break;
             }
@@ -638,6 +680,7 @@ impl Parser {
         if ty == CType::Void {
             return Err(TinyErr::at(span, "a parameter cannot have type void"));
         }
+        self.check_on_stack(&ty, 0, span)?;
         if ty.is_volatile() {
             let msg = format!("volatile parameter {name:?} is not supported");
             return Err(TinyErr::at(span, msg));
@@ -657,11 +700,42 @@ impl Parser {
         Ok((ty, Some(items)))
     }
 
+    /// Refuses an object on the stack that has to be at a multiple of more than 16, as `align` or
+    /// its type asks. A frame starts at a multiple of 16.
+    fn check_on_stack(&self, ty: &CType, align: u32, span: Span) -> Result<(), TinyErr> {
+        let is_known = match ty {
+            CType::Struct(name) => self.structs().get(name).is_some(),
+            ty => *ty != CType::Void && !ty.is_function(),
+        };
+        if align > 16 || is_known && self.structs().alignment_of(ty) > 16 {
+            let msg = "an object on the stack aligned to more than 16 bytes is not supported";
+            return Err(TinyErr::at(span, msg));
+        }
+        Ok(())
+    }
+
     /// The braces of a compound literal of type `ty`, behind the parentheses (6.5.2.5).
     pub(super) fn parse_compound_literal(&mut self, ty: CType) -> Result<Expr, TinyErr> {
         let span = *self.span();
         let init = self.parse_initializer()?;
         let (ty, init) = self.initialized(ty, &init, span)?;
+        // Outside of functions it is there as long as the program runs (6.5.2.5p5).
+        if self.scopes.len() == 1 {
+            let name = format!("<unnamed {}>", self.unique());
+            self.declare(&name, Meaning::Declared(ty.clone()));
+            self.program.global_vars.push(GlobalVar {
+                name: name.clone(),
+                declared_in: None,
+                ty,
+                init: Some(init),
+                linkage: Linkage::Local,
+                placement: Placement::default(),
+                thread_local: false,
+                span,
+            });
+            return Ok(Expr::Var(name));
+        }
+        self.check_on_stack(&ty, 0, span)?;
         Ok(Expr::CompoundLiteral { ty, init })
     }
 
@@ -691,9 +765,16 @@ impl Parser {
         }
         let mut members = Vec::new();
         while !self.eat(Token::RBrace) {
-            let designators = self.parse_designators()?;
+            let (designators, elements) = self.parse_designators()?;
             let value = self.parse_initializer()?;
-            members.push(Member { designators, value });
+            for further in 0..elements {
+                let mut designators = designators.clone();
+                if let Some(Designator::Index(index)) = designators.last_mut() {
+                    *index += further;
+                }
+                let value = value.clone();
+                members.push(Member { designators, value });
+            }
             if !self.eat(Token::Comma) {
                 self.expect(Token::RBrace)?;
                 break;
@@ -702,10 +783,12 @@ impl Parser {
         Ok(Initializer::List(members, span))
     }
 
-    /// What stands before a member's value, through the `=`, as in `.corners[1].x = `.
-    fn parse_designators(&mut self) -> Result<Vec<Designator>, TinyErr> {
+    /// What stands before a member's value, through the `=`, as in `.corners[1].x = `, and how
+    /// many elements the value is for: more than one behind gcc's `[2 ... 5] = `.
+    fn parse_designators(&mut self) -> Result<(Vec<Designator>, usize), TinyErr> {
         let mut designators = Vec::new();
-        loop {
+        let mut elements = 1;
+        while elements == 1 {
             if self.eat(Token::Dot) {
                 let field = self.expect_ident("a member's name")?;
                 designators.push(Designator::Field(field));
@@ -713,6 +796,13 @@ impl Parser {
                 let at = *self.span();
                 let index = usize::try_from(self.parse_constant()?)
                     .map_err(|_| TinyErr::at(at, "an index cannot be negative"))?;
+                if self.eat(Token::Ellipsis) {
+                    let last = usize::try_from(self.parse_constant()?).ok();
+                    elements = last
+                        .and_then(|last| last.checked_sub(index))
+                        .ok_or_else(|| TinyErr::at(at, "this range is empty"))?
+                        + 1;
+                }
                 self.expect(Token::RBracket)?;
                 designators.push(Designator::Index(index));
             } else {
@@ -722,7 +812,7 @@ impl Parser {
         if !designators.is_empty() {
             self.expect(Token::Assign)?;
         }
-        Ok(designators)
+        Ok((designators, elements))
     }
 
     /// A declaration in a function, through its `;`. Each declarator becomes a `VarDecl` of
@@ -756,7 +846,10 @@ impl Parser {
                 return Err(TinyErr::at(span, msg));
             }
             match specifiers.storage {
-                Storage::Typedef => self.declare(&name, Meaning::Type(ty)),
+                Storage::Typedef => {
+                    attributes.check_type_name(span)?;
+                    self.declare(&name, Meaning::Type(ty));
+                }
                 Storage::Static => {
                     let global = format!("{name}.{}", self.unique());
                     self.declare(&name, Meaning::Global(global.clone()));
@@ -793,9 +886,12 @@ impl Parser {
                         let msg = format!("the array '{name}' has no length");
                         return Err(TinyErr::at(span, msg));
                     }
+                    let align = attributes.placement.align as u32;
+                    self.check_on_stack(&ty, align, span)?;
                     decls.push(Stmt::VarDecl {
                         ty,
                         name,
+                        align,
                         init,
                         span,
                     });
@@ -904,6 +1000,7 @@ impl Parser {
             let mut attributes = specifiers.attributes.clone();
             let declarator = self.parse_declarator(&specifiers.ty, &mut attributes)?;
             if specifiers.storage == Storage::Typedef {
+                attributes.check_type_name(declarator.span)?;
                 self.declare(&declarator.name, Meaning::Type(declarator.ty));
             } else {
                 let ty = declarator.ty.clone();
@@ -968,7 +1065,7 @@ impl Parser {
             let msg = format!("the array '{name}' has no length");
             return Err(TinyErr::at(span, msg));
         }
-        self.program.global_vars.push(GlobalVar {
+        let global = GlobalVar {
             linkage: self.linkage(&name, span)?,
             name,
             declared_in: None,
@@ -977,7 +1074,24 @@ impl Parser {
             placement: attributes.placement,
             thread_local,
             span,
+        };
+        // Of the declarations without an initializer and the one that can have it, all are the
+        // same variable (6.9.2p2).
+        let earlier = self.program.global_vars.iter_mut().find(|earlier| {
+            earlier.name == global.name
+                && earlier.ty == global.ty
+                && earlier.thread_local == global.thread_local
+                && (earlier.init.is_none() || global.init.is_none())
         });
+        match earlier {
+            Some(earlier) => {
+                let placement = &mut earlier.placement;
+                placement.align = placement.align.max(global.placement.align);
+                placement.section = placement.section.take().or(global.placement.section);
+                earlier.init = earlier.init.take().or(global.init);
+            }
+            None => self.program.global_vars.push(global),
+        }
         Ok(())
     }
 
@@ -1087,6 +1201,41 @@ impl Parser {
             }
             _ => Expr::Var(name),
         }
+    }
+
+    /// Reads and checks a `_Static_assert` (6.7.10), if one is here.
+    pub(super) fn take_static_assert(&mut self) -> Result<bool, TinyErr> {
+        let span = *self.span();
+        if !matches!(self.peek(), Token::Ident(name) if name == "_Static_assert") {
+            return Ok(false);
+        }
+        self.advance();
+        self.expect(Token::LParen)?;
+        let holds = self.parse_constant()? != 0;
+        let message = if self.eat(Token::Comma) {
+            self.parse_strings()?
+        } else {
+            String::new()
+        };
+        self.expect(Token::RParen)?;
+        self.expect(Token::Semi)?;
+        if !holds {
+            return Err(TinyErr::at(span, format!("assertion failed: {message}")));
+        }
+        Ok(true)
+    }
+
+    /// `_Alignof` of a type (6.5.3.4), which has been read up to the parenthesis.
+    pub(super) fn parse_alignof(&mut self, span: Span) -> Result<SpannedExpr, TinyErr> {
+        self.expect(Token::LParen)?;
+        let ty = self.parse_type()?;
+        self.structs().check_complete(&ty, span)?;
+        self.expect(Token::RParen)?;
+        let align = IntConst {
+            bits: self.structs().alignment_of(&ty).into(),
+            ty: CType::ULong,
+        };
+        Ok(SpannedExpr::new(Expr::IntLit(align), span))
     }
 
     /// `sizeof`, of a type or of an expression (6.5.3.4).
