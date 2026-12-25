@@ -1,3 +1,5 @@
+use std::mem;
+
 use blitzgen::ir::builder::{Arg, Value};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::BlockId;
@@ -578,6 +580,8 @@ impl<'b> FnCtx<'b> {
         args: &[SpannedExpr],
         call_span: Span,
     ) -> Result<(Value, CType), TinyErr> {
+        // The calls inside this one are ordinary.
+        let must_tail = mem::take(&mut self.must_tail);
         let name = match &callee.expr {
             Expr::Var(name) if !self.names_variable(name) => Some(name.as_str()),
             _ => None,
@@ -614,8 +618,15 @@ impl<'b> FnCtx<'b> {
         };
         let (values, types) = self.compile_args(&function, args, call_span)?;
         let convention = Convention::new(&function, &types, self.struct_registry, call_span)?;
-        let returned_to = matches!(convention.returning, Returning::ByAddress)
-            .then(|| self.make_room(&function.ret));
+        if must_tail {
+            self.check_tail_call(&function, &convention, call_span)?;
+        }
+        let returned_to = match (&convention.returning, self.result_address) {
+            // The callee writes where this function would have.
+            (Returning::ByAddress, Some(to)) if must_tail => Some(to),
+            (Returning::ByAddress, _) => Some(self.make_room(&function.ret)),
+            _ => None,
+        };
         let mut passed: Vec<Arg> = returned_to.into_iter().map(Arg::Value).collect();
         for ((value, ty), passing) in values.into_iter().zip(&types).zip(&convention.params) {
             match passing {
@@ -638,6 +649,13 @@ impl<'b> FnCtx<'b> {
             conv,
             ..
         } = function;
+        if must_tail {
+            match address {
+                Err(name) => self.builder.tail_call(name, &passed, conv),
+                Ok(address) => self.builder.tail_call_value(address, &passed, conv),
+            }
+            return Ok((self.builder.iconst(0, Type::I32), CType::Int));
+        }
         let ret_types = convention.returning.types();
         let results = match address {
             Err(name) => self
@@ -659,6 +677,46 @@ impl<'b> FnCtx<'b> {
             }
             Returning::ByAddress => (returned_to.expect("room was made"), ret),
         })
+    }
+
+    /// `__attribute__((musttail)) return` of the call `call`, which ends the block.
+    pub(super) fn compile_tail_call(&mut self, call: &SpannedExpr) -> Result<(), TinyErr> {
+        let Expr::Call { callee, args } = &call.expr else {
+            return Err(err(call.span, "'musttail' is for the return of a call"));
+        };
+        self.must_tail = true;
+        self.compile_call(callee, args, call.span)?;
+        // What is built in takes no jump.
+        if !self.is_terminated() {
+            return Err(err(call.span, "'musttail' is for the call of a function"));
+        }
+        Ok(())
+    }
+
+    /// Rejects a `musttail` call of `function` that would not return what this function does, or
+    /// that hands over what is in this function's frame.
+    fn check_tail_call(
+        &self,
+        function: &FunctionType,
+        convention: &Convention,
+        span: Span,
+    ) -> Result<(), TinyErr> {
+        if function.ret != self.fn_return_type {
+            let (theirs, ours) = (&function.ret, &self.fn_return_type);
+            let msg = format!("a 'musttail' call that returns {theirs:?} and not {ours:?}");
+            return Err(err(span, msg));
+        }
+        if function.variadic {
+            return Err(err(span, "a 'musttail' call of a function with '...'"));
+        }
+        let in_frame = |passing: &Passing| matches!(passing, Passing::ByAddress);
+        if convention.params.iter().any(in_frame) {
+            return Err(err(
+                span,
+                "a 'musttail' call that passes a copy by its address",
+            ));
+        }
+        Ok(())
     }
 
     /// The arguments of a call of `function`, converted to its parameters' types, and their types.

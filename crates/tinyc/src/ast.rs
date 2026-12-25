@@ -462,6 +462,8 @@ impl Jumps {
 #[derive(Clone)]
 pub enum Stmt {
     Return(Option<SpannedExpr>, Span),
+    /// `__attribute__((musttail)) return f(...);`
+    TailCall(SpannedExpr, Span),
     If {
         cond: SpannedExpr,
         then_body: Vec<Stmt>,
@@ -575,6 +577,7 @@ impl Stmt {
             | Stmt::GotoAddress(_, span)
             | Stmt::Allocate { span, .. }
             | Stmt::Return(_, span)
+            | Stmt::TailCall(_, span)
             | Stmt::Break(span)
             | Stmt::Continue(span)
             | Stmt::ExprStmt(_, span)

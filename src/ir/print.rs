@@ -310,9 +310,11 @@ fn fmt_effectful(op: &EffectfulOp, names: &ValueNames) -> String {
             args,
             results,
             conv,
+            must_tail,
             ..
         } => format!(
-            "call{} {}({}) -> [{}]",
+            "{}call{} {}({}) -> [{}]",
+            if *must_tail { "tail " } else { "" },
             conv_name(*conv, " "),
             match callee {
                 Callee::Symbol(name) => name.clone(),

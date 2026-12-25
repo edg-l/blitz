@@ -287,6 +287,7 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
                 ctx.builder.ret(None);
             }
         },
+        Stmt::TailCall(call, _) => ctx.compile_tail_call(call)?,
         Stmt::ExprStmt(expr, _span) => {
             ctx.compile_expr(expr)?;
         }

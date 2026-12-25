@@ -10,6 +10,7 @@
 //! 4. `blocks`: machine instructions for each block
 //! 5. `body`: passes over the machine code, and its encoding
 
+use crate::egraph::EGraph;
 use crate::emit::object::ObjectFile;
 use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::EffectfulOp;
@@ -78,7 +79,7 @@ mod specialize;
 pub(crate) mod split;
 mod state;
 mod store_join;
-mod tail_call;
+pub(crate) mod tail_call;
 mod tail_cycle;
 mod tail_loop;
 mod target;
@@ -158,11 +159,8 @@ pub fn compile(
         sink.phase_stats("regalloc", &stats);
     }
 
-    let tail_calls = if opts.enable_tail_calls {
-        tail_call::tail_calls(func, &egraph)
-    } else {
-        vec![None; func.blocks.len()]
-    };
+    check_must_tails(func, &egraph)?;
+    let tail_calls = tail_call::tail_calls(func, &egraph, opts.enable_tail_calls);
     if tail_calls.iter().any(Option::is_some) {
         trace::fired("tail-call");
     }
@@ -171,7 +169,12 @@ pub fn compile(
     // uses the stack does too.
     let returning_calls = func.blocks.iter().zip(&tail_calls).any(|(block, tail)| {
         let uses_stack = |op: &&EffectfulOp| op.uses_stack();
+        let pushes = |op: &EffectfulOp| match op {
+            EffectfulOp::Call { arg_tys, conv, .. } => conv.stack_words(arg_tys) > 0,
+            _ => false,
+        };
         block.ops.iter().filter(uses_stack).count() > usize::from(tail.is_some())
+            || block.ops.iter().any(pushes)
     });
     let shadow_space = func
         .blocks
@@ -219,6 +222,25 @@ pub fn compile(
         sink.phase_stats("encoding", &format!("bytes={}", object.code.len()));
     }
     Ok(object)
+}
+
+/// Rejects a call that has to leave the function by a jump and cannot.
+fn check_must_tails(func: &Function, egraph: &EGraph) -> Result<(), CompileError> {
+    for block in &func.blocks {
+        for (at, op) in block.ops.iter().enumerate() {
+            let EffectfulOp::Call { callee, .. } = op else {
+                continue;
+            };
+            if !tail_call::is_must_tail(op) {
+                continue;
+            }
+            tail_call::check_must_tail(func, egraph, &block.ops, at).map_err(|why| {
+                let message = format!("tail call to '{callee}': {why}");
+                CompileError::new("tail-call", &func.name, message).in_block(block.id)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Rejects a signature the ABI layer cannot implement, the function's own or a

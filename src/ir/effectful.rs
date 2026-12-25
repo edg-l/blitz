@@ -489,6 +489,9 @@ pub enum EffectfulOp {
         /// whatever the prototype said, so a fixed declaration of a function
         /// that is really variadic must be corrected rather than trusted.
         variadic: bool,
+        /// The call has to leave the function by a jump, with the frame gone. The return of its
+        /// results comes right after it, and it reaches no slot of the frame.
+        must_tail: bool,
         /// The source line this was written on.
         line: Line,
     },

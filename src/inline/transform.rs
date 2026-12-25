@@ -186,6 +186,12 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     };
 
     let mut remapped_blocks = import_body(caller, block_idx, op_idx, callee);
+    // Behind them comes the rest of the caller now, and not a return.
+    for op in remapped_blocks.iter_mut().flat_map(|b| &mut b.ops) {
+        if let EffectfulOp::Call { must_tail, .. } = op {
+            *must_tail = false;
+        }
+    }
 
     // Determine the callee entry block (first block after remapping).
     let callee_entry_id = remapped_blocks[0].id;

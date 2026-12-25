@@ -12,6 +12,10 @@
 //! pointer need not be an argument of the tail call: one stored to memory or
 //! given to an earlier call is reachable too, so any escape anywhere in the
 //! function keeps every call a call.
+//!
+//! A call marked `must_tail` is one whose caller promises that. It leaves by a jump whatever
+//! the options and the escapes say. Its stack arguments go where this function's own came in,
+//! which [`check_must_tail`] has found to be room enough.
 
 use super::escape::frame_is_needed;
 use crate::egraph::egraph::EGraph;
@@ -37,17 +41,83 @@ pub(super) enum TailCall {
     Other,
 }
 
-/// For each block, the tail call its last call becomes, if it does.
-pub(super) fn tail_calls(func: &Function, egraph: &EGraph) -> Vec<Option<TailCall>> {
-    let found: Vec<Option<TailCall>> = func
-        .blocks
-        .iter()
-        .map(|block| in_tail_position(func, egraph, &block.ops))
-        .collect();
-    if found.iter().any(Option::is_some) && frame_is_needed(func, egraph) {
-        return vec![None; found.len()];
+/// For each block, the tail call its last call becomes, if it does. Without `optional`, only
+/// the calls that have to be one do.
+pub(super) fn tail_calls(
+    func: &Function,
+    egraph: &EGraph,
+    optional: bool,
+) -> Vec<Option<TailCall>> {
+    let mut found: Vec<Option<TailCall>> = vec![None; func.blocks.len()];
+    if optional {
+        for (call, block) in found.iter_mut().zip(&func.blocks) {
+            *call = in_tail_position(func, egraph, &block.ops);
+        }
+        if found.iter().any(Option::is_some) && frame_is_needed(func, egraph) {
+            found.fill(None);
+        }
+    }
+    for (call, block) in found.iter_mut().zip(&func.blocks) {
+        if call.is_none() && block.ops.iter().any(is_must_tail) {
+            *call = Some(TailCall::Other);
+        }
     }
     found
+}
+
+/// Whether `op` is a call that has to leave the function by a jump.
+pub(crate) fn is_must_tail(op: &EffectfulOp) -> bool {
+    matches!(
+        op,
+        EffectfulOp::Call {
+            must_tail: true,
+            ..
+        }
+    )
+}
+
+/// Says why the call `ops[at]` of `func`, which has to leave by a jump, cannot.
+pub(super) fn check_must_tail(
+    func: &Function,
+    egraph: &EGraph,
+    ops: &[EffectfulOp],
+    at: usize,
+) -> Result<(), String> {
+    let EffectfulOp::Call {
+        callee,
+        arg_tys,
+        ret_tys,
+        results,
+        conv,
+        variadic,
+        ..
+    } = &ops[at]
+    else {
+        unreachable!("only a call has to be a tail call");
+    };
+    let returns_result = match &ops[at + 1..] {
+        [EffectfulOp::Ret { vals, .. }] => returns_call_result(egraph, vals, results),
+        _ => false,
+    };
+    if !returns_result {
+        return Err("what it returns is not returned right after it".into());
+    }
+    if *variadic || matches!(callee, Callee::ThreadLocal(_)) {
+        return Err("a callee with '...' cannot be jumped to".into());
+    }
+    if *conv != func.conv {
+        return Err("the callee follows another calling convention".into());
+    }
+    if *ret_tys != func.return_types {
+        return Err("the callee returns another type".into());
+    }
+    let [passed, own] = [arg_tys, &func.param_types].map(|tys| 8 * conv.stack_words(tys));
+    if passed > own {
+        return Err(format!(
+            "its arguments take {passed} bytes of stack and the function's own {own}"
+        ));
+    }
+    Ok(())
 }
 
 /// The call right before a `Ret` that returns exactly its result, with every

@@ -305,6 +305,7 @@ mod tests {
                 results: vec![],
                 conv: CallConv::SysV,
                 variadic: false,
+                must_tail: false,
                 line: Line::NONE,
             },
             load(s0, Type::I64, load_res),

@@ -228,6 +228,7 @@ mod tests {
                 results: vec![],
                 conv: CallConv::SysV,
                 variadic: false,
+                must_tail: false,
                 line: Line::NONE,
             },
             store(s0, b, Type::I64),

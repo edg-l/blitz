@@ -731,6 +731,7 @@ mod tests {
             results: vec![],
             conv: CallConv::SysV,
             variadic: false,
+            must_tail: false,
             line: Line::NONE,
         };
         func.blocks[0].ops.insert(0, call);

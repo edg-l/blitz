@@ -1402,6 +1402,25 @@ fn test_variadic_misuse_is_refused() {
     }
 }
 
+#[test]
+fn test_musttail_that_cannot_jump_is_refused() {
+    let tail = "__attribute__((musttail)) return";
+    let seven = "int a, int b, int c, int d, int e, int f, int g";
+    for source in [
+        // Another type, a callee with `...`, more stack than was passed, and no call at all.
+        format!("long g(int n); int f(int n) {{ {tail} g(n); }}"),
+        format!("int g(int n, ...); int f(int n) {{ {tail} g(n); }}"),
+        format!("int g({seven}); int f(int n) {{ {tail} g(n, 1, 2, 3, 4, 5, 6); }}"),
+        format!("int f(int n) {{ {tail} n + 1; }}"),
+        format!("int f(int n) {{ {tail} __builtin_popcount(n); }}"),
+        format!("__attribute__((ms_abi)) int g(int n); int f(int n) {{ {tail} g(n); }}"),
+    ] {
+        assert!(compile_source(&source).is_err(), "{source}");
+    }
+    let fits = format!("int h({seven}); int f({seven}) {{ {tail} h(g, f, e, d, c, b, a); }}");
+    compile_source(&fits).expect("compiles");
+}
+
 /// Without SSE registers there is nothing in them to save.
 #[test]
 fn test_variadic_function_without_sse() {

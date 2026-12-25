@@ -9,7 +9,8 @@ widths; arguments swapped, shifted along, and computed from each other; one to t
 tail calls and which arm holds them; one to three functions, each calling any of them;
 loops before the calls; a local
 array, sometimes handed to the next invocation, which reads it after filling its own;
-stores through a pointer parameter; and a second call whose result is used.
+stores through a pointer parameter; a second call whose result is used; and `musttail` on the
+calls that hand over no local array.
 
 Free of undefined behavior by construction. `n` falls by at least one a call and the
 function returns at zero. Every other argument is masked to its parameter's range,
@@ -36,6 +37,7 @@ class Gen:
         self.escapes = self.local and r.random() < 0.4
         self.memory = r.random() < 0.5
         self.twice = r.random() < 0.2
+        self.must = r.random() < 0.5
         self.names = ["f", "g", "h"][:r.choice([1, 1, 2, 2, 3])]
 
     def value(self):
@@ -73,7 +75,8 @@ class Gen:
                 lambda e: (a[1](e) + b[1](e)) & top)
 
     def call(self):
-        """(C text, function of env giving whom it calls, its n, parameters and q)."""
+        """(C text, function of env giving whom it calls, its n, parameters and q, and the
+        `return` of the call)."""
         r = self.r
         to = r.choice(self.names)
         k = r.choice([1, 1, 1, 2, 3])
@@ -81,7 +84,11 @@ class Gen:
         q = r.choice(["a", "a", "q"]) if self.escapes else None
         text = ", ".join([f"n - {k}"] + (["m"] if self.memory else [])
                          + ([q] if q else []) + [a for a, _ in args])
-        return f"{to}({text})", lambda e: (to, e["n"] - k, [g(e) for _, g in args], e.get(q))
+        # The array of a caller that has jumped is gone.
+        must = self.must and q != "a" and r.random() < 0.7
+        leave = "__attribute__((musttail)) return" if must else "return"
+        return (f"{to}({text})", lambda e: (to, e["n"] - k, [g(e) for _, g in args], e.get(q)),
+                leave)
 
     def condition(self):
         a, b = self.value(), self.r.choice([1, 2, 4])
@@ -144,16 +151,16 @@ class Gen:
                 run(e)
             if self.twice and n < 5:
                 return (call(*nested[1](e), m) + result[1](e)) & 65535, None
-            return None, next((g for (_, c), (_, g) in calls if c(e)), last[1])(e)
+            return None, next((g for (_, c), (_, g, _) in calls if c(e)), last[1])(e)
 
         body = ["if (n <= 0) {",
                 "    return ((int)p0" + (" + m[3]" if self.memory else "") + ") & 65535;",
                 "}", "int s = 0;"] + lines
         if self.twice:
             body += ["if (n < 5) {", f"    return ({nested[0]} + {result[0]}) & 65535;", "}"]
-        for (cond, _), (text, _) in calls:
-            body += [f"if ({cond}) {{", f"    return {text};", "}"]
-        body.append(f"return {last[0]};")
+        for (cond, _), (text, _, leave) in calls:
+            body += [f"if ({cond}) {{", f"    {leave} {text};", "}"]
+        body.append(f"{last[2]} {last[0]};")
         return body, step
 
     def program(self):

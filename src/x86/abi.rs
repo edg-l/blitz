@@ -209,6 +209,12 @@ impl CallConv {
         param_types.iter().enumerate().map(place).collect()
     }
 
+    /// The words of the arguments a caller passes on the stack.
+    pub fn stack_words(self, param_types: &[ArgType]) -> i32 {
+        let locs = self.assign_args(param_types);
+        param_types.iter().zip(&locs).map(stack_words).sum()
+    }
+
     /// Bytes RSP moves for a call with stack arguments, and 0 for one without.
     ///
     /// These are the arguments, the shadow space under them, and padding that keeps
@@ -216,9 +222,7 @@ impl CallConv {
     /// take the number from here, since they have to move RSP by the same amount. A
     /// call without stack arguments uses the shadow space the frame holds.
     pub fn stack_arg_bytes(self, param_types: &[ArgType]) -> i32 {
-        let locs = self.assign_args(param_types);
-        let words: i32 = param_types.iter().zip(&locs).map(stack_words).sum();
-        match words {
+        match self.stack_words(param_types) {
             0 => 0,
             pushed => (pushed + pushed % 2) * 8 + self.shadow_space(),
         }
@@ -990,6 +994,51 @@ pub fn setup_call_args(
         insts.extend(crate::emit::phi_elim::copy_step_insts(step, OpSize::S64));
     }
 
+    insts
+}
+
+/// Moves the stack arguments [`setup_call_args`] pushed to where the function's own came in,
+/// for a callee that is jumped to, and takes them off the stack.
+///
+/// They were all read before the first is written, so one may be computed from an argument
+/// that another replaces. `temp` holds no argument.
+pub fn stack_args_over_own(
+    conv: CallConv,
+    arg_types: &[ArgType],
+    frame: &FrameLayout,
+    temp: Reg,
+) -> Vec<MachInst> {
+    let words = conv.stack_words(arg_types);
+    if words == 0 {
+        return Vec::new();
+    }
+    let shadow = conv.shadow_space();
+    let pushed = shadow + (words + words % 2) * 8;
+    let (base, own) = if frame.uses_frame_pointer {
+        (Reg::RBP, frame.cfa_offset())
+    } else {
+        (Reg::RSP, frame.cfa_offset() + pushed)
+    };
+    let temp = Operand::Reg(temp);
+    let mut insts = Vec::new();
+    for word in 0..words {
+        let at = shadow + word * 8;
+        insts.push(MachInst::MovRM {
+            size: OpSize::S64,
+            dst: temp.clone(),
+            addr: Addr::new(Some(Reg::RSP), None, 1, at),
+        });
+        insts.push(MachInst::MovMR {
+            size: OpSize::S64,
+            addr: Addr::new(Some(base), None, 1, own + at),
+            src: temp.clone(),
+        });
+    }
+    insts.push(MachInst::AddRI {
+        size: OpSize::S64,
+        dst: Operand::Reg(Reg::RSP),
+        imm: pushed,
+    });
     insts
 }
 

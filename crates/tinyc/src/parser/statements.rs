@@ -104,6 +104,24 @@ impl Parser {
         })
     }
 
+    /// Whether the `__attribute__` here is `((musttail))`, the one a statement can have.
+    fn at_musttail(&self) -> bool {
+        let name = self.tokens.get(self.pos + 3).map(|t| &t.token);
+        matches!(name, Some(Token::Ident(name)) if name == "musttail" || name == "__musttail__")
+    }
+
+    /// Reads `__attribute__((musttail)) return`.
+    fn expect_musttail(&mut self) -> Result<(), TinyErr> {
+        self.advance();
+        self.expect(Token::LParen)?;
+        self.expect(Token::LParen)?;
+        self.advance();
+        self.expect(Token::RParen)?;
+        self.expect(Token::RParen)?;
+        self.expect(Token::Return)?;
+        Ok(())
+    }
+
     /// Reads one statement and the labels before it onto `stmts`.
     fn parse_stmt(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), TinyErr> {
         let span = *self.span();
@@ -125,6 +143,12 @@ impl Parser {
                 self.expect(Token::Colon)?;
                 stmts.push(Stmt::Default(span));
                 return self.parse_labelled(stmts);
+            }
+            Token::Ident(name) if name == "__attribute__" && self.at_musttail() => {
+                self.expect_musttail()?;
+                let call = self.parse_expr()?;
+                self.expect(Token::Semi)?;
+                Stmt::TailCall(call, span)
             }
             Token::Ident(name) if *self.peek_second() == Token::Colon => {
                 self.advance();

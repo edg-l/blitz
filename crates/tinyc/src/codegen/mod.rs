@@ -400,6 +400,8 @@ pub(super) struct FnCtx<'b> {
     source_types: Option<&'b mut SourceTypes>,
     returning_twice: &'b HashSet<String>,
     elsewhere: &'b HashSet<String>,
+    /// Whether the next call is a `musttail` one.
+    must_tail: bool,
     /// Whether one of those is called.
     pub(super) calls_returning_twice: bool,
 }
@@ -432,6 +434,7 @@ impl<'b> FnCtx<'b> {
             global_types: declared.globals,
             returning_twice: declared.returning_twice,
             elsewhere: declared.elsewhere,
+            must_tail: false,
             calls_returning_twice: false,
             loop_stack: Vec::new(),
             switches: Vec::new(),

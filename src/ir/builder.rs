@@ -1146,6 +1146,35 @@ impl FunctionBuilder {
         self.push_call(callee, args, ret_tys, conv, variadic)
     }
 
+    /// Leaves the function by a jump to `callee`, which then returns to this function's
+    /// caller. Takes no stack however many such calls follow each other.
+    ///
+    /// The callee follows this function's convention and returns what this function does.
+    /// Its arguments may not take more room on the stack than this function's own, and it may
+    /// not reach this function's stack slots, which are gone when it starts. Compiling fails
+    /// where the first two do not hold. Nothing checks the last.
+    ///
+    /// Panics if the block is already terminated.
+    pub fn tail_call(&mut self, func: &str, args: &[Arg], conv: CallConv) {
+        self.push_tail_call(Callee::Symbol(func.to_string()), args, conv);
+    }
+
+    /// `tail_call`, for the function whose address `address` is.
+    pub fn tail_call_value(&mut self, address: Value, args: &[Arg], conv: CallConv) {
+        self.push_tail_call(Callee::Value(EffOperand::Class(address.0)), args, conv);
+    }
+
+    fn push_tail_call(&mut self, callee: Callee, args: &[Arg], conv: CallConv) {
+        let ret_tys = self.return_types.clone();
+        let results = self.push_call(callee, args, &ret_tys, conv, false);
+        let Some(EffectfulOp::Call { must_tail, .. }) = self.current_block_mut().ops.last_mut()
+        else {
+            unreachable!("a call was just added");
+        };
+        *must_tail = true;
+        self.ret_values(&results);
+    }
+
     fn push_call(
         &mut self,
         callee: Callee,
@@ -1195,6 +1224,7 @@ impl FunctionBuilder {
                 .collect(),
             conv,
             variadic,
+            must_tail: false,
         });
         ret_vals
     }

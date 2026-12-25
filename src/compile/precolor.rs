@@ -242,6 +242,7 @@ mod tests {
             results: vec![operand(100)],
             conv: CallConv::SysV,
             variadic: false,
+            must_tail: false,
             line: Line::NONE,
         }
     }

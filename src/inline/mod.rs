@@ -13,7 +13,9 @@ use crate::ir::function::{Function, Linkage};
 
 use callgraph::{CallFacts, addresses_taken, build_call_graph, should_inline, topological_order};
 use direct::{agrees, name_callees};
-use transform::inline_call_site;
+use transform::{inline_call_site, inline_tail_call};
+
+use crate::compile::tail_call::is_must_tail;
 
 /// Inline function calls across a module, then eliminate dead functions.
 ///
@@ -99,7 +101,13 @@ pub fn inline_module(
             };
 
             let callee_clone = functions[callee_idx].clone();
-            inline_call_site(&mut functions[caller_idx], block_idx, op_idx, &callee_clone);
+            let caller = &mut functions[caller_idx];
+            // The tail calls of the callee then are the caller's, and stay ones.
+            if is_must_tail(&caller.blocks[block_idx].ops[op_idx]) {
+                inline_tail_call(caller, block_idx, &callee_clone);
+            } else {
+                inline_call_site(caller, block_idx, op_idx, &callee_clone);
+            }
             crate::trace::fired("inline");
         }
     }

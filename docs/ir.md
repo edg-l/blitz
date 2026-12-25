@@ -450,6 +450,12 @@ instead, and `call_with` calls one. The two mix freely in a module, and nothing 
 that a call names the convention its callee has. A callee that is not in the module becomes an undefined symbol for the
 linker to resolve.
 
+`tail_call` ends the block with a call that leaves by a jump, at `-O0` too, so a chain of
+them takes no stack however long it is. The callee has this function's convention and
+returns, its arguments take no more stack than this function's own did, and it may not be
+handed the address of a stack slot. Compiling fails where one of the first three does not
+hold.
+
 Pass several functions to `compile_module` to get one object file, and inlining
 will consider calls between them.
 

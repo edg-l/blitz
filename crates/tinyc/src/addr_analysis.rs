@@ -102,7 +102,7 @@ fn walk_expr(sexpr: &SpannedExpr, set: &mut HashSet<String>) {
 
 fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
     match stmt {
-        Stmt::Return(Some(expr), _) => walk_expr(expr, set),
+        Stmt::Return(Some(expr), _) | Stmt::TailCall(expr, _) => walk_expr(expr, set),
         Stmt::Return(None, _) => {}
         Stmt::ExprStmt(expr, _)
         | Stmt::GotoAddress(expr, _)

@@ -512,6 +512,7 @@ mod tests {
             results: vec![EffOperand::Class(ClassId(2)); results],
             conv: CallConv::SysV,
             variadic: false,
+            must_tail: false,
             line: Line::NONE,
         }
     }

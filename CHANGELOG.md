@@ -9,6 +9,8 @@
   `BLITZ_CPU` sets it for a whole test run.
 - With SSE4.1 (`x86-64-v2`, `-msse4.1`), vectorized loops use `pminsd`, `pmaxsd` and their kin, and `pmulld`.
 - With AVX2 (`x86-64-v3`, `-mavx2`), loops are done in vectors of 32 bytes, and `Type::V256` is a type.
+- `FunctionBuilder::tail_call` and `tail_call_value` end a block with a call that is a jump at every level, stack arguments
+  included, or fail to compile. `EffectfulOp::Call` has the field `must_tail`. tinyc has `__attribute__((musttail))`.
 
 ### Changed
 

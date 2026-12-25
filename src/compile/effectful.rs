@@ -13,7 +13,7 @@ use crate::regalloc::interference::op_clobbers;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{
     ArgLoc, ArgSrc, CALLEE_GPR, CopyStep, SCRATCH_GPR, STACK_ALIGN, return_regs,
-    sequentialize_copies, setup_call_args,
+    sequentialize_copies, setup_call_args, stack_args_over_own,
 };
 use crate::x86::addr::Addr;
 use crate::x86::inst::{AluOp, MachInst, OpSize, Operand};
@@ -432,6 +432,12 @@ impl Site<'_> {
                 return Ok(insts);
             }
             Some(TailCall::Other) => {
+                insts.extend(stack_args_over_own(
+                    *conv,
+                    arg_tys,
+                    self.ctx.frame,
+                    SCRATCH_GPR,
+                ));
                 insts.push(match target {
                     CallTarget::Symbol(name) => MachInst::TailCallDirect {
                         target: name.clone(),

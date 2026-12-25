@@ -814,6 +814,7 @@ mod tests {
                 results: vec![],
                 conv: CallConv::SysV,
                 variadic: false,
+                must_tail: false,
                 line: Line::NONE
             }),
             3,
@@ -883,6 +884,7 @@ mod tests {
                 results: vec![],
                 conv: CallConv::SysV,
                 variadic: false,
+                must_tail: false,
                 line: Line::NONE,
             }],
         );
@@ -911,6 +913,7 @@ mod tests {
                 results: vec![committed(2)],
                 conv: CallConv::SysV,
                 variadic: false,
+                must_tail: false,
                 line: Line::NONE,
             }],
         );
