@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-25)
+
+Compiles Lua, zlib and stb_image. A `switch` can go through a jump table, functions and variables can be local to their
+object file, and large functions compile many times faster. Code with many values in use across calls is faster too: Lua
+takes 21% fewer cycles.
 
 ### Breaking
 
