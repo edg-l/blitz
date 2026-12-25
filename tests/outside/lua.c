@@ -2,8 +2,6 @@
 #define MAKE_LIB
 #define LUA_CORE
 #define LUA_LIB
-// The interpreter loop is a `switch`, not gcc's `goto` to a computed label.
-#define LUA_USE_JUMPTABLE 0
 #include "lua/luaconf.h"
 // The original has a `long double`, which tinyc does not.
 #undef LUAI_MAXALIGN

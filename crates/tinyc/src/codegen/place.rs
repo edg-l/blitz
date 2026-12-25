@@ -193,7 +193,6 @@ impl<'b> FnCtx<'b> {
     /// else is loaded.
     pub(super) fn load_place(&mut self, place: Place) -> (Value, CType) {
         match place {
-            Place::Local(var, ty) => (self.builder.use_var(var), ty),
             Place::Memory(addr, ty, _) if ty.is_array() || ty.is_function() => (addr, ty.decay()),
             Place::Memory(addr, ty, _) if ty.is_struct() => (addr, ty),
             place => self.read_value(&place),
@@ -218,6 +217,12 @@ impl<'b> FnCtx<'b> {
     /// The current value of a scalar place, in the place's type.
     pub(super) fn read_scalar(&mut self, place: &Place) -> Value {
         match place {
+            Place::Local(var, ty) if ty.is_wide() => {
+                let halves = [*var, self.high_halves[var]];
+                let halves = halves.map(|var| self.builder.use_var(var));
+                self.wide(halves)
+            }
+            Place::Memory(addr, ty, _) if ty.is_wide() => self.load_wide(*addr),
             Place::Local(var, _) => self.builder.use_var(*var),
             Place::Memory(addr, ty, None) => self.builder.load(*addr, scalar_type(ty)),
             Place::Memory(addr, ty, Some(within)) => {
@@ -322,6 +327,12 @@ impl<'b> FnCtx<'b> {
     pub(super) fn store_place(&mut self, place: &Place, val: Value) -> Value {
         match place {
             Place::Bits(field) => return self.store_bits(field, val),
+            Place::Local(var, ty) if ty.is_wide() => {
+                let [low, high] = self.halves_of(val);
+                self.builder.def_var(*var, low);
+                self.builder.def_var(self.high_halves[var], high);
+            }
+            Place::Memory(addr, ty, _) if ty.is_wide() => self.store_wide(*addr, val),
             Place::Local(var, _) => self.builder.def_var(*var, val),
             Place::Memory(addr, ..) => self.builder.store(*addr, val),
             Place::Volatile(addr, ty) => {
@@ -350,6 +361,25 @@ impl<'b> FnCtx<'b> {
             None => Place::memory(addr, &item.ty),
         };
         self.assign(&place, val, from);
+    }
+
+    /// Gives the local variable `name`, which is in registers, the value `val`.
+    pub(super) fn set_local(&mut self, name: &str, val: Value) {
+        let place = Place::Local(self.locals[name], self.local_types[name].clone());
+        self.store_place(&place, val);
+    }
+
+    /// Makes `name` a local variable in registers.
+    pub(super) fn declare_local(&mut self, name: &str, ty: &CType) {
+        let var = if ty.is_wide() {
+            let [low, high] = [(); 2].map(|()| self.builder.declare_var(Type::I64));
+            self.high_halves.insert(low, high);
+            low
+        } else {
+            self.builder.declare_var(scalar_type(ty))
+        };
+        self.locals.insert(name.to_string(), var);
+        self.local_types.insert(name.to_string(), ty.clone());
     }
 
     /// Loads the scalar object of type `ty` at `addr`.

@@ -139,6 +139,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Exempting the rematerializable classes from the placement threshold](#exempting-the-rematerializable-classes-from-the-placement-threshold)
 - [The last capacity failure](#the-last-capacity-failure)
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
+- [A register parameter held until the last parameter was loaded](#a-register-parameter-held-until-the-last-parameter-was-loaded)
 - [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
 - [Everything was live at a `ret`](#everything-was-live-at-a-ret)
 - [The call-crossing budget counts the registers the allocator has](#the-call-crossing-budget-counts-the-registers-the-allocator-has)
@@ -1164,6 +1165,16 @@ loop reads cross the most calls. Counting the store with the reads, or crossings
 each block's frequency from the CFG (Wu and Larus: equal branches, a loop stayed in 7 times out of 8) mends that, and made
 Lua 10% slower (60.1M) and the stack accesses of 748 test programs 0.5% more. It moved three of the five values picked at the
 first call, and which of those a script reads depends on the script. A profile would settle it. A guess does not.
+
+## A register parameter held until the last parameter was loaded
+
+The interference graph gave each parameter that arrives in a register an edge to everything named up to the block's last
+parameter marker. The markers of stack parameters are loads and stand behind it, so six register parameters interfered with
+all of them, stored already or not. With 10 loads whose values live on, that is a clique of 16 for 15 registers, at a real peak
+of 9: the splitter stored the first parameter again and again, over 50 times, and `-O1` gave up. A parameter now interferes with what is named
+up to its own marker, and from there on its liveness says the rest. `fifteen_int_params.c`: 193 instructions to 134,
+61 spills to 11, 10 reloads to 2. Of 40 kernels none changed. Found by passing 128-bit integers in `gen_abi.py`, which puts
+more words on the stack than 25 parameters of any other kind.
 
 ## Slot routing ranked by cost, not by count
 

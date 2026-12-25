@@ -92,6 +92,11 @@ fn overflow_builtin(name: &str) -> Option<(Arith, Option<CType>)> {
     Some((op, Some(ty)))
 }
 
+/// Whether the overflow built-ins take operands of type `ty` and results of it.
+fn is_narrow(ty: &CType) -> bool {
+    ty.is_integer() && !ty.is_wide()
+}
+
 /// Whether `name` allocates on the stack. gcc takes both names, whether declared or not.
 fn is_alloca(name: &str) -> bool {
     matches!(name, "alloca" | "__builtin_alloca")
@@ -236,15 +241,23 @@ impl FnCtx<'_> {
         for arg in &args[..2] {
             let (value, from) = self.compile_expr(arg)?;
             let to = ty.clone().unwrap_or_else(|| from.clone());
-            if !from.is_integer() {
-                return Err(err(arg.span, "an integer has to be here"));
+            if !is_narrow(&from) {
+                return Err(err(
+                    arg.span,
+                    "an integer of 64 bits at most has to be here",
+                ));
             }
             operands.push((self.emit_convert(value, &from, &to), to));
         }
         let (address, pointer) = self.compile_expr(&args[2])?;
         let target = match &pointer {
-            CType::Ptr(target) if target.unqualified().is_integer() => target.unqualified(),
-            _ => return Err(err(span, "the result needs a pointer to an integer")),
+            CType::Ptr(target) if is_narrow(target.unqualified()) => target.unqualified(),
+            _ => {
+                return Err(err(
+                    span,
+                    "the result needs a pointer to an integer of 64 bits at most",
+                ));
+            }
         };
         let (a, a_ty) = operands[0].clone();
         let (b, b_ty) = operands[1].clone();
@@ -296,7 +309,7 @@ impl FnCtx<'_> {
     }
 
     /// The low and the high half of `value`, extended to 128 bits.
-    fn widen(&mut self, value: Value, ty: &CType) -> [Value; 2] {
+    pub(super) fn widen(&mut self, value: Value, ty: &CType) -> [Value; 2] {
         let low = self.emit_convert(value, ty, &CType::Long);
         let high = if ty.is_signed() {
             let sign = self.builder.iconst(63, Type::I64);

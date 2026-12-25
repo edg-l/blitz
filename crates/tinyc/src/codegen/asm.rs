@@ -207,7 +207,7 @@ fn register_size(ty: &CType) -> Result<usize, String> {
 /// The value of a constant written as a number, negated or not.
 fn constant(expr: &SpannedExpr) -> Option<i64> {
     match &expr.expr {
-        Expr::IntLit(constant) => Some(constant.bits),
+        Expr::IntLit(constant) => Some(constant.bits as i64),
         Expr::UnaryOp {
             op: UnaryOp::Neg,
             expr,

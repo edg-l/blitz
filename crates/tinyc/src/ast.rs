@@ -18,6 +18,9 @@ pub enum CType {
     UShort, // u16
     UInt,   // u32
     ULong,  // u64
+    /// `__int128`.
+    Int128,
+    UInt128,
     Float,  // f32
     Double, // f64
     Ptr(Box<CType>),
@@ -63,6 +66,7 @@ impl CType {
             CType::Float => Some(Type::F32),
             CType::Double => Some(Type::F64),
             CType::Ptr(_) => Some(Type::I64),
+            CType::Int128 | CType::UInt128 => None,
             CType::Struct(_) => None,
             CType::Array(_, _) | CType::Function(_) => None,
         }
@@ -76,6 +80,7 @@ impl CType {
             CType::Short | CType::UShort => 16,
             CType::Int | CType::UInt | CType::Float => 32,
             CType::Long | CType::ULong | CType::Double | CType::Ptr(_) => 64,
+            CType::Int128 | CType::UInt128 => 128,
             CType::Struct(_) => panic!("use StructRegistry::byte_size()"),
             CType::Array(_, _) => panic!("use array_total_byte_size()"),
             CType::Function(_) => panic!("a function has no size"),
@@ -94,12 +99,25 @@ impl CType {
     pub fn is_unsigned(&self) -> bool {
         matches!(
             self,
-            CType::UChar | CType::UShort | CType::UInt | CType::ULong | CType::Ptr(_)
+            CType::UChar
+                | CType::UShort
+                | CType::UInt
+                | CType::ULong
+                | CType::UInt128
+                | CType::Ptr(_)
         )
     }
 
     pub fn is_signed(&self) -> bool {
-        matches!(self, CType::Char | CType::Short | CType::Int | CType::Long)
+        matches!(
+            self,
+            CType::Char | CType::Short | CType::Int | CType::Long | CType::Int128
+        )
+    }
+
+    /// Whether it has 128 bits, more than the IR has integers of.
+    pub fn is_wide(&self) -> bool {
+        matches!(self, CType::Int128 | CType::UInt128)
     }
 
     pub fn is_float(&self) -> bool {
@@ -201,7 +219,8 @@ impl CType {
             CType::Short | CType::UShort => 2,
             CType::Int | CType::UInt => 3,
             CType::Long | CType::ULong => 4,
-            CType::Ptr(_) => 5,
+            CType::Int128 | CType::UInt128 => 5,
+            CType::Ptr(_) => 6,
             CType::Float => panic!("rank() called on float type"),
             CType::Double => panic!("rank() called on double type"),
             CType::Struct(_) => panic!("rank() called on struct type"),
@@ -272,19 +291,19 @@ impl CType {
 
 /// An integer constant and the type C gives it.
 ///
-/// `bits` is the value as the type's bits, sign-extended to 64 when the type is
+/// `bits` is the value as the type's bits, sign-extended to 128 when the type is
 /// signed and zero-extended when it is not: `0xFFFFFFFFu` is `UInt` with bits
 /// `0xFFFF_FFFF`, `'\x80'` is `Int` with bits `-128`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntConst {
-    pub bits: i64,
+    pub bits: i128,
     pub ty: CType,
 }
 
 impl IntConst {
     pub fn int(value: i32) -> Self {
         Self {
-            bits: i64::from(value),
+            bits: value.into(),
             ty: CType::Int,
         }
     }
@@ -312,7 +331,7 @@ impl IntConst {
         };
         let ty = candidates.into_iter().find(fits)?;
         Some(Self {
-            bits: value as i64,
+            bits: value.into(),
             ty,
         })
     }

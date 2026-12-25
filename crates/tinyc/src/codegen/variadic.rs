@@ -11,6 +11,7 @@ use crate::error::TinyErr;
 use crate::lexer::Span;
 
 use super::convention::{Convention, INT_REGS, Part, SSE_REGS, parts_of};
+use super::int128::wide_parts;
 use super::{FnCtx, err};
 
 /// The struct a `va_list` is an array of one of.
@@ -134,6 +135,8 @@ impl FnCtx<'_> {
         let parts = if ty.is_struct() {
             self.struct_registry.check_complete(ty, span)?;
             parts_of(ty, CallConv::SysV, self.struct_registry)
+        } else if ty.is_wide() {
+            Some(wide_parts())
         } else {
             let passed_as_is = !ty.is_array() && *ty != CType::Float && ty.promoted() == *ty;
             let Some(scalar) = ty.to_ir_type().filter(|_| passed_as_is) else {
@@ -147,6 +150,7 @@ impl FnCtx<'_> {
             _ => self.next_on_stack(list, ty),
         };
         let value = match ty.to_ir_type() {
+            None if ty.is_wide() => self.load_wide(address),
             Some(scalar) if !ty.is_struct() => self.builder.load(address, scalar),
             // The value of a struct is its address.
             _ => address,
@@ -231,7 +235,12 @@ impl FnCtx<'_> {
     /// The address of the next argument on the stack.
     fn next_on_stack(&mut self, list: Value, ty: &CType) -> Value {
         let bytes = self.struct_registry.size_of(ty).next_multiple_of(8);
-        let address = self.load_at(list, OVERFLOW_AREA, Type::I64);
+        let mut address = self.load_at(list, OVERFLOW_AREA, Type::I64);
+        if self.struct_registry.alignment_of(ty) > 8 {
+            let above = self.at(address, 15);
+            let mask = self.builder.iconst(-16, Type::I64);
+            address = self.builder.and(above, mask);
+        }
         let next = self.at(address, bytes);
         self.store_at(list, OVERFLOW_AREA, next);
         address

@@ -9,6 +9,7 @@ use crate::error::TinyErr;
 use crate::layout::StructRegistry;
 use crate::lexer::Span;
 
+use super::int128::wide_parts;
 use super::structs::emit_struct_copy;
 use super::{FnCtx, err};
 
@@ -34,6 +35,15 @@ impl Part {
             ty,
         }
     }
+
+    /// The eight bytes at `offset`.
+    pub(super) fn word(offset: u32) -> Self {
+        Part {
+            offset,
+            bytes: 8,
+            ty: Type::I64,
+        }
+    }
 }
 
 /// How an argument is passed.
@@ -45,6 +55,9 @@ pub(super) enum Passing {
     /// A copy of a struct on the stack, of its size in whole eightbytes.
     OnStack {
         bytes: u32,
+        /// Eight bytes are left empty before it, which make it start at a multiple of 16
+        /// (System V AMD64 ABI, section 3.2.3). They are passed as a copy of their own.
+        padded: bool,
     },
     /// The address of a copy the caller made, which is the callee's to change.
     ByAddress,
@@ -84,12 +97,18 @@ impl Convention {
             }
         }
         let conv = function.conv;
+        let mut types = args.iter().chain([&function.ret]);
+        if conv != CallConv::SysV && types.any(CType::is_wide) {
+            let msg = "__int128 is passed by the System V convention only";
+            return Err(err(span, msg));
+        }
         let returning = match &function.ret {
             CType::Void => Returning::Nothing,
             ty if ty.is_struct() => match parts_of(ty, conv, structs) {
                 Some(parts) => Returning::Parts(parts),
                 None => Returning::ByAddress,
             },
+            ty if ty.is_wide() => Returning::Parts(wide_parts()),
             ty => Returning::Scalar(scalar(ty)),
         };
         let (mut ints, mut floats) = (0, 0);
@@ -106,13 +125,21 @@ impl Convention {
             }
             fits
         };
+        // Where the next argument on the stack goes.
+        let mut stack = 0;
         let params = args.iter().map(|ty| {
-            if !ty.is_struct() {
+            if !ty.is_struct() && !ty.is_wide() {
                 let ty = scalar(ty);
-                take(&[&ty]);
+                if !take(&[&ty]) {
+                    stack += 8;
+                }
                 return Passing::Scalar(ty);
             }
-            let parts = parts_of(ty, conv, structs);
+            let parts = if ty.is_wide() {
+                Some(wide_parts())
+            } else {
+                parts_of(ty, conv, structs)
+            };
             if conv == CallConv::Win64 {
                 return parts.map_or(Passing::ByAddress, Passing::Parts);
             }
@@ -122,9 +149,12 @@ impl Convention {
                 Some(parts) if take(&parts.iter().map(|part| &part.ty).collect::<Vec<_>>()) => {
                     Passing::Parts(parts)
                 }
-                _ => Passing::OnStack {
-                    bytes: structs.size_of(ty).next_multiple_of(8),
-                },
+                _ => {
+                    let bytes = structs.size_of(ty).next_multiple_of(8);
+                    let padded = structs.alignment_of(ty) > 8 && stack % 16 != 0;
+                    stack += bytes + if padded { 8 } else { 0 };
+                    Passing::OnStack { bytes, padded }
+                }
             }
         });
         let params = params.collect();
@@ -145,7 +175,10 @@ impl Convention {
                 Passing::Parts(parts) => {
                     types.extend(parts.iter().map(|part| ArgType::Value(part.ty.clone())));
                 }
-                Passing::OnStack { bytes } => types.push(ArgType::Copy { bytes: *bytes }),
+                Passing::OnStack { bytes, padded } => {
+                    types.extend(padded.then_some(ArgType::Copy { bytes: 8 }));
+                    types.push(ArgType::Copy { bytes: *bytes });
+                }
                 Passing::ByAddress => types.push(Type::I64.into()),
             }
         }
@@ -217,6 +250,7 @@ fn find_integers(ty: &CType, offset: u32, structs: &StructRegistry, found: &mut 
             }
         }
         ty if ty.is_float() => {}
+        ty if ty.is_wide() => *found = [true; 2],
         _ => found[offset as usize / 8] = true,
     }
 }
@@ -294,7 +328,12 @@ impl FnCtx<'_> {
             Passing::Parts(parts) => {
                 args.extend(self.load_parts(addr, parts).into_iter().map(Arg::Value));
             }
-            Passing::OnStack { bytes } => {
+            Passing::OnStack { bytes, padded } => {
+                if *padded {
+                    // What is in the empty bytes does not matter.
+                    let address = addr;
+                    args.push(Arg::CopyOf { address, bytes: 8 });
+                }
                 // The call copies whole eightbytes, which can be more than the object has.
                 let address = if *bytes == size {
                     addr
@@ -336,6 +375,10 @@ impl FnCtx<'_> {
             Returning::Scalar(_) => {
                 let converted = self.emit_convert(value, ty, &expected);
                 self.builder.ret(Some(converted));
+            }
+            Returning::Parts(_) if expected.is_wide() => {
+                let converted = self.emit_convert(value, ty, &expected);
+                self.builder.ret_values(&self.halves_of(converted));
             }
             Returning::Parts(parts) => {
                 let values = self.load_parts(value, &parts);

@@ -83,8 +83,15 @@ come first, then speed, then what waits for a use.
   others to a slot). `Instruction` has the eight instructions the kernel uses; one more is a line in
   `src/ir/instruction.rs`. `syscall` entries and thread switches are machine code.
 
-4. **Thread-local variables: what is left.** `thread_local_addr` has the two models a program
-  needs. The two for shared libraries need position-independent code first.
+4. **Extensions of C and the IR: what is left**, each only when a program needs it.
+  - Every `goto *` of a function goes through one jump. A copy of it at the end of each block would give the
+    branch predictor one history per step of an interpreter. *First*: time Lua, whose loop uses it, both ways by hand.
+  - `a + b` of two registers' width computes its low half twice, by `lea` for the value and by `add` for the carry, when an
+    operand is not dead. *First*: find why the pair's first result is not used for the sum in `tests/lit/arithmetic/int128.c`'s `add`.
+  - Guaranteed tail calls, code straight into memory and landing pads for exceptions are not in the IR.
+  - Thread-local variables of a library are found by a call each time. The descriptors (`-mtls-dialect=gnu2`) are cheaper.
+  - tinyc: `__int128` with `ms_abi`, `volatile`, in a bit-field, in a `switch` or in the overflow built-ins; an array of variable
+    length as a `typedef`, behind a pointer, or varying in more than its first dimension.
 
 ### Speed
 
@@ -115,8 +122,7 @@ where one target and one e-graph can do what gcc and clang do not.
 
 7. **Programs that are not ours.** `tests/run_outside.sh` checks what 21 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
-  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. tinyc has no `goto` to a
-  computed label. Lua's interpreter loop uses it in other compilers.
+  enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own.
   **Lua is 1.3 times slower than gcc's** (55M cycles against 43M, 259M instructions against 202M;
   `~/.cache/blitz-perf/lua-switch/`). The block every Lua instruction runs is as short as gcc's. What is left is in the
   cases: `luaV_execute` still has a frame of 1144 bytes where gcc's is 136. *First*: count cycles by case, and hand-edit
@@ -239,8 +245,7 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   more remat shapes, per-parameter precoloring in blocks that call.
 - Branch layout beyond loops: a diamond's arms are ordered by RPO position.
 - A `subsume` marker so an isel rule's result replaces the generic node.
-- `bt`, `popcnt`, `bswap`, BMI and carry chains: no idiom in C reaches them, so each needs a
-  tinyc builtin, as the bit scans have, and BMI a CPU feature setting.
+- `bt`, `popcnt` and BMI: `popcnt` and BMI need a CPU feature setting.
 - A bit scan whose result is returned is computed in one register and copied to `rax`.
 - Correctness: an audit for facts derived in two places; `gen_c.py` generating structs, which would also let the corpus price
   offset-aware alias analysis.

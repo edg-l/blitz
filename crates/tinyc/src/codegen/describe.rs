@@ -40,6 +40,8 @@ impl SourceTypes {
             CType::UShort => ("unsigned short", Encoding::Unsigned),
             CType::UInt => ("unsigned int", Encoding::Unsigned),
             CType::ULong => ("unsigned long", Encoding::Unsigned),
+            CType::Int128 => ("__int128", Encoding::Signed),
+            CType::UInt128 => ("unsigned __int128", Encoding::Unsigned),
             CType::Float => ("float", Encoding::Float),
             CType::Double => ("double", Encoding::Float),
             CType::Ptr(target) => {

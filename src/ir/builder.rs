@@ -721,8 +721,8 @@ impl FunctionBuilder {
     // ── Arithmetic that can overflow ──────────────────────────────────────────
 
     /// `a op b`, and flags under which a condition holds exactly when the result did not fit
-    /// its type, read as signed or as unsigned. Give both to [`Self::branch`] or
-    /// [`Self::select`].
+    /// its type, read as signed or as unsigned. Give both to
+    /// [`Self::select`]. A branch on a selected 1 or 0 reads the flags themselves.
     pub fn overflowing(
         &mut self,
         op: Arith,

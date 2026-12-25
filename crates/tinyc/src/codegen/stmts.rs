@@ -90,7 +90,28 @@ impl FnCtx<'_> {
             self.result_address = Some(next());
         }
         for ((ty, name), passing) in params.iter().zip(&convention.params) {
+            if let Passing::OnStack { padded: true, .. } = passing {
+                next();
+            }
             match passing {
+                passing if ty.is_wide() => {
+                    let value = match passing {
+                        Passing::Parts(_) => {
+                            let halves = [next(), next()];
+                            self.wide(halves)
+                        }
+                        _ => self.load_wide(next()),
+                    };
+                    if self.lives_in_memory(name) {
+                        let slot = self.builder.create_stack_slot(16, 16);
+                        let addr = self.builder.stack_addr(slot);
+                        self.store_wide(addr, value);
+                        self.bind_slot(name, ty, slot, true);
+                    } else {
+                        self.declare_local(name, ty);
+                        self.set_local(name, value);
+                    }
+                }
                 Passing::Scalar(_) if self.lives_in_memory(name) => {
                     let slot = self.builder.create_stack_slot(ty.bit_width() / 8, 8);
                     let addr = self.builder.stack_addr(slot);

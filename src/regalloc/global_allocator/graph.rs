@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::barrier::terminator_uses;
-use crate::egraph::extract::VReg;
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::regalloc::coloring::RegisterFile;
 use crate::regalloc::global_liveness::compute_global_liveness_excluding;
@@ -164,9 +163,10 @@ fn kept_out_at(
 /// copies on the edge wrote a block parameter, and the caller a function
 /// parameter. The marker only names the value, and the scheduler puts it wherever
 /// the dependence order allows. So the parameters interfere with each other, used
-/// or not, and with everything the block names up to its last marker. A value that
-/// lives and dies ahead of a marker would otherwise look free to take that
-/// parameter's register, and overwrite it.
+/// or not, and each with everything the block names up to its own marker. A value
+/// that lives and dies ahead of a marker would otherwise look free to take that
+/// parameter's register, and overwrite it. From its marker on, a parameter's
+/// liveness says what it interferes with.
 fn add_param_interferences(
     graph: &mut InterferenceGraph,
     sched: &[ScheduledInst],
@@ -186,20 +186,17 @@ fn add_param_interferences(
     }
     graph.add_clique(&params);
 
-    let Some(last_marker) = sched.iter().rposition(|inst| inst.op.is_param_marker()) else {
-        return;
-    };
-    let named: BTreeSet<VReg> = sched[..=last_marker]
-        .iter()
-        .flat_map(|inst| {
-            let defines = !resident(inst) && !inst.op.has_no_result();
-            let dst = defines.then_some(inst.dst);
-            dst.into_iter().chain(inst.operands.iter().copied())
-        })
-        .collect();
-    for param in &params {
-        for other in &named {
-            graph.add_edge_in_class(param, other.0 as usize);
+    let mut named = BTreeSet::new();
+    for inst in sched {
+        let dst = inst.dst.0 as usize;
+        if inst.op.is_param_marker() && params.contains(dst) {
+            for &other in &named {
+                graph.add_edge_in_class(dst, other);
+            }
         }
+        if !resident(inst) && !inst.op.has_no_result() {
+            named.insert(dst);
+        }
+        named.extend(inst.operands.iter().map(|operand| operand.0 as usize));
     }
 }

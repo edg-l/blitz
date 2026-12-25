@@ -53,7 +53,7 @@ const SEQ_CST: i64 = 5;
 /// taken for the strongest, as gcc does.
 fn memory_order(arg: &SpannedExpr) -> i64 {
     match &arg.expr {
-        Expr::IntLit(order) => order.bits,
+        Expr::IntLit(order) => order.bits as i64,
         _ => SEQ_CST,
     }
 }
@@ -166,10 +166,12 @@ impl FnCtx<'_> {
             CType::Ptr(inner) => inner.unqualified().clone(),
             _ => CType::Void,
         };
-        if !ty.is_integer() && !ty.is_pointer() {
+        if (!ty.is_integer() || ty.is_wide()) && !ty.is_pointer() {
             return Err(err(
                 arg.span,
-                format!("expected a pointer to an integer or a pointer, got {ptr_ty:?}"),
+                format!(
+                    "expected a pointer to an integer of 64 bits at most or a pointer, got {ptr_ty:?}"
+                ),
             ));
         }
         Ok((addr, ty))

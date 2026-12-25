@@ -28,6 +28,7 @@ pub(crate) mod builtins;
 mod convention;
 mod describe;
 mod instructions;
+mod int128;
 use convention::Returning;
 use describe::SourceTypes;
 use variadic::Unnamed;
@@ -388,6 +389,10 @@ pub(super) struct FnCtx<'b> {
     pub(super) jumps: &'b Jumps,
     /// The block that jumps to a label by its number, and the variable with that.
     dispatch: Option<(BlockId, Variable)>,
+    /// The halves of the 128-bit integers, by the values that stand for them.
+    halves: HashMap<Value, [Value; 2]>,
+    /// The variable with the high half of each local that is one, by that with the low half.
+    high_halves: HashMap<Variable, Variable>,
     /// Where the stack ended before each array of variable length that is in scope.
     pub(super) varying: Vec<Variable>,
     pub(super) strings: &'b mut StringPool,
@@ -435,6 +440,8 @@ impl<'b> FnCtx<'b> {
             entry,
             jumps,
             dispatch: None,
+            halves: HashMap::new(),
+            high_halves: HashMap::new(),
             varying: Vec::new(),
             strings,
             source_types: None,
@@ -477,6 +484,9 @@ impl<'b> FnCtx<'b> {
         }
         if from.is_struct() || to.is_struct() {
             panic!("emit_convert() called with struct type");
+        }
+        if from.is_wide() || to.is_wide() {
+            return self.convert_wide(val, from, to);
         }
 
         // Pointer <-> float: compile error (caught at codegen level).

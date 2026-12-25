@@ -117,7 +117,7 @@ impl Parser {
             varying_length: None,
             program: Program::default(),
         };
-        parser.declare_va_list()?;
+        parser.declare_builtin_types()?;
         while !parser.at(Token::Eof) {
             if !parser.eat(Token::Semi) {
                 parser.parse_external_declaration()?;
@@ -126,8 +126,9 @@ impl Parser {
         Ok(parser.program)
     }
 
-    /// Declares `__builtin_va_list` as section 3.5.7 of the System V AMD64 ABI does.
-    fn declare_va_list(&mut self) -> Result<(), TinyErr> {
+    /// Declares the types that are built in: `__builtin_va_list` as section 3.5.7 of the System V
+    /// AMD64 ABI does, and the other names of `__int128`.
+    fn declare_builtin_types(&mut self) -> Result<(), TinyErr> {
         let address = || CType::Ptr(Box::new(CType::Void));
         let member = |name: &str, ty| MemberDecl {
             name: name.to_string(),
@@ -145,6 +146,8 @@ impl Parser {
         structs.define(VA_LIST_TAG, members, RecordKind::default(), span)?;
         let list = CType::Array(Box::new(CType::Struct(VA_LIST_TAG.to_string())), 1);
         self.declare("__builtin_va_list", Meaning::Type(list));
+        self.declare("__int128_t", Meaning::Type(CType::Int128));
+        self.declare("__uint128_t", Meaning::Type(CType::UInt128));
         Ok(())
     }
 

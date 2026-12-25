@@ -122,10 +122,16 @@ STRUCTS = {
     "unaligned": ("char a; int b; short c;", ["a", "b", "c"]),
     "trimmed": ("long a; int b;", ["a", "b"]),
 }
+# These hold an integer of 128 bits, which starts at a multiple of 16 on the stack.
+WIDE_STRUCTS = {
+    "alone": ("__int128 a;", ["a"]),
+    "beside": ("char a; __int128 b;", ["a", "b"]),
+}
+WIDE_ROW = ["int", "__int128", "struct alone", "double", "struct beside", "int", "__int128", "struct trimmed", "struct big"]
 WITHOUT_PADDING = ("unaligned", "trimmed")
 
 # A kind of structs is where in the row of types its parameters start.
-STRUCT_KINDS = {"structs0": 0, "structs1": 5, "structs2": 10}
+STRUCT_KINDS = {"structs0": 0, "structs1": 5, "structs2": 10, "wide0": 0, "wide1": 4}
 KINDS = ("int", "double", "mixed", *STRUCT_KINDS)
 VARIANTS = ("leaf", "call", "busy", "dots")
 CONVENTIONS = {"": "", "_ms": "ms_abi"}
@@ -140,11 +146,17 @@ HELD_INTS = 6
 HELD_DOUBLES = 8
 
 
+def is_wide(kind):
+    return kind.startswith("wide")
+
+
 def param_types(kind, n):
     if kind == "int":
         return ["int"] * n
     if kind == "double":
         return ["double"] * n
+    if is_wide(kind):
+        return [WIDE_ROW[(STRUCT_KINDS[kind] + 2 * n + i) % len(WIDE_ROW)] for i in range(n)]
     if kind in STRUCT_KINDS:
         row = [f"struct {name}" for name in STRUCTS]
         row[4:4], row[9:9] = ["int"], ["double"]
@@ -161,13 +173,15 @@ def signature(kind, n, variant):
 
 
 def result_type(kind, n):
+    if is_wide(kind):
+        return ["__int128", "struct alone", "struct beside"][(STRUCT_KINDS[kind] + n) % 3]
     names = list(STRUCTS)
     return f"struct {names[(STRUCT_KINDS[kind] + n) % len(names)]}" if kind in STRUCT_KINDS else "int"
 
 
 def members(ty, i):
     """The members of parameter `i` of the struct type `ty`, and the value of each."""
-    names = STRUCTS[ty.removeprefix("struct ")][1]
+    names = (STRUCTS | WIDE_STRUCTS)[ty.removeprefix("struct ")][1]
     return [(name, 1 + (5 * i + k) % 120) for k, name in enumerate(names)]
 
 
@@ -189,12 +203,13 @@ def definitions(kind):
     if kind not in STRUCT_KINDS:
         return []
     marks = {name: " __attribute__((packed))" for name in WITHOUT_PADDING}
-    return [f"struct {name} {{ {body} }}{marks.get(name, '')};" for name, body in order_structs()]
+    return [f"struct {name} {{ {body} }}{marks.get(name, '')};" for name, body in order_structs(kind)]
 
 
-def order_structs():
+def order_structs(kind):
     """The structs and their members, a nested one after those it holds."""
-    bodies = [(name, body) for name, (body, _) in STRUCTS.items()]
+    structs = STRUCTS | WIDE_STRUCTS if is_wide(kind) else STRUCTS
+    bodies = [(name, body) for name, (body, _) in structs.items()]
     return sorted(bodies, key=lambda item: "struct " in item[1])
 
 
@@ -203,6 +218,8 @@ RESULT = 77
 
 
 def literal(ty, i):
+    if ty == "__int128":
+        return f"((__int128){abs(dbl_value(i))} << 64 | {int_value(i)})"
     return f"{int_value(i)}" if ty == "int" else f"{float(dbl_value(i)):.1f}"
 
 
@@ -346,8 +363,11 @@ def caller_source(kind, n, variant, convention, way):
         lines += ["    int wrong = 0;", f"    {ret} r = {call};"]
         lines += ["    if (probe_lost != 0) { return probe_lost; }"]
         lines += ["    if (wrong != 0) { return wrong; }"]
-        for k, (m, v) in enumerate(members(ret, RESULT)):
-            lines.append(f"    if (r.{m} != {v}) {{ return {400 + k}; }}")
+        if ret.startswith("struct "):
+            for k, (m, v) in enumerate(members(ret, RESULT)):
+                lines.append(f"    if (r.{m} != {v}) {{ return {400 + k}; }}")
+        else:
+            lines.append(f"    if ({differs(ret, 'r', RESULT)}) {{ return 400; }}")
         for i, ty in enumerate(tys):
             lines.append(f"    if ({differs(ty, f'v{i}', i)}) {{ return {500 + i}; }}")
     else:
@@ -439,6 +459,9 @@ def main():
             for variant, suffix, way in itertools.product(VARIANTS, CONVENTIONS, WAYS):
                 # It needs a parameter with a name.
                 if variant == "dots" and (suffix or n == 0 and kind not in STRUCT_KINDS):
+                    continue
+                # tinyc passes 128 bits by the System V convention only.
+                if is_wide(kind) and suffix:
                     continue
                 if way == "_again" and not is_repeatable(kind, n, variant):
                     continue

@@ -33,7 +33,8 @@ pub fn link(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Result
         for obj in obj_paths {
             cmd.arg(obj);
         }
-        cmd.arg("-lc").arg(&crt.crtn).arg("-o").arg(output_path);
+        cmd.arg("-lc").args(find_libgcc());
+        cmd.arg(&crt.crtn).arg("-o").arg(output_path);
 
         match cmd.status() {
             Ok(s) if s.success() => return Ok(()),
@@ -72,6 +73,22 @@ fn link_with_cc(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Re
     } else {
         Err("linker failed".to_string())
     }
+}
+
+/// The library with the functions that 128-bit division and its conversions call. Without it only
+/// the programs that use them fail to link here.
+fn find_libgcc() -> Option<PathBuf> {
+    let targets = [
+        "x86_64-linux-gnu",
+        "x86_64-pc-linux-gnu",
+        "x86_64-redhat-linux",
+    ];
+    targets
+        .iter()
+        .filter_map(|target| Path::new("/usr/lib/gcc").join(target).read_dir().ok())
+        .flatten()
+        .filter_map(|version| Some(version.ok()?.path().join("libgcc.a")))
+        .find(|library| library.exists())
 }
 
 struct CrtPaths {

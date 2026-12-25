@@ -232,7 +232,7 @@ Source (C via tinyc)
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
 - `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
 - `src/verify.rs` -- IR and machine-level verification (`BLITZ_VERIFY`); see Verification below
-- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR). `parser/` keeps the scopes, since what a name means decides how C parses, and `typing.rs` gives an expression's type without compiling it, for `sizeof`. `layout.rs` places the members of structs and unions, `constant.rs` evaluates constant expressions and `initializer.rs` says which value of an initializer goes where, which `codegen/initialize.rs` stores or puts in a global. `codegen/convention.rs` says how each convention passes and returns a type, structs among them, and `codegen/variadic.rs` finds the arguments behind `...`. `codegen/switch.rs` has `switch`, labels and `goto`. `codegen/instructions.rs` has the functions that are one instruction, `asm.rs` has the constraints and operands of `asm` statements, `assembler.rs` runs `as` on the text
+- `crates/tinyc/` -- Tiny C frontend (subset of C -> Blitz IR). `parser/` keeps the scopes, since what a name means decides how C parses, and `typing.rs` gives an expression's type without compiling it, for `sizeof`. `layout.rs` places the members of structs and unions, `constant.rs` evaluates constant expressions and `initializer.rs` says which value of an initializer goes where, which `codegen/initialize.rs` stores or puts in a global. `codegen/convention.rs` says how each convention passes and returns a type, structs among them, and `codegen/variadic.rs` finds the arguments behind `...`. `codegen/switch.rs` has `switch`, labels and `goto`. `codegen/int128.rs` computes `__int128` in two registers, and `codegen/builtins.rs` has the bit, overflow and stack built-ins. `codegen/instructions.rs` has the functions that are one instruction, `asm.rs` has the constraints and operands of `asm` statements, `assembler.rs` runs `as` on the text
 - `crates/blitztest/` -- FileCheck-style test tool
 - `tests/fuzz/` -- `gen_c.py` (UB-free random program generator), `gen_state.py` (loops driven by a
   state variable), `gen_index.py` (array loops with subscripts with and against
@@ -240,7 +240,7 @@ Source (C via tinyc)
   calling themselves or each other in tail position), `gen_sum.py` (loops that only count and sum), `gen_cond.py`
   (totals and stored values chosen by `if`s, and stores in their arms), `gen_pick.py` (walks over
   linked structs whose `if`s choose which field to read), `gen_float.py` (loops over floats, with
-  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_chain.py` (totals that are sums of several terms), `gen_jump.py` (`switch`, `goto` and initializers), `gen_fields.py` (structs with bit-fields, judged by cc alone), `gen_carried.py` (loops that carry more values than there are registers), `oracles.sh` (the
+  NaNs and zeros of both signs), `gen_bits.py` (loops that shift and xor a bit at a time), `gen_divide.py` (divisions by constants), `gen_chain.py` (totals that are sums of several terms), `gen_jump.py` (`switch`, `goto` and initializers), `gen_fields.py` (structs with bit-fields, judged by cc alone), `gen_carried.py` (loops that carry more values than there are registers), `gen_exact.py` (128-bit integers, overflow and bit built-ins, arrays of variable length, `goto *`), `oracles.sh` (the
   three-oracle check of one program), `run_fuzz.sh` (generated programs) and
   `run_corpus.sh` (the saved ones in `corpus/`)
 
@@ -255,6 +255,7 @@ Source (C via tinyc)
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the `-O1` code alone |
+| `tests/run_library.sh` | Builds `tests/library/library.c` as a shared library and `program.c` against it, each by cc and by tinyc, and runs every mix |
 | `tests/run_abi.sh` | Links callers and callees from `gen_abi.py`, one side by cc and one by tinyc, SysV and `ms_abi`, with `tests/abi/probe.S` in between, which checks the registers a call has to preserve and overwrites the rest |
 | `tests/run_outside.sh` | Compiles programs that are not ours, by the drivers and small C headers of `tests/outside/`, and checks that they print what the C compiler's build prints. `--fetch` gets the sources, at the commits `tests/outside/sources` names |
 | `tests/run_kernel.sh` | Boots `tests/kernel/kernel.c` in QEMU, where a page fault is mended and timer interrupts land in functions with small frames, and checks that it breaks when `-mno-red-zone` or `-mno-sse` is left out |
@@ -269,7 +270,7 @@ Source (C via tinyc)
 | `tests/codegen_checks.rs` | Builder-level codegen tests with FileCheck patterns |
 | `tests/lit/` | Lit tests; `bench/` and `live/` are the perf kernels |
 | `tests/lit/run_tests.sh`, `run_diff.sh` | Lit runner; `-O0` vs `-O1` vs `cc` differential |
-| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py`, `gen_chain.py`, `gen_jump.py`, `gen_fields.py`, `gen_carried.py` | UB-free program generators that predict their own output, but for `gen_fields.py` (`gen_main.py` is the command line of all but the first two) |
+| `tests/fuzz/gen_c.py`, `gen_abi.py`, `gen_state.py`, `gen_index.py`, `gen_mask.py`, `gen_tail.py`, `gen_sum.py`, `gen_cond.py`, `gen_pick.py`, `gen_float.py`, `gen_bits.py`, `gen_divide.py`, `gen_chain.py`, `gen_jump.py`, `gen_fields.py`, `gen_carried.py`, `gen_exact.py` | UB-free program generators that predict their own output, but for `gen_fields.py` (`gen_main.py` is the command line of all but the first two) |
 | `tests/hunt.sh` | A search for wrong code over seeds nothing has run, in rounds of C programs, interpreted passes, random IR and byte functions, until something is found or the time is up. Run on request, never by a gate |
 | `tests/fuzz/swarm.py` | The generators' random source; with `SWARM=1` each program leans its own way at every choice |
 | `tests/mutants.py` | Switches the passes' conditions off one at a time, in an instrumented copy, and lists those no program misses. Run on request, under a memory cap |

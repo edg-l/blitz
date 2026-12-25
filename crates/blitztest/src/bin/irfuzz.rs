@@ -31,7 +31,7 @@ use blitzgen::ir::builder::{FunctionBuilder, Value};
 use blitzgen::ir::condcode::CondCode;
 use blitzgen::ir::effectful::EffectfulOp;
 use blitzgen::ir::function::Function;
-use blitzgen::ir::op::ClassId;
+use blitzgen::ir::op::{Arith, ClassId};
 use blitzgen::ir::types::Type;
 use blitzgen::ir::vector::{Lanes, VecOp};
 
@@ -243,7 +243,11 @@ impl Gen {
         let mut s = *s;
         if self.bytes {
             // Integer operations, and four in five of them on bytes.
-            s.kind = [s.kind % 26, 37 + s.kind % 3][(s.kind >> 32) as usize % 4 / 3];
+            s.kind = match s.kind >> 32 & 7 {
+                0..=5 => s.kind % 26,
+                6 => 37 + s.kind % 3,
+                _ => 46,
+            };
             if s.ty >> 8 & 15 < 13 {
                 s.ty = 0;
             }
@@ -252,7 +256,7 @@ impl Gen {
         let ty = INTS[(s.ty % 4) as usize].clone();
         let w = ty.bit_width() as u64;
         let [p, q, r, t] = s.args;
-        match s.kind % 46 {
+        match s.kind % 50 {
             k @ 0..=9 => {
                 let (a, b) = (self.value(p, &ty), self.value(q, &ty));
                 let v = match k {
@@ -372,7 +376,74 @@ impl Gen {
             }
             34..=36 => self.diamond(s, &ty),
             37..=39 => self.idiom(s, &ty),
-            _ => self.count(s, &ty),
+            40..=45 => self.count(s, &ty),
+            46 | 47 => self.overflow_or_rotate(s, &ty),
+            48 => self.bits(s),
+            _ => self.wide(s),
+        }
+    }
+
+    /// An operation with a reader of its flags, or a rotate by a value.
+    fn overflow_or_rotate(&mut self, s: &Step, ty: &Type) {
+        let [p, q, r, t] = s.args;
+        let a = self.value(p, ty);
+        if r & 3 == 0 {
+            let by = self.value(q, ty);
+            let v = match r & 4 {
+                0 => self.b.rotate_left(a, by),
+                _ => self.b.rotate_right(a, by),
+            };
+            return self.keep(ty, v);
+        }
+        let b = self.value(q, ty);
+        let op = [Arith::Add, Arith::Sub, Arith::Mul][(r >> 4) as usize % 3];
+        let (v, flags, lost) = self.b.overflowing(op, r >> 8 & 1 == 0, a, b);
+        // Something may come between the flags and what reads them.
+        let x = match t & 1 {
+            0 => self.b.xor(v, a),
+            _ => self.b.iconst(1, ty.clone()),
+        };
+        let y = self.value(t >> 1, ty);
+        let picked = self.b.select(lost, flags, x, y);
+        self.keep(ty, v);
+        self.keep(ty, picked);
+    }
+
+    /// A count of bits, a scan of a value with a bit set, or the bytes in the other order.
+    fn bits(&mut self, s: &Step) {
+        let [p, q, r, _] = s.args;
+        let ty = [Type::I32, Type::I64][(q & 1) as usize].clone();
+        let a = self.value(p, &ty);
+        let v = match r % 4 {
+            0 => self.b.count_ones(a),
+            1 => self.b.byte_swap(a),
+            k => {
+                let bit = self.b.iconst(1 << (r >> 8 & 15), ty.clone());
+                let some = self.b.or(a, bit);
+                if k == 2 {
+                    self.b.lowest_bit(some)
+                } else {
+                    self.b.highest_bit(some)
+                }
+            }
+        };
+        self.keep(&ty, v);
+    }
+
+    /// Arithmetic on two registers.
+    fn wide(&mut self, s: &Step) {
+        let [p, q, r, t] = s.args;
+        let [a, b, c, d] = [p, q, p >> 20, q >> 20].map(|pick| self.value(pick, &Type::I64));
+        let halves = match r % 4 {
+            0 => self.b.add_wide([a, c], [b, d]),
+            1 => self.b.sub_wide([a, c], [b, d]),
+            k => self.b.mul_wide(k == 2, a, b),
+        };
+        // Now and then one half is not used.
+        for (i, half) in halves.into_iter().enumerate() {
+            if t & 7 != i as u64 {
+                self.keep(&Type::I64, half);
+            }
         }
     }
 

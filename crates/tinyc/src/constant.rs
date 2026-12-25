@@ -32,7 +32,7 @@ impl Constant {
         match self {
             Constant::Int(value) if ty.is_float() => {
                 let wide = if value.ty.is_unsigned() {
-                    value.bits as u64 as f64
+                    value.bits as u128 as f64
                 } else {
                     value.bits as f64
                 };
@@ -42,10 +42,15 @@ impl Constant {
             Constant::Float(value, _) if ty.is_float() => {
                 Constant::Float(*value, ty.clone()).rounded()
             }
-            Constant::Float(value, _) if *ty == CType::ULong => {
-                Constant::Int(wrap(*value as u64 as i64, ty))
+            Constant::Float(value, _) => {
+                let bits = match ty {
+                    CType::UInt128 => *value as u128 as i128,
+                    CType::Int128 => *value as i128,
+                    CType::ULong => (*value as u64).into(),
+                    _ => (*value as i64).into(),
+                };
+                Constant::Int(wrap(bits, ty))
             }
-            Constant::Float(value, _) => Constant::Int(wrap(*value as i64, ty)),
         }
     }
 
@@ -72,10 +77,10 @@ impl Constant {
 }
 
 /// `bits` in the integer or pointer type `ty`, extended as [`IntConst`] has it.
-fn wrap(bits: i64, ty: &CType) -> IntConst {
-    let unused = 64 - ty.bit_width();
+fn wrap(bits: i128, ty: &CType) -> IntConst {
+    let unused = 128 - ty.bit_width();
     let bits = if ty.is_unsigned() {
-        ((bits as u64) << unused >> unused) as i64
+        ((bits as u128) << unused >> unused) as i128
     } else {
         bits << unused >> unused
     };
@@ -100,7 +105,7 @@ pub(crate) fn evaluate(expr: &SpannedExpr, structs: &StructRegistry) -> Option<C
         }
         Expr::Sizeof(ty) => {
             structs.check_complete(ty, expr.span).ok()?;
-            let size = i64::from(structs.size_of(ty));
+            let size = i128::from(structs.size_of(ty));
             Constant::Int(wrap(size, &CType::ULong))
         }
         Expr::Cast { ty, expr } => {
@@ -116,7 +121,7 @@ pub(crate) fn evaluate(expr: &SpannedExpr, structs: &StructRegistry) -> Option<C
             expr,
         } => {
             let (address, ty) = place(expr, structs)?;
-            Constant::Int(wrap(address, &CType::Ptr(Box::new(ty))))
+            Constant::Int(wrap(address.into(), &CType::Ptr(Box::new(ty))))
         }
         Expr::UnaryOp { op, expr } => unary(*op, &value(expr)?)?,
         Expr::BinOp { op, lhs, rhs } => match op {
@@ -156,7 +161,7 @@ fn place(expr: &SpannedExpr, structs: &StructRegistry) -> Option<(i64, CType)> {
             Constant::Int(IntConst {
                 bits,
                 ty: CType::Ptr(target),
-            }) => Some((bits, *target)),
+            }) => Some((bits as i64, *target)),
             _ => None,
         },
         Expr::FieldAccess { expr, field } => {
@@ -175,7 +180,7 @@ fn place(expr: &SpannedExpr, structs: &StructRegistry) -> Option<(i64, CType)> {
                 return None;
             };
             let size = i64::from(structs.size_of(&element));
-            let offset = index.bits.wrapping_mul(size);
+            let offset = (index.bits as i64).wrapping_mul(size);
             Some((address.wrapping_add(offset), *element))
         }
         _ => None,
@@ -209,7 +214,7 @@ fn binary(op: BinOp, lhs: &Constant, rhs: &Constant) -> Option<Constant> {
             .filter(|&count| count < left.bit_width())?;
         let bits = match op {
             BinOp::Shl => value.bits << count,
-            _ if left.is_unsigned() => (value.bits as u64 >> count) as i64,
+            _ if left.is_unsigned() => (value.bits as u128 >> count) as i128,
             _ => value.bits >> count,
         };
         return Some(Constant::Int(wrap(bits, &left)));
@@ -222,10 +227,10 @@ fn binary(op: BinOp, lhs: &Constant, rhs: &Constant) -> Option<Constant> {
     }
 }
 
-fn int_binary(op: BinOp, l: i64, r: i64, ty: &CType) -> Option<Constant> {
+fn int_binary(op: BinOp, l: i128, r: i128, ty: &CType) -> Option<Constant> {
     let unsigned = ty.is_unsigned();
     let order = if unsigned {
-        (l as u64).cmp(&(r as u64))
+        (l as u128).cmp(&(r as u128))
     } else {
         l.cmp(&r)
     };
@@ -233,9 +238,9 @@ fn int_binary(op: BinOp, l: i64, r: i64, ty: &CType) -> Option<Constant> {
         BinOp::Add => l.wrapping_add(r),
         BinOp::Sub => l.wrapping_sub(r),
         BinOp::Mul => l.wrapping_mul(r),
-        BinOp::Div if unsigned => (l as u64).checked_div(r as u64)? as i64,
+        BinOp::Div if unsigned => (l as u128).checked_div(r as u128)? as i128,
         BinOp::Div => l.checked_div(r)?,
-        BinOp::Mod if unsigned => (l as u64).checked_rem(r as u64)? as i64,
+        BinOp::Mod if unsigned => (l as u128).checked_rem(r as u128)? as i128,
         BinOp::Mod => l.checked_rem(r)?,
         BinOp::BitAnd => l & r,
         BinOp::BitOr => l | r,

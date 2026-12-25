@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Code for shared libraries, integers twice as wide as a register, arithmetic that says when it overflowed, stack space
+sized at run time and jumps to a computed place.
+
+### Breaking
+
+- `PseudoOp::GlobalAddr` has a second field, the `SymbolModel` its address is found by.
+- `Linkage` has two new variants, `Weak` and `Hidden`, `Callee` has `ThreadLocal`, `SyncOp` has `StackAllocate`,
+  `StackSave` and `StackRestore`, and `CondCode` has `Overflow` and `NoOverflow`.
+- `ObjectFile` has a new field, `weak_references`. `MachInst::CallDirect`, `FrameRules` and `FrameLayout` have new fields too.
+
+### Added
+
+- Position-independent code: `FunctionBuilder::symbol_addr` finds a symbol through the global offset table, and
+  `thread_local_addr_in_library` a thread-local variable from a shared library.
+- Weak and hidden symbols, weak references, and functions the loader runs at the start and the end.
+- `add_wide`, `sub_wide` and `mul_wide`, on integers in two registers, with `adc`, `sbb` and the wide `mul`.
+- `overflowing`: a sum, difference or product and whether it fitted, read from the flags of the operation itself.
+- `rotate_left`, `rotate_right`, `byte_swap` and `count_ones`. A rotate by a variable written as two shifts is
+  found and becomes `rol`.
+- `stack_allocate`, `stack_save` and `stack_restore`.
+- `jump_table`: a jump to one of a list of blocks by its number, without a check of the range.
+- tinyc: `__int128`, `-fPIC` and `-shared`, `__attribute__` with `weak`, `visibility`, `constructor` and `destructor`, the
+  bit and overflow built-ins, `__builtin_expect`, `alloca`, arrays of variable length, `goto *`, `_Generic` and
+  statement expressions.
+
+### Fixed
+
+- Functions with more than ten parameters on the stack could fail to compile at `-O1` with "register pressure
+  overshoot". A parameter that came in a register was taken to need it until every other was loaded. A function of
+  fifteen `int` parameters is 31% shorter now.
+
 ## 0.8.0 (2026-12-25)
 
 Compiles Lua, zlib and stb_image. A `switch` can go through a jump table, functions and variables can be local to their

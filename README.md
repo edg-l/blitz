@@ -251,13 +251,14 @@ the IR or a small program that shows it.
 | | |
 |---|---|
 | **Platform** | x86-64 Linux, ELF object files. System V calling convention, and the Windows one per function |
-| **Types** | 8 to 64-bit integers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
+| **Types** | 8 to 64-bit integers, 128-bit sums and products in two registers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
 | **Instructions** | Baseline x86-64 with SSE2; no AVX or BMI yet |
-| **Memory** | Volatile and atomic accesses, fences, thread-local variables |
+| **Memory** | Volatile and atomic accesses, fences, thread-local variables, stack space sized at run time |
 | **Low level** | Interrupt handlers, port access and other single instructions, inline machine code, sections and alignment per symbol, and code without a red zone or SSE for kernels |
 | **Debugging** | Unwind tables always; DWARF 5 source lines, functions, inlined calls and, in unoptimized code, variables, for a frontend that describes them |
 | **Levels** | `-O1` by default; `CompileOptions::o0()` skips the optimizer |
-| **Not yet** | Variables in the debug info of optimized code, position-independent code |
+| **Linking** | Position-independent code for shared libraries; local, weak and hidden symbols |
+| **Not yet** | Variables in the debug info of optimized code |
 | **Not planned** | Other architectures |
 
 Compile time still trails the big compilers: a generated 6,048-line C file takes 0.19 s,

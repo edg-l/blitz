@@ -27,17 +27,13 @@ impl Switch {
         let Constant::Int(value) = Constant::Int(long(value)).convert(&self.ty) else {
             unreachable!("a switch is over an integer");
         };
-        if self.ty.is_unsigned() {
-            i128::from(value.bits as u64)
-        } else {
-            i128::from(value.bits)
-        }
+        value.bits
     }
 }
 
 fn long(bits: i64) -> IntConst {
     IntConst {
-        bits,
+        bits: bits.into(),
         ty: CType::Long,
     }
 }
@@ -49,8 +45,11 @@ impl FnCtx<'_> {
         body: &[Stmt],
     ) -> Result<(), TinyErr> {
         let (chosen, ty) = self.compile_expr(value)?;
-        if !ty.is_integer() {
-            return Err(err(value.span, "a switch needs an integer"));
+        if !ty.is_integer() || ty.is_wide() {
+            return Err(err(
+                value.span,
+                "a switch needs an integer of 64 bits at most",
+            ));
         }
         let (chosen, ty) = self.emit_promote(chosen, &ty);
         let mut switch = Switch {

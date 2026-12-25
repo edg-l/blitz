@@ -54,6 +54,7 @@ struct Arithmetic {
     unsigned: u32,
     float: u32,
     double: u32,
+    int128: u32,
 }
 
 impl Arithmetic {
@@ -76,7 +77,7 @@ impl Arithmetic {
     }
 
     fn is_empty(&self) -> bool {
-        self.key() == (0, 0, 0, 0, 0, 0, 0, 0)
+        self.int128 == 0 && self.key() == (0, 0, 0, 0, 0, 0, 0, 0)
     }
 
     fn key(&self) -> (u32, u32, u32, u32, u32, u32, u32, u32) {
@@ -95,6 +96,14 @@ impl Arithmetic {
 
     /// The type they denote. `long long` is 64 bits here, the same as `long`.
     fn ty(&self) -> Option<CType> {
+        if self.int128 > 0 {
+            let alone = matches!(self.key(), (0, 0, 0, 0, 0, 0 | 1, 0, 0));
+            return match (self.int128, self.unsigned) {
+                (1, 0) if alone => Some(CType::Int128),
+                (1, 1) if alone && self.signed == 0 => Some(CType::UInt128),
+                _ => None,
+            };
+        }
         let signed = match self.key() {
             (1, 0, 0, 0, 0, 0, 0, 0) => CType::Void,
             (0, 0, 0, 0, 0, 0, 1, 0) => CType::Float,
@@ -122,7 +131,7 @@ impl Parser {
             Token::Ident(name) => {
                 matches!(
                     name.as_str(),
-                    "_Thread_local" | "__thread" | "__extension__"
+                    "_Thread_local" | "__thread" | "__extension__" | "__int128"
                 ) || matches!(self.meaning(name), Some(Meaning::Type(_)))
             }
             Token::Struct
@@ -187,6 +196,7 @@ impl Parser {
                     }
                     ("_Thread_local" | "__thread", _) => thread_local = true,
                     ("__extension__", _) => {}
+                    ("__int128", _) if named.is_none() => arithmetic.int128 += 1,
                     (_, Some(Meaning::Type(ty))) if is_first => named = Some(ty.clone()),
                     _ => break,
                 },
@@ -235,7 +245,7 @@ impl Parser {
         if !volatile || ty.is_volatile() {
             return Ok(ty);
         }
-        if ty.is_struct() || ty == CType::Void {
+        if ty.is_struct() || ty.is_wide() || ty == CType::Void {
             let msg = format!("volatile {ty:?} is not supported");
             return Err(TinyErr::at(*self.span(), msg));
         }
@@ -256,7 +266,7 @@ impl Parser {
             } else {
                 let length = self.parse_assignment_expr()?;
                 let length = match evaluate(&length, self.structs()) {
-                    Some(Constant::Int(value)) => value.bits,
+                    Some(Constant::Int(value)) => value.bits as i64,
                     _ if may_vary && dims.is_empty() => {
                         self.varying_length = Some(length);
                         self.expect(Token::RBracket)?;
@@ -282,7 +292,7 @@ impl Parser {
         let span = *self.span();
         let expr = self.parse_assignment_expr()?;
         match evaluate(&expr, self.structs()) {
-            Some(Constant::Int(value)) => Ok(value.bits),
+            Some(Constant::Int(value)) => Ok(value.bits as i64),
             _ => Err(TinyErr::at(span, "expected an integer constant")),
         }
     }
@@ -532,8 +542,9 @@ impl Parser {
         if !self.eat(Token::Colon) {
             return Ok(None);
         }
-        if !ty.unqualified().is_integer() {
-            return Err(TinyErr::at(span, "a bit-field has an integer type"));
+        if !ty.unqualified().is_integer() || ty.unqualified().is_wide() {
+            let msg = "a bit-field has an integer type of 64 bits at most";
+            return Err(TinyErr::at(span, msg));
         }
         let width = u32::try_from(self.parse_constant()?)
             .ok()

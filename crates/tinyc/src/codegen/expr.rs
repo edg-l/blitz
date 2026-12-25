@@ -59,11 +59,14 @@ impl<'b> FnCtx<'b> {
     /// `i32::MAX` rides as its negative twin: `4294967295u` is the same bits as `-1`, and
     /// the condition codes are what make the two behave apart.
     pub(super) fn int_constant(&mut self, constant: &IntConst) -> Value {
+        if constant.ty.is_wide() {
+            return self.wide_constant(constant.bits);
+        }
         let ty = constant.ty.to_ir_type();
         let bits = if constant.ty.bit_width() == 32 {
             i64::from(constant.bits as i32)
         } else {
-            constant.bits
+            constant.bits as i64
         };
         let ty = ty.expect("an integer constant has a scalar type");
         self.builder.iconst(bits, ty)
@@ -79,6 +82,7 @@ impl<'b> FnCtx<'b> {
             let zero = self.emit_float_zero(ty);
             return self.builder.fcmp(CondCode::UnordNe, val, zero);
         }
+        let (val, ty) = self.truth_of(val, ty);
         let ir_ty = ty.to_ir_type().unwrap();
         let zero = self.builder.iconst(0, ir_ty);
         self.builder.icmp(CondCode::Ne, val, zero)
@@ -148,6 +152,10 @@ impl<'b> FnCtx<'b> {
                     let (l, lt) = self.compile_expr(lhs)?;
                     let (r, rt) = self.compile_expr(rhs)?;
                     let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
+                    if common.is_wide() {
+                        let (holds, ty) = self.wide_binop(*op, l, r, &common);
+                        return Ok(self.val_to_flags(holds, &ty));
+                    }
                     if common.is_float() {
                         // NaN-aware float comparisons for branch conditions.
                         // Eq/Ne: OrdEq/UnordNe expanded to multi-instruction jumps in terminator.
@@ -214,6 +222,7 @@ impl<'b> FnCtx<'b> {
                     Ok(self.builder.fcmp(CondCode::Eq, val, zero))
                 } else {
                     let (val, ty) = self.emit_promote(val, &ty);
+                    let (val, ty) = self.truth_of(val, &ty);
                     let zero = self.builder.iconst(0, ty.to_ir_type().unwrap());
                     Ok(self.builder.icmp(CondCode::Eq, val, zero))
                 }
@@ -278,7 +287,9 @@ impl<'b> FnCtx<'b> {
                 match op {
                     UnaryOp::Plus => Ok(self.emit_promote(val, &ty)),
                     UnaryOp::Neg => {
-                        if ty.is_float() {
+                        if ty.is_wide() {
+                            Ok((self.negate_wide(val), ty))
+                        } else if ty.is_float() {
                             // Use -0.0 (not +0.0) so fsub(-0.0, x) is IEEE-correct
                             // for all cases including -(+0.0) = -0.0.
                             let neg_zero = if ty == CType::Float {
@@ -299,11 +310,15 @@ impl<'b> FnCtx<'b> {
                             Ok((self.emit_fcmp_val(CondCode::Eq, val, zero), CType::Int))
                         } else {
                             let (val, ty) = self.emit_promote(val, &ty);
+                            let (val, ty) = self.truth_of(val, &ty);
                             let zero = self.builder.iconst(0, ty.to_ir_type().unwrap());
                             Ok((self.emit_icmp_val(CondCode::Eq, val, zero), CType::Int))
                         }
                     }
                     UnaryOp::BitNot => {
+                        if ty.is_wide() {
+                            return Ok((self.invert_wide(val), ty));
+                        }
                         // ~x == x ^ -1
                         let (val, ty) = self.emit_promote(val, &ty);
                         let all_ones = self.builder.iconst(-1, ty.to_ir_type().unwrap());
@@ -438,6 +453,10 @@ impl<'b> FnCtx<'b> {
             BinOp::Shl | BinOp::Shr => {
                 let (l, lt) = self.emit_promote(l, &lt);
                 let (r, rt) = self.emit_promote(r, &rt);
+                if lt.is_wide() {
+                    let count = self.emit_convert(r, &rt, &CType::ULong);
+                    return Ok((self.shift_wide(op, l, count, &lt), lt));
+                }
                 let r = self.emit_convert(r, &rt, &lt);
                 let shifted = match op {
                     BinOp::Shl => self.builder.shl(l, r),
@@ -460,6 +479,9 @@ impl<'b> FnCtx<'b> {
             }
             _ => {
                 let (l, r, common) = self.emit_usual_conversion(l, &lt, r, &rt);
+                if common.is_wide() {
+                    return Ok(self.wide_binop(op, l, r, &common));
+                }
                 match comparison(op, &common) {
                     Some(cc) if common.is_float() => Ok((self.emit_fcmp_val(cc, l, r), CType::Int)),
                     Some(cc) => Ok((self.emit_icmp_val(cc, l, r), CType::Int)),
@@ -598,6 +620,14 @@ impl<'b> FnCtx<'b> {
         for ((value, ty), passing) in values.into_iter().zip(&types).zip(&convention.params) {
             match passing {
                 Passing::Scalar(_) => passed.push(Arg::Value(value)),
+                Passing::Parts(_) if ty.is_wide() => {
+                    passed.extend(self.halves_of(value).map(Arg::Value));
+                }
+                passing if ty.is_wide() => {
+                    let copy = self.make_room(ty);
+                    self.store_wide(copy, value);
+                    self.pass_struct(copy, ty, passing, &mut passed, call_span)?;
+                }
                 passing => self.pass_struct(value, ty, passing, &mut passed, call_span)?,
             }
         }
@@ -620,6 +650,7 @@ impl<'b> FnCtx<'b> {
         Ok(match convention.returning {
             Returning::Nothing => (self.builder.iconst(0, Type::I32), CType::Int),
             Returning::Scalar(_) => (results[0], ret),
+            Returning::Parts(_) if ret.is_wide() => (self.wide([results[0], results[1]]), ret),
             // The value of a struct is its address.
             Returning::Parts(parts) => {
                 let addr = self.make_room(&ret);
@@ -715,15 +746,16 @@ impl<'b> FnCtx<'b> {
             return Err(err(then_expr.span, msg));
         }
         let result_ir_ty = if result_ty.is_struct() {
-            Type::I64
+            vec![Type::I64]
+        } else if result_ty.is_wide() {
+            vec![Type::I64; 2]
         } else {
             let msg = "ternary operand must be a scalar or a struct";
             let ty = result_ty.to_ir_type();
-            ty.ok_or_else(|| err(then_expr.span, msg))?
+            vec![ty.ok_or_else(|| err(then_expr.span, msg))?]
         };
 
-        let (merge_block, merge_params) = self.builder.create_block_with_params(&[result_ir_ty]);
-        let result = merge_params[0];
+        let (merge_block, merge_params) = self.builder.create_block_with_params(&result_ir_ty);
         for (terminated, exit, val, ty) in [
             (then_terminated, then_exit, then_val, &then_ty),
             (else_terminated, else_exit, else_val, &else_ty),
@@ -731,12 +763,21 @@ impl<'b> FnCtx<'b> {
             if !terminated {
                 self.builder.set_block(exit.unwrap());
                 let converted = self.emit_convert(val, ty, &result_ty);
-                self.builder.jump(merge_block, &[converted]);
+                if result_ty.is_wide() {
+                    let halves = self.halves_of(converted);
+                    self.builder.jump(merge_block, &halves);
+                } else {
+                    self.builder.jump(merge_block, &[converted]);
+                }
             }
         }
 
         self.builder.seal_block(merge_block);
         self.builder.set_block(merge_block);
+        let result = match merge_params[..] {
+            [low, high] => self.wide([low, high]),
+            _ => merge_params[0],
+        };
         Ok((result, result_ty))
     }
 }

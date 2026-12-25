@@ -105,7 +105,9 @@ What has to hold, each from a miscompile:
 - **A marker's position is not its value's position.** `Op::BlockParam` and
   `Op::Param` (`Op::is_param_marker`) can sit anywhere the dependence order
   allows, and the parameter is in its register from block entry. It interferes
-  with everything named before its marker.
+  with everything named before its marker, and from there on with what its liveness
+  says. Holding it to the last marker instead made a clique of six register
+  parameters and every load of a stack parameter behind them.
 - **The two local liveness scans must differ.** `split::compute_local_liveness`
   counts parameters as live over the marker run and `regalloc::liveness` does not.
   Unifying them forced real spills and cost programs their compile.

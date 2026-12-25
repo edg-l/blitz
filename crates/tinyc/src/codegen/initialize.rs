@@ -50,7 +50,7 @@ impl FnCtx<'_> {
             }
         } else {
             let value = value.unwrap_or_else(|| self.zero_of(ty));
-            self.builder.def_var(self.locals[name], value);
+            self.set_local(name, value);
         }
         Ok(())
     }
@@ -62,7 +62,7 @@ impl FnCtx<'_> {
         self.local_types.remove(name);
         let is_aggregate = ty.is_array() || ty.is_struct();
         if is_aggregate || self.lives_in_memory(name) {
-            let alignment = if is_aggregate {
+            let alignment = if is_aggregate || ty.is_wide() {
                 self.struct_registry.alignment_of(ty)
             } else {
                 8
@@ -71,9 +71,7 @@ impl FnCtx<'_> {
             let slot = self.builder.create_stack_slot(size, alignment);
             self.bind_slot(name, ty, slot, false);
         } else {
-            let var = self
-                .builder
-                .declare_var(ty.to_ir_type().expect("a scalar type"));
+            self.declare_local(name, ty);
             // What a use reads that a jump past the declaration leads to is indeterminate
             // (C17, section 6.2.4p6), and here it is zero.
             if self.jumps.has_targets
@@ -81,11 +79,9 @@ impl FnCtx<'_> {
             {
                 self.builder.set_block(self.entry);
                 let zero = self.zero_of(ty);
-                self.builder.def_var(var, zero);
+                self.set_local(name, zero);
                 self.builder.set_block(current);
             }
-            self.locals.insert(name.to_string(), var);
-            self.local_types.insert(name.to_string(), ty.clone());
         }
     }
 
@@ -108,6 +104,7 @@ impl FnCtx<'_> {
         match ty.unqualified() {
             CType::Float => self.builder.fconst_f32(0.0),
             CType::Double => self.builder.fconst(0.0),
+            ty if ty.is_wide() => self.wide_constant(0),
             ty => self
                 .builder
                 .iconst(0, ty.to_ir_type().expect("a scalar type")),
@@ -358,7 +355,7 @@ impl Statics<'_> {
             .ok()?;
         let size = i64::from(self.structs.size_of(&base.object));
         Some(Address {
-            addend: base.addend + sign * index.bits * size,
+            addend: base.addend + sign * index.bits as i64 * size,
             ..base
         })
     }

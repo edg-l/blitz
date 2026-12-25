@@ -247,6 +247,27 @@ For locals, `create_stack_slot(size, align)` reserves frame space and
 does both from a struct layout. `global_addr(name)` does the same for a named
 global.
 
+The address of a symbol that another library may define comes from
+`symbol_addr(name, SymbolModel::Got)`. Code for a shared library needs that for every symbol
+it does not keep to itself, and `thread_local_addr_in_library` for thread-local variables.
+
+`stack_allocate(bytes)` takes stack space whose size is known at run time. It is freed when
+the function returns, or when `stack_restore` gets what `stack_save` returned before it.
+
+## Integers past 64 bits, and overflow
+
+An integer of 128 bits is a pair of `I64`s, the low one first. `add_wide`, `sub_wide` and
+`mul_wide` compute with them and use the carry flag for it. Comparisons, shifts and
+logic are built from the halves.
+
+`overflowing(op, is_signed, a, b)` returns the result, flags, and the condition under which it
+did not fit:
+
+```rust
+let (sum, flags, lost) = b.overflowing(Arith::Add, true, x, y);
+let overflowed = b.select(lost, flags, one, zero);
+```
+
 ## Structs
 
 There is no struct type, and you do not need one. A struct is a block of memory
