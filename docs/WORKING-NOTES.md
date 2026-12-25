@@ -22,7 +22,7 @@ wrong.
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
-  The README's table and most of `docs/MEASURED.md` are from a Zen 3 Ryzen 5 5600 and clang 21: compare
+  Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
 - **Faster than gcc on these kernels is not faster than gcc.** They are small, they are
   ours, and most mask their totals to stay clear of overflow, which blitz optimizes
@@ -44,6 +44,8 @@ wrong.
 
 ## Waiting for Edgar
 
+- **A hunt, then 0.8.0.** Unreleased: Lua, zlib and stb_image compile, jump tables, and a new choice of what stays in
+  registers across calls. That last one is a large change to the allocator, which only the gates' fixed seeds have tried.
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
@@ -117,7 +119,9 @@ where one target and one e-graph can do what gcc and clang do not.
   **Lua is 1.3 times slower than gcc's** (55M cycles against 43M, 259M instructions against 202M;
   `~/.cache/blitz-perf/lua-switch/`). The block every Lua instruction runs is as short as gcc's. What is left is in the
   cases: `luaV_execute` still has a frame of 1144 bytes where gcc's is 136. *First*: count cycles by case, and hand-edit
-  the worst one towards gcc's.
+  the worst one towards gcc's. In that folder `calls` is blitz's build, `gcc` and `clang` theirs, and `lua.c` the preprocessed
+  source: `tinyc lua.c -O1 -c -o x.o && gcc x.o -o x -lm`, timed with the arguments `$(seq 1 40)`. The script runs for about
+  10 ms, so `perf record` needs many runs or a longer script: with a short period it is throttled and its shares are wrong.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry
