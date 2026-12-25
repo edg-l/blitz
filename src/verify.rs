@@ -60,6 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use crate::compile::barrier::terminator_edges;
+use crate::compile::cfg::find_block;
 use crate::egraph::EGraph;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
 use crate::ir::function::BasicBlock;
@@ -360,7 +361,8 @@ impl Verifier<'_> {
     /// A CFG edge must target an existing block and pass exactly the arguments
     /// that block declares, with matching types.
     fn check_edge(&mut self, at: &str, which: &str, target: u32, args: &TermArgs) {
-        let Some(target_block) = self.func.blocks.iter().find(|b| b.id == target) else {
+        let Some(target_block) = find_block(self.func, target).map(|idx| &self.func.blocks[idx])
+        else {
             self.error(format!(
                 "{at}: {which} target block {target} does not exist"
             ));

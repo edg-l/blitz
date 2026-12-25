@@ -35,7 +35,7 @@ wrong.
   0.22s at `-O1`. The profile is flat: SCCP, the rewrite, linearization and allocation
   at about 10% each, no function above about 4% itself. `tests/run_scaling.sh` is the gate:
   it compiles 100 loops and 200 loops in one function and fails when the second costs more
-  than `x2.3`, and one block of 500 statements against ten of 50. It sees a table rebuilt per loop, and not a pass that is slow but linear,
+  than `x2.3`, the same for 1500 and 3000 branches, and one block of 500 statements against ten of 50. It sees a table rebuilt per loop, and not a pass that is slow but linear,
   so count `perf stat -e instructions:u` on `big.c` after adding a pass.
   What still grows faster than the function is the allocator: the splitter's pressure
   scan (`pressure_of`), `route_to_slots` and the interference graph, all over sets as wide
@@ -44,8 +44,9 @@ wrong.
 
 ## Waiting for Edgar
 
-- **A hunt, then 0.8.0.** Unreleased: Lua, zlib and stb_image compile, jump tables, and a new choice of what stays in
-  registers across calls. That last one is a large change to the allocator, which only the gates' fixed seeds have tried.
+- **0.8.0.** Unreleased: Lua, zlib and stb_image compile, jump tables, a new choice of what stays in
+  registers across calls, and faster compiles of large functions. A hunt of ten minutes found no wrong code. A longer one
+  first is the safer order, since the choice across calls is a large change to the allocator.
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
@@ -99,11 +100,15 @@ where one target and one e-graph can do what gcc and clang do not.
   `crc_bits`, `big_multiply`, `funnel_mix`, `transpose`, `tail_recursion`, `sieve`, `hash_mix` and `call_in_pressure`. Open:
   - `sort_search`: `x1.05` of gcc in two rankings. Noise is 3 to 4% on it.
   - `pointer_chase`: `x1.05` of both, the same noise. It has also measured `x1.00` and `x0.93`.
-  - `heat_grid`: `x1.05` of clang. It was `x1.02`, so find which change moved it: its loop start has mattered.
+  - `heat_grid`: `x1.04` of clang, 8% to gain. Its loop reads `from[at - 1]` and `from[at + 1]`, and one round's second
+    is the next round's first. clang does two vectors a round and loads it once
+    ([measured](MEASURED.md#four-pointers-that-step-alike-are-one-pointer-14-on-heat_grid)).
   - `edit_distance`, `x1.06` of clang: "A counter is worth removing". A compare that becomes 0 or 1 is a `cmovne` with
     both constants loaded, and `setne` over a zero made by `xor` ahead of the compare is worth 3%.
   - `struct_fields`: `x1.04` of clang.
-  *First*: `heat_grid`, by timing it with the compilers of the commits since it was `x1.02`. The games and renders on this
+  *First*: `heat_grid`. Let `vectorize::repeat::copies_in_front` allow two vectors a round where two of the loop's loads are one
+  vector apart, and see whether the second load of the pair goes away by itself. The store between them is in the
+  way: the overlap checks on entry have to cover both vectors, and the loads have to come before the first store. The games and renders on this
   laptop disturb timings: repeat rows marked `disturbed`.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says").
@@ -232,6 +237,8 @@ Not scheduled. The first step for any of them is to measure what it is worth.
 - The splitter's victim choice (`split::score_victim`) cannot tell a value read
   twice from one read twenty times. The Chaitin ratio is closed: 35 regressed
   codesize rows against 12, tried three times.
+- A float total that is read after a call stays in its slot through its whole loop, about 3.8 times the cycles of a
+  register. Splitting at the loop's way out would fix it. Count how many programs have one first.
 - Allocator: hints for return and argument registers, splits at loop boundaries,
   more remat shapes, per-parameter precoloring in blocks that call.
 - Branch layout beyond loops: a diamond's arms are ordered by RPO position.

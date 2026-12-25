@@ -20,7 +20,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
-use super::cfg::{BlockList, predecessor_indices};
+use super::cfg::{BlockList, find_block, predecessor_indices};
 use super::licm::{LoopInfo, detect_loops, insert_preheader};
 
 /// A header parameter the loop advances by a constant.
@@ -277,7 +277,7 @@ pub(super) fn largest_value<'p>(
     known.insert(c, None);
     let node = single_node(egraph, c)?;
     let answer = if let Op::Pure(PureOp::BlockParam(block, idx, _)) = &node.op {
-        let block_idx = func.blocks.iter().position(|b| b.id == *block)?;
+        let block_idx = find_block(func, *block)?;
         let from = &preds()[block_idx];
         if from.is_empty() {
             return None;

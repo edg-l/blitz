@@ -15,6 +15,8 @@
 #           together, so this adds up six programs.
 #   calls   300 functions that each call the next and one farther on, and 600. Finds a
 #           module pass that walks the whole call graph again for each function.
+#   branches  One function of 1500 branches over 12 variables, and of 3000. Finds a pass that
+#           looks at every block for each block or edge, or at every value for each join.
 #
 # These flaws give right code and pass every other check. Counting instructions makes the
 # answer the same on a busy machine, and a ratio needs no baseline.
@@ -83,6 +85,22 @@ print(f'int main() {{\n    printf("%d\\n", f{count}(3));\n    return 0;\n}}')
 PY
 }
 
+branches() {
+    python3 - "$1" "$2" <<'PY'
+import random, sys
+rng = random.Random(int(sys.argv[2]))
+names = [f"v{i}" for i in range(12)]
+print("extern int printf(char* fmt, ...);\nint main(int argc, char** argv) {")
+for i, v in enumerate(names):
+    print(f"    int {v} = argc * {i + 3};")
+for _ in range(int(sys.argv[1])):
+    a, b, c, d = rng.sample(names, 4)
+    k = rng.randrange(1, 999)
+    print(f"    if ({a} > {k}) {{\n        {b} = ({b} ^ {c}) + {k};\n    }} else {{\n        {d} = {d} & {c};\n    }}")
+print('    printf("%d\\n", ' + " ^ ".join(names) + ");\n    return 0;\n}")
+PY
+}
+
 # cost <shape> <setting> <seeds>: the instructions to compile one program for each seed.
 cost() {
     local seed total=0 count
@@ -117,4 +135,5 @@ status=0
 compare loops 100 200 1 2.3 "something is rebuilt per loop" || status=1
 compare blocks 10 1 6 7 "something is redone for each overfull point" || status=1
 compare calls 300 600 1 2.3 "the call graph is walked again for each function" || status=1
+compare branches 1500 3000 1 2.3 "every block is looked at for each block or edge" || status=1
 exit $status

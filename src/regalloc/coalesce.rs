@@ -62,6 +62,67 @@ impl CoalesceAliases {
     }
 }
 
+/// The groups merged so far, over an interference graph that is left as it is.
+///
+/// A graph of the groups themselves would be written at every neighbour of a merged one,
+/// and in a function of thousands of blocks a group has thousands of those.
+struct Groups<'a> {
+    graph: &'a InterferenceGraph,
+    /// A union-find forest. A group is named by its root.
+    parent: Vec<usize>,
+    /// The other members of each root's group.
+    others: Vec<Vec<usize>>,
+    /// The edges of each root's group, counted once per member that has them.
+    degree: Vec<usize>,
+}
+
+impl<'a> Groups<'a> {
+    fn new(graph: &'a InterferenceGraph) -> Self {
+        Groups {
+            graph,
+            parent: (0..graph.num_vregs).collect(),
+            others: vec![Vec::new(); graph.num_vregs],
+            degree: graph.adj.iter().map(VRegSet::len).collect(),
+        }
+    }
+
+    fn find(&mut self, mut v: usize) -> usize {
+        while self.parent[v] != v {
+            self.parent[v] = self.parent[self.parent[v]];
+            v = self.parent[v];
+        }
+        v
+    }
+
+    /// Whether any member of one group interferes with any member of the other. Reads the
+    /// edges of the group that has fewer.
+    fn interfere(&mut self, a: usize, b: usize) -> bool {
+        let (few, many) = if self.degree[a] <= self.degree[b] {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let graph = self.graph;
+        (0..=self.others[few].len()).any(|i| {
+            let member = i.checked_sub(1).map_or(few, |i| self.others[few][i]);
+            graph.adj[member].iter().any(|n| self.find(n) == many)
+        })
+    }
+
+    /// Makes the group of `from` part of the group of `into`. Both are roots.
+    fn merge(&mut self, into: usize, from: usize) {
+        self.parent[from] = into;
+        self.degree[into] += self.degree[from];
+        let mut fewer = std::mem::take(&mut self.others[from]);
+        fewer.push(from);
+        let members = &mut self.others[into];
+        if members.len() < fewer.len() {
+            std::mem::swap(members, &mut fewer);
+        }
+        members.append(&mut fewer);
+    }
+}
+
 /// Optimistic coalescing on the SSA interference graph.
 ///
 /// For each copy pair `(src, dst)`, if the two groups do not interfere they are
@@ -106,28 +167,9 @@ pub fn coalesce(
     let mut merged: Vec<(usize, usize)> = Vec::new();
     // Why each candidate copy was refused, for the summary trace below.
     let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
-    // Union-find to track already-merged groups.
-    let mut parent: Vec<usize> = (0..graph.num_vregs).collect();
-
-    // Per-root adjacency: when two nodes are merged, their adjacency sets are
-    // unioned into the surviving root. This is required for correctness —
-    // otherwise, a post-merge coalesce check only inspects the root's
-    // original adj[], missing interferences that belonged to the merged
-    // member. Concretely: if v0 coalesces with v6, and v6 interferes with
-    // v9, then v9 must not coalesce with v0. Without union, `adj[v0]` never
-    // learned about v6's interference with v9 and the second coalesce
-    // succeeds incorrectly.
-    let mut adj: Vec<VRegSet> = graph.adj.clone();
+    let mut groups = Groups::new(graph);
     // Each group's pinned register, kept on its representative.
     let mut pinned: BTreeMap<usize, Reg> = fixed.clone();
-
-    let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]]; // path compression
-            x = parent[x];
-        }
-        x
-    };
 
     // One pass, in the caller's order.
     //
@@ -151,8 +193,8 @@ pub fn coalesce(
         .collect();
     {
         for (src, dst) in candidates.iter().copied() {
-            let src_root = find(&mut parent, src);
-            let dst_root = find(&mut parent, dst);
+            let src_root = groups.find(src);
+            let dst_root = groups.find(dst);
 
             if src_root == dst_root {
                 // Already in the same group; nothing will ever change that.
@@ -166,10 +208,7 @@ pub fn coalesce(
                 continue;
             }
 
-            // Whether the two representative groups interfere. `adj` is kept in
-            // sync with merges, so this considers every member of either group,
-            // and interference only ever grows as groups merge.
-            if adj[src_root].contains(dst_root) || adj[dst_root].contains(src_root) {
+            if groups.interfere(src_root, dst_root) {
                 *why.entry("groups interfere").or_default() += 1;
                 if crate::trace::is_enabled("coalesce") {
                     // Whether the copy's own endpoints overlap, or only what
@@ -219,29 +258,15 @@ pub fn coalesce(
                     "merge v{src_root} <- v{dst_root} for copy (v{src}, v{dst}); \
                      pre_merge_edge={} degrees {}/{}",
                     graph.adj[src_root].contains(dst_root),
-                    adj[src_root].len(),
-                    adj[dst_root].len(),
+                    groups.degree[src_root],
+                    groups.degree[dst_root],
                 );
             }
 
-            // Merge dst_root into src_root. Transfer adjacency so subsequent
-            // checks against src_root see dst_root's neighbours too.
-            let dst_neighbors: Vec<usize> = adj[dst_root].iter().collect();
-            for n in dst_neighbors {
-                let n_root = find(&mut parent, n);
-                if n_root == src_root {
-                    // Cannot happen -- non-interference was checked above --
-                    // but skip defensively.
-                    continue;
-                }
-                adj[src_root].insert(n_root);
-                adj[n_root].insert(src_root);
-            }
-            adj[dst_root].clear();
+            groups.merge(src_root, dst_root);
             if let Some(reg) = pinned.remove(&dst_root) {
                 pinned.insert(src_root, reg);
             }
-            parent[dst_root] = src_root;
             merged.push((src_root, dst_root));
         }
     }
@@ -309,6 +334,23 @@ mod tests {
         let pairs = [(3, 5)]; // copy pair between interfering VRegs
         let result = coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
         assert!(result.is_empty(), "interfering pair must not be coalesced");
+    }
+
+    /// Whichever of the two groups has more edges.
+    #[test]
+    fn a_member_s_interference_holds_for_its_whole_group() {
+        for more in [
+            &[][..],
+            &[(0, 1), (0, 2), (0, 3)],
+            &[(9, 1), (9, 2), (9, 3)],
+        ] {
+            let mut edges = vec![(6, 9)];
+            edges.extend(more);
+            let graph = make_graph(10, &edges);
+            let pairs = [(0, 6), (0, 9), (9, 0)];
+            let result = coalesce(&graph, &pairs, &BTreeMap::new(), &BTreeSet::new());
+            assert_eq!(result, [(0, 6)]);
+        }
     }
 
     // Multiple non-interfering pairs all coalesced.

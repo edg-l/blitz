@@ -145,6 +145,8 @@ when a loop is slower than its instructions explain, and add to it.
 - [What longer live ranges cost](#what-longer-live-ranges-cost)
 - [A folded address took a register](#a-folded-address-took-a-register)
 - [One block of 1000 statements](#one-block-of-1000-statements)
+- [A function of 26,000 lines: 39 seconds to 3.5](#a-function-of-26000-lines-39-seconds-to-35)
+- [A float total on the stack because of a call after its loop: 3.8 times](#a-float-total-on-the-stack-because-of-a-call-after-its-loop-38-times)
 
 **Memory, calls and frames**
 
@@ -3699,7 +3701,17 @@ now (`linearize::own_steps`), worth 3 of the 14 points. `heat_grid` is `x1.02` o
 the 14 rows of the codesize table that changed.
 
 Not built: a second vector a round is 1% here without sharing the load, and sharing or carrying it is worth 3 to 8%
-more on a loop that reads a neighbour.
+more on a loop that reads a neighbour. Timed again by hand on the code of today. Every compiler
+saved since slots keep their alignment (+2.1%) emits the same code for it:
+
+```
+blitz                                        12.59M
+the same loop, assembled by hand             12.83M
+two vectors a round, the load done twice     12.73M
+one vector, the load carried to the next     12.08M
+two vectors, the load done once              11.59M
+clang -O2, which does the last               12.07M
+```
 
 
 ## Reading and writing decimal numbers: 5% on `read_numbers`, and a copy worth keeping
@@ -4030,3 +4042,30 @@ jump (0.74). Real input is between the two columns, so the table waits until it 
 
 At `-O0` every value had a slot of its own, and `luaV_execute` a frame of 42 KB, which 200 nested calls do not fit in the
 stack with. `fast::SlotPool` shares the slots of values that one block names: 15 KB, and 11% less code. gcc -O0 needs 3 KB.
+
+## A function of 26,000 lines: 39 seconds to 3.5
+
+A hunt reported three generated programs as hanging. Each is one function with thousands of blocks, and compiled in 39
+seconds. The code was right. Three things grew with the square of the function:
+
+- `coalesce` kept a graph of the merged groups. Each merge wrote the group's new name into the sorted neighbour list of
+  every neighbour, and moved the rest of the list each time. That was half of all the time. It now leaves the graph as it is and
+  asks whether two groups interfere by reading the edges of the smaller one: 39 seconds to 8.
+- `Scope::enter`, in `linearize`, asked of every block that had emitted anything whether it dominates the next one. It
+  now walks the dominator tree from the last block to the next.
+- Every edge looked for its target's index from the first block on. `cfg::find_block` searches by id, since blocks are nearly always in
+  that order.
+
+The last two took 8 seconds to about 3.5. All 1210 outputs of `run_identity.sh` stayed the same, and `big.c` takes 2.5%
+fewer instructions. `tests/run_scaling.sh` had no shape with many blocks. It has `branches` now: twice the branches cost
+x4.21 before, x2.39 with the first fix alone and x2.16 with all three.
+
+## A float total on the stack because of a call after its loop: 3.8 times
+
+`for (...) sum = sum + a[i]; printf("%d\n", (int)sum);` loaded and stored `sum` every round. A SysV call takes every XMM
+register, and the splitter gave a slot to each XMM parameter live into a block that has a call, though this one is converted
+before the call and never read again. It now asks what is live past the call. The loop alone, cycles for a run:
+49.3M before, 12.9M after, gcc -O2 13.0M. Over the 8 programs of the test suite it changes: 2.4% fewer
+instructions, 59% fewer spills. No timed kernel has the shape in its hot loop, which is why none showed it.
+
+A total that *is* read after a call still lives in its slot through the whole loop, where one store on the way out would do.

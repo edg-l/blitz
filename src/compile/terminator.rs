@@ -228,9 +228,7 @@ pub(super) fn lower_terminator(
 
 /// Returns how many loops the block `id` is in.
 fn depth_of(ctx: &LowerCtx, site: &TerminatorSite, id: BlockId) -> u32 {
-    let mut blocks = ctx.st.func.blocks.iter();
-    let idx = blocks.position(|b| b.id == id);
-    idx.map_or(0, |i| site.loop_depths[i])
+    super::cfg::find_block(ctx.st.func, id).map_or(0, |i| site.loop_depths[i])
 }
 
 /// One way out of a branch.

@@ -28,7 +28,7 @@ use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::barrier::terminator_edges;
-use super::cfg::{self, DomOrder, collect_block_roots, compute_idom, compute_rpo};
+use super::cfg::{self, collect_block_roots, compute_idom, compute_rpo};
 use super::licm::ExtraRoots;
 use super::program_point::ProgramPoint;
 
@@ -194,12 +194,15 @@ struct Scope {
     first: BTreeMap<ClassId, (usize, VReg)>,
     /// What each block emitted for the blocks it dominates.
     emitted_by: Vec<Vec<(ClassId, VReg)>>,
-    /// The blocks with an entry in `emitted_by`, and whether the map has their classes.
+    /// The current block and those that dominate it, the entry first. The map has the classes
+    /// of these.
     ///
-    /// The map is carried from block to block, and only the emitters that start or stop
+    /// The map is carried from block to block, and only the blocks that start or stop
     /// dominating cost anything. Building it anew for each block would cost the whole
     /// function every time.
-    emitters: Vec<(usize, bool)>,
+    path: Vec<usize>,
+    /// Whether each block is in `path`.
+    on_path: Vec<bool>,
 }
 
 impl Scope {
@@ -208,27 +211,33 @@ impl Scope {
             class_to_vreg: ClassVRegMap::new(),
             first: BTreeMap::new(),
             emitted_by: vec![Vec::new(); blocks],
-            emitters: Vec::new(),
+            path: Vec::new(),
+            on_path: vec![false; blocks],
         }
     }
 
     /// Brings the map to `block_idx`: it has the classes of the blocks that dominate it.
-    fn enter(&mut self, block_idx: usize, dom: &DomOrder) {
-        for (emitter, in_scope) in &mut self.emitters {
-            if *in_scope && !dom.dominates(*emitter, block_idx) {
-                *in_scope = false;
-                for &(cid, _) in &self.emitted_by[*emitter] {
-                    self.class_to_vreg.remove(cid);
-                }
+    fn enter(&mut self, block_idx: usize, idom: &[Option<usize>]) {
+        // Up from the block to the first one that dominated the last block as well.
+        let mut starting = Vec::new();
+        let mut above = Some(block_idx);
+        while let Some(block) = above.filter(|&b| !self.on_path[b]) {
+            starting.push(block);
+            above = idom[block].filter(|&parent| parent != block);
+        }
+        while self.path.last().copied() != above {
+            let block = self.path.pop().expect("`above` is on the path");
+            self.on_path[block] = false;
+            for &(cid, _) in &self.emitted_by[block] {
+                self.class_to_vreg.remove(cid);
             }
         }
         // After every removal, which may be of another block's copy of the same class.
-        for (emitter, in_scope) in &mut self.emitters {
-            if !*in_scope && dom.dominates(*emitter, block_idx) {
-                *in_scope = true;
-                for &(cid, vreg) in &self.emitted_by[*emitter] {
-                    self.class_to_vreg.insert_single(cid, vreg);
-                }
+        for block in starting.into_iter().rev() {
+            self.path.push(block);
+            self.on_path[block] = true;
+            for &(cid, vreg) in &self.emitted_by[block] {
+                self.class_to_vreg.insert_single(cid, vreg);
             }
         }
     }
@@ -256,9 +265,6 @@ impl Scope {
             } else {
                 self.emitted_by[block_idx].push((cid, vreg));
             }
-        }
-        if !self.emitted_by[block_idx].is_empty() {
-            self.emitters.push((block_idx, true));
         }
     }
 
@@ -293,7 +299,6 @@ pub(super) fn linearize(
     let rpo_order = compute_rpo(func);
     let block_preds = cfg::predecessor_indices(func);
     let idom = compute_idom(func, &rpo_order);
-    let dom = DomOrder::new(&idom);
     let mut scope = Scope::new(func.blocks.len());
     let mut next_vreg: u32 = 0;
 
@@ -369,7 +374,7 @@ pub(super) fn linearize(
     let mut folded_addrs: Vec<BTreeMap<ClassId, AddrFold>> =
         vec![BTreeMap::new(); func.blocks.len()];
     for &block_idx in &rpo_order {
-        scope.enter(block_idx, &dom);
+        scope.enter(block_idx, &idom);
 
         let block = &func.blocks[block_idx];
         // What the block computes besides what its own effects name: its

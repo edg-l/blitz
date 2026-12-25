@@ -18,12 +18,19 @@ use super::linearize::{AddrFold, FoldBase};
 
 // ── RPO helpers ───────────────────────────────────────────────────────────────
 
-/// The index in `func.blocks` of the block with id `id`.
+/// Returns the index in `func.blocks` of the block with id `id`, or `None` where there is
+/// none.
+///
+/// Ids rise and new blocks go last, so the blocks are in the order of their ids unless a
+/// pass has moved them. Only then is every block looked at.
+pub(crate) fn find_block(func: &Function, id: BlockId) -> Option<usize> {
+    let in_order = func.blocks.binary_search_by_key(&id, |b| b.id).ok();
+    in_order.or_else(|| func.blocks.iter().position(|b| b.id == id))
+}
+
+/// Returns the index in `func.blocks` of the block with id `id`, which has to be there.
 pub(crate) fn block_index(func: &Function, id: BlockId) -> usize {
-    func.blocks
-        .iter()
-        .position(|b| b.id == id)
-        .unwrap_or_else(|| panic!("'{}' has no block {id}", func.name))
+    find_block(func, id).unwrap_or_else(|| panic!("'{}' has no block {id}", func.name))
 }
 
 /// Maps each block's `BlockId` to its index in `func.blocks`.
@@ -701,7 +708,7 @@ pub(super) fn overwritten_params(func: &Function, block_idx: usize) -> Vec<(VReg
     };
     let mut out = Vec::new();
     for (target, args) in super::barrier::terminator_edges(terminator) {
-        let Some(target) = func.blocks.iter().find(|b| b.id == target) else {
+        let Some(target) = find_block(func, target).map(|idx| &func.blocks[idx]) else {
             continue;
         };
         for (pidx, arg) in args.as_committed().into_iter().flatten().enumerate() {
@@ -1224,6 +1231,18 @@ mod tests {
             assert_eq!(cid, ClassId(i));
         }
         egraph
+    }
+
+    #[test]
+    fn a_block_is_found_whatever_the_order() {
+        for order in [[0, 1, 2, 5], [5, 2, 0, 1]] {
+            let blocks = order.map(|id| BasicBlock::new(id, vec![])).to_vec();
+            let func = function("moved", blocks);
+            for (idx, id) in order.into_iter().enumerate() {
+                assert_eq!(find_block(&func, id), Some(idx));
+            }
+            assert_eq!(find_block(&func, 3), None);
+        }
     }
 
     /// A class map whose every entry covers the whole function.

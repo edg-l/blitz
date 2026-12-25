@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::compile::cfg::resolve_block_param_vreg;
+use crate::compile::cfg::{find_block, resolve_block_param_vreg};
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::VReg;
 use crate::emit::phi_elim::phi_copies;
@@ -77,9 +77,7 @@ pub(super) fn edge_copies(
         return Ok(vec![]);
     }
     let blocks = &ctx.st.func.blocks;
-    let target_idx = blocks
-        .iter()
-        .position(|b| b.id == target)
+    let target_idx = find_block(ctx.st.func, target)
         .ok_or_else(|| ctx.error("phi-elim", format!("jump target block {target} not found")))?;
     let edge = Edge {
         ctx,

@@ -37,7 +37,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
-use super::cfg::{dominates, keep_block_params};
+use super::cfg::{dominates, find_block, keep_block_params};
 use super::licm::ExtraRoots;
 use super::linearize::Linearized;
 
@@ -409,8 +409,8 @@ impl Removal {
         for (&bid, survivors) in &self.keep {
             if blocks.contains(&bid) {
                 keep.remove(&bid);
-            } else if let Some(block) = func.blocks.iter().find(|b| b.id == bid) {
-                removed += block.param_types.len() - survivors.len();
+            } else if let Some(block) = find_block(func, bid) {
+                removed += func.blocks[block].param_types.len() - survivors.len();
             }
         }
         // A merge belongs to the block whose parameter it replaced; without the

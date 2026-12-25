@@ -49,7 +49,7 @@ use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
-use super::cfg::{natural_loops, predecessor_indices};
+use super::cfg::{find_block, natural_loops, predecessor_indices};
 use super::indvar::{header_arg, largest_value, single_node};
 
 /// Every bit of a value. Any count at or past the value's width is this one, so
@@ -255,7 +255,7 @@ fn grow(
         ) {
             return None;
         }
-        let block = func.blocks.iter().position(|b| b.id == id)?;
+        let block = find_block(func, id)?;
         web.exact &= !preds[block].is_empty();
         let mut passed: Vec<ClassId> = Vec::new();
         for &p in &preds[block] {
