@@ -87,6 +87,11 @@ come first, then speed, then what waits for a use.
 4. **Extensions of C and the IR: what is left**, each only when a program needs it.
   - `a + b` of two registers' width computes its low half twice, by `lea` for the value and by `add` for the carry, when an
     operand is not dead. *First*: find why the pair's first result is not used for the sum in `tests/lit/arithmetic/int128.c`'s `add`.
+  - **AVX2** is the next user of `CompileOptions::cpu` (`x86/features.rs`): vectors of 32 bytes, three-operand forms, masked
+    loads and stores. `emit_vex` encodes the prefix for general registers only. *First*: time the kernels' vector loops
+    rewritten by hand with 32-byte vectors, `matmul`, `heat_grid` and `clamp`, for what the width is worth.
+  - `popcnt`, `lzcnt`, `andn` and the shifts of BMI2 can read memory, and only the register forms are emitted. `mulx`, `adcx`, `pdep`,
+    `pext` and `bextr` are not selected. A `popcount` written out by hand is not recognized.
   - Guaranteed tail calls, code straight into memory and landing pads for exceptions are not in the IR.
   - Thread-local variables of a library are found by a call each time. The descriptors (`-mtls-dialect=gnu2`) are cheaper.
   - tinyc: `__int128` with `ms_abi`, `volatile`, in a bit-field, in a `switch` or in the overflow built-ins; an array of variable
@@ -246,7 +251,7 @@ Not scheduled. The first step for any of them is to measure what it is worth.
   more remat shapes, per-parameter precoloring in blocks that call.
 - Branch layout beyond loops: a diamond's arms are ordered by RPO position.
 - A `subsume` marker so an isel rule's result replaces the generic node.
-- `bt`, `popcnt` and BMI: `popcnt` and BMI need a CPU feature setting.
+- `bt`.
 - A bit scan whose result is returned is computed in one register and copied to `rax`.
 - Correctness: an audit for facts derived in two places; `gen_c.py` generating structs, which would also let the corpus price
   offset-aware alias analysis.

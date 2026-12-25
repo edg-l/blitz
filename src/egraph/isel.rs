@@ -140,10 +140,12 @@ fn shift_by_any(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         Op::Pure(PureOp::Sar) => BitInst::Sarx,
         _ => return smallvec![],
     };
-    if egraph.get_constant(snap.children[1]).is_some() {
+    let (x, by) = (snap.children[0], snap.children[1]);
+    if egraph.get_constant(by).is_some() {
         return smallvec![];
     }
-    offered(egraph, op, &snap.children).into_iter().collect()
+    let by = shift_count(egraph, x, by);
+    offered(egraph, op, &[x, by]).into_iter().collect()
 }
 
 /// MulHi(a, b) -> Proj1(X86MulWide(a, b)), MulLow(a, b) -> Proj0(X86MulWide(a, b))
@@ -426,6 +428,41 @@ fn alu(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     equal
 }
 
+/// What holds the bits of `count` that a shift of `shifted` reads: `count` without what
+/// extends it, cuts it off or masks it above them.
+///
+/// The hardware takes the count modulo 64 for a value of 64 bits and modulo 32 for any other
+/// (Intel SDM vol. 2B, SAL/SAR/SHL/SHR). All of those bits are in the lowest byte.
+fn shift_count(egraph: &EGraph, shifted: ClassId, count: ClassId) -> ClassId {
+    let read = match infer_class_type(egraph, shifted) {
+        Some(Type::I64) => 63,
+        _ => 31,
+    };
+    let keeps = |c: ClassId| {
+        egraph
+            .get_constant(c)
+            .is_some_and(|(v, _)| v & read == read)
+    };
+    let is_integer = |c: ClassId| infer_class_type(egraph, c).is_some_and(|ty| ty.is_integer());
+    let mut count = egraph.unionfind.find_immutable(count);
+    // Each step leaves a class for one it was computed from. A graph may have a cycle.
+    for _ in 0..4 {
+        let inner = egraph.class(count).nodes.iter().find_map(|node| {
+            match (&node.op, &node.children[..]) {
+                (Op::Pure(PureOp::Sext(_) | PureOp::Zext(_) | PureOp::Trunc(_)), &[n]) => Some(n),
+                (Op::Pure(PureOp::And), &[n, mask]) if keeps(mask) => Some(n),
+                (Op::Pure(PureOp::And), &[mask, n]) if keeps(mask) => Some(n),
+                _ => None,
+            }
+        });
+        match inner.filter(|&n| is_integer(n)) {
+            Some(n) => count = egraph.unionfind.find_immutable(n),
+            None => break,
+        }
+    }
+    count
+}
+
 /// Shl/Sar/Shr -> X86Shl/X86Sar/X86Shr (as Proj0)
 fn shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     let mut equal = Equivalents::new();
@@ -440,7 +477,7 @@ fn shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
 
     let a = snap.children[0];
-    let b = snap.children[1];
+    let b = shift_count(egraph, a, snap.children[1]);
 
     let x86_node = egraph.add_op(x86_op, &[a, b]);
     let proj0 = egraph.add_op(PureOp::Proj0, &[x86_node]);

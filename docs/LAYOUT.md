@@ -191,6 +191,7 @@ Source (C via tinyc)
   - `slot_args.rs` -- The stores that fill the slots of block parameters living in the frame: in the predecessor's block, on the edge alone where the other way out still reads the slot, or parked in a slot of their own when the registers do not hold them
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
+  - `target.rs` -- Tells a function's graph what the processor has (`x86/features.rs`) and writes out as arithmetic what it has no instruction for. Module-level, first
   - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
   - `tail_cycle.rs` -- Functions that call each other in tail position: one takes in the bodies of the rest, and `tail_loop.rs` makes the calls to itself that are left a loop. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-cycle`)
   - `escape.rs` -- Which stack slots other code can reach, each judged on its own. Asked by the tail-call passes and by the vectorizer before it adds a store

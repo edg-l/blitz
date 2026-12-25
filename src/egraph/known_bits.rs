@@ -372,7 +372,28 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("known_bits", known_bits_rewrite),
     ("known_constant", known_constant),
     ("subtract_from_mask", subtract_from_mask),
+    ("widened_back", widened_back),
 ];
+
+/// `Zext(Trunc(x)) = x` and `Sext(Trunc(x)) = x`, for an `x` of the type widened to that is
+/// never past what the narrow type holds, as a count of bits held in an `int`.
+fn widened_back(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let (ty, is_signed) = match &snap.op {
+        Op::Pure(PureOp::Zext(ty)) => (ty, false),
+        Op::Pure(PureOp::Sext(ty)) => (ty, true),
+        _ => return smallvec![],
+    };
+    let narrow = egraph.class(egraph.find_immutable(snap.children[0]));
+    let most = type_mask(&narrow.ty) >> u32::from(is_signed);
+    let is_same = |&x: &ClassId| {
+        egraph.class(egraph.find_immutable(x)).ty == *ty && egraph.upper_bound(x) <= most
+    };
+    let cut = narrow.nodes.iter().filter_map(|node| match node.op {
+        Op::Pure(PureOp::Trunc(_)) => Some(node.children[0]),
+        _ => None,
+    });
+    cut.filter(is_same).take(1).collect()
+}
 
 /// `Sub(m, x) = Xor(x, m)` for a constant `m` that has every bit set that `x` can have: no bit
 /// borrows. That needs no register for `m`, and two of them cancel, as in `31 - clz(x)`.
@@ -719,6 +740,23 @@ mod tests {
         assert_eq!(kb.known_ones & upper_mask, upper_mask);
         // Lower 8 bits: all ones
         assert_eq!(kb.known_ones & 0xFF, 0xFF);
+    }
+
+    #[test]
+    fn what_fits_the_narrow_type_is_the_same_widened_back() {
+        let mut g = EGraph::with_rules();
+        let x = g.add_op(PureOp::Param(0, Type::I64), &[]);
+        let mut back = |bits: i64, widen: fn(Type) -> PureOp| {
+            let mask = g.add_op(PureOp::Iconst((1 << bits) - 1, Type::I64), &[]);
+            let value = g.add_op(PureOp::And, &[x, mask]);
+            let cut = g.add_op(PureOp::Trunc(Type::I32), &[value]);
+            let wide = g.add_op(widen(Type::I64), &[cut]);
+            g.find(wide) == g.find(value)
+        };
+        assert!(back(32, PureOp::Zext));
+        assert!(!back(33, PureOp::Zext));
+        assert!(back(31, PureOp::Sext));
+        assert!(!back(32, PureOp::Sext));
     }
 
     #[test]

@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `CompileOptions::cpu`: what the processor has past the x86-64 baseline. With it, `popcnt`, `lzcnt`, `andn`, `blsr`, `blsi`, `blsmsk`,
+  `shlx`, `shrx`, `sarx` and `rorx` are used. tinyc takes `-march=x86-64-v2`, `-v3` and `native`, and `-mpopcnt`, `-mlzcnt`, `-mbmi` and `-mbmi2`.
+  `BLITZ_CPU` sets it for a whole test run.
+
 ### Changed
 
 - A zero extension takes its operand's register where it can, and is left out where the bits are clear already.
+- A shift's count is not masked or extended first: the processor reads only the bits that matter.
+- A value cut to a narrower type that holds it, and widened back, is left alone.
 - tinyc: `goto *table[x]` is one load less.
 
 ## 0.9.0 (2026-12-25)

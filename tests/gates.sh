@@ -88,6 +88,7 @@ unit_lane() {
 lit_lane() {
     gate lit 'tail -1' -- bash tests/lit/run_tests.sh
     gate diff "tail -2" -- bash tests/lit/run_diff.sh
+    gate diff-v3 "tail -2" -- env BLITZ_CPU=x86-64-v3 bash tests/lit/run_diff.sh
     gate verify 'tail -1' -- env BLITZ_VERIFY=1 bash tests/lit/run_tests.sh
     gate verify-strict 'tail -1' -- env BLITZ_VERIFY=strict bash tests/lit/run_tests.sh
 }
@@ -112,6 +113,12 @@ object_lane() {
 fuzz_lane() {
     gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
         env JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh
+    # The shapes with the operations that instructions past the baseline are chosen for.
+    local shape
+    for shape in exact bits cond; do
+        gate "fuzz-v3-$shape" 'grep "programs ("' -- \
+            env BLITZ_CPU=x86-64-v3 JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh 300 "$shape"
+    done
 }
 
 unit_lane &

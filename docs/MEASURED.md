@@ -140,6 +140,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [The last capacity failure](#the-last-capacity-failure)
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
 - [`goto *` in Lua, and ten instructions too many for every opcode](#goto--in-lua-and-ten-instructions-too-many-for-every-opcode)
+- [`popcnt`, `lzcnt`, BMI1 and BMI2](#popcnt-lzcnt-bmi1-and-bmi2)
 - [A plan that does not colour, made again for fewer registers](#a-plan-that-does-not-colour-made-again-for-fewer-registers)
 - [A register parameter held until the last parameter was loaded](#a-register-parameter-held-until-the-last-parameter-was-loaded)
 - [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
@@ -1197,6 +1198,25 @@ extended already (1 or 2); an address computed for one store (1); a jump to a ju
 width from the type of its result, and merged values have one name and one type. As a preference in the colouring
 (`copies::two_address_hints`) it takes an instruction out of 27 test programs. Not for a parameter, whose upper bits are
 undefined: `movzx rax, dil` became `movzx rdi, dil; mov rax, rdi`.
+
+## `popcnt`, `lzcnt`, BMI1 and BMI2
+
+The same compiler with `BLITZ_CPU=x86-64-v3` and without, in cycles:
+
+| program | change |
+|---|---|
+| a loop that sums `__builtin_popcountl` | 86.1M to 26.9M, gcc -O2 99.2M to 17.8M |
+| `queens` | -5.6% |
+| `read_numbers` | -1.2% |
+| `bitscan` | -0.9% |
+
+The other 37 kernels have no use for them. gcc's loop above reads memory in the `popcnt` and steps one pointer. Then the two
+extra instructions of ours, a count cut to `int` and widened again, went too ("widened_back").
+
+**`shlx` is priced below its five bytes** (2.5): the form by CL also costs a `mov` into it and often a copy of the value.
+
+**What a shift reads of its count** is 5 or 6 bits, so a mask or an extension in front of it is work for nothing. Without
+them, 6 test programs got smaller at `-O1` and none larger, on the baseline too.
 
 ## A plan that does not colour, made again for fewer registers
 

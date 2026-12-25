@@ -459,6 +459,10 @@ will consider calls between them.
 store elimination, the loop passes and the vectorizer. `CompileOptions::o0()` turns
 them off.
 
+`cpu` says what the processor has past the x86-64 baseline: `CpuFeatures::V2`, `V3`, `native()` or single switches. The
+default is the baseline, which runs everywhere. Nothing in the IR changes with it: `count_ones`, `highest_bit`, a shift or
+`a & !b` become one instruction where there is one.
+
 Two options are for kernels. `red_zone: false` keeps every frame above RSP, where an interrupt
 on the same stack cannot overwrite it. `sse: false` uses no SSE register, and a floating-point
 value is then an error. Code and data are reached relative to RIP, so a kernel can be linked

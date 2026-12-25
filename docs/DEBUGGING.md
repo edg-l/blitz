@@ -243,7 +243,7 @@ miscompiles; that was progress, and the fuzzer reported them either way.
 - `BLITZ_STRESS=<seed>` -- varies the register count the splitter plans for, the order
   registers are handed out in, the scheduler's order, which equal form extraction takes and
   which passes run. A finding of `tests/hunt.sh` names the seed it needs. Narrow it with
-  `BLITZ_STRESS=<seed>:regs` (or `order`, `forms`, `passes`), and check whether it also
+  `BLITZ_STRESS=<seed>:regs` (or `order`, `forms`, `passes`, `cpu`), and check whether it also
   fails with no seed.
 - `BLITZ_VERIFY=run` -- runs the function's IR on a few inputs after every pass
   (`compile::interp`) and names the first stage that changed the answer, or the

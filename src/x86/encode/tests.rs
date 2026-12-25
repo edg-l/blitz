@@ -1,6 +1,6 @@
 use super::*;
 use crate::ir::condcode::CondCode;
-use crate::ir::op::BitEnd;
+use crate::ir::op::{BitEnd, BitInst};
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 use crate::x86::inst::{SseBinary, SseShift};
 
@@ -218,6 +218,35 @@ fn bit_scans() {
     let mut e = enc();
     e.encode_bit_scan(BitEnd::High, OpSize::S64, Reg::RAX, Reg::R8);
     check(&e.buf, &[0x49, 0x0F, 0xBD, 0xC0]);
+}
+
+#[test]
+fn bit_instructions() {
+    let bits = |op, size, dst, src, second| {
+        let mut e = enc();
+        e.encode_bits(op, size, dst, src, second);
+        e.buf
+    };
+    let (rax, r9, rdi) = (Reg::RAX, Reg::R9, Reg::RDI);
+    // popcnt eax, edi
+    let ones = bits(BitInst::Popcnt, OpSize::S32, rax, rdi, None);
+    check(&ones, &[0xF3, 0x0F, 0xB8, 0xC7]);
+    // lzcnt r9, rdi  →  the prefix goes before REX.WR(4C)
+    let zeros = bits(BitInst::Lzcnt, OpSize::S64, r9, rdi, None);
+    check(&zeros, &[0xF3, 0x4C, 0x0F, 0xBD, 0xCF]);
+    // andn rax, rsi, rdi
+    let andn = bits(BitInst::Andn, OpSize::S64, rax, Reg::RSI, Some(rdi));
+    check(&andn, &[0xC4, 0xE2, 0xC8, 0xF2, 0xC7]);
+    // blsr r9d, r10d  →  VEX.vvvv is the destination, and VEX.B is clear
+    let blsr = bits(BitInst::Blsr, OpSize::S32, r9, Reg::R10, None);
+    check(&blsr, &[0xC4, 0xC2, 0x30, 0xF3, 0xCA]);
+    // shlx r9, rdi, r10  →  VEX.R is clear
+    let shlx = bits(BitInst::Shlx, OpSize::S64, r9, rdi, Some(Reg::R10));
+    check(&shlx, &[0xC4, 0x62, 0xA9, 0xF7, 0xCF]);
+    // rorx rax, rdi, 59
+    let mut e = enc();
+    e.encode_rorx(OpSize::S64, rax, rdi, 59);
+    check(&e.buf, &[0xC4, 0xE3, 0xFB, 0xF0, 0xC7, 0x3B]);
 }
 
 // 7.13 PUSH/POP ──────────────────────────────────────────────────────────
