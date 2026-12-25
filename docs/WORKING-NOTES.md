@@ -290,9 +290,9 @@ disturbed and marks what it could not get clean. The machine runs other services
 row without `disturbed`, and re-time one with it.
 
 A new pass gets a `BLITZ_PASSES` name, a line in `docs/LAYOUT.md`, a lit test, and random
-programs of the shape it consumes: a gap in the generators hid 682 failures of 1000 once. Plant
-a bug in the pass and check that the generator catches it. Save any failing program under
-`tests/fuzz/corpus/` before chasing it.
+programs of the shape it consumes: a gap in the generators hid 682 failures of 1000 once.
+Save any failing program under `tests/fuzz/corpus/` before chasing it. A fixed bug gets a
+regression test that fails without the fix.
 
 Before a release, and after a large change to the allocator, ask Edgar for a hunt. The gates use
 the same seeds every run, and 0.2.1 shipped a crash they could not see.

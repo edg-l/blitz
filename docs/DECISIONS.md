@@ -88,6 +88,8 @@ These do not expire.
   pipelines are supported and tested, `-O0` and `-O1`.
 - **The gate set is fixed.** A new invariant goes inside a run that already happens. A
   battery that grows stops being run between changes.
+- **The compiler is not broken on purpose to test the tests.** A fixed bug gets a regression test that fails without
+  the fix. A patch per check, each with a compiler of its own to build, cost more upkeep than it was worth.
 
 ## Settled by a measurement
 

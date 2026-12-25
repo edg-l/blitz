@@ -239,7 +239,7 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   applied, one line per function. `run_fuzz.sh` tallies it into a table of transform
   against program shape, and a full sweep fails if one was never used. **A new pass
   calls `trace::fired` where it commits and gets a name in that list.** Reaching a
-  transform is not testing it: plant a bug in it and see the sweep fail.
+  transform is not testing it: a lit test compares the answers of the cases its checks refuse.
 - `BLITZ_STRESS=<seed>` -- varies the register count the splitter plans for, the order
   registers are handed out in, the scheduler's order, which equal form extraction takes and
   which passes run. A finding of `tests/hunt.sh` names the seed it needs. Narrow it with
@@ -290,8 +290,6 @@ miscompiles; that was progress, and the fuzzer reported them either way.
   XMM6 to XMM15 across an `ms_abi` call, so gcc alone does not notice one that is lost:
   `tests/abi/probe.S` does.
 - `tests/fuzz/triage.py`, `tests/fuzz/reduce.py` -- see above.
-- `tests/plant.py [patch...]` -- whether a check catches the bug it is there for. Each new
-  check gets a patch in `tests/plants/`.
 - `tests/fuzz/read_frame.py --sum-chain` -- every term of the final printf's add
   chain, read off the unmodified binary. Pair it with a `cc` build whose printf is
   split into one call per term; that pair is the first tool to reach for.

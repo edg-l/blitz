@@ -2731,7 +2731,7 @@ of them from 89 spills to 33.
 
 **Where the checks of a shared load decide.** Two different pointers never get there: the ranges of one pair of pointers are merged
 to one interval, which holds every distance that would hurt. It takes one pointer, as `p[i + 4] = p[i] + p[i + 4]`, or a read of
-`p[i]` behind a store to it. `gen_index.py` makes both on purpose. Left to chance, the plants for them were caught or missed by the seed.
+`p[i]` behind a store to it. `gen_index.py` makes both on purpose, since chance seldom does.
 
 Over the 40 kernels `heat_grid` is -11.6% and the geometric mean -0.12%, the rest within noise. Over the codesize rows that
 changed: instructions -1.2%, reloads -19%, spills -62%. Stencils grow by about 20 instructions for the loop in front. Folding the
