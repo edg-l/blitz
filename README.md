@@ -121,6 +121,7 @@ one with `cargo run --example hello`. Add `-- --asm` to see the machine code.
 |---|---|
 | [`hello`](examples/hello.rs) | A whole program without any C: strings and calling libc |
 | [`basic`](examples/basic.rs) | Several functions in one object, a `select` and a loop |
+| [`jit`](examples/jit.rs) | Compiling a function and calling it in the same process, with no linker |
 | [`language`](examples/language.rs) | **A small language from source text to machine code**, with `while`, `if` and calls |
 | [`brainfuck`](examples/brainfuck.rs) | A Brainfuck compiler that leaves all the optimizing to blitz |
 | [`mandelbrot`](examples/mandelbrot.rs) | Floating point and nested loops, drawn in ASCII |

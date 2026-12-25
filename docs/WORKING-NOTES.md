@@ -96,7 +96,9 @@ come first, then speed, then what waits for a use.
   - Of SSE4.1, `pblendvb`, `pblendw`, `pmovzx` and `pmovsx` are not selected, nor SSSE3's `pshufb`.
   - `popcnt`, `lzcnt`, `andn` and the shifts of BMI2 can read memory, and only the register forms are emitted. `mulx`, `adcx`, `pdep`,
     `pext` and `bextr` are not selected. A `popcount` written out by hand is not recognized.
-  - Code straight into memory and landing pads for exceptions are not in the IR.
+  - Landing pads for exceptions are not in the IR.
+  - Code loaded into memory (`emit/jit.rs`) has no thread-local variables, no constructors, and no unwind tables for the
+    process: a backtrace ends at it. The tables are made already (`eh_frame`), and `__register_frame` would take them.
   - Thread-local variables of a library are found by a call each time. The descriptors (`-mtls-dialect=gnu2`) are cheaper.
   - tinyc: `__int128` with `ms_abi`, `volatile`, in a bit-field, in a `switch` or in the overflow built-ins; an array of variable
     length as a `typedef`, behind a pointer, or varying in more than its first dimension.

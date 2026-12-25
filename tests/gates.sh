@@ -102,6 +102,7 @@ debugger_lane() {
 object_lane() {
     gate abi 'tail -1' -- bash tests/run_abi.sh
     gate library 'tail -1' -- bash tests/run_library.sh
+    gate memory 'tail -1' -- bash tests/run_memory.sh
     gate kernel 'tail -1' -- bash tests/run_kernel.sh
     gate outside 'tail -1' -- bash tests/run_outside.sh
     gate corpus 'tail -1' -- env BLITZ_VERIFY=1 bash tests/fuzz/run_corpus.sh

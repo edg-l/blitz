@@ -230,6 +230,7 @@ Source (C via tinyc)
   - `unwind.rs` -- Unwind tables: follows RSP through the encoded instructions, and writes `.eh_frame`
   - `placement.rs` -- Which section each function and global goes to and where in it, for the object, unwind and debug writers
   - `object.rs`, `elf.rs` -- Object building and ELF writing
+  - `jit.rs` -- Loads an object into the running process: memory, relocations, jumps to what is far away
 - `src/trace.rs` -- Debug tracing (`BLITZ_DEBUG=sched,liveness,regalloc,asm`, `BLITZ_DEBUG_FN=funcname`); `BLITZ_FORCE` (extraction takes these nodes) and `BLITZ_ORDER` (perturb the list scheduler) for experiments; `TRANSFORMS` and `fired`, the counts behind the fuzz coverage table
 - `src/stress.rs` -- `BLITZ_STRESS=<seed>[:regs,order,forms,passes]`: the compiler's free choices varied by a seed, for `tests/hunt.sh`
 - `src/disasm.rs` -- Disassembly through `objdump`, for traces, `tinyc --emit-asm` and tests
@@ -257,6 +258,7 @@ Source (C via tinyc)
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the `-O1` code alone |
+| `tests/run_memory.sh` | Runs every lit program from memory (`tinyc -run`) and linked, and compares |
 | `tests/run_library.sh` | Builds `tests/library/library.c` as a shared library and `program.c` against it, each by cc and by tinyc, and runs every mix |
 | `tests/run_abi.sh` | Links callers and callees from `gen_abi.py`, one side by cc and one by tinyc, SysV and `ms_abi`, with `tests/abi/probe.S` in between, which checks the registers a call has to preserve and overwrites the rest |
 | `tests/run_outside.sh` | Compiles programs that are not ours, by the drivers and small C headers of `tests/outside/`, and checks that they print what the C compiler's build prints. `--fetch` gets the sources, at the commits `tests/outside/sources` names |

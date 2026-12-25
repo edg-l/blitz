@@ -11,6 +11,8 @@
 - With AVX2 (`x86-64-v3`, `-mavx2`), loops are done in vectors of 32 bytes, and `Type::V256` is a type.
 - `FunctionBuilder::tail_call` and `tail_call_value` end a block with a call that is a jump at every level, stack arguments
   included, or fail to compile. `EffectfulOp::Call` has the field `must_tail`. tinyc has `__attribute__((musttail))`.
+- `emit::jit::LoadedCode` loads an `ObjectFile` into the running process, to call its functions without a linker. `tinyc -run`
+  runs a program that way.
 
 ### Changed
 

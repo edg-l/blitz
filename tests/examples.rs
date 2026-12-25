@@ -15,6 +15,9 @@ mod closed_form;
 mod errors;
 #[path = "../examples/hello.rs"]
 mod hello;
+#[cfg(target_os = "linux")]
+#[path = "../examples/jit.rs"]
+mod jit;
 #[path = "../examples/kernel.rs"]
 mod kernel;
 #[path = "../examples/language.rs"]
@@ -54,6 +57,7 @@ run!(
     closed_form,
     errors,
     hello,
+    jit,
     kernel,
     language,
     mandelbrot,

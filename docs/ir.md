@@ -456,6 +456,9 @@ returns, its arguments take no more stack than this function's own did, and it m
 handed the address of a stack slot. Compiling fails where one of the first three does not
 hold.
 
+To call the code from the program that compiles it, load the object with
+`emit::jit::LoadedCode` instead of linking it. `examples/jit.rs` does.
+
 Pass several functions to `compile_module` to get one object file, and inlining
 will consider calls between them.
 

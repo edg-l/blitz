@@ -1,5 +1,6 @@
 // Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]
 //        [-O0] [-O1] [-fPIC] [-shared]
+//        tinyc [options] -run <input.c> [arguments of the program]
 // Compiles one or more .c files to a native executable via Blitz backend + ld/cc linker.
 //
 // The optimization level is the whole pipeline configuration. To deviate from one
@@ -7,10 +8,15 @@
 // `BLITZ_PASSES=+inlining` -- beside BLITZ_DEBUG and BLITZ_VERIFY.
 
 use blitzgen::compile::CompileOptions;
+use blitzgen::emit::jit::{LoadedCode, in_process};
 use blitzgen::x86::features::CpuFeatures;
+use std::error::Error;
+use std::ffi::{CString, c_char, c_int};
 use std::io::Write;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use std::ptr;
 use tinyc::Options;
 use tinyc::error::TinyErr;
 use tinyc::link::Output;
@@ -20,6 +26,8 @@ enum Mode {
     CompileOnly,
     EmitIr,
     EmitAsm,
+    /// Load it and call its `main`.
+    Run,
 }
 
 fn usage() -> ! {
@@ -30,6 +38,7 @@ fn usage() -> ! {
     eprintln!(
         "       [-march=x86-64|x86-64-v2|x86-64-v3|native] [-m[no-]popcnt|lzcnt|bmi|bmi2|sse4.1|avx2]"
     );
+    eprintln!("       [-run]: run it from memory, with the arguments behind the input");
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");
     eprintln!("  BLITZ_PASSES=-licm  |  BLITZ_PASSES=+inlining,-dse   (signed deltas)");
@@ -93,6 +102,8 @@ fn parse_args() -> Args {
             "-mno-red-zone" => without.push(|opts| opts.red_zone = false),
             "-mno-sse" => without.push(|opts| opts.sse = false),
             "-c" => compile_only = true,
+            // What is outside can be anywhere.
+            "-run" => (mode, pic) = (Mode::Run, true),
             "-o" => {
                 output = args.next().unwrap_or_else(|| {
                     eprintln!("tinyc: -o requires an argument");
@@ -101,6 +112,9 @@ fn parse_args() -> Args {
             }
             _ if cpu_flag(&arg, &mut cpu) => {}
             _ => inputs.push(arg),
+        }
+        if matches!(mode, Mode::Run) && !inputs.is_empty() {
+            inputs.extend(args.by_ref());
         }
     }
     // Behind the level, wherever that was on the command line.
@@ -132,6 +146,7 @@ fn main() {
         mut opts,
     } = parse_args();
     let compile_only = matches!(mode, Mode::CompileOnly);
+    let is_run = matches!(mode, Mode::Run);
     if let Err(e) = opts.backend.apply_pass_overrides() {
         eprintln!("tinyc: {e}");
         exit(1);
@@ -146,7 +161,7 @@ fn main() {
     // one and this run produces the executable. Under `-c`, or beside a second
     // input, an unreferenced definition here may be what another object needs.
     opts.backend.whole_program =
-        !compile_only && input_paths.len() == 1 && makes == Output::Program;
+        !compile_only && (input_paths.len() == 1 || is_run) && makes == Output::Program;
 
     // Validate flag combinations
     if matches!(mode, Mode::EmitIr | Mode::EmitAsm) && input_paths.len() > 1 {
@@ -204,6 +219,15 @@ fn main() {
                 write_file(&dest, &obj_bytes, input);
             }
         }
+        Mode::Run => {
+            let input = &input_paths[0];
+            let src = read_source(input);
+            let status = run(&src, &input_paths, &opts).unwrap_or_else(|e| {
+                eprintln!("tinyc: {input}: {e}");
+                exit(1);
+            });
+            exit(status);
+        }
         Mode::Compile => {
             let pid = std::process::id();
             let tmp_dir = std::env::temp_dir();
@@ -233,6 +257,24 @@ fn main() {
             cleanup(&tmp_objs);
         }
     }
+}
+
+/// Compiles `src`, loads it and returns what its `main` does when it is given `args`.
+fn run(src: &str, args: &[String], opts: &Options) -> Result<i32, Box<dyn Error>> {
+    type Main = extern "C" fn(c_int, *const *const c_char) -> c_int;
+    let code = LoadedCode::load(&tinyc::compile_file(src, opts)?, in_process)?;
+    let main = code.address("main").ok_or("there is no 'main'")?;
+    let args: Result<Vec<CString>, _> = args.iter().cloned().map(CString::new).collect();
+    let args = args?;
+    let mut pointers: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    pointers.push(ptr::null());
+    // SAFETY: C calls `main` this way whether or not it names its parameters, and the code stays
+    // loaded until it returns.
+    let main: Main = unsafe { mem::transmute(main) };
+    let status = main(args.len() as c_int, pointers.as_ptr());
+    // What it gave to `atexit` runs after this.
+    mem::forget(code);
+    Ok(status)
 }
 
 /// Compiles the text `src` of the file `input` to an object file, which names that file

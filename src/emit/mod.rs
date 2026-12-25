@@ -4,6 +4,8 @@ pub mod copies;
 pub mod dead_inst;
 pub mod debug_info;
 pub mod elf;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod jit;
 pub mod lines;
 pub mod mem_fold;
 pub mod object;
