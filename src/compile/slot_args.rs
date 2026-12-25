@@ -11,6 +11,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
+use crate::regalloc::VRegBitSet;
 use crate::regalloc::coloring::colors_at_once;
 use crate::regalloc::global_liveness::compute_global_liveness;
 use crate::regalloc::slot_bytes;
@@ -30,11 +31,11 @@ use super::state::FnState;
 
 /// A terminator argument whose destination parameter lives in a slot.
 #[derive(Clone)]
-struct SlotArg {
-    arg_idx: u32,
-    vreg: VReg,
+pub(super) struct SlotArg {
+    pub arg_idx: u32,
+    pub vreg: VReg,
     dest: (BlockId, u32),
-    info: SlotSpilledParamInfo,
+    pub info: SlotSpilledParamInfo,
 }
 
 /// Turns the terminator arguments bound for a slot into stores of their own.
@@ -59,6 +60,9 @@ pub(super) fn store_slot_arguments(
     cfg_succs: &[smallvec::SmallVec<[usize; 2]>],
 ) {
     drop_filled_arguments(st, dom);
+    if st.slot_params.is_empty() {
+        return;
+    }
     let live = SlotLiveness::of(st);
     let mut stays = false;
     for block_idx in 0..st.func.blocks.len() {
@@ -151,7 +155,7 @@ fn terminator<'a>(st: &FnState<'a>, block_idx: usize) -> &'a EffectfulOp {
 }
 
 /// The arguments of a block's terminator that are bound for a slot and are still operands.
-fn slot_args(st: &FnState, block_idx: usize) -> Vec<SlotArg> {
+pub(super) fn slot_args(st: &FnState, block_idx: usize) -> Vec<SlotArg> {
     let dests = terminator_arg_destinations(terminator(st, block_idx));
     let operands = terminator_arg_operands(&st.schedules[block_idx]).into_iter();
     let bound = operands.filter_map(|(arg_idx, vreg)| {
@@ -167,7 +171,7 @@ fn slot_args(st: &FnState, block_idx: usize) -> Vec<SlotArg> {
     bound.collect()
 }
 
-fn remove_arguments<'a>(
+pub(super) fn remove_arguments<'a>(
     st: &mut FnState,
     block_idx: usize,
     args: impl Iterator<Item = &'a SlotArg>,
@@ -177,10 +181,12 @@ fn remove_arguments<'a>(
 }
 
 /// One way out of a block.
-struct Edge {
-    target: usize,
+pub(super) struct Edge {
+    pub target: usize,
     /// The slots its arguments are bound for, by argument number.
-    writes: Vec<(u32, i64)>,
+    pub writes: Vec<(u32, i64)>,
+    /// The slots its arguments wait in.
+    reads: Vec<i64>,
 }
 
 /// The ways out of a block.
@@ -210,54 +216,66 @@ fn edges(st: &FnState, block_idx: usize) -> Vec<Edge> {
         .chain(parked)
         .collect();
     let ways = targets.into_iter().enumerate();
-    let edges = ways.map(|(way, target)| Edge {
-        target: cfg::block_index(st.func, target),
-        writes: args
+    let edges = ways.map(|(way, target)| {
+        let is_own = |arg_idx: u32| (arg_idx as usize >= first_of_false) == (way == 1);
+        let writes: Vec<(u32, i64)> = args
             .iter()
             .copied()
-            .filter(|&(arg_idx, _)| (arg_idx as usize >= first_of_false) == (way == 1))
-            .collect(),
+            .filter(|&(arg_idx, _)| is_own(arg_idx))
+            .collect();
+        let parked = writes
+            .iter()
+            .filter_map(|&(arg_idx, _)| st.parked_args.get(&(block_idx, arg_idx)));
+        Edge {
+            target: cfg::block_index(st.func, target),
+            reads: parked.copied().collect(),
+            writes,
+        }
     });
     edges.collect()
 }
 
+/// The key of a slot in a [`VRegBitSet`], which is a set of small numbers.
+pub(super) fn slot_key(slot: i64) -> VReg {
+    VReg(slot as u32)
+}
+
 /// The slots each block reads before anything writes them, for its own use or that of the
 /// blocks after it.
-struct SlotLiveness {
+pub(super) struct SlotLiveness {
     edges: Vec<Vec<Edge>>,
-    live_in: Vec<BTreeSet<i64>>,
+    live_in: Vec<VRegBitSet>,
 }
 
 impl SlotLiveness {
-    fn of(st: &FnState) -> Self {
+    pub(super) fn of(st: &FnState) -> Self {
         let count = st.func.blocks.len();
         let mut live = SlotLiveness {
-            edges: Vec::new(),
-            live_in: vec![BTreeSet::new(); count],
+            edges: (0..count).map(|block_idx| edges(st, block_idx)).collect(),
+            live_in: Vec::new(),
         };
-        if st.slot_params.is_empty() {
-            return live;
+        let mut writes = Vec::with_capacity(count);
+        for sched in &st.schedules {
+            let (mut read, mut written) = (VRegBitSet::default(), VRegBitSet::default());
+            for inst in sched {
+                let Some(slot) = inst.op.spill_slot().map(slot_key) else {
+                    continue;
+                };
+                if inst.op.is_spill_store() {
+                    written.insert(slot);
+                } else if !written.contains(slot) {
+                    read.insert(slot);
+                }
+            }
+            live.live_in.push(read);
+            writes.push(written);
         }
-        live.edges = (0..count).map(|block_idx| edges(st, block_idx)).collect();
         let mut changed = true;
         while changed {
             changed = false;
             for block_idx in (0..count).rev() {
-                let mut slots = BTreeSet::new();
-                for edge in &live.edges[block_idx] {
-                    slots.extend(live.read_past(edge));
-                }
-                for inst in st.schedules[block_idx].iter().rev() {
-                    match inst.op {
-                        Op::Pseudo(PseudoOp::SpillStore(slot) | PseudoOp::XmmSpillStore(slot)) => {
-                            slots.remove(&slot);
-                        }
-                        Op::Pseudo(PseudoOp::SpillLoad(slot) | PseudoOp::XmmSpillLoad(slot)) => {
-                            slots.insert(slot);
-                        }
-                        _ => {}
-                    }
-                }
+                let mut slots = live.live_in[block_idx].clone();
+                slots.extend(live.live_out(block_idx).without(&writes[block_idx]));
                 changed |= slots != live.live_in[block_idx];
                 live.live_in[block_idx] = slots;
             }
@@ -265,10 +283,31 @@ impl SlotLiveness {
         live
     }
 
-    /// The slots read past `edge` with what they hold on the way into it.
-    fn read_past<'a>(&'a self, edge: &'a Edge) -> impl Iterator<Item = i64> + 'a {
-        let slots = self.live_in[edge.target].iter().copied();
-        slots.filter(|slot| !edge.writes.iter().any(|(_, written)| written == slot))
+    pub(super) fn live_in(&self, block_idx: usize) -> &VRegBitSet {
+        &self.live_in[block_idx]
+    }
+
+    pub(super) fn edges(&self, block_idx: usize) -> &[Edge] {
+        &self.edges[block_idx]
+    }
+
+    /// The slots read past the end of a block with what they hold there.
+    pub(super) fn live_out(&self, block_idx: usize) -> VRegBitSet {
+        let mut slots = VRegBitSet::default();
+        for edge in &self.edges[block_idx] {
+            slots.union_with(&self.read_past(edge));
+        }
+        slots
+    }
+
+    /// The slots read on `edge` or past it with what they hold on the way into it.
+    fn read_past(&self, edge: &Edge) -> VRegBitSet {
+        let mut slots = self.live_in[edge.target].clone();
+        for &(_, written) in &edge.writes {
+            slots.remove(slot_key(written));
+        }
+        slots.extend(edge.reads.iter().map(|&slot| slot_key(slot)));
+        slots
     }
 
     /// Whether a way out of the block other than the argument's own reads the argument's
@@ -276,11 +315,12 @@ impl SlotLiveness {
     fn needed_past_another_edge(&self, block_idx: usize, arg: &SlotArg) -> bool {
         let slot = arg.info.slot;
         let is_own = |edge: &Edge| edge.writes.iter().any(|&(idx, _)| idx == arg.arg_idx);
+        let writes = |edge: &Edge| edge.writes.iter().any(|&(_, written)| written == slot);
+        let reads = |edge: &Edge| {
+            edge.reads.contains(&slot) || self.live_in[edge.target].contains(slot_key(slot))
+        };
         let mut others = self.edges[block_idx].iter().filter(|edge| !is_own(edge));
-        others.any(|edge| {
-            edge.writes.iter().any(|&(_, written)| written == slot)
-                || self.read_past(edge).any(|read| read == slot)
-        })
+        others.any(|edge| writes(edge) || reads(edge))
     }
 }
 

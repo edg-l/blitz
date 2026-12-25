@@ -5,7 +5,7 @@
 ### Breaking
 
 - `Function::noinline` is now `Function::inlining`, an `Inlining`: `ByCost`, `Always` or `Never`.
-- `CompileOptions` has the new field `enable_memory_calls`.
+- `CompileOptions` has the new fields `enable_memory_calls` and `enable_slot_sharing`.
 
 ### Added
 
@@ -17,6 +17,8 @@
 
 ### Changed
 
+- Values that are spilled to the frame share a slot where they are not needed at once. Frames are smaller, and a variable that
+  lives on the stack is no longer copied from slot to slot (`BLITZ_PASSES=-slot-sharing`).
 - The arms that a constant argument rules out are removed as soon as a call is inlined, so they no longer count in the size of
   the function.
 

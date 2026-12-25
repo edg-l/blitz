@@ -24,7 +24,7 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: programs that are not ours take `x1.40` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: programs that are not ours take `x1.30` its cycles (item 7).
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
@@ -133,16 +133,12 @@ where one target and one e-graph can do what gcc and clang do not.
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours: `x1.40` of `gcc -O2` and `x1.43` of `clang -O2`** over 18 of them, each slower than both
+7. **Programs that are not ours: `x1.30` of `gcc -O2` and `x1.34` of `clang -O2`** over 18 of them, each slower than both
   (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). This is the ranking
   that counts, and it comes before item 5. The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
-  - **A variable that lives on the stack is copied from slot to slot.** `BZ2_decompress` has 3723 such copies and
-    `tinfl_decompress` 3310, in frames of 8 and 17 KB. gcc has none, in frames of 168 and 392 bytes. Each parameter of a join gets a
-    slot of its own, and a value crosses several per round. It is `trap` in Lua below too, and which value waits for a chain of them
-    is luck: miniz went from `x1.65` to `x2.06` with fewer instructions. *First*: count how many of the copies join two slots whose
-    values are never live at once, then give those one slot, before the copies are lowered.
-  - `quickjs`, `x1.61`: half is its interpreter loop, and gcc splits the function into hot and cold.
+  - `quickjs`, `x1.65`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
+    frame is worth 3% there, for a reason not found.
   - `coremark`, `x1.63`: `core_state_transition` and `matrix_test`. `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: loops that clear or copy become
     `memset` and `memmove` (lodepng 0 against 32), `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
@@ -150,9 +146,8 @@ where one target and one e-graph can do what gcc and clang do not.
   - A store to a local that nothing reads before the function returns stays (`word_at` in `tests/lit/pointers/memory_calls.c`).
   **Lua is 1.3 times slower than gcc's**: 54.7M cycles against 42.4M, with its `goto *` loop, and about ten instructions
   more for nearly every opcode ("`goto *` in Lua" in `docs/MEASURED.md`). The largest is `trap`: each opcode loads it twice
-  and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join, and the two
-  parameters have no slot in common. *First*: give a chain of block parameters that a call pushes out of registers one slot
-  (`split/params.rs` routes to one, `victims.rs` stores this one), and count with `step`. Then the address computed
+  and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join. `compile::slot_sharing`
+  leaves the two in slots of their own. *First*: find which of its interferences keeps them apart, and count with `step`. Then the address computed
   for one store, and the jump to a jump. In `~/.cache/blitz-perf/lua-goto/`, `tinyc lua-goto.c -O1 -c -o x.o &&
   gcc x.o -no-pie -o x -lm` builds it, timed with the arguments `$(seq 1 40)`. The script runs for about 10 ms, so
   `perf record` is throttled on it and its shares are wrong: `long/` has one that runs 60 times as long.

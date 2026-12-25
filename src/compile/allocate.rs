@@ -26,6 +26,7 @@ use super::cfg::{self, DomOrder, coalescing_candidates, collect_alloc_block_para
 use super::latency::latency_bound_blocks;
 use super::precolor::{assign_param_vregs_from_map, call_arg_vregs, call_precolors};
 use super::slot_args::store_slot_arguments;
+use super::slot_sharing::share_slots;
 use super::split::{
     MAX_SPLIT_ROUNDS, SplitPlan, SplitRequest, apply_plan_to, cannot_colour, plan_splits,
     points_in_round,
@@ -129,7 +130,7 @@ pub(super) fn allocate(st: &mut FnState) -> Result<Allocated, CompileError> {
     } else {
         split_until_it_colours(st, &mut fixed)
     };
-    let (regs, inputs) = match fitted {
+    let (mut regs, inputs) = match fitted {
         Some(fitted) => fitted,
         None => {
             let inputs = ScheduleInputs::of(st);
@@ -145,6 +146,9 @@ pub(super) fn allocate(st: &mut FnState) -> Result<Allocated, CompileError> {
         }
     };
 
+    if st.opts.enable_slot_sharing {
+        share_slots(st, &mut regs);
+    }
     check_allocation(st, &fixed, &inputs, &regs);
     Ok(Allocated {
         regs,

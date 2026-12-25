@@ -193,6 +193,7 @@ Source (C via tinyc)
   - `terminator.rs` -- Lowers returns, jumps and branches, and picks which side of a branch falls through
   - `call_args.rs` -- Gives stack arguments that some call also wants in a register a name of their own, where a call has more of them than there are registers
   - `slot_args.rs` -- The stores that fill the slots of block parameters living in the frame: in the predecessor's block, on the edge alone where the other way out still reads the slot, or parked in a slot of their own when the registers do not hold them
+  - `slot_sharing.rs` -- After allocation: spill slots that are never needed at once become one, the ends of a copy first, and the copies go (`BLITZ_PASSES=-slot-sharing`)
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `target.rs` -- Tells a function's graph what the processor has (`x86/features.rs`) and writes out as arithmetic what it has no instruction for. Module-level, first

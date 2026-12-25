@@ -176,6 +176,9 @@ pub struct CompileOptions {
     /// and `strlen` of a constant into its length;
     /// see `compile::memory_calls`.
     pub enable_memory_calls: bool,
+    /// Give the values that are spilled to the frame a slot in common where they are not
+    /// needed at once (`compile::slot_sharing`).
+    pub enable_slot_sharing: bool,
     /// Turn a self tail call into a loop in the IR; see `compile::tail_loop`.
     pub enable_tail_loop: bool,
     /// Make functions that call each other in tail position one loop; see
@@ -237,6 +240,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("sccp", |o| &mut o.enable_sccp),
     ("inlining", |o| &mut o.enable_inlining),
     ("memory-calls", |o| &mut o.enable_memory_calls),
+    ("slot-sharing", |o| &mut o.enable_slot_sharing),
     ("tail-calls", |o| &mut o.enable_tail_calls),
     ("tail-loop", |o| &mut o.enable_tail_loop),
     ("tail-cycle", |o| &mut o.enable_tail_cycle),
@@ -371,6 +375,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: false,
             enable_memory_calls: false,
+            enable_slot_sharing: false,
             enable_tail_loop: false,
             enable_tail_cycle: false,
             enable_dead_insts: false,
@@ -424,6 +429,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: true,
             enable_memory_calls: true,
+            enable_slot_sharing: true,
             enable_tail_loop: true,
             enable_tail_cycle: true,
             enable_dead_insts: true,

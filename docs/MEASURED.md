@@ -4331,3 +4331,45 @@ Geomean `x1.40` of gcc from `x1.48`, `x1.43` of clang from `x1.52`. The calls of
 - **miniz is slower by a quarter with 3% fewer instructions.** The time is in `tinfl_decompress`, where values go from slot to
   slot. The build before the dead arms went took 373M cycles there, the one
   after 838M, and that one without the small copies 497M.
+
+### Spilled values that share a slot
+
+Every parameter of a join that lives in the frame had a slot of its own, so a variable on the stack was copied from slot to
+slot at each join. `compile::slot_sharing` joins the two ends of such a copy and colours the rest. 3 runs of each:
+
+| program | against gcc | was | against clang | was |
+|---|---|---|---|---|
+| bzip2 | x1.133 | x2.069 | x1.041 | x1.898 |
+| cjson | x1.087 | x1.092 | x1.054 | x1.056 |
+| coremark | x1.638 | x1.628 | x2.041 | x2.032 |
+| kissfft | x1.567 | x1.567 | x1.382 | x1.383 |
+| lodepng | x1.249 | x1.260 | x1.319 | x1.327 |
+| lz4 | x1.229 | x1.237 | x1.179 | x1.194 |
+| miniz | x1.164 | x2.058 | x1.149 | x2.029 |
+| minimp3 | x1.458 | x1.463 | x1.082 | x1.085 |
+| monocypher | x1.383 | x1.421 | x1.388 | x1.422 |
+| qbe | x1.568 | x1.575 | x1.650 | x1.658 |
+| quickjs | x1.644 | x1.606 | x1.684 | x1.666 |
+| sqlite | x1.233 | x1.255 | x1.208 | x1.241 |
+| stb_image | x1.229 | x1.222 | x1.379 | x1.372 |
+| tweetnacl | x1.287 | x1.292 | x2.120 | x2.127 |
+| wren | x1.144 | x1.132 | x1.169 | x1.144 |
+| yyjson | x1.130 | x1.166 | x1.129 | x1.166 |
+| zlib | x1.179 | x1.180 | x1.250 | x1.251 |
+| zstd | x1.348 | x1.359 | x1.370 | x1.379 |
+
+Geomean `x1.30` of gcc from `x1.40`, `x1.34` of clang from `x1.43`. The kernels whose code changed moved by 0.4% at most: none
+of them has the shape.
+
+| function | copies from slot to slot | instructions | frame in bytes |
+|---|---|---|---|
+| miniz `tinfl_decompress` | 3310 to 89 | 10120 to 3536 | 17056 to 400 |
+| bzip2 `BZ2_decompress` | 3723 to 16 | 11681 to 4220 | 8616 to 232 |
+| lz4 `LZ4HC_compress_generic_internal` | 342 to 82 | 14636 to 14158 | 7928 to 3064 |
+| SQLite `sqlite3VdbeExec` | 37 to 37 | 12839 to 12871 | 4744 to 1464 |
+
+- **Compiling costs 1.9% to 2.3% more instructions** on zstd and SQLite.
+- **Lua does not change** (54.4M cycles to 54.2M). `trap` is still in two slots, so what keeps them apart is not the numbering.
+- **QuickJS takes 2 to 3% more cycles with fewer instructions**, repeatably, and the cause is not known. Only the order of the slots in the
+  frame matters: joined and not coloured it is `x1.62` with the most used slots first and `x1.65` in the order they were made, and joined and
+  coloured `x1.65` and `x1.66`. Before, it was `x1.60`.

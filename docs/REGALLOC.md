@@ -100,6 +100,20 @@ What has to hold, each from a miscompile:
   Where the registers do not hold all such arguments, the excess is parked in slots of
   its own and copied on the edge.
 
+## Slots in common
+
+The splitter and the allocator mint a slot per spilled value and per routed parameter.
+`compile::slot_sharing` then runs once on the allocated function. It is colouring with slots for
+registers: a store is apart from every slot that is read later, except those that hold the stored
+value. What has to hold:
+
+- **The copies on one edge happen at once.** Each is apart from every other destination on the
+  edge and from every slot the others read, even where one value is in both.
+- **A slot in `Allocation::assignment` is pinned.** An instruction reads it as an operand, which
+  `Op::spill_slot` does not show.
+- **Slots share with slots of their width**, since `SlotAllocator` records one width per index.
+- **Nothing moves in a function that a call returns to twice.**
+
 ## Rules
 
 - **A marker's position is not its value's position.** `Op::BlockParam` and
