@@ -11,13 +11,9 @@ wrong.
 
 ## Next, in this order
 
-1. **A hunt, then release 0.11.0.** Both need Edgar's word. `CHANGELOG.md` has what is unreleased under "Unreleased", with its
-  breaking changes. `compile::slot_sharing`, `compile::dead_arms` and `compile::memory_calls` have only seen the gates' fixed
-  seeds, and the first changes every function that spills. *First*: `bash tests/hunt.sh 5`, then the same with
-  `BLITZ_CPU=x86-64-v3`.
-2. **`coremark`**, the first of item 7's programs with a cause that can be read in a small loop. *First*: profile
+1. **`coremark`**, the first of item 7's programs with a cause that can be read in a small loop. *First*: profile
   `core_state_transition` and `matrix_test` beside gcc's code.
-3. The rest of item 7: Lua's `trap`, then loops that become `memset` and `memmove`.
+2. The rest of item 7: Lua's `trap`, then loops that become `memset` and `memmove`.
 
 ## Where it stands
 
