@@ -461,15 +461,17 @@ pub fn extract(
     roots: &[ClassId],
     cost_model: &CostModel,
 ) -> Result<ExtractionResult, ExtractionError> {
-    extract_with_policy(egraph, roots, cost_model, ExtractPolicy::Cheapest)
+    let refused = BTreeSet::new();
+    extract_with_policy(egraph, roots, cost_model, ExtractPolicy::Cheapest, &refused)
 }
 
-/// `extract` under `policy`.
+/// `extract` under `policy`, without the nodes in `refused`: the class, and the position in it.
 pub fn extract_with_policy(
     egraph: &EGraph,
     roots: &[ClassId],
     cost_model: &CostModel,
     policy: ExtractPolicy,
+    refused: &BTreeSet<(ClassId, usize)>,
 ) -> Result<ExtractionResult, ExtractionError> {
     // Canonicalize roots.
     let roots: Vec<ClassId> = roots
@@ -505,7 +507,7 @@ pub fn extract_with_policy(
 
             for (i, node) in class.nodes.iter().enumerate() {
                 let own_cost = cost_model.cost_in_class(*class_id, i, &node.op);
-                if own_cost == f64::INFINITY {
+                if own_cost == f64::INFINITY || refused.contains(&(*class_id, i)) {
                     continue;
                 }
 
@@ -783,7 +785,7 @@ pub fn extract_at_with_memo(
 /// Produce a post-order list of all canonical classes reachable from `roots`.
 ///
 /// Each class appears exactly once (after all its children).
-fn reachable_postorder(egraph: &EGraph, roots: &[ClassId]) -> Vec<ClassId> {
+pub(crate) fn reachable_postorder(egraph: &EGraph, roots: &[ClassId]) -> Vec<ClassId> {
     let mut visited: BTreeMap<ClassId, bool> = BTreeMap::new(); // false = on stack, true = done
     let mut order: Vec<ClassId> = Vec::new();
 

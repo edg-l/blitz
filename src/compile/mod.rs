@@ -26,6 +26,7 @@ use crate::x86::reg::RegClass;
 mod accesses;
 pub mod alias;
 mod allocate;
+mod availability;
 pub(crate) mod barrier;
 mod block_join;
 mod blocks;

@@ -18,9 +18,10 @@ use super::cfg::{
 };
 use super::linearize::{Linearized, linearize};
 use super::{
-    CompileError, CompileOptions, DiagnosticSink, block_join, branch_cond, branch_facts, carry,
-    closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm, lsr, mask_sink, phi_removal,
-    range_check, reassociate, sccp, specialize, store_join, unroll, vectorize, xor_tables,
+    CompileError, CompileOptions, DiagnosticSink, availability, block_join, branch_cond,
+    branch_facts, carry, closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm, lsr,
+    mask_sink, phi_removal, range_check, reassociate, sccp, specialize, store_join, unroll,
+    vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -137,7 +138,8 @@ fn extract_from_egraph(
     } else {
         ExtractPolicy::FirstLegal
     };
-    let extraction = extract_with_policy(egraph, &all_roots, &cost_model, policy)
+    let refused = availability::too_late(func, egraph, &all_roots, &cost_model);
+    let extraction = extract_with_policy(egraph, &all_roots, &cost_model, policy, &refused)
         .map_err(|e| CompileError::new("extraction", &func.name, e.to_string()))?;
 
     // After the rewrite, which is the one point where every

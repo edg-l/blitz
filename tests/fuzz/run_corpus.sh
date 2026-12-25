@@ -75,6 +75,13 @@ for src in "$CORPUS"/fixed/*.c "$CORPUS"/open/*.c; do
     else
         unset BLITZ_STRESS
     fi
+    # And one that needs more than the baseline names the processor.
+    BLITZ_CPU="$(sed -n 's|^// CPU: ||p' "$src")"
+    if [ -n "$BLITZ_CPU" ]; then
+        export BLITZ_CPU
+    else
+        unset BLITZ_CPU
+    fi
 
     st=0
     check_program "$stem" "$rel" "$src" || st=$?

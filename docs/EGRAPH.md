@@ -65,6 +65,9 @@ bytes; a rule needs the generator to build the shape it matches, and
 
 - A generic `PureOp` with no x86-64 encoding costs `INFINITY`, so only machine
   forms are extracted.
+- A form is refused where the class has one that can be computed earlier (`compile/availability.rs`).
+  Equal does not mean available: `(a + j) - (b + j)` is `a - b`, and exists only inside the loop
+  that counts `j`. Cost does not settle this, since a loop's counter costs nothing.
 - A constant costs nothing itself. A machine op that reads a constant child from
   a register is charged `CostModel::const_materialization` for the `mov` that
   fills it; an immediate rides on the op (`X86AddI`, `X86CmpI`, `X86Lea4`).

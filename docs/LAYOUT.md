@@ -120,6 +120,7 @@ Source (C via tinyc)
   - `ir_print.rs` -- `--emit-ir`, the same phases up to the instruction order
   - `linearize.rs` -- Per-block `VRegInst` lists: where one e-class becomes several VRegs. Runs twice when `phi_removal` finds something
   - `phi_removal.rs` -- Trivial block parameters, removed on the CFG and paid for by re-linearizing. Verifies its own result and backs off
+  - `availability.rs` -- Which forms of a value need something that appears later than the value, for extraction to refuse
   - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
   - `dce.rs` -- Dead Code Elimination (two-pass: unreachable blocks, constant branch folding, dead loads)
   - `latency.rs` -- Which innermost loops wait on a chain of results rather than on the ALUs, read off the schedules before the splitter; `emit/const_mul.rs` acts on it

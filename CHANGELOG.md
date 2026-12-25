@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Code for a given processor, with vectors of 32 bytes where it has AVX2, calls that are always a jump, and code that runs
+in the process that compiled it.
+
+### Breaking
+
+- `CompileOptions` has the new field `cpu`, and `EffectfulOp::Call` has `must_tail`.
+- `Type`, `VecOp`, `SseOp` and `MachInst` have new variants, among them `Type::V256`.
+- `SseOp::result_type` takes the type of the first operand.
+
 ### Added
 
 - `CompileOptions::cpu`: what the processor has past the x86-64 baseline. With it, `popcnt`, `lzcnt`, `andn`, `blsr`, `blsi`, `blsmsk`,
@@ -20,6 +29,11 @@
 - A shift's count is not masked or extended first: the processor reads only the bits that matter.
 - A value cut to a narrower type that holds it, and widened back, is left alone.
 - tinyc: `goto *table[x]` is one load less.
+
+### Fixed
+
+- Extraction could choose a form of a value that needs a loop's counter for a use in front of the loop. It was seen only
+  under `BLITZ_STRESS`, since such a form costs more, and it is now ruled out.
 
 ## 0.9.0 (2026-12-25)
 
