@@ -1,7 +1,7 @@
 // Each instruction past the baseline, where the processor is said to have it.
 //
 // FLAGS: -march=x86-64-v3
-// RUN: %tinyc %s --emit-asm 2>&1
+// RUN: %tinyc %s -march=x86-64-v3 --emit-asm 2>&1
 // CHECK-LABEL: # ones
 // CHECK: popcnt
 // CHECK-LABEL: # zeros

@@ -130,6 +130,7 @@ impl PlacedOp<'_> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
     fn mach(&self, op: &MachOp) -> Lowered {
         let size = self.size;
         let double = |dst, src| MachInst::MovsdRR { dst, src };

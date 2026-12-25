@@ -64,11 +64,18 @@ impl RemapContext {
     }
 
     /// Import all e-nodes from the callee e-graph into the caller e-graph.
-    /// Walks ClassIds 0..N in order. Param nodes are skipped (must be pre-seeded).
+    /// Walks ClassIds 0..N in order, each class behind the children a merge gave it that have
+    /// higher ones. Param nodes are skipped (must be pre-seeded).
     pub fn import_egraph(&mut self, caller_egraph: &mut EGraph, callee_egraph: &EGraph) {
         // First pass: import all non-empty classes (canonical representatives).
-        for (class_idx, eclass) in callee_egraph.classes.iter().enumerate() {
-            let callee_class_id = ClassId(class_idx as u32);
+        let mut waiting: Vec<ClassId> = Vec::new();
+        let mut next = 0;
+        while let Some(callee_class_id) = waiting.pop().or_else(|| {
+            next += 1;
+            (next <= callee_egraph.classes.len()).then(|| ClassId(next as u32 - 1))
+        }) {
+            let class_idx = callee_class_id.0 as usize;
+            let eclass = &callee_egraph.classes[class_idx];
 
             if self.class_map.contains_key(&callee_class_id) {
                 continue;
@@ -79,6 +86,29 @@ impl RemapContext {
             }
 
             let enode = &eclass.nodes[0];
+            let mapped_as = |child: ClassId| match self.class_map.get(&child) {
+                Some(_) => child,
+                None => callee_egraph.unionfind.find_immutable(child),
+            };
+            let children: SmallVec<[ClassId; 2]> = enode
+                .children
+                .iter()
+                .map(|&child| match child {
+                    ClassId::NONE => child,
+                    child => mapped_as(child),
+                })
+                .collect();
+            let missing =
+                |child: &&ClassId| **child != ClassId::NONE && !self.class_map.contains_key(child);
+            if let Some(&child) = children.iter().find(missing) {
+                assert!(
+                    !waiting.contains(&child),
+                    "import_egraph: ClassId({}) is computed from itself",
+                    child.0
+                );
+                waiting.extend([callee_class_id, child]);
+                continue;
+            }
 
             // Param nodes must have been pre-seeded; panic if we encounter one unmapped.
             if matches!(enode.op, Op::Pure(PureOp::Param(..))) {
@@ -114,23 +144,7 @@ impl RemapContext {
             };
 
             // Remap children.
-            let new_children: SmallVec<[ClassId; 2]> = enode
-                .children
-                .iter()
-                .map(|&child| {
-                    if child == ClassId::NONE {
-                        ClassId::NONE
-                    } else {
-                        debug_assert!(
-                            self.class_map.contains_key(&child),
-                            "import_egraph: child ClassId({}) not in class_map when importing ClassId({})",
-                            child.0,
-                            class_idx
-                        );
-                        self.class_map[&child]
-                    }
-                })
-                .collect();
+            let new_children = children.iter().map(|&c| self.remap_class_id(c)).collect();
 
             let new_enode = ENode {
                 op: new_op,

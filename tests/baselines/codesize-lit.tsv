@@ -500,6 +500,8 @@ functions/function_address.c	O0	71	322	18	20	11	9
 functions/function_address.c	O1	26	112	0	0	7	0
 functions/function_pointers.c	O0	991	5047	241	326	163	152
 functions/function_pointers.c	O1	288	1263	9	17	57	17
+functions/inline_popcount.c	O0	366	1702	82	103	99	97
+functions/inline_popcount.c	O1	55	219	0	0	12	2
 functions/instructions.c	O0	153	615	34	43	29	23
 functions/instructions.c	O1	68	213	0	0	22	3
 functions/interrupt.c	O0	362	2252	95	112	46	50
