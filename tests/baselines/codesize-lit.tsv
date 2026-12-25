@@ -23,7 +23,7 @@ arithmetic/add_i32.c	O1	2	6	0	0	0	0
 arithmetic/add_i64.c	O0	4	16	1	1	0	0
 arithmetic/add_i64.c	O1	2	6	0	0	0	0
 arithmetic/bits_and_overflow.c	O0	2091	10617	489	687	431	429
-arithmetic/bits_and_overflow.c	O1	546	2352	25	32	113	30
+arithmetic/bits_and_overflow.c	O1	545	2352	25	32	112	29
 arithmetic/chain_ops.c	O0	4	16	1	1	0	0
 arithmetic/chain_ops.c	O1	2	6	0	0	0	0
 arithmetic/char_add.c	O0	4	16	1	1	0	0
@@ -117,7 +117,7 @@ asm/ret_instruction.c	O1	2	6	0	0	0	0
 asm/rotate.c	O0	119	469	29	33	25	25
 asm/rotate.c	O1	27	102	0	0	7	0
 asm/shift_mask.c	O0	95	376	24	27	22	22
-asm/shift_mask.c	O1	27	88	0	0	10	1
+asm/shift_mask.c	O1	26	86	0	0	9	0
 asm/shl_strength.c	O0	18	79	5	5	2	2
 asm/shl_strength.c	O1	5	16	0	0	1	0
 asm/stack_slot_index_folds.c	O0	135	584	35	40	24	25
@@ -151,7 +151,7 @@ bitwise/not.c	O1	2	6	0	0	0	0
 bitwise/or.c	O0	4	16	1	1	0	0
 bitwise/or.c	O1	2	6	0	0	0	0
 bitwise/shift_mask_fold.c	O0	211	925	53	62	26	26
-bitwise/shift_mask_fold.c	O1	73	306	0	0	14	2
+bitwise/shift_mask_fold.c	O1	72	304	0	0	13	1
 bitwise/shl.c	O0	4	16	1	1	0	0
 bitwise/shl.c	O1	2	6	0	0	0	0
 bitwise/shr_signed.c	O0	4	16	1	1	0	0
@@ -194,8 +194,10 @@ control/compound_assign.c	O0	107	445	28	31	12	13
 control/compound_assign.c	O1	9	35	0	0	0	0
 control/compound_assign_complex.c	O0	235	1097	54	77	30	31
 control/compound_assign_complex.c	O1	25	106	0	0	1	1
-control/computed_goto.c	O0	831	4053	220	285	132	140
-control/computed_goto.c	O1	148	601	0	0	19	12
+control/computed_goto.c	O0	715	3438	197	243	104	112
+control/computed_goto.c	O1	140	554	0	0	19	12
+control/computed_goto_table.c	O0	262	1176	65	76	41	35
+control/computed_goto_table.c	O1	104	406	0	0	36	9
 control/constant_index_stores_then_call.c	O0	70	313	17	21	10	10
 control/constant_index_stores_then_call.c	O1	13	62	0	0	1	0
 control/continue_basic.c	O0	72	311	20	25	8	9
@@ -279,7 +281,7 @@ control/short_circuit_or.c	O1	2	3	0	0	0	0
 control/switch.c	O0	1134	5609	294	381	160	158
 control/switch.c	O1	259	972	0	0	46	15
 control/switch_table.c	O0	1318	6120	352	394	154	158
-control/switch_table.c	O1	416	1497	0	0	67	20
+control/switch_table.c	O1	415	1495	0	0	66	20
 control/ternary_and_blocks.c	O0	147	674	41	44	13	13
 control/ternary_and_blocks.c	O1	62	238	0	0	21	5
 control/triple_nested_while.c	O0	94	408	29	33	11	14
@@ -291,15 +293,15 @@ control/while_logical_and.c	O1	22	57	0	0	1	1
 csurface/arrays_2d.c	O0	420	1943	104	127	77	82
 csurface/arrays_2d.c	O1	79	343	0	0	16	6
 csurface/arrays_2d_elements.c	O0	821	3933	185	259	191	190
-csurface/arrays_2d_elements.c	O1	136	494	0	0	34	8
+csurface/arrays_2d_elements.c	O1	136	494	0	0	34	6
 csurface/bit_fields.c	O0	2320	13252	534	744	508	490
-csurface/bit_fields.c	O1	708	2766	2	7	209	128
+csurface/bit_fields.c	O1	686	2702	2	7	202	109
 csurface/bitwise.c	O0	180	874	45	44	35	33
 csurface/bitwise.c	O1	80	322	0	0	25	11
 csurface/block_scope.c	O0	151	603	33	49	22	25
 csurface/block_scope.c	O1	68	292	0	0	24	3
 csurface/builtins.c	O0	645	3002	159	199	131	126
-csurface/builtins.c	O1	213	851	3	3	56	19
+csurface/builtins.c	O1	213	854	3	3	56	18
 csurface/call_arguments.c	O0	383	2093	107	107	57	52
 csurface/call_arguments.c	O1	74	319	0	0	12	7
 csurface/call_conversions.c	O0	493	2879	135	136	48	45
@@ -315,7 +317,7 @@ csurface/constant_member_address.c	O1	13	58	0	0	0	0
 csurface/control_flow.c	O0	638	2928	164	208	109	113
 csurface/control_flow.c	O1	184	790	0	0	36	2
 csurface/declarations.c	O0	339	1771	82	100	63	53
-csurface/declarations.c	O1	107	413	0	0	28	17
+csurface/declarations.c	O1	102	393	0	0	28	12
 csurface/division_pairs.c	O0	537	2672	125	158	140	129
 csurface/division_pairs.c	O1	104	360	0	0	26	4
 csurface/division_signs.c	O0	133	686	31	35	24	22
@@ -323,11 +325,11 @@ csurface/division_signs.c	O1	78	322	0	0	34	14
 csurface/float_arithmetic.c	O0	385	2175	97	106	44	46
 csurface/float_arithmetic.c	O1	179	875	2	4	22	6
 csurface/float_compare_nan.c	O0	355	1817	71	114	41	37
-csurface/float_compare_nan.c	O1	197	895	1	10	32	10
+csurface/float_compare_nan.c	O1	198	911	1	10	32	10
 csurface/float_conversions.c	O0	283	1746	72	71	32	32
 csurface/float_conversions.c	O1	131	602	0	0	24	7
 csurface/float_edges.c	O0	440	2373	109	127	55	55
-csurface/float_edges.c	O1	178	819	0	0	23	11
+csurface/float_edges.c	O1	178	820	0	0	23	11
 csurface/globals.c	O0	156	675	38	47	21	22
 csurface/globals.c	O1	42	161	0	0	5	3
 csurface/increment_compound.c	O0	235	1237	53	58	46	40
@@ -337,7 +339,7 @@ csurface/initializers.c	O1	292	1319	0	0	55	5
 csurface/integer_promotion.c	O0	127	613	29	29	27	24
 csurface/integer_promotion.c	O1	69	265	0	0	27	10
 csurface/kernel_flags.c	O0	324	1435	79	99	66	67
-csurface/kernel_flags.c	O1	179	780	0	0	30	5
+csurface/kernel_flags.c	O1	178	778	0	0	29	4
 csurface/libc_calls.c	O0	251	1397	59	76	44	42
 csurface/libc_calls.c	O1	94	385	0	0	39	16
 csurface/linked_structs.c	O0	361	1656	91	114	58	63
@@ -351,7 +353,7 @@ csurface/loops.c	O1	117	423	0	0	25	3
 csurface/mixed_sign_compare.c	O0	105	475	21	25	25	24
 csurface/mixed_sign_compare.c	O1	59	225	0	0	24	5
 csurface/narrow_wrap.c	O0	440	2067	116	134	73	77
-csurface/narrow_wrap.c	O1	117	472	0	0	34	14
+csurface/narrow_wrap.c	O1	117	472	0	0	34	15
 csurface/packed.c	O0	750	3907	172	252	115	114
 csurface/packed.c	O1	184	857	0	0	23	6
 csurface/pointer_arithmetic.c	O0	348	1874	81	97	69	70
@@ -391,7 +393,7 @@ dce/preserves_loop.c	O1	2	6	0	0	0	0
 dce/unreachable_block.c	O0	4	16	1	1	0	0
 dce/unreachable_block.c	O1	2	3	0	0	0	0
 edge/atomic_orders.c	O0	727	3991	161	222	144	127
-edge/atomic_orders.c	O1	223	934	0	0	57	30
+edge/atomic_orders.c	O1	221	926	0	0	57	25
 edge/cross_block_flags_reuse.c	O0	46	190	11	14	3	3
 edge/cross_block_flags_reuse.c	O1	16	49	0	0	0	0
 edge/deeply_nested_if.c	O0	4	16	1	1	0	0
@@ -455,7 +457,7 @@ float/pointer_write.c	O1	5	27	0	0	0	0
 float/pointer_write_f32.c	O0	16	85	4	4	0	0
 float/pointer_write_f32.c	O1	5	23	0	0	0	0
 float/unsigned_conversions.c	O0	1050	5547	247	318	225	226
-float/unsigned_conversions.c	O1	268	1143	4	6	51	16
+float/unsigned_conversions.c	O1	267	1141	4	6	50	14
 float/variadic_al_register.c	O0	25	126	7	6	2	2
 float/variadic_al_register.c	O1	8	44	0	0	0	0
 functions/asm_frame.c	O0	56	244	14	16	5	5
@@ -523,7 +525,7 @@ functions/stack_arg_alignment_odd.c	O1	112	424	2	6	37	5
 functions/stack_fp_args.c	O0	567	3286	146	158	104	94
 functions/stack_fp_args.c	O1	201	1010	6	13	31	7
 functions/struct_values.c	O0	2548	14272	582	813	383	378
-functions/struct_values.c	O1	667	3497	3	8	74	35
+functions/struct_values.c	O1	666	3493	3	8	74	33
 functions/tail_call_frame_escape.c	O0	923	3989	230	283	174	180
 functions/tail_call_frame_escape.c	O1	303	1217	0	0	46	3
 functions/tail_call_other.c	O0	100	422	24	31	18	18
@@ -543,7 +545,7 @@ functions/two_args.c	O1	2	6	0	0	0	0
 functions/variadic_call.c	O0	225	1224	46	65	42	25
 functions/variadic_call.c	O1	122	529	4	11	32	13
 functions/variadic_define.c	O0	2964	16087	691	1002	442	416
-functions/variadic_define.c	O1	810	4301	32	65	92	28
+functions/variadic_define.c	O1	809	4299	32	65	91	27
 functions/void_call_multi_arg.c	O0	88	375	18	30	9	9
 functions/void_call_multi_arg.c	O1	38	182	0	0	7	3
 functions/void_function.c	O0	6	28	1	1	0	0
@@ -755,7 +757,7 @@ operators/comma_ternary.c	O1	2	3	0	0	0	0
 operators/lvalues.c	O0	611	3230	135	190	109	103
 operators/lvalues.c	O1	184	738	0	0	53	14
 operators/ternary_result_type.c	O0	256	1264	69	77	27	27
-operators/ternary_result_type.c	O1	83	369	0	0	16	9
+operators/ternary_result_type.c	O1	83	369	0	0	16	8
 optimization/atomics.c	O0	848	4432	191	260	172	161
 optimization/atomics.c	O1	263	1005	2	4	77	27
 optimization/atomics_two_processes.c	O0	466	2044	116	151	80	79
@@ -787,7 +789,7 @@ optimization/distributive.c	O1	35	168	0	0	10	2
 optimization/distributive_sub.c	O0	165	718	38	52	28	20
 optimization/distributive_sub.c	O1	67	300	0	0	20	6
 optimization/divide_by_constant.c	O0	812	3813	190	225	196	163
-optimization/divide_by_constant.c	O1	332	1254	12	12	138	23
+optimization/divide_by_constant.c	O1	332	1254	12	12	138	22
 optimization/folded_addr_lea_removed.c	O0	34	153	9	11	3	3
 optimization/folded_addr_lea_removed.c	O1	9	38	0	0	3	1
 optimization/ifconv_chain.c	O0	215	878	54	69	41	44
@@ -815,9 +817,9 @@ optimization/long_counter.c	O1	132	574	0	0	14	4
 optimization/loop_update_order.c	O0	371	1612	99	112	69	73
 optimization/loop_update_order.c	O1	148	534	0	0	36	12
 optimization/lsr_address_after_loop.c	O0	179	780	46	58	27	27
-optimization/lsr_address_after_loop.c	O1	57	240	0	0	6	8
+optimization/lsr_address_after_loop.c	O1	53	224	0	0	6	3
 optimization/lsr_counter_index.c	O0	746	3419	197	242	139	145
-optimization/lsr_counter_index.c	O1	237	1077	0	0	47	4
+optimization/lsr_counter_index.c	O1	236	1077	0	0	46	3
 optimization/lsr_exit_test.c	O0	860	3994	205	277	170	181
 optimization/lsr_exit_test.c	O1	765	3422	0	0	48	1
 optimization/lsr_retire_counter.c	O0	545	2377	136	175	104	110
@@ -859,7 +861,7 @@ optimization/string_dedup.c	O1	9	36	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	24	117	7	5	4	4
 optimization/string_dedup_edge_cases.c	O1	12	51	0	0	4	0
 optimization/unroll_inner.c	O0	976	4294	247	305	187	196
-optimization/unroll_inner.c	O1	880	3735	0	0	148	10
+optimization/unroll_inner.c	O1	879	3731	0	0	148	9
 optimization/unroll_strides.c	O0	442	1912	121	143	76	81
 optimization/unroll_strides.c	O1	288	1298	0	0	35	4
 optimization/value_range.c	O0	595	2584	145	172	127	130
@@ -893,7 +895,7 @@ optimization/vectorize_mul32.c	O1	184	778	0	0	29	1
 optimization/vectorize_negate_wide.c	O0	262	1158	68	79	49	52
 optimization/vectorize_negate_wide.c	O1	219	981	0	0	41	2
 optimization/vectorize_outer.c	O0	851	3876	213	273	168	179
-optimization/vectorize_outer.c	O1	314	1445	0	0	31	1
+optimization/vectorize_outer.c	O1	313	1445	0	0	30	0
 optimization/vectorize_outer_runtime.c	O0	1083	4980	282	357	207	206
 optimization/vectorize_outer_runtime.c	O1	424	1880	5	10	57	12
 optimization/vectorize_overlap.c	O0	870	3857	204	269	189	188
@@ -909,7 +911,7 @@ optimization/vectorize_reductions.c	O1	310	1379	0	0	35	4
 optimization/vectorize_runtime.c	O0	737	3426	186	229	144	141
 optimization/vectorize_runtime.c	O1	486	2037	9	9	85	23
 optimization/vectorize_shared_load.c	O0	1487	6683	354	468	307	318
-optimization/vectorize_shared_load.c	O1	874	3804	4	15	98	9
+optimization/vectorize_shared_load.c	O1	874	3806	4	15	98	9
 optimization/vectorize_stride2.c	O0	193	844	50	59	35	38
 optimization/vectorize_stride2.c	O1	127	574	0	0	10	0
 optimization/vectorize_unsigned.c	O0	766	3252	193	237	151	162
@@ -919,7 +921,7 @@ optimization/vectorize_wide.c	O1	364	1795	3	13	21	1
 optimization/vectorize_wide_integer.c	O0	595	2588	148	184	115	118
 optimization/vectorize_wide_integer.c	O1	316	1453	0	0	39	3
 optimization/vectorize_widen.c	O0	1066	5030	269	340	202	208
-optimization/vectorize_widen.c	O1	536	2237	2	3	78	14
+optimization/vectorize_widen.c	O1	534	2229	2	3	78	12
 optimization/volatile.c	O0	660	3261	166	211	97	96
 optimization/volatile.c	O1	220	837	0	0	46	16
 optimization/xor_tables.c	O0	1099	4913	325	384	172	184

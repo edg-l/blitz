@@ -7,7 +7,7 @@ array_stride.c	O1	230	1129	0	0	24	0
 best_position.c	O0	276	1252	78	90	44	47
 best_position.c	O1	181	821	0	0	27	2
 big_multiply.c	O0	507	2445	126	169	102	107
-big_multiply.c	O1	226	1100	1	1	27	2
+big_multiply.c	O1	225	1100	1	1	26	1
 bitscan.c	O0	580	3006	179	213	88	95
 bitscan.c	O1	514	2062	0	0	111	0
 blend_pixels.c	O0	405	1978	100	125	83	86
@@ -51,7 +51,7 @@ int_divide.c	O1	117	546	0	0	22	0
 matmul_arg.c	O0	517	2472	133	173	101	106
 matmul_arg.c	O1	259	1194	7	25	20	3
 matmul_rt.c	O0	500	2466	136	171	90	96
-matmul_rt.c	O1	206	1072	2	4	13	3
+matmul_rt.c	O1	205	1072	2	4	12	2
 min_max.c	O0	425	1945	118	141	69	73
 min_max.c	O1	267	1152	0	0	55	4
 mixed_width.c	O0	507	2686	153	178	80	85
