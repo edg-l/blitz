@@ -86,10 +86,6 @@ pub(super) fn pressures_only(
         let in_class = |v: &VReg| class.members.contains(*v);
         params.iter().filter(in_class).collect()
     });
-    let evicted_in_class = classes.map(|class| -> VRegBitSet {
-        let in_class = |v: &VReg| class.members.contains(*v);
-        evicted.iter().filter(in_class).collect()
-    });
     let mut out = classes.map(|_| vec![0; schedule.len() + 1]);
     let mut record = |i: usize, live: &VRegBitSet| {
         for (c, class) in classes.iter().enumerate() {
@@ -98,14 +94,7 @@ pub(super) fn pressures_only(
                 count += params_in_class[c].len() - live.count_in(&params_in_class[c]);
             }
             let counted = |v: VReg| live.contains(v) || (i < end && params.contains(v));
-            if !evicted_in_class[c].is_empty() {
-                let read_here = schedule.get(i).map_or(&[][..], |inst| &inst.operands);
-                let read: BTreeSet<VReg> = read_here.iter().copied().collect();
-                let in_register =
-                    |v: &&VReg| live.contains(**v) && evicted_in_class[c].contains(**v);
-                count -= live.count_in(&evicted_in_class[c]);
-                count += read.iter().filter(in_register).count() as u32;
-            }
+            count -= in_slots(class, live, evicted, schedule.get(i));
             if defines_uncounted(schedule.get(i), class, counted) {
                 count += 1;
             }
@@ -128,25 +117,37 @@ pub(super) fn pressures_only(
 /// would make every later block evict its own values to pay for an excess the plan
 /// has already removed. Where the plan leaves a reload live across a point this
 /// undercounts, and the next round measures the schedule the plan produced.
-pub(super) fn pressure_of(
-    class: &ClassBudget,
-    scan: &BlockScan,
-    evicted: &BTreeSet<VReg>,
-) -> Vec<u32> {
+pub(super) fn pressure_of(class: &ClassBudget, scan: &BlockScan, evicted: &VRegBitSet) -> Vec<u32> {
     scan.live
         .iter()
         .enumerate()
         .map(|(i, live)| {
             let inst = scan.schedule.get(i);
-            let read_here = inst.map_or(&[][..], |inst| &inst.operands);
-            let in_slot = |v: &&VReg| {
-                live.contains(**v) && class.members.contains(**v) && !read_here.contains(v)
-            };
-            let held =
-                live.count_in(&class.members) - evicted.iter().filter(in_slot).count() as u32;
+            let held = live.count_in(&class.members) - in_slots(class, live, evicted, inst);
             held + u32::from(defines_uncounted(inst, class, |v| live.contains(v)))
         })
         .collect()
+}
+
+/// How many values of `class` in `live` the plan has `evicted` and `inst` does not read.
+pub(super) fn in_slots(
+    class: &ClassBudget,
+    live: &VRegBitSet,
+    evicted: &VRegBitSet,
+    inst: Option<&ScheduledInst>,
+) -> u32 {
+    let gone = live.count_in_both(&class.members, evicted);
+    if gone == 0 {
+        return 0;
+    }
+    let read: BTreeSet<VReg> = inst
+        .into_iter()
+        .flat_map(|i| &i.operands)
+        .copied()
+        .collect();
+    let held =
+        |v: &&VReg| live.contains(**v) && class.members.contains(**v) && evicted.contains(**v);
+    gone - read.iter().filter(held).count() as u32
 }
 
 /// Whether `inst` defines a value of `class` that `counted` does not hold yet.
@@ -189,19 +190,21 @@ impl<'a> Sweep<'a> {
     pub(super) fn new(
         class: &'a ClassBudget,
         scan: &BlockScan,
-        evicted: &BTreeSet<VReg>,
+        evicted: &VRegBitSet,
         stack_args: &VRegBitSet,
     ) -> Self {
+        let none = VRegBitSet::default();
         let unsure = |(i, live): (usize, &VRegBitSet)| {
             let inst = scan.schedule.get(i);
             let read_here = inst.map_or(&[][..], |inst| &inst.operands);
             let counted = |v: &VReg| {
-                live.contains(*v)
+                stack_args.contains(*v)
                     && class.members.contains(*v)
-                    && (!evicted.contains(v) || read_here.contains(v))
+                    && (!evicted.contains(*v) || read_here.contains(v))
             };
             let result = defines_uncounted(inst, class, |v| live.contains(v));
-            stack_args.iter().filter(counted).count() as u32 + u32::from(result)
+            let on_stack = if stack_args.is_empty() { &none } else { live };
+            on_stack.iter().filter(counted).count() as u32 + u32::from(result)
         };
         Sweep {
             class,
@@ -259,7 +262,7 @@ impl<'a> Sweep<'a> {
 pub(super) fn call_crossing_overshoot(
     class: &ClassBudget,
     scan: &BlockScan,
-    evicted: &BTreeSet<VReg>,
+    evicted: &VRegBitSet,
     left_at: impl Fn(&Op) -> Option<u32>,
 ) -> Option<Overshoot> {
     let mut worst: Option<Overshoot> = None;
@@ -270,7 +273,7 @@ pub(super) fn call_crossing_overshoot(
         let live_after = &scan.live[inst_idx + 1];
         let crossing = scan.live[inst_idx]
             .iter()
-            .filter(|&v| class.members.contains(v) && !evicted.contains(&v))
+            .filter(|&v| class.members.contains(v) && !evicted.contains(v))
             .filter(|&v| !scan.call_args.contains(&v) || live_after.contains(v))
             .count() as u32;
         let excess = crossing.saturating_sub(left);

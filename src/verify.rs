@@ -56,6 +56,7 @@
 //! differential harness's job.
 
 use crate::ir::call_conv::CallConv;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -63,7 +64,6 @@ use crate::compile::barrier::terminator_edges;
 use crate::compile::cfg::find_block;
 use crate::egraph::EGraph;
 use crate::ir::effectful::{BlockId, EffectfulOp, TermArgs};
-use crate::ir::function::BasicBlock;
 use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
@@ -151,6 +151,7 @@ pub fn verify_function_at(func: &Function, egraph: &EGraph, level: VerifyLevel) 
         func,
         egraph,
         strict: level == VerifyLevel::Strict,
+        entered_from: OnceCell::new(),
         errors: Vec::new(),
     };
     v.run();
@@ -161,7 +162,20 @@ struct Verifier<'a> {
     func: &'a Function,
     egraph: &'a EGraph,
     strict: bool,
+    /// The blocks with an edge to each block, by index. Only a `Switch` asks.
+    entered_from: OnceCell<BTreeMap<BlockId, BTreeSet<usize>>>,
     errors: Vec<String>,
+}
+
+/// The indices of the blocks with an edge to each block.
+fn entered_from(func: &Function) -> BTreeMap<BlockId, BTreeSet<usize>> {
+    let mut from: BTreeMap<BlockId, BTreeSet<usize>> = BTreeMap::new();
+    for (index, block) in func.blocks.iter().enumerate() {
+        for (target, _) in block.ops.last().into_iter().flat_map(terminator_edges) {
+            from.entry(target).or_default().insert(index);
+        }
+    }
+    from
 }
 
 impl Verifier<'_> {
@@ -342,15 +356,10 @@ impl Verifier<'_> {
         }
         for &target in targets.iter().collect::<BTreeSet<_>>() {
             self.check_edge(at, "switch", target, &TermArgs::default());
-            let enters = |block: &BasicBlock| {
-                let mut edges = block.ops.last().into_iter().flat_map(terminator_edges);
-                edges.any(|(to, _)| to == target)
-            };
-            let mut others = (0..)
-                .zip(&self.func.blocks)
-                .filter(|&(i, _)| i != block_idx);
-            if let Some((_, other)) = others.find(|(_, block)| enters(block)) {
-                let id = other.id;
+            let entered_from = self.entered_from.get_or_init(|| entered_from(self.func));
+            let mut from = entered_from.get(&target).into_iter().flatten();
+            if let Some(&other) = from.find(|&&from| from != block_idx) {
+                let id = self.func.blocks[other].id;
                 self.error(format!(
                     "{at}: Switch target block {target} is also entered from block {id}"
                 ));

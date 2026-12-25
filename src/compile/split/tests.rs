@@ -537,7 +537,13 @@ fn segments_are_in_final_coordinates() {
     let class = f.class_of(iconst_op(1));
     let plan = f.split(|round, plan| {
         plan.store(0, 1, VReg(0), PseudoOp::SpillStore(0));
-        plan.reload_runs(VReg(0), Some(class), &LOAD, 0, &round.req.schedules[0]);
+        plan.reload_runs(
+            VReg(0),
+            Some(class),
+            &LOAD,
+            (0, &round.req.schedules[0]),
+            round.uses(VReg(0)),
+        );
     });
     let schedule = &f.apply(plan)[0];
     assert_eq!((&schedule[1].op, &schedule[3].op), (&STORE, &LOAD));
@@ -562,7 +568,13 @@ fn consecutive_uses_share_a_load() {
     ];
     let mut f = Fixture::new(vec![uses]);
     let plan = f.split(|round, plan| {
-        plan.reload_runs(VReg(0), None, &LOAD, 0, &round.req.schedules[0]);
+        plan.reload_runs(
+            VReg(0),
+            None,
+            &LOAD,
+            (0, &round.req.schedules[0]),
+            round.uses(VReg(0)),
+        );
     });
     assert_eq!(spill_traffic(&f.apply(plan)[0]), [&LOAD, &LOAD]);
 }
@@ -572,7 +584,13 @@ fn consecutive_uses_share_a_load() {
 fn a_store_goes_before_a_load_at_the_same_point() {
     let mut f = Fixture::new(vec![vec![iconst(0, 1), proj0(1, 0)]]);
     let plan = f.split(|round, plan| {
-        plan.reload_runs(VReg(0), None, &LOAD, 0, &round.req.schedules[0]);
+        plan.reload_runs(
+            VReg(0),
+            None,
+            &LOAD,
+            (0, &round.req.schedules[0]),
+            round.uses(VReg(0)),
+        );
         plan.store(0, 1, VReg(0), PseudoOp::SpillStore(0));
     });
     assert_eq!(spill_traffic(&f.apply(plan)[0]), [&STORE, &LOAD]);

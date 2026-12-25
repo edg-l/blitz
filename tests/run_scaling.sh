@@ -18,7 +18,7 @@
 #   branches  One function of 1500 branches over 12 variables, and of 3000. Finds a pass that
 #           looks at every block for each block or edge, or at every value for each join.
 #
-# `explore_scaling.py --check` adds twenty more shapes.
+# `explore_scaling.py --check` adds some two dozen shapes.
 #
 # These flaws give right code and pass every other check. Counting instructions makes the
 # answer the same on a busy machine, and a ratio needs no baseline.

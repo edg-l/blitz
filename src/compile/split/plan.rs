@@ -1,7 +1,7 @@
 //! The splits of one round: building the plan and applying it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::compile::program_point::ProgramPoint;
 use crate::egraph::extract::{ClassVRegMap, VReg};
@@ -9,12 +9,14 @@ use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
+use crate::regalloc::VRegBitSet;
 use crate::regalloc::{SlotAllocator, SlotOwner, carry_vreg_type, first_unused_vreg, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::trace;
 use crate::x86::reg::RegClass;
 
-use super::{ValueClass, uses_of};
+use super::ValueClass;
+use super::uses::Uses;
 
 /// The block parameters that live in a frame slot, by block and parameter index.
 pub(in crate::compile) type BlockParamSlotMap = BTreeMap<(BlockId, u32), SlotSpilledParamInfo>;
@@ -74,7 +76,7 @@ pub(super) struct PlanBuilder<'a> {
     vreg_types: &'a mut BTreeMap<VReg, Type>,
     /// The values this round takes out of the register file, so that no two rules
     /// move one value.
-    victims: BTreeSet<VReg>,
+    victims: VRegBitSet,
 }
 
 impl<'a> PlanBuilder<'a> {
@@ -92,11 +94,11 @@ impl<'a> PlanBuilder<'a> {
             next_vreg,
             slots,
             vreg_types,
-            victims: BTreeSet::new(),
+            victims: VRegBitSet::default(),
         }
     }
 
-    pub(super) fn victims(&self) -> &BTreeSet<VReg> {
+    pub(super) fn victims(&self) -> &VRegBitSet {
         &self.victims
     }
 
@@ -166,7 +168,7 @@ impl<'a> PlanBuilder<'a> {
     }
 
     /// Produces `source` again with `op` in `block`, once for each run of consecutive
-    /// instructions of its `schedule` that read it.
+    /// instructions of its `schedule` that read it, which `uses` has.
     ///
     /// One reload over such a run holds a register exactly where a reload per use
     /// would. Over a gap it would hold one where nothing needs it, and the allocator
@@ -177,8 +179,8 @@ impl<'a> PlanBuilder<'a> {
         source: VReg,
         class: ValueClass,
         op: &Op,
-        block: usize,
-        schedule: &[ScheduledInst],
+        (block, schedule): (usize, &[ScheduledInst]),
+        uses: &Uses,
     ) {
         // A register is cheaper to fill again than to copy.
         let shared = !matches!(
@@ -187,7 +189,7 @@ impl<'a> PlanBuilder<'a> {
                 | Op::Pseudo(PseudoOp::StackAddr(_) | PseudoOp::GlobalAddr(_))
         );
         let mut run: Option<(VReg, usize)> = None;
-        for (inst, operand) in uses_of(schedule, source) {
+        for (inst, operand) in uses.in_block(block) {
             let reload = match run {
                 Some((reload, last))
                     if shared && inst <= last + 1 && !schedule[last].op.is_call() =>

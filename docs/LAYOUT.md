@@ -157,6 +157,7 @@ Source (C via tinyc)
     see a later access's effect from an earlier iteration of the same window
   - `carry.rs` -- Loop-carried store-to-load forwarding: a load of what the previous iteration stored becomes a header parameter the store's value is passed into, seeded by one load in the preheader proved inside its stack slot. After LICM, before LSR. On at -O1 (`BLITZ_PASSES=-carry`)
   - `lsr.rs` -- Loop strength reduction: an address recomputed from the induction variable becomes a pointer the loop carries. The step is a constant or a value the loop does not change (`lsr/step.rs`). Addresses a constant apart share one pointer, and an index left feeding only its exit test is replaced by a pointer compare against a preheader limit (linear function test replacement). In innermost loops a multiple of the counter, by a constant or such a value, that is a plain value becomes a running sum. On at -O1 (`BLITZ_PASSES=-lsr` turns it off) An address the encoding holds is carried too when that rids the loop of its counter. `lsr/exit_test.rs` moves the exit test onto a pointer, as a plan that changes nothing and a step that applies it
+  - `accesses.rs` -- Pending memory accesses by base and offset, for forwarding and DSE
   - `alias.rs` -- Address classification (`AddrBase`), may-alias / must-alias
   - `forward.rs` -- Store-to-load and load-to-load forwarding, across blocks where every predecessor agrees. Runs first and again after SCCP
   - `dse.rs` -- Intra-block dead store elimination
@@ -262,7 +263,7 @@ Source (C via tinyc)
 | `tests/run_unwind.sh` | Steps through programs in gdb (`unwind_step.py`) and checks what the unwind tables say at each instruction |
 | `tests/run_codesize.sh` | Instructions, bytes, spills, reloads, copies, waste against `tests/baselines/` |
 | `tests/run_scaling.sh` | Whether compile time grows in step with the number of loops or branches in a function, with the length of a block and with the number of calls |
-| `tests/explore_scaling.py` | Which kinds of program take more than their share of compile time as they grow: twenty shapes, each at three sizes. `--check` is part of `run_scaling.sh` |
+| `tests/explore_scaling.py` | Which kinds of program take more than their share of compile time as they grow: some two dozen shapes, each at three sizes. `--check` is part of `run_scaling.sh` |
 | `tests/run_identity.sh` | Whether two compilers emit identical code |
 | `tests/loop_census.py` | What the innermost loops spend instructions on: spills, copies, index arithmetic |
 | `tests/profile.sh` | Where compile time goes |

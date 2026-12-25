@@ -352,19 +352,5 @@ fn call_args(schedule: &[ScheduledInst]) -> BTreeSet<VReg> {
         .collect()
 }
 
-/// Every `(instruction, operand)` position of `schedule` that reads `vreg`.
-fn uses_of(schedule: &[ScheduledInst], vreg: VReg) -> impl Iterator<Item = (usize, usize)> + '_ {
-    schedule
-        .iter()
-        .enumerate()
-        .flat_map(move |(inst_idx, inst)| {
-            inst.operands
-                .iter()
-                .enumerate()
-                .filter(move |&(_, &operand)| operand == vreg)
-                .map(move |(operand_idx, _)| (inst_idx, operand_idx))
-        })
-}
-
 /// The canonical class a value belongs to, for the segments of its reloads.
 type ValueClass = Option<ClassId>;

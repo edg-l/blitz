@@ -175,16 +175,26 @@ fn try_eval_branch_cond(
 /// Seeds from effectful op input fields (addr, val, cond, args, ret val),
 /// then transitively walks extracted node children. Load `result` ClassIds
 /// are NOT seeded because they are outputs, not inputs.
+///
+/// With `only_live_loads`, what a load reads counts only once its result does.
 fn collect_consumed_class_ids(
     func: &Function,
     egraph: &EGraph,
     extraction: &ExtractionResult,
+    only_live_loads: bool,
 ) -> BTreeSet<ClassId> {
     let mut seeds: Vec<ClassId> = Vec::new();
+    // What the loads of each result read.
+    let mut behind: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
 
     for block in &func.blocks {
         for op in &block.ops {
             match op {
+                EffectfulOp::Load { result, .. } if only_live_loads => {
+                    let result = egraph.unionfind.find_immutable(result.class());
+                    let reads = op.reads().into_iter().map(EffOperand::class);
+                    behind.entry(result).or_default().extend(reads);
+                }
                 // What they produce is not seeded.
                 EffectfulOp::Load { .. }
                 | EffectfulOp::Store { .. }
@@ -223,6 +233,9 @@ fn collect_consumed_class_ids(
     while let Some(cid) = worklist.pop_front() {
         if !consumed.insert(cid) {
             continue; // already visited
+        }
+        for &read in behind.get(&cid).into_iter().flatten() {
+            worklist.push_back(egraph.unionfind.find_immutable(read));
         }
         if let Some(extracted) = extraction.choices.get(&cid) {
             for &child in &extracted.children {
@@ -475,18 +488,10 @@ pub(super) fn run_dce2(
 
     let folded = fold_constant_branches(func, egraph, extraction);
     let unreachable = eliminate_unreachable_blocks(func);
-    let mut consumed = collect_consumed_class_ids(func, egraph, extraction);
+    let consumed = collect_consumed_class_ids(func, egraph, extraction, eliminate_loads);
     let mut dead_loads = 0;
     if eliminate_loads {
-        // A dead load can be the only reader of the one its address came from.
-        loop {
-            let eliminated = eliminate_dead_loads(func, egraph, &consumed);
-            if eliminated == 0 {
-                break;
-            }
-            dead_loads += eliminated;
-            consumed = collect_consumed_class_ids(func, egraph, extraction);
-        }
+        dead_loads = eliminate_dead_loads(func, egraph, &consumed);
     }
 
     if (folded > 0 || unreachable > 0 || dead_loads > 0)

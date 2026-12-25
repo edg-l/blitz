@@ -59,39 +59,45 @@ pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
     let mut changed = false;
     // The headers of the loops that were turned down.
     let mut refused: BTreeSet<BlockId> = BTreeSet::new();
-    // Each round takes away a loop that holds another and copies only what is inside it.
-    'again: loop {
+    // Each round takes at most one loop out of a nest and copies only what is inside it.
+    loop {
         let loops = detect_loops(func);
+        // The blocks of the nests this round changed. The copies go after every block, so
+        // the indices of the other nests hold.
+        let mut stale: BTreeSet<usize> = BTreeSet::new();
         for outer in &loops {
             let header = func.blocks[outer.header_idx].id;
-            if refused.contains(&header) {
+            if stale.contains(&outer.header_idx) || refused.contains(&header) {
                 continue;
             }
             if let Some(plan) = plan(func, egraph, outer, &loops)
                 && replace(func, egraph, outer, &plan).is_some()
             {
                 // The answer for a loop depends on the ones around it and beside it.
-                let nest = nest_around(func, outer, &loops);
-                refused.retain(|id| !nest.contains(id));
-                eliminate_unreachable_blocks(func);
+                for &block in nest_around(outer, &loops) {
+                    refused.remove(&func.blocks[block].id);
+                    stale.insert(block);
+                }
                 crate::trace::fired("unroll");
-                changed = true;
-                continue 'again;
+                continue;
             }
             refused.insert(header);
         }
-        return changed;
+        if stale.is_empty() {
+            return changed;
+        }
+        eliminate_unreachable_blocks(func);
+        changed = true;
     }
 }
 
 /// The blocks of the largest loop that holds `inner`, which can be `inner` itself.
-fn nest_around(func: &Function, inner: &LoopInfo, loops: &[LoopInfo]) -> BTreeSet<BlockId> {
+fn nest_around<'a>(inner: &LoopInfo, loops: &'a [LoopInfo]) -> &'a BTreeSet<usize> {
     let around = loops
         .iter()
         .filter(|l| l.body.contains(&inner.header_idx))
         .max_by_key(|l| l.body.len());
-    let blocks = around.into_iter().flat_map(|l| &l.body);
-    blocks.map(|&b| func.blocks[b].id).collect()
+    &around.expect("a loop holds its own header").body
 }
 
 /// How a loop comes apart.

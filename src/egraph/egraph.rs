@@ -112,6 +112,8 @@ pub struct EGraph {
     block_params: BTreeMap<(BlockId, u32), ClassId>,
     pub(crate) worklist: Vec<ClassId>,
     pub(crate) node_count: usize,
+    /// One past the highest uid of a placeholder that was ever in the graph.
+    next_effect_uid: u32,
     /// The rewrite rule currently running, for `BLITZ_DEBUG=merges`.
     ///
     /// A dump says which nodes ended up in one class; this says who put them
@@ -145,6 +147,7 @@ impl EGraph {
             block_params: BTreeMap::new(),
             worklist: Vec::new(),
             node_count: 0,
+            next_effect_uid: 0,
             merge_rule: "",
             rewrite_on_add: false,
             rewrite_depth: 0,
@@ -466,6 +469,14 @@ impl EGraph {
                 "parameter {pidx} of b{bid} named by two nodes of different types"
             );
         }
+        if let Op::Pseudo(
+            PseudoOp::LoadResult(uid, _)
+            | PseudoOp::CallResult(uid, ..)
+            | PseudoOp::SecondResult(uid, ..),
+        ) = node.op
+        {
+            self.next_effect_uid = self.next_effect_uid.max(uid + 1);
+        }
         self.memo.insert(node, owner);
     }
 
@@ -517,19 +528,7 @@ impl EGraph {
     /// A uid no `LoadResult` or `CallResult` placeholder in the graph uses yet,
     /// for a load or call a pass adds.
     pub fn fresh_effect_uid(&self) -> u32 {
-        self.classes
-            .iter()
-            .flat_map(|class| &class.nodes)
-            .filter_map(|node| match node.op {
-                Op::Pseudo(
-                    PseudoOp::LoadResult(uid, _)
-                    | PseudoOp::CallResult(uid, ..)
-                    | PseudoOp::SecondResult(uid, ..),
-                ) => Some(uid),
-                _ => None,
-            })
-            .max()
-            .map_or(0, |m| m + 1)
+        self.next_effect_uid
     }
 
     /// Renumber `Op::BlockParam` nodes after parameter positions are removed.

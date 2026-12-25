@@ -19,7 +19,7 @@ use crate::regalloc::VRegBitSet;
 use crate::regalloc::interference::clobbered_registers;
 use crate::x86::reg::{Reg, RegClass};
 
-use super::liveness::{live_before, pressures_only};
+use super::liveness::{in_slots, live_before, pressures_only};
 use super::plan::{PlanBuilder, SlotSpilledParamInfo};
 use super::{ClassBudget, Round};
 
@@ -61,6 +61,8 @@ struct ParamRouter<'a> {
     evicted: VRegBitSet,
     /// The parameters to move, with the rule and the block that first asked.
     routed: BTreeMap<VReg, (&'static str, usize)>,
+    /// The same parameters, to count those live at a point.
+    in_slot: VRegBitSet,
 }
 
 impl<'a> ParamRouter<'a> {
@@ -69,8 +71,9 @@ impl<'a> ParamRouter<'a> {
             round,
             groups: BTreeMap::new(),
             block_params: vec![BTreeSet::new(); round.req.func.blocks.len()],
-            evicted: plan.victims().iter().copied().collect(),
+            evicted: plan.victims().clone(),
             routed: BTreeMap::new(),
+            in_slot: VRegBitSet::default(),
         };
         router.collect_params(plan);
         router
@@ -149,6 +152,7 @@ impl<'a> ParamRouter<'a> {
     fn route(&mut self, vreg: VReg, rule: &'static str, block_idx: usize) -> bool {
         let is_new = !self.routed.contains_key(&vreg);
         self.routed.entry(vreg).or_insert((rule, block_idx));
+        self.in_slot.insert(vreg);
         is_new
     }
 
@@ -371,16 +375,18 @@ impl<'a> ParamRouter<'a> {
                         continue;
                     }
                     let read_here = schedule.get(point).map_or(&[][..], |i| &i.operands);
+                    // One routed for an earlier point is in its slot here.
+                    let gone = in_slots(class, &live[point], &self.in_slot, schedule.get(point));
+                    let excess = (held - class.for_block_params()).saturating_sub(gone);
+                    if excess == 0 {
+                        continue;
+                    }
                     let movable: Vec<VReg> = live[point]
                         .iter()
                         .filter(|v| self.round.is_of_class(*v, class.class))
                         .filter(|v| !read_here.contains(v) && !self.evicted.contains(*v))
                         .collect();
-                    self.relieve_point(
-                        &movable,
-                        (held - class.for_block_params()) as usize,
-                        block_idx,
-                    );
+                    self.relieve_point(&movable, excess as usize, block_idx);
                 }
             }
         }
@@ -394,12 +400,9 @@ impl<'a> ParamRouter<'a> {
     /// taken, and the parameters among those are routed. A tie goes to the other
     /// kind, which moves only where this point needs it.
     fn relieve_point(&mut self, movable: &[VReg], excess: usize, block_idx: usize) {
-        // One routed for an earlier point is in its slot here.
-        let is_routed = |v: &&VReg| self.routed.contains_key(v);
-        let excess = excess.saturating_sub(movable.iter().filter(is_routed).count());
         let mut candidates: Vec<(u64, bool, VReg)> = movable
             .iter()
-            .filter(|v| !is_routed(v))
+            .filter(|v| !self.in_slot.contains(**v))
             .filter_map(|&vreg| {
                 let uses = self.round.uses(vreg);
                 if self.groups.contains_key(&vreg) {
@@ -408,7 +411,9 @@ impl<'a> ParamRouter<'a> {
                 Some((uses.cost_to_move(), false, vreg))
             })
             .collect();
-        candidates.sort_unstable();
+        if excess < candidates.len() {
+            candidates.select_nth_unstable(excess);
+        }
         for (_, is_param, vreg) in candidates.into_iter().take(excess) {
             if is_param {
                 self.route(vreg, "live where only parameters can go", block_idx);
@@ -440,10 +445,11 @@ impl<'a> ParamRouter<'a> {
                 func.name,
             );
             let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
-            for &block in &self.round.uses(vreg).blocks {
+            let uses = self.round.uses(vreg);
+            for &block in &uses.blocks {
                 if def_block != Some(block) {
                     let schedule = &self.round.req.schedules[block];
-                    plan.reload_runs(vreg, Some(group.class), &load, block, schedule);
+                    plan.reload_runs(vreg, Some(group.class), &load, (block, schedule), uses);
                 }
             }
             for &(block, pidx, block_idx) in &group.positions {

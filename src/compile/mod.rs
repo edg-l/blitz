@@ -22,6 +22,7 @@ use crate::x86::abi::{FrameRules, check_signature, compute_frame_layout};
 use crate::x86::inst::{LabelId, MachInst};
 use crate::x86::reg::RegClass;
 
+mod accesses;
 pub mod alias;
 mod allocate;
 pub(crate) mod barrier;

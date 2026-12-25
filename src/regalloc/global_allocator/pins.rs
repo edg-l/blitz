@@ -84,13 +84,12 @@ impl Pins {
         // The register is overwritten while the value is live. This holds for a
         // division's registers as it does for a call's.
         for (&phantom, &taken) in &phantoms {
-            colours.retain(|&vreg, &mut colour| {
-                let keep = colour != taken || !graph.adj[phantom].contains(vreg);
-                if !keep {
+            for vreg in graph.adj[phantom].iter() {
+                if colours.get(&vreg) == Some(&taken) {
+                    colours.remove(&vreg);
                     dropped.push(vreg);
                 }
-                keep
-            });
+            }
         }
         for vreg in resolve_precoloring_conflicts(&colours, graph, &self.params) {
             colours.remove(&vreg);

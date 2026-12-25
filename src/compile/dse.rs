@@ -12,11 +12,11 @@
 //! `I32` store at the same address: only the low 4 bytes are overwritten,
 //! so the upper 4 bytes of the earlier write are still observable.
 
+use crate::compile::accesses::{Access, Accesses, Place};
 use crate::compile::alias::AliasInfo;
 use crate::egraph::egraph::EGraph;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
-use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 
 /// Run intra-block dead store elimination. Returns the number of stores removed.
@@ -24,8 +24,8 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
     let mut total_eliminated = 0;
     for block in func.blocks.iter_mut() {
         // Stores we've seen whose value hasn't yet been observed or killed.
-        // (op_index, canonical_address, type).
-        let mut pending: Vec<(usize, ClassId, Type)> = Vec::new();
+        // Each holds its op's index.
+        let mut pending: Accesses<usize> = Accesses::new();
         // Indices of ops to remove after the scan.
         let mut to_remove: Vec<usize> = Vec::new();
 
@@ -35,30 +35,34 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
                     let canon = egraph.unionfind.find_immutable(addr.class());
                     // A later store at a must-aliasing address kills earlier
                     // pending stores whose width it fully covers.
-                    pending.retain(|(idx, paddr, pty)| {
-                        if alias.must_alias(*paddr, canon, egraph) && later_covers_earlier(pty, ty)
-                        {
+                    let place = Place::new(canon, ty, alias, egraph);
+                    let earlier = pending.at_mut(&place);
+                    earlier.retain(|store| {
+                        if store.addr == canon && later_covers_earlier(&store.ty, ty) {
+                            let idx = store.held;
                             if crate::trace::enabled_for("alias", &func.name) {
                                 eprintln!(
                                     "[alias] dse bb-op{idx} store killed by later store at op{i}"
                                 );
                             }
-                            to_remove.push(*idx);
+                            to_remove.push(idx);
                             false
                         } else {
                             true
                         }
                     });
-                    pending.push((i, canon, ty.clone()));
+                    earlier.push(Access {
+                        addr: canon,
+                        ty: ty.clone(),
+                        held: i,
+                    });
                 }
 
                 EffectfulOp::Load { addr, ty, .. } => {
                     let canon = egraph.unionfind.find_immutable(addr.class());
                     // Any pending store whose value this load may read is now
                     // observed — keep it.
-                    pending.retain(|(_, paddr, pty)| {
-                        !alias.store_clobbers_load(*paddr, pty.clone(), canon, ty.clone(), egraph)
-                    });
+                    pending.drop_overlapping(&Place::new(canon, ty, alias, egraph));
                 }
 
                 // Calls may read any memory: all pending stores are live. A synchronizing
@@ -76,9 +80,11 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
 
         to_remove.sort_unstable();
         to_remove.dedup();
-        for &idx in to_remove.iter().rev() {
-            block.ops.remove(idx);
-        }
+        let mut index = 0..;
+        block.ops.retain(|_| {
+            let at = index.next().expect("the range has no end");
+            to_remove.binary_search(&at).is_err()
+        });
         total_eliminated += to_remove.len();
     }
     total_eliminated
@@ -106,7 +112,7 @@ mod tests {
 
     use crate::ir::effectful::{Callee, EffectfulOp};
     use crate::ir::function::{BasicBlock, Function};
-    use crate::ir::op::{PseudoOp, PureOp};
+    use crate::ir::op::{ClassId, PseudoOp, PureOp};
     use crate::ir::types::Type;
 
     fn stack_addr(eg: &mut EGraph, n: u32) -> ClassId {

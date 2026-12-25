@@ -37,9 +37,8 @@ wrong.
   it compiles 100 loops and 200 loops in one function and fails when the second costs more
   than `x2.3`, the same for 1500 and 3000 branches, and one block of 500 statements against ten of 50. It sees a table rebuilt per loop, and not a pass that is slow but linear,
   so count `perf stat -e instructions:u` on `big.c` after adding a pass.
-  What still grows faster than the function is in item 6, most of it in the allocator: the splitter's pressure
-  scan (`pressure_of`), `route_to_slots` and the interference graph, all over sets as wide
-  as the function. `bash tests/profile.sh <src> [flags]` is the way in; it symbolizes with
+  `tests/explore_scaling.py --check` runs with it and doubles each of its shapes. What still grows faster than the
+  function is in item 6. `bash tests/profile.sh <src> [flags]` is the way in; it symbolizes with
   `--no-inline`, because the inlined frames perf otherwise reports credit the wrong pass.
 
 ## Waiting for Edgar
@@ -113,16 +112,10 @@ where one target and one e-graph can do what gcc and clang do not.
   Where a hot loop is slower than its instructions explain, try another order before anything else
   (`docs/MEASURED.md`, "What the processor does that no manual says").
 
-6. **Compile time that grows faster than the program.** `python3 tests/explore_scaling.py` ranks twenty shapes. Left, with
-  what a doubling costs:
-  - `live_across`, x3.8: 40 values in use over thousands of blocks and calls. The splitter reads the pressure of every
-    block again each round (`liveness::pressures_only`, `PlanBuilder::reload_runs`). *First*: count how many blocks a round changes,
-    since only those need reading again.
-  - `stores_block`, x3.5, and `stores_loads`: load forwarding asks of each store whether it hits any store before it. *First*: keep the base
-    and offset that `alias::split_offset` finds, then group what is pending by base.
-  - `const_nests`, x3.3: `unroll` finds all loops again after each one it takes apart.
-  - `dead_load_chain`, x3.0: `dce` removes one load of a chain a round and reads the whole function between.
-  - The inliner looks for the next call from the caller's first block after each one it inlines. No shape shows it yet.
+6. **Compile time that grows faster than the program.** `python3 tests/explore_scaling.py` ranks the shapes, and one is
+  left: `loop_carried`, x3.2 a doubling, with 1200 values carried round one loop. Each instruction there has all of them live, and
+  the splitter ranks them at each overfull point (`ParamRouter::relieve_point`, `victims::relieve`). *First*: find out whether a real
+  program comes near it, since a few hundred values cost under a second.
 
   **One large block.** 1000 statements that keep 40 values in use take 0.5s, 2000 five times that
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does

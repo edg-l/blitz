@@ -5,6 +5,7 @@
 //! every predecessor ends with. Forwarded loads are removed and their result classes are
 //! unioned with the stored value classes.
 
+use crate::compile::accesses::{Access, Accesses, Place};
 use crate::compile::alias::AliasInfo;
 use crate::compile::cfg::{compute_idom, compute_rpo, predecessor_indices};
 use crate::egraph::egraph::EGraph;
@@ -15,18 +16,16 @@ use crate::ir::types::Type;
 
 // ── PendingMem ────────────────────────────────────────────────────────────────
 
-/// What memory is known to hold at one point.
-///
-/// Entries are `(canonical_addr, value_class, ty)`, scanned linearly.
+/// What memory is known to hold at one point: the value class of each access.
 #[derive(Clone)]
 struct PendingMem {
-    entries: Vec<(ClassId, ClassId, Type)>,
+    known: Accesses<ClassId>,
 }
 
 impl PendingMem {
     fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            known: Accesses::new(),
         }
     }
 
@@ -46,45 +45,34 @@ impl PendingMem {
             let Some(end) = end else {
                 return Self::new();
             };
-            mem.entries.retain(|entry| end.entries.contains(entry));
+            mem.known.keep_shared(&end.known);
         }
         mem
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
+        self.known.clear();
     }
 
-    /// Remove entries that may be clobbered by a store at `addr` of type `ty`.
-    fn invalidate_may_alias(&mut self, addr: ClassId, ty: &Type, alias: &AliasInfo, eg: &EGraph) {
-        self.entries.retain(|(entry_addr, _, entry_ty)| {
-            !alias.store_clobbers_load(addr, ty.clone(), *entry_addr, entry_ty.clone(), eg)
-        });
-    }
-
-    /// Record `(addr, val, ty)`, replacing an existing entry with the same
-    /// canonical address and matching type.
-    fn record(&mut self, addr: ClassId, val: ClassId, ty: Type, eg: &EGraph) {
-        let canon = eg.unionfind.find_immutable(addr);
-        // Replace existing entry with the same canonical addr + type.
-        for entry in &mut self.entries {
-            if entry.0 == canon && entry.2 == ty {
-                entry.1 = val;
-                return;
-            }
+    /// Records that `place`, where the address is the canonical `addr`, holds `val`,
+    /// replacing what an access of the same address and type held.
+    fn record(&mut self, place: &Place, addr: ClassId, ty: &Type, val: ClassId) {
+        let accesses = self.known.at_mut(place);
+        match accesses.iter_mut().find(|a| a.addr == addr && a.ty == *ty) {
+            Some(access) => access.held = val,
+            None => accesses.push(Access {
+                addr,
+                ty: ty.clone(),
+                held: val,
+            }),
         }
-        self.entries.push((canon, val, ty));
     }
 
-    /// Find a `must_alias` entry for `addr` with matching `ty`.
-    fn lookup(&self, addr: ClassId, ty: &Type, alias: &AliasInfo, eg: &EGraph) -> Option<ClassId> {
-        let canon = eg.unionfind.find_immutable(addr);
-        for (entry_addr, val, entry_ty) in &self.entries {
-            if entry_ty == ty && alias.must_alias(*entry_addr, canon, eg) {
-                return Some(*val);
-            }
-        }
-        None
+    /// The value held by an access of the canonical address `addr` and type `ty`.
+    fn lookup(&self, place: &Place, addr: ClassId, ty: &Type) -> Option<ClassId> {
+        let mut accesses = self.known.at(place).iter();
+        let same = accesses.find(|a| a.addr == addr && a.ty == *ty);
+        same.map(|access| access.held)
     }
 }
 
@@ -121,15 +109,17 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
             match op {
                 EffectfulOp::Store { addr, val, ty, .. } => {
                     let canon_addr = egraph.unionfind.find_immutable(addr.class());
-                    mem.invalidate_may_alias(canon_addr, ty, alias, egraph);
-                    mem.record(canon_addr, val.class(), ty.clone(), egraph);
+                    let place = Place::new(canon_addr, ty, alias, egraph);
+                    mem.known.drop_overlapping(&place);
+                    mem.record(&place, canon_addr, ty, val.class());
                 }
 
                 EffectfulOp::Load {
                     addr, ty, result, ..
                 } => {
                     let canon_addr = egraph.unionfind.find_immutable(addr.class());
-                    if let Some(fwd_val) = mem.lookup(canon_addr, ty, alias, egraph) {
+                    let place = Place::new(canon_addr, ty, alias, egraph);
+                    if let Some(fwd_val) = mem.lookup(&place, canon_addr, ty) {
                         // Forward: union the load result with the stored value.
                         if crate::trace::enabled_for("alias", &func.name) {
                             eprintln!(
@@ -154,7 +144,7 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                     } else {
                         // No forward: record load result so a subsequent same-addr
                         // load can be load-to-load forwarded.
-                        mem.record(canon_addr, result.class(), ty.clone(), egraph);
+                        mem.record(&place, canon_addr, ty, result.class());
                     }
                 }
 
@@ -195,17 +185,18 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
         egraph.remove_result_placeholder(op);
     }
 
-    // Remove forwarded load ops in reverse index order per block.
+    // Remove forwarded load ops. The indices of a block ascend.
     let total = pending_unions.len();
     for (b, indices) in removals.iter().enumerate() {
         if indices.is_empty() {
             continue;
         }
         let block_ops = &mut func.blocks[b].ops;
-        // Reverse order to keep earlier indices valid.
-        for &idx in indices.iter().rev() {
-            block_ops.remove(idx);
-        }
+        let mut index = 0..;
+        block_ops.retain(|_| {
+            let at = index.next().expect("the range has no end");
+            indices.binary_search(&at).is_err()
+        });
     }
 
     total

@@ -11,7 +11,7 @@ use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 /// Categorized base of a memory address.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AddrBase {
     /// Address derived from stack slot N (`Op::Pseudo(PseudoOp::StackAddr(n))`).
     StackSlot(u32),

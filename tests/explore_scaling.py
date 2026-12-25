@@ -7,7 +7,7 @@
 Each shape is one thing repeated: calls, stores in one block, loops, returns. Prints the
 instructions to compile it at `n`, twice and four times that, and the two ratios. x2 is in step
 with the program and x4 is its square. `--check` fails where a doubling costs more than
-x2.4, but for the shapes in KNOWN, whose cause is in docs/WORKING-NOTES.md.
+x2.4, but for the shapes in KNOWN, whose causes are in docs/WORKING-NOTES.md.
 
 Instructions are the same on a busy machine. `perf record` on the program it leaves in
 $CACHE_DIR/blitz-scaling/ says which pass it is. Env: TINYC.
@@ -22,8 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = os.path.join(os.environ.get("CACHE_DIR", os.path.expanduser("~/.cache")), "blitz-scaling")
 T = os.environ.get("TINYC", f"{ROOT}/target/checked/tinyc")
 LIMIT = 2.4
-KNOWN = {("live_across", "-O1"), ("stores_block", "-O1"), ("stores_loads", "-O1"),
-         ("const_nests", "-O1"), ("dead_load_chain", "-O1")}
+KNOWN = {("loop_carried", "-O1")}
 check = "--check" in sys.argv
 names = [a for a in sys.argv[1:] if a != "--check"]
 only = names[0].split(",") if names else None
@@ -78,6 +77,16 @@ def vec_loops_calls(n): return f"int a[256];\n{NI}void h(int x) {{ a[x & 255] = 
 def functions_many(n): return R(n,lambda i:f"{NI}int f{i}(int a, int b) {{\n    if (a > b) {{\n        return a * {i};\n    }}\n    return b - {i};\n}}\n")+main("    int s = argc;\n"+R(n//10,lambda i:f"    s = s + f{i*10}(s, {i});\n"),"s & 63")
 @shape(400)
 def static_functions(n): return R(n,lambda i:f"static int f{i}(int a, int b) {{\n    if (a > b) {{\n        return a * {i};\n    }}\n    return b - {i};\n}}\n")+main("    int s = argc;\n"+R(n,lambda i:f"    s = s + f{i}(s, {i});\n"),"s & 63")
+@shape(300)
+def memory_over_blocks(n): return R(n,lambda i:f"int g{i};\n")+f"{NI}int f(int x) {{\n    int s = 0;\n"+R(n,lambda i:f"    g{i} = x + {i};\n")+R(n,lambda i:f"    if (x > {i*3}) {{ s = s + g{i}; }}\n")+"    return s;\n}\n"+main("","f(argc)")
+@shape(600)
+def pressure_block(n): return f"{NI}int f(int x) {{\n"+R(n,lambda i:f"    int v{i} = x * {i*2+3};\n")+"    int s = x;\n"+R(n,lambda i:f"    s = (s ^ v{i*7%n}) + v{i};\n")+"    return s;\n}\n"+main("","f(argc)")
+@shape(200)
+def loops_in_loop(n): return "int a[64];\n"+main("    int s = 0;\n    for (int k = 0; k < argc; k = k + 1) {\n"+R(n,lambda i:f"        for (int i = 0; i < argc + {i}; i = i + 1) {{ s = s + (a[i & 63] ^ k); }}\n")+"    }\n","s & 63")
+@shape(300)
+def loop_carried(n): return f"{NI}int f(int n, int x) {{\n"+R(n,lambda i:f"    int v{i} = x + {i};\n")+"    for (int i = 0; i < n; i = i + 1) {\n"+R(n,lambda i:f"        v{i} = v{i} * 3 + v{(i+1)%n};\n")+"    }\n    return "+" ^ ".join(f"v{i}" for i in range(n))+";\n}\n"+main("","f(argc, argc)")
+@shape(400)
+def shifts_block(n): return f"{NI}long f(long x, int k) {{\n    long s = x;\n"+R(n,lambda i:f"    s = s + (x << (k + {i})) ;\n")+"    return s;\n}\n"+main("","(int)f(argc, argc)")
 def cost(name,n,lvl):
     f=f"{D}/{name}{n}{lvl}"
     open(f+".c","w").write(sh[name][1](n))

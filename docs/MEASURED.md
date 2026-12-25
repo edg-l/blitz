@@ -4082,6 +4082,26 @@ not change in any of 1210 comparisons.
 Nearest the entry first, a home is soon where it ends. Two of the hunt's programs under `BLITZ_STRESS` at `-O0` went
 from about 20 seconds to 3, the third from 66 to 14, with the machine less busy the second time.
 
+### The five that were left, and three found after them
+
+Costs of a doubled program, again with the same code in all of 1210 comparisons.
+
+| shape | before | after | what it was |
+|---|---|---|---|
+| 40 values live over 2400 blocks and calls | x3.76 | in step | each value the splitter moved was looked for in every block, `pressure_of` went through every moved value at every point, and `Pins::into_colours` went through every pin for each call |
+| 3200 stores in a block | x3.49 | in step | forwarding and dead-store elimination compared each access with every one pending |
+| 2000 stores and loads | x3.05 | in step | the same |
+| 480 nests of constant length | x3.26 | x2.24 | `unroll` found all loops again after each nest. A round now takes one loop out of every nest |
+| a chain of 1200 dead loads | x2.95 | in step | `dce` took one link a round. What a load reads now counts only once its result does, which finds the chain in one walk |
+| 1200 globals stored, then read in as many arms | x4.47 | in step | each block copied all that is known of memory. Tables now share what neither changed |
+| 1200 values carried round a loop | x3.71 | x3.2 | at each point the splitter sorted every live value |
+| `BLITZ_VERIFY=run` on two of the hunt's programs, `-O1` | over 90 s | 10 s | each target was looked for among the edges of every block |
+
+Grouping accesses by address alone made the globals shape cost 1.29G instructions where the plain list took 0.54G,
+since a nested map is dear to copy. The sharing is what pays for the grouping.
+
+What a value carried round a loop still costs is one live set per instruction with all of them in it.
+
 ## A float total on the stack because of a call after its loop: 3.8 times
 
 `for (...) sum = sum + a[i]; printf("%d\n", (int)sum);` loaded and stored `sum` every round. A SysV call takes every XMM

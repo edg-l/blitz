@@ -134,6 +134,22 @@ impl VRegBitSet {
             .sum()
     }
 
+    /// How many members are in both `a` and `b`.
+    pub fn count_in_both(&self, a: &VRegBitSet, b: &VRegBitSet) -> u32 {
+        let word = |set: &VRegBitSet, w: usize| set.words.get(w).copied().unwrap_or(0);
+        self.live_words()
+            .map(|w| (self.words[w] & word(a, w) & word(b, w)).count_ones())
+            .sum()
+    }
+
+    /// The members that `other` does not have, in ascending order.
+    pub fn without<'a>(&'a self, other: &'a VRegBitSet) -> impl Iterator<Item = VReg> + 'a {
+        self.live_words().flat_map(move |w| {
+            let word = self.words[w] & !other.words.get(w).copied().unwrap_or(0);
+            BitsOf(word).map(move |bit| VReg((w * BITS + bit as usize) as u32))
+        })
+    }
+
     /// Members in ascending VReg order.
     pub fn iter(&self) -> impl Iterator<Item = VReg> + '_ {
         self.live_words().flat_map(move |w| {

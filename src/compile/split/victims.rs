@@ -14,7 +14,7 @@ use crate::x86::reg::RegClass;
 
 use super::liveness::live_before;
 use super::plan::PlanBuilder;
-use super::{Round, ValueClass, call_args, uses_of};
+use super::{Round, ValueClass, call_args};
 
 /// What recomputing a value may cost before a slot is preferred. The cost model
 /// prices the recomputation, times the loop-depth penalty.
@@ -64,9 +64,19 @@ impl<'a> BlockScan<'a> {
         let req = round.req;
         let schedule: &[ScheduledInst] = &req.schedules[idx];
         let live = live_before(schedule, &req.liveness.live_out[idx], req.arg_locs);
+        // A range that starts at a point is as long as the points left, less those left
+        // where it ends.
         let mut range_lengths: BTreeMap<VReg, usize> = BTreeMap::new();
-        for v in live.iter().flat_map(|live| live.iter()) {
-            *range_lengths.entry(v).or_insert(0) += 1;
+        let nothing = VRegBitSet::default();
+        for (at, here) in live.iter().enumerate() {
+            let left = live.len() - at;
+            let before = if at == 0 { &nothing } else { &live[at - 1] };
+            for v in here.without(before) {
+                *range_lengths.entry(v).or_insert(0) += left;
+            }
+            for v in before.without(here) {
+                *range_lengths.get_mut(&v).expect("the range started") -= left;
+            }
         }
         BlockScan {
             idx,
@@ -122,10 +132,10 @@ fn rejection(
     round: &Round,
     scan: &BlockScan,
     inst_idx: usize,
-    victims: &BTreeSet<VReg>,
+    victims: &VRegBitSet,
     vreg: VReg,
 ) -> Option<Rejection> {
-    if victims.contains(&vreg) {
+    if victims.contains(vreg) {
         return Some(Rejection::AlreadyAVictim);
     }
     if round.req.stack_args.contains(vreg) {
@@ -233,8 +243,8 @@ pub(super) fn relieve(
         plan.claim(victim);
         // A split in the block rewrites the victim's uses there, so it needs a
         // definition and a use to work with.
-        let local =
-            scan.def_at.contains_key(&victim) && uses_of(scan.schedule, victim).next().is_some();
+        let local = scan.def_at.contains_key(&victim)
+            && round.uses(victim).in_block(scan.idx).next().is_some();
         match overshoot.scope {
             SplitScope::InBlock if local => {
                 let kind = choose_split_kind(
@@ -315,7 +325,8 @@ pub(super) fn split_in_block(
             Op::Pseudo(PseudoOp::spill_load(slot, reg_class))
         }
     };
-    plan.reload_runs(victim, class, &reload, scan.idx, scan.schedule);
+    let uses = round.uses(victim);
+    plan.reload_runs(victim, class, &reload, (scan.idx, scan.schedule), uses);
 }
 
 /// Splits `victim` at its uses in every block, the terminators' among them.
@@ -330,24 +341,18 @@ pub(super) fn split_across_blocks(
     plan: &mut PlanBuilder,
 ) {
     let schedules = round.req.schedules;
-    let (def_block, def_at) = schedules
-        .iter()
-        .enumerate()
-        .find_map(|(block, sched)| Some((block, sched.iter().position(|i| i.dst == victim)?)))
-        .unwrap_or_else(|| {
-            panic!(
-                "'{}': {victim:?} is live and no instruction defines it, so there is nowhere \
-                 to store it",
-                round.req.func.name
-            )
-        });
+    let uses = round.uses(victim);
+    let (def_block, def_at) = uses.first_def.unwrap_or_else(|| {
+        panic!(
+            "'{}': {victim:?} is live and no instruction defines it, so there is nowhere \
+             to store it",
+            round.req.func.name
+        )
+    });
     let class = class_at_entry(round, victim, def_block);
 
     let def = &schedules[def_block][def_at].op;
-    let recomputed = def.is_rematerializable()
-        && !schedules
-            .iter()
-            .any(|sched| call_args(sched).contains(&victim));
+    let recomputed = def.is_rematerializable() && uses.recomputable;
     let reload = if recomputed {
         def.clone()
     } else {
@@ -360,8 +365,8 @@ pub(super) fn split_across_blocks(
     if class.is_some() {
         plan.end_range_at_last_reference(victim);
     }
-    for (block_idx, sched) in schedules.iter().enumerate() {
-        plan.reload_runs(victim, class, &reload, block_idx, sched);
+    for &block in &uses.blocks {
+        plan.reload_runs(victim, class, &reload, (block, &schedules[block]), uses);
     }
 }
 
