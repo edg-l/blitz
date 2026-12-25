@@ -154,6 +154,7 @@ impl Fixture {
             liveness: &self.liveness,
             gpr_budget: 15,
             xmm_budget: 16,
+            frame_pointer: false,
             stack_args: &VRegBitSet::default(),
             points: 1,
             call_crossing_reserve: 0,

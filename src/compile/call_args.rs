@@ -6,7 +6,7 @@ use crate::egraph::extract::VReg;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::op::{Op, PseudoOp};
 use crate::ir::source::Line;
-use crate::regalloc::coloring::planned_colors;
+use crate::regalloc::coloring::colors_at_once;
 use crate::regalloc::slots::SlotOwner;
 use crate::regalloc::{CallArgVRegs, slot_bytes};
 use crate::schedule::scheduler::ScheduledInst;
@@ -58,7 +58,7 @@ fn split_at_call(
     let is_overfull = |class: RegClass| {
         let in_class = |v: &&VReg| call_args.in_reg.contains(v) && class_of(st, **v) == class;
         let places = operands.iter().filter(in_class).count() as u32;
-        places >= planned_colors(class, st.frame_pointer)
+        places >= colors_at_once(class, st.frame_pointer)
     };
     let overfull = [RegClass::GPR, RegClass::XMM].map(|class| (class, is_overfull(class)));
 

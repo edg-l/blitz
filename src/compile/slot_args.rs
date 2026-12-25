@@ -11,7 +11,7 @@ use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
-use crate::regalloc::coloring::planned_colors;
+use crate::regalloc::coloring::colors_at_once;
 use crate::regalloc::global_liveness::compute_global_liveness;
 use crate::regalloc::slot_bytes;
 use crate::regalloc::slots::SlotOwner;
@@ -96,7 +96,7 @@ fn park_excess(st: &mut FnState, cfg_succs: &[smallvec::SmallVec<[usize; 2]>]) {
                 ty.map_or(RegClass::GPR, Type::reg_class) == class
             };
             let held = at_end.iter().filter(|&vreg| is_of_class(vreg)).count();
-            let room = planned_colors(class, st.frame_pointer) as usize;
+            let room = colors_at_once(class, st.frame_pointer) as usize;
             let of_class = args.iter().filter(|arg| arg.info.reg_class == class);
             parked.extend(of_class.take(held.saturating_sub(room)).cloned());
         }

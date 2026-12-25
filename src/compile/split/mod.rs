@@ -88,6 +88,8 @@ pub(super) struct SplitRequest<'a> {
     pub liveness: &'a GlobalLiveness,
     pub gpr_budget: u32,
     pub xmm_budget: u32,
+    /// Whether RBP holds the frame, which leaves one register less.
+    pub frame_pointer: bool,
     /// Call arguments the allocator keeps in slots where they do not fit
     /// (`CallArgVRegs::on_stack`). A reload of one would need a register at the call.
     pub stack_args: &'a VRegBitSet,
@@ -131,6 +133,8 @@ pub(super) fn cannot_colour(
 struct ClassBudget {
     class: RegClass,
     budget: u32,
+    /// The registers the class has.
+    registers: u32,
     /// The function's VRegs of this class.
     members: VRegBitSet,
 }
@@ -140,7 +144,7 @@ impl ClassBudget {
     /// relieve a jump wider than the register file, so a budget `BLITZ_STRESS` raised
     /// does not count there.
     fn for_block_params(&self) -> u32 {
-        self.budget.min(available_colors(self.class, false))
+        self.budget.min(self.registers)
     }
 }
 
@@ -176,6 +180,7 @@ impl<'a> Round<'a> {
             ClassBudget {
                 class,
                 budget,
+                registers: available_colors(class, req.frame_pointer),
                 members,
             }
         };

@@ -248,6 +248,7 @@ fn split_until_it_colours(
             liveness: &liveness,
             gpr_budget: planned_colors(RegClass::GPR, st.frame_pointer) - held_back,
             xmm_budget: planned_colors(RegClass::XMM, st.frame_pointer) - held_back,
+            frame_pointer: st.frame_pointer,
             stack_args: &stack_args,
             points,
             call_crossing_reserve,

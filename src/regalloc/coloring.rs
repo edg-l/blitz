@@ -260,6 +260,13 @@ pub fn planned_colors(class: RegClass, uses_frame_pointer: bool) -> u32 {
     }
 }
 
+/// The same where one jump or call reads all the values at once. The allocator's spilling
+/// cannot relieve such a point, so a plan `BLITZ_STRESS` raised does not count there.
+pub fn colors_at_once(class: RegClass, uses_frame_pointer: bool) -> u32 {
+    let real = available_colors(class, uses_frame_pointer);
+    planned_colors(class, uses_frame_pointer).min(real)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
