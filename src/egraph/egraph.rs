@@ -143,6 +143,17 @@ impl Default for EGraph {
     }
 }
 
+/// Whether `op` on a value of type `from` widens it if it is an extension, and narrows it if
+/// it is a truncation. Neither has a meaning the other way.
+fn changes_width_its_way(op: &Op, from: Option<&Type>) -> bool {
+    let from = from.filter(|ty| ty.is_integer()).map(Type::bit_width);
+    match (op, from) {
+        (Op::Pure(PureOp::Sext(to) | PureOp::Zext(to)), Some(from)) => from <= to.bit_width(),
+        (Op::Pure(PureOp::Trunc(to)), Some(from)) => from >= to.bit_width(),
+        _ => true,
+    }
+}
+
 impl EGraph {
     pub fn new() -> Self {
         Self {
@@ -217,6 +228,12 @@ impl EGraph {
             })
             .collect();
         let ty = enode.op.result_type(&child_types);
+        debug_assert!(
+            changes_width_its_way(&enode.op, child_types.first()),
+            "{:?} of a value of type {:?}",
+            enode.op,
+            child_types[0]
+        );
 
         // Step 4: allocate new e-class
         let new_id = self.unionfind.make_set();

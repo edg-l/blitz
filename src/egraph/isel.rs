@@ -330,58 +330,44 @@ fn lookup(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 /// Bytes are divided as 32-bit values. The byte form takes its dividend in AX
 /// and leaves the remainder in AH, a register the allocator cannot name.
 fn div(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
-    let mut equal = Equivalents::new();
-    if snap.children.len() != 2 {
-        return equal;
-    }
-
+    let (is_signed, result) = match &snap.op {
+        Op::Pure(PureOp::SDiv) => (true, PureOp::Proj0),
+        Op::Pure(PureOp::SRem) => (true, PureOp::Proj1),
+        Op::Pure(PureOp::UDiv) => (false, PureOp::Proj0),
+        Op::Pure(PureOp::URem) => (false, PureOp::Proj1),
+        _ => return smallvec![],
+    };
     let mut a = snap.children[0];
     let mut b = snap.children[1];
 
-    // The operand type, not the class type: the class of an SRem is the
-    // remainder's type, which is the same integer type, but taking it from the
-    // operand is what the op documents and what lowering needs.
-    let mut operand_ty = egraph.class(egraph.unionfind.find_immutable(a)).ty.clone();
-    if !operand_ty.is_integer() {
-        return equal;
-    }
-    let is_byte = operand_ty == Type::I8;
+    let mut ty = egraph.class(egraph.unionfind.find_immutable(a)).ty.clone();
+    let is_byte = ty == Type::I8;
     if is_byte {
-        operand_ty = Type::I32;
-        let widen = match &snap.op {
-            Op::Pure(PureOp::SDiv | PureOp::SRem) => PureOp::Sext(Type::I32),
-            _ => PureOp::Zext(Type::I32),
-        };
+        ty = Type::I32;
         for operand in [&mut a, &mut b] {
-            *operand = egraph.add_op(widen.clone(), &[*operand]);
+            let widen = if is_signed {
+                PureOp::Sext(Type::I32)
+            } else {
+                PureOp::Zext(Type::I32)
+            };
+            *operand = egraph.add_op(widen, &[*operand]);
         }
     }
-    let (x86_op, use_proj0) = match &snap.op {
-        Op::Pure(PureOp::SDiv) => (Op::Mach(MachOp::X86Idiv(operand_ty)), true),
-        Op::Pure(PureOp::SRem) => (Op::Mach(MachOp::X86Idiv(operand_ty)), false),
-        Op::Pure(PureOp::UDiv) => (Op::Mach(MachOp::X86Div(operand_ty)), true),
-        Op::Pure(PureOp::URem) => (Op::Mach(MachOp::X86Div(operand_ty)), false),
-        _ => return equal,
+    let x86_op = if is_signed {
+        MachOp::X86Idiv(ty)
+    } else {
+        MachOp::X86Div(ty)
     };
 
     // Create (or reuse) X86Idiv/X86Div(a, b) — memo dedup handles sharing.
     let div_node = egraph.add_op(x86_op, &[a, b]);
-
-    let proj = egraph.add_op(
-        if use_proj0 {
-            Op::Pure(PureOp::Proj0)
-        } else {
-            Op::Pure(PureOp::Proj1)
-        },
-        &[div_node],
-    );
-
-    equal.push(if is_byte {
+    let proj = egraph.add_op(result, &[div_node]);
+    let value = if is_byte {
         egraph.add_op(PureOp::Trunc(Type::I8), &[proj])
     } else {
         proj
-    });
-    equal
+    };
+    smallvec![value]
 }
 
 /// Map IR ALU binary ops to their x86 equivalents.
@@ -1432,6 +1418,22 @@ mod tests {
             &[val],
         );
         assert_eq!(g.find(sext), g.find(movsx));
+    }
+
+    // A byte shifted by a wider count has nothing extended for a division.
+    #[test]
+    fn only_a_division_of_bytes_widens_them() {
+        let mut g = EGraph::with_rules();
+        let byte = g.add_op(PureOp::Param(0, Type::I8), &[]);
+        let count = g.add_op(PureOp::Param(1, Type::I64), &[]);
+        let widened = |g: &EGraph| {
+            let mut nodes = g.classes.iter().flat_map(|class| &class.nodes);
+            nodes.any(|node| node.op == Op::Pure(PureOp::Zext(Type::I32)))
+        };
+        g.add_op(MachOp::X86Shl, &[byte, count]);
+        assert!(!widened(&g));
+        g.add_op(PureOp::UDiv, &[byte, byte]);
+        assert!(widened(&g));
     }
 
     // Zext(I64) on an I8 value merges with X86Movzx{I8, I64}
