@@ -117,7 +117,7 @@ asm/ret_instruction.c	O1	2	6	0	0	0	0
 asm/rotate.c	O0	119	469	29	33	25	25
 asm/rotate.c	O1	27	102	0	0	7	0
 asm/shift_mask.c	O0	95	376	24	27	22	22
-asm/shift_mask.c	O1	26	86	0	0	9	0
+asm/shift_mask.c	O1	27	88	0	0	10	1
 asm/shl_strength.c	O0	18	79	5	5	2	2
 asm/shl_strength.c	O1	5	16	0	0	1	0
 asm/stack_slot_index_folds.c	O0	135	584	35	40	24	25
@@ -151,7 +151,7 @@ bitwise/not.c	O1	2	6	0	0	0	0
 bitwise/or.c	O0	4	16	1	1	0	0
 bitwise/or.c	O1	2	6	0	0	0	0
 bitwise/shift_mask_fold.c	O0	211	925	53	62	26	26
-bitwise/shift_mask_fold.c	O1	72	304	0	0	13	1
+bitwise/shift_mask_fold.c	O1	73	306	0	0	14	2
 bitwise/shl.c	O0	4	16	1	1	0	0
 bitwise/shl.c	O1	2	6	0	0	0	0
 bitwise/shr_signed.c	O0	4	16	1	1	0	0
@@ -281,7 +281,7 @@ control/short_circuit_or.c	O1	2	3	0	0	0	0
 control/switch.c	O0	1134	5609	294	381	160	158
 control/switch.c	O1	259	972	0	0	46	15
 control/switch_table.c	O0	1318	6120	352	394	154	158
-control/switch_table.c	O1	415	1495	0	0	66	20
+control/switch_table.c	O1	416	1497	0	0	67	20
 control/ternary_and_blocks.c	O0	147	674	41	44	13	13
 control/ternary_and_blocks.c	O1	62	238	0	0	21	5
 control/triple_nested_while.c	O0	94	408	29	33	11	14
@@ -295,7 +295,7 @@ csurface/arrays_2d.c	O1	79	343	0	0	16	6
 csurface/arrays_2d_elements.c	O0	821	3933	185	259	191	190
 csurface/arrays_2d_elements.c	O1	136	494	0	0	34	6
 csurface/bit_fields.c	O0	2320	13252	534	744	508	490
-csurface/bit_fields.c	O1	686	2702	2	7	202	109
+csurface/bit_fields.c	O1	687	2703	2	7	203	109
 csurface/bitwise.c	O0	180	874	45	44	35	33
 csurface/bitwise.c	O1	80	322	0	0	25	11
 csurface/block_scope.c	O0	151	603	33	49	22	25
@@ -339,7 +339,7 @@ csurface/initializers.c	O1	292	1319	0	0	55	5
 csurface/integer_promotion.c	O0	127	613	29	29	27	24
 csurface/integer_promotion.c	O1	69	265	0	0	27	10
 csurface/kernel_flags.c	O0	324	1435	79	99	66	67
-csurface/kernel_flags.c	O1	178	778	0	0	29	4
+csurface/kernel_flags.c	O1	179	780	0	0	30	5
 csurface/libc_calls.c	O0	251	1397	59	76	44	42
 csurface/libc_calls.c	O1	94	385	0	0	39	16
 csurface/linked_structs.c	O0	361	1656	91	114	58	63
@@ -789,7 +789,7 @@ optimization/distributive.c	O1	35	168	0	0	10	2
 optimization/distributive_sub.c	O0	165	718	38	52	28	20
 optimization/distributive_sub.c	O1	67	300	0	0	20	6
 optimization/divide_by_constant.c	O0	812	3813	190	225	196	163
-optimization/divide_by_constant.c	O1	332	1254	12	12	138	22
+optimization/divide_by_constant.c	O1	332	1254	12	12	138	23
 optimization/folded_addr_lea_removed.c	O0	34	153	9	11	3	3
 optimization/folded_addr_lea_removed.c	O1	9	38	0	0	3	1
 optimization/ifconv_chain.c	O0	215	878	54	69	41	44

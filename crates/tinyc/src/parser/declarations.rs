@@ -1061,7 +1061,7 @@ impl Parser {
         if !matches!(element.unqualified(), CType::Ptr(_)) {
             return None;
         }
-        let mut labels = vec![0; *length as usize];
+        let mut labels = vec![0; *length];
         for item in init? {
             let Constant::Int(number) = evaluate(&item.value, self.structs())? else {
                 return None;

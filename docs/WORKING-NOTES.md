@@ -85,8 +85,6 @@ come first, then speed, then what waits for a use.
   `src/ir/instruction.rs`. `syscall` entries and thread switches are machine code.
 
 4. **Extensions of C and the IR: what is left**, each only when a program needs it.
-  - Every `goto *` of a function goes through one jump. A copy of it at the end of each block would give the
-    branch predictor one history per step of an interpreter. *First*: time Lua, whose loop uses it, both ways by hand.
   - `a + b` of two registers' width computes its low half twice, by `lea` for the value and by `add` for the carry, when an
     operand is not dead. *First*: find why the pair's first result is not used for the sum in `tests/lit/arithmetic/int128.c`'s `add`.
   - Guaranteed tail calls, code straight into memory and landing pads for exceptions are not in the IR.
@@ -124,12 +122,14 @@ where one target and one e-graph can do what gcc and clang do not.
 7. **Programs that are not ours.** `tests/run_outside.sh` checks what 21 of them print, not how fast. Every number above
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
   enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own.
-  **Lua is 1.3 times slower than gcc's** (55M cycles against 43M, 259M instructions against 202M;
-  `~/.cache/blitz-perf/lua-switch/`). The block every Lua instruction runs is as short as gcc's. What is left is in the
-  cases: `luaV_execute` still has a frame of 1144 bytes where gcc's is 136. *First*: count cycles by case, and hand-edit
-  the worst one towards gcc's. In that folder `calls` is blitz's build, `gcc` and `clang` theirs, and `lua.c` the preprocessed
-  source: `tinyc lua.c -O1 -c -o x.o && gcc x.o -o x -lm`, timed with the arguments `$(seq 1 40)`. The script runs for about
-  10 ms, so `perf record` needs many runs or a longer script: with a short period it is throttled and its shares are wrong.
+  **Lua is 1.3 times slower than gcc's**: 54.7M cycles against 42.4M, with its `goto *` loop, and about ten instructions
+  more for nearly every opcode ("`goto *` in Lua" in `docs/MEASURED.md`). The largest is `trap`: each opcode loads it twice
+  and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join, and the two
+  parameters have no slot in common. *First*: give a chain of block parameters that a call pushes out of registers one slot
+  (`split/params.rs` routes to one, `victims.rs` stores this one), and count with `step`. Then the address computed
+  for one store, and the jump to a jump. In `~/.cache/blitz-perf/lua-goto/`, `tinyc lua-goto.c -O1 -c -o x.o &&
+  gcc x.o -no-pie -o x -lm` builds it, timed with the arguments `$(seq 1 40)`. The script runs for about 10 ms, so
+  `perf record` is throttled on it and its shares are wrong: `long/` has one that runs 60 times as long.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry

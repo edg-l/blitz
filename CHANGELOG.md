@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A zero extension takes its operand's register where it can, and is left out where the bits are clear already.
+- tinyc: `goto *table[x]` is one load less.
+
 ## 0.9.0 (2026-12-25)
 
 Code for shared libraries, integers twice as wide as a register, arithmetic that says when it overflowed, stack space

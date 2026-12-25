@@ -58,11 +58,16 @@ pub(super) fn two_address_pairs(schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, 
 ///
 /// A zero extension and its operand are such a pair. The extension goes where the bits are
 /// clear already and the two share a register (`emit::dead_inst`). They are never merged:
-/// an instruction's width is its result's type, and the two types differ.
+/// an instruction's width is its result's type, and the two types differ. A parameter's upper
+/// bits are undefined (System V AMD64 ABI 3.2.3), so its extension always stays.
 pub(super) fn two_address_hints(schedules: &[Vec<ScheduledInst>]) -> ColorHints {
     let mut hints = ColorHints::new();
-    for inst in schedules.iter().flatten() {
-        let extends = matches!(inst.op, Op::Mach(MachOp::X86Movzx { .. }));
+    let insts = || schedules.iter().flatten();
+    let is_param = |inst: &&ScheduledInst| matches!(inst.op, Op::Pure(PureOp::Param(..)));
+    let params: BTreeSet<VReg> = insts().filter(is_param).map(|inst| inst.dst).collect();
+    for inst in insts() {
+        let extends = matches!(inst.op, Op::Mach(MachOp::X86Movzx { .. }))
+            && !params.contains(&inst.operands[0]);
         let Some(first) = inst.op.two_address_src().or(extends.then_some(0)) else {
             continue;
         };

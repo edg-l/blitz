@@ -139,6 +139,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Exempting the rematerializable classes from the placement threshold](#exempting-the-rematerializable-classes-from-the-placement-threshold)
 - [The last capacity failure](#the-last-capacity-failure)
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
+- [`goto *` in Lua, and ten instructions too many for every opcode](#goto--in-lua-and-ten-instructions-too-many-for-every-opcode)
 - [A plan that does not colour, made again for fewer registers](#a-plan-that-does-not-colour-made-again-for-fewer-registers)
 - [A register parameter held until the last parameter was loaded](#a-register-parameter-held-until-the-last-parameter-was-loaded)
 - [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
@@ -1166,6 +1167,36 @@ loop reads cross the most calls. Counting the store with the reads, or crossings
 each block's frequency from the CFG (Wu and Larus: equal branches, a loop stayed in 7 times out of 8) mends that, and made
 Lua 10% slower (60.1M) and the stack accesses of 748 test programs 0.5% more. It moved three of the five values picked at the
 first call, and which of those a script reads depends on the script. A profile would settle it. A guess does not.
+
+## `goto *` in Lua, and ten instructions too many for every opcode
+
+Lua 5.5 with its loop as `goto *` and as `switch` (`~/.cache/blitz-perf/lua-goto/`):
+
+| build | M cycles | M instructions |
+|---|---|---|
+| blitz, `switch` | 55.7 | 267.6 |
+| blitz, `goto *` | 57.4 | 273.4 |
+| + a copy of the dispatch for each of 78 `goto *`, patched in | 57.4 | 273.4 |
+| + a jump on the index of the table | 54.7 | 258.9 |
+| gcc -O2, `switch` and `goto *` | 43.1, 42.4 | 200.3, 184.3 |
+| clang -O2, `switch` and `goto *` | 45.7, 41.4 | 208.3, 190.0 |
+
+**One jump for all is as good as one each.** The classic reason to copy the dispatch is a branch predictor that keeps one
+target for each jump. Zen 4 predicts by the path that led there: 19 thousand of 4.26 million indirect jumps were wrong, with one
+jump and with 78. gcc keeps 9 of them and clang 27.
+
+**A label's address is a number here**, so `goto *table[x]` read the number and then the jump table. Where every `goto *` goes
+through one `static` table that the function names nowhere else, tinyc jumps on `x`.
+
+**Where the rest is.** Both builds, single-stepped over the same 165,736 opcodes, by opcode: blitz needs about ten
+instructions more in nearly each (`OP_ADDI` 39 against 29). `step.c`, `cmp.py` and `path.py` there do it. Besides the
+second table: `trap`, which each opcode loads twice and stores back to the slot it came from (3); a zero extension of what is
+extended already (1 or 2); an address computed for one store (1); a jump to a jump (1).
+
+**A zero extension cannot be merged with its operand.** Offered to `coalesce`, it broke Lua: lowering takes an instruction's
+width from the type of its result, and merged values have one name and one type. As a preference in the colouring
+(`copies::two_address_hints`) it takes an instruction out of 27 test programs. Not for a parameter, whose upper bits are
+undefined: `movzx rax, dil` became `movzx rdi, dil; mov rax, rdi`.
 
 ## A plan that does not colour, made again for fewer registers
 
