@@ -467,7 +467,8 @@ impl<'b> FnCtx<'b> {
     pub(super) fn bind_slot(&mut self, name: &str, ty: &CType, slot: StackSlot, param: bool) {
         self.in_memory
             .insert(name.to_string(), (Storage::Slot(slot), ty.clone()));
-        if let Some(types) = &mut self.source_types {
+        // A name with a dot is one the parser made up.
+        if let Some(types) = self.source_types.as_mut().filter(|_| !name.contains('.')) {
             let ty = types.id(ty, self.struct_registry);
             self.builder.describe_variable(name, ty, slot, param);
         }

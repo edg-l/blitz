@@ -74,6 +74,7 @@ come first, then speed, then what waits for a use.
     reports where each value is over time, for location lists, and the machine-code passes must
     keep that true. `run_variables.sh` can check it: "optimized out" passes, a wrong value fails.
   - Types tinyc has no use for: variants for tagged enums, unions, typedefs.
+  - An array of variable length is shown as a pointer. Its type needs a bound that names the variable with the length.
   - Columns in the line table, for stepping within a line.
 
 3. **Bare-metal code: what is left**, each only when a program needs it. `tests/kernel/kernel.c`
