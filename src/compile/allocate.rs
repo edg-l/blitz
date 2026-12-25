@@ -186,6 +186,10 @@ fn run_allocator(
     allocator(&request, &mut st.slots, &mut st.vreg_types)
 }
 
+/// How many registers the splitter plans without, at most, for a function whose plans do not
+/// colour.
+const MOST_HELD_BACK: u32 = 3;
+
 /// Splits live ranges until the function colours without the allocator spilling,
 /// and returns that colouring. Returns `None` when the splitter runs out of
 /// rounds first, which leaves the rest to the allocator's own spill loop.
@@ -211,6 +215,8 @@ fn split_until_it_colours(
     // register more than that. The splitter then holds one back: the allocator's
     // own spilling cannot take a block parameter, which is usually in the way.
     let mut call_crossing_reserve = 0;
+    // Where that is not enough, the plan is for a register less each time.
+    let mut held_back = 0;
     let mut relieved = 0;
     let stack_args: VRegBitSet = fixed.call_args.on_stack.iter().copied().collect();
     for round in 0..MAX_SPLIT_ROUNDS {
@@ -240,8 +246,8 @@ fn split_until_it_colours(
             schedules: &st.schedules,
             class_to_vreg: &st.class_to_vreg,
             liveness: &liveness,
-            gpr_budget: planned_colors(RegClass::GPR, st.frame_pointer),
-            xmm_budget: planned_colors(RegClass::XMM, st.frame_pointer),
+            gpr_budget: planned_colors(RegClass::GPR, st.frame_pointer) - held_back,
+            xmm_budget: planned_colors(RegClass::XMM, st.frame_pointer) - held_back,
             stack_args: &stack_args,
             points,
             call_crossing_reserve,
@@ -255,10 +261,13 @@ fn split_until_it_colours(
 
         // An empty plan in round 0 has not been checked against the colouring.
         if converged && round > 0 {
-            if call_crossing_reserve > 0 {
+            if call_crossing_reserve == 0 {
+                call_crossing_reserve = 1;
+            } else if held_back < MOST_HELD_BACK {
+                held_back += 1;
+            } else {
                 break;
             }
-            call_crossing_reserve = 1;
         }
     }
     None

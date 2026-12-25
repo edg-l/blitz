@@ -29,6 +29,8 @@ sized at run time and jumps to a computed place.
 
 ### Fixed
 
+- A function whose split plan does not colour is planned again for fewer registers, up to four times, before the
+  allocator spills on its own. Such functions have about a third fewer spills.
 - A vectorized product of 64-bit integers and -1 stopped a compiler built with overflow checks. It is one subtraction
   now instead of 64 shifts and additions.
 - Functions with more than ten parameters on the stack could fail to compile at `-O1` with "register pressure

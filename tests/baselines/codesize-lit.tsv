@@ -525,7 +525,7 @@ functions/stack_fp_args.c	O1	201	1010	6	13	31	7
 functions/struct_values.c	O0	2548	14272	582	813	383	378
 functions/struct_values.c	O1	667	3497	3	8	74	35
 functions/tail_call_frame_escape.c	O0	923	3989	230	283	174	180
-functions/tail_call_frame_escape.c	O1	308	1228	2	3	45	6
+functions/tail_call_frame_escape.c	O1	303	1217	0	0	46	3
 functions/tail_call_other.c	O0	100	422	24	31	18	18
 functions/tail_call_other.c	O1	31	93	0	0	11	4
 functions/tail_cycle.c	O0	467	2026	112	145	91	90
@@ -543,7 +543,7 @@ functions/two_args.c	O1	2	6	0	0	0	0
 functions/variadic_call.c	O0	225	1224	46	65	42	25
 functions/variadic_call.c	O1	122	529	4	11	32	13
 functions/variadic_define.c	O0	2964	16087	691	1002	442	416
-functions/variadic_define.c	O1	800	4225	30	58	91	26
+functions/variadic_define.c	O1	810	4301	32	65	92	28
 functions/void_call_multi_arg.c	O0	88	375	18	30	9	9
 functions/void_call_multi_arg.c	O1	38	182	0	0	7	3
 functions/void_function.c	O0	6	28	1	1	0	0
@@ -763,7 +763,7 @@ optimization/atomics_two_processes.c	O1	141	566	0	0	33	12
 optimization/block_join.c	O0	354	1673	95	112	55	59
 optimization/block_join.c	O1	166	725	2	2	19	6
 optimization/branch_facts.c	O0	491	2145	122	145	98	94
-optimization/branch_facts.c	O1	193	718	4	9	62	23
+optimization/branch_facts.c	O1	190	743	3	5	64	20
 optimization/branch_on_materialized_condition.c	O0	77	330	20	21	13	13
 optimization/branch_on_materialized_condition.c	O1	29	109	0	0	11	4
 optimization/carry_stored_value.c	O0	788	3731	182	263	160	169
@@ -795,7 +795,7 @@ optimization/ifconv_chain.c	O1	63	234	0	0	14	3
 optimization/ifconv_counter.c	O0	110	470	32	35	18	19
 optimization/ifconv_counter.c	O1	31	107	0	0	9	4
 optimization/ifconv_loads.c	O0	412	1932	105	130	71	71
-optimization/ifconv_loads.c	O1	115	465	4	7	34	10
+optimization/ifconv_loads.c	O1	110	442	2	2	35	9
 optimization/ifconv_steering.c	O0	189	835	54	64	27	29
 optimization/ifconv_steering.c	O1	52	265	0	0	14	3
 optimization/ifconv_triangle.c	O0	63	272	17	17	11	11
@@ -899,7 +899,7 @@ optimization/vectorize_outer_runtime.c	O1	424	1880	5	10	57	12
 optimization/vectorize_overlap.c	O0	870	3857	204	269	189	188
 optimization/vectorize_overlap.c	O1	721	2898	0	0	128	12
 optimization/vectorize_position.c	O0	501	2253	148	173	74	79
-optimization/vectorize_position.c	O1	371	1553	2	4	57	5
+optimization/vectorize_position.c	O1	366	1523	1	1	56	1
 optimization/vectorize_records.c	O0	762	3385	187	234	152	159
 optimization/vectorize_records.c	O1	360	1379	0	0	59	8
 optimization/vectorize_reduce_narrow_bitwise.c	O0	375	1637	100	118	65	70
@@ -907,7 +907,7 @@ optimization/vectorize_reduce_narrow_bitwise.c	O1	115	424	0	0	40	10
 optimization/vectorize_reductions.c	O0	599	2598	155	184	109	113
 optimization/vectorize_reductions.c	O1	310	1379	0	0	35	4
 optimization/vectorize_runtime.c	O0	737	3426	186	229	144	141
-optimization/vectorize_runtime.c	O1	491	2093	9	14	86	24
+optimization/vectorize_runtime.c	O1	486	2037	9	9	85	23
 optimization/vectorize_shared_load.c	O0	1487	6683	354	468	307	318
 optimization/vectorize_shared_load.c	O1	874	3804	4	15	98	9
 optimization/vectorize_stride2.c	O0	193	844	50	59	35	38
@@ -953,7 +953,7 @@ regalloc/call_arg_reemitted_in_block.c	O1	136	519	0	0	24	3
 regalloc/call_result_two_calls_one_block.c	O0	1420	8756	471	553	124	124
 regalloc/call_result_two_calls_one_block.c	O1	248	1129	5	13	27	9
 regalloc/cmov_reuses_operand.c	O0	200	837	47	62	46	42
-regalloc/cmov_reuses_operand.c	O1	72	278	2	4	32	8
+regalloc/cmov_reuses_operand.c	O1	68	262	1	1	32	5
 regalloc/cmp_width_reemitted_class.c	O0	93	411	31	34	7	8
 regalloc/cmp_width_reemitted_class.c	O1	17	56	0	0	1	1
 regalloc/coalesce_pair_from_schedule.c	O0	2333	14192	678	845	350	349
@@ -987,7 +987,7 @@ regalloc/entry_params_stored.c	O1	953	6196	68	68	78	31
 regalloc/entry_param_stack_scratch.c	O0	182	1040	43	41	2	2
 regalloc/entry_param_stack_scratch.c	O1	140	750	9	9	4	2
 regalloc/float_sum_guard_seed23.c	O0	1861	10838	577	682	226	232
-regalloc/float_sum_guard_seed23.c	O1	380	1704	7	11	45	9
+regalloc/float_sum_guard_seed23.c	O1	375	1703	4	7	45	9
 regalloc/float_total_read_before_call.c	O0	123	551	33	38	17	19
 regalloc/float_total_read_before_call.c	O1	88	443	0	0	6	3
 regalloc/folded_addr_under_pressure.c	O0	1385	7764	340	464	251	247

@@ -139,6 +139,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Exempting the rematerializable classes from the placement threshold](#exempting-the-rematerializable-classes-from-the-placement-threshold)
 - [The last capacity failure](#the-last-capacity-failure)
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
+- [A plan that does not colour, made again for fewer registers](#a-plan-that-does-not-colour-made-again-for-fewer-registers)
 - [A register parameter held until the last parameter was loaded](#a-register-parameter-held-until-the-last-parameter-was-loaded)
 - [Copies were a third of what blitz emitted](#copies-were-a-third-of-what-blitz-emitted)
 - [Everything was live at a `ret`](#everything-was-live-at-a-ret)
@@ -1165,6 +1166,14 @@ loop reads cross the most calls. Counting the store with the reads, or crossings
 each block's frequency from the CFG (Wu and Larus: equal branches, a loop stayed in 7 times out of 8) mends that, and made
 Lua 10% slower (60.1M) and the stack accesses of 748 test programs 0.5% more. It moved three of the five values picked at the
 first call, and which of those a script reads depends on the script. A profile would settle it. A guess does not.
+
+## A plan that does not colour, made again for fewer registers
+
+When the splitter had nothing left to do and the function still did not colour, it held back one register across calls, once, and
+then left the rest to the allocator's own spilling, which places a value worse and cannot take a block parameter. It now
+plans for up to three registers less (`MOST_HELD_BACK`). In the 12 programs of the size baselines this reaches: 112 spills to
+72, 304 reloads to 277, bytes -1.7%. No kernel changes and `big.c` costs the same to compile. One `args` program under 1499
+`BLITZ_STRESS` seeds of `regs,passes`: 9 did not compile, now none.
 
 ## A register parameter held until the last parameter was loaded
 
