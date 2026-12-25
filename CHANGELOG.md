@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-25)
 
 Code for shared libraries, integers twice as wide as a register, arithmetic that says when it overflowed, stack space
 sized at run time and jumps to a computed place.
