@@ -82,7 +82,9 @@
 # The table at the end counts the programs of each shape whose -O1 compile used
 # each transform (`trace::TRANSFORMS`). A full sweep in which one is never used
 # fails: passing says nothing about a pass no program reached. The cure is a
-# generator that makes the shape the pass consumes.
+# generator that makes the shape the pass consumes. The ones in NEEDS_CPU are only for
+# newer processors, so a sweep as a plain x86-64 one does not ask for them. MUST_USE="a b"
+# fails any sweep in which one of those is never used.
 #
 # Failing programs are left in the work directory and the path is printed. Save
 # one into tests/fuzz/corpus/ to make it part of the seconds-long regression
@@ -276,8 +278,19 @@ fired_table > "$WORK/fired.txt"
 cat "$WORK/fired.txt"
 # At the default width every transform is reached, so one that is not means a
 # generator stopped making the shape or a pass stopped seeing it.
-if [ "$SHAPE" = all ] && [ "$COUNT" -ge 400 ] && grep -q '^never used:' "$WORK/fired.txt"; then
-    echo "FAIL: this sweep does not test the transforms named above"
+NEEDS_CPU="vec-ymm vec-outer-ymm"
+never=" $(sed -n 's/^never used: *//p' "$WORK/fired.txt") "
+missing=""
+if [ "$SHAPE" = all ] && [ "$COUNT" -ge 400 ]; then
+    for name in $never; do
+        case " $NEEDS_CPU " in *" $name "*) ;; *) missing="$missing $name" ;; esac
+    done
+fi
+for name in ${MUST_USE:-}; do
+    case "$never" in *" $name "*) missing="$missing $name" ;; esac
+done
+if [ -n "$missing" ]; then
+    echo "FAIL: this sweep does not test$missing"
     total_fail=$((total_fail + 1))
 fi
 

@@ -620,6 +620,9 @@ impl Encoder {
             MachInst::YmmLoad { dst, addr } => self.encode_ymm_load(reg(dst), addr),
             MachInst::YmmStore { addr, src } => self.encode_ymm_store(addr, reg(src)),
             MachInst::YmmLow { dst, src } => self.encode_ymm_low(reg(dst), reg(src)),
+            MachInst::YmmBroadcast { lanes, dst, src } => {
+                self.encode_ymm_broadcast(*lanes, reg(dst), reg(src));
+            }
             MachInst::YmmHigh { dst, src } => self.encode_ymm_high(reg(dst), reg(src)),
             MachInst::YmmJoin { dst, low, high } => {
                 self.encode_ymm_join(reg(dst), reg(low), reg(high));

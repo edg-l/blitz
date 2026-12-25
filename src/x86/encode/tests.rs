@@ -1804,6 +1804,15 @@ fn vectors_of_32_bytes_match_the_assembler() {
         &with_ymm(|e| e.encode_ymm_high(x10, x3)),
         &[0xC4, 0xC3, 0x7D, 0x39, 0xDA, 0x01],
     );
+    let spread = |lanes, dst, src| with_ymm(|e| e.encode_ymm_broadcast(lanes, dst, src));
+    check(
+        &spread(Lanes::I32x4, x1, x9),
+        &[0xC4, 0xC2, 0x7D, 0x58, 0xC9],
+    );
+    check(
+        &spread(Lanes::I8x16, x9, x2),
+        &[0xC4, 0x62, 0x7D, 0x78, 0xCA],
+    );
     check(&with_ymm(Encoder::encode_zero_upper), &[0xC5, 0xF8, 0x77]);
 }
 

@@ -656,6 +656,11 @@ impl PlacedOp<'_> {
                 low: src(0)?,
                 high: src(0)?,
             }),
+            SseOp::Broadcast(lanes) => Ok(MachInst::YmmBroadcast {
+                lanes,
+                dst,
+                src: src(0)?,
+            }),
             SseOp::Join => Ok(MachInst::YmmJoin {
                 dst,
                 low: src(0)?,

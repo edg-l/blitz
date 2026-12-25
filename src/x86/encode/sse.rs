@@ -246,6 +246,21 @@ impl Encoder {
         self.emit_byte(imm);
     }
 
+    /// `vpbroadcast{b,w,d,q} ymm, xmm`.
+    pub fn encode_ymm_broadcast(&mut self, lanes: Lanes, dst: Reg, src: Reg) {
+        let opcode = match lanes {
+            Lanes::I8x16 => 0x78,
+            Lanes::I16x8 => 0x79,
+            Lanes::I32x4 => 0x58,
+            Lanes::I64x2 => 0x59,
+        };
+        let code = SseCode {
+            second_map: true,
+            ..SseCode::new(0x66, opcode).ymm()
+        };
+        self.emit_sse_registers(code, dst.hw_enc(), src.hw_enc());
+    }
+
     /// `vcvtdq2ps ymm, ymm`.
     pub fn encode_ymm_ints_to_floats(&mut self, dst: Reg, src: Reg) {
         let code = SseCode {

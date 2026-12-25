@@ -717,13 +717,7 @@ fn vectorize_loop(
     };
     let mut shared = repeat::shared_loads(&groups, &accesses, &iv, per_vector);
     shared.retain(|_| in_place > 1 || in_front(true).is_some());
-    let in_ymm = keeps_ymm(func, egraph)
-        .then(|| ymm::vectors_a_round(vectors, ops))
-        .flatten()
-        .and_then(|per_round| {
-            let bound = counter.vector_bound(per_round * per_vector, over_reads);
-            Some((per_round, bound.ok()?))
-        });
+    let in_ymm = in_ymm_bound(func, egraph, &counter, (per_vector, over_reads), ops);
     let in_twos = !shared.is_empty() || in_ymm.is_some();
     let (in_twos, (checks, ranges)) = checks_on_entry(in_twos, |vectors| {
         let window = vectors * per_vector;
@@ -771,13 +765,7 @@ fn vectorize_loop(
 
     let header_id = func.blocks[loop_info.header_idx].id;
     // Read before the splice, which puts the vector counter in front of this one.
-    let largest = {
-        let preds = LazyCell::new(|| predecessor_indices(func));
-        bounded_induction_vars(func, egraph, loop_info, &|| &preds[..])
-            .into_iter()
-            .find(|&(class, _)| class == plan.counter.class)
-            .map(|(_, largest)| largest)
-    };
+    let largest = largest_of(func, egraph, loop_info, &plan.counter);
     let spliced = splice(func, egraph, loop_info, &edges, &plan)?;
     count_shape(&plan, egraph, spliced.induction);
     if branch_store {
@@ -794,11 +782,12 @@ fn vectorize_loop(
     // Every value the vector counter takes is one the scalar counter would have
     // taken. Its own test compares it with a bound computed from the limit, which
     // shows less, and the scalar loop now starts from it.
-    for &header in &vec_headers {
-        if let Some(largest) = largest
-            && let Some(counter) = egraph.block_param_class(header, plan.counter.param_idx as u32)
-        {
-            egraph.add_upper_bound(counter, largest);
+    if let Some(largest) = largest {
+        let index = plan.counter.param_idx as u32;
+        for &header in &vec_headers {
+            if let Some(counter) = egraph.block_param_class(header, index) {
+                egraph.add_upper_bound(counter, largest);
+            }
         }
     }
     Ok(Outcome::Done(
@@ -822,14 +811,47 @@ fn vectorize_loop(
 /// A copy that takes a load from the one before needs the stores of both to miss it, and two
 /// vectors in one register load before either stores. Loops that cannot be asked that on
 /// entry do neither.
-fn checks_on_entry(
+fn checks_on_entry<T>(
     in_twos: bool,
-    apart: impl Fn(i64) -> Result<Checks, String>,
-) -> Result<(bool, Checks), String> {
+    apart: impl Fn(i64) -> Result<T, String>,
+) -> Result<(bool, T), String> {
     if in_twos && let Ok(checks) = apart(2) {
         return Ok((true, checks));
     }
     Ok((false, apart(1)?))
+}
+
+/// How many vectors of 16 bytes a loop in registers of 32 does a round and the bound it does
+/// them to, where the processor has such registers and the loop is long enough. Its body has
+/// `ops` loads, stores and totals.
+fn in_ymm_bound(
+    func: &Function,
+    egraph: &EGraph,
+    counter: &Counter,
+    (per_vector, over_reads): (i64, bool),
+    ops: usize,
+) -> Option<(i64, VecBound)> {
+    if !keeps_ymm(func, egraph) {
+        return None;
+    }
+    let vectors = counter.vectors(per_vector, over_reads);
+    let per_round = ymm::vectors_a_round(vectors, ops)?;
+    let bound = counter.vector_bound(per_round * per_vector, over_reads);
+    Some((per_round, bound.ok()?))
+}
+
+/// The largest value the counter is known to take inside the loop.
+fn largest_of(
+    func: &Function,
+    egraph: &EGraph,
+    loop_info: &LoopInfo,
+    counter: &Counter,
+) -> Option<u64> {
+    let preds = LazyCell::new(|| predecessor_indices(func));
+    bounded_induction_vars(func, egraph, loop_info, &|| &preds[..])
+        .into_iter()
+        .find(|&(class, _)| class == counter.class)
+        .map(|(_, largest)| largest)
 }
 
 /// Whether the function may have vectors of 32 bytes. In the Microsoft convention a call

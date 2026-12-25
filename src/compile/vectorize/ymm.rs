@@ -19,20 +19,26 @@
 //! The upper half's loads then come before the lower half's stores, so the loop has to have
 //! been checked for windows of two vectors.
 //!
-//! The new loop goes in front of the 16-byte one, which does the vector that may be left.
+//! The new loop goes in front of the 16-byte one, which does the vector that may be left. A
+//! nest done a vector of outer iterations at a time gets one the same way ([`nest_in_front`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use crate::compile::copy_loop::{definitions, leaf, rebuild_op};
 use crate::compile::indvar::{rebuild_at_entry, single_node};
 use crate::egraph::EGraph;
+use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::source::Line;
 use crate::ir::types::Type;
-use crate::ir::vector::VecOp;
+use crate::ir::vector::{Lanes, VecOp};
 
 use super::Plan;
+use super::group::Group;
+use super::reduce::Reduction;
 use super::repeat::WideTest;
 use super::splice::{Spliced, block_params, enter_instead};
 use super::translate::Translator;
@@ -210,7 +216,7 @@ impl Widened<'_> {
     }
 }
 
-/// The parameters of the vector header, by what becomes of them.
+/// The parameters of the header of a loop of 16-byte vectors, by what becomes of them.
 struct Params {
     types: Vec<Type>,
     classes: Vec<ClassId>,
@@ -218,6 +224,228 @@ struct Params {
     accumulators: usize,
     /// The induction vector, behind the accumulators.
     induction: Option<usize>,
+}
+
+impl Params {
+    fn of(egraph: &EGraph, header: &BasicBlock, induction: bool) -> Option<Self> {
+        let types = header.param_types.clone();
+        let is_vector = |ty: &Type| *ty == Type::V128;
+        Some(Self {
+            classes: classes_of(egraph, header)?,
+            accumulators: types.iter().position(is_vector).unwrap_or(types.len()),
+            induction: induction.then(|| types.len() - 1),
+            types,
+        })
+    }
+
+    fn scalars(&self) -> Range<usize> {
+        0..self.accumulators
+    }
+
+    fn vectors(&self) -> Range<usize> {
+        self.accumulators..self.types.len()
+    }
+}
+
+/// The classes of the parameters of `block`.
+fn classes_of(egraph: &EGraph, block: &BasicBlock) -> Option<Vec<ClassId>> {
+    (0..block.param_types.len() as u32)
+        .map(|i| egraph.block_param_class(block.id, i))
+        .collect()
+}
+
+/// `types` with the vectors twice as wide.
+fn widened_types(types: &[Type]) -> Vec<Type> {
+    let widen = |ty: &Type| match ty {
+        Type::V128 => Type::V256,
+        _ => ty.clone(),
+    };
+    types.iter().map(widen).collect()
+}
+
+/// The effects of a block that ends in a jump, and what the jump passes on.
+fn work_and_args(block: &BasicBlock) -> Option<(&[EffectfulOp], Vec<ClassId>)> {
+    let (last, work) = block.ops.split_last()?;
+    match last {
+        EffectfulOp::Jump { args, .. } => Some((work, args.class_ids().collect())),
+        _ => None,
+    }
+}
+
+fn block_of(func: &Function, id: BlockId) -> Option<&BasicBlock> {
+    func.blocks.iter().find(|b| b.id == id)
+}
+
+/// Whether every access of `groups` moves by a vector from one round to the next.
+fn all_in_a_row(groups: &[Group], step: i64) -> bool {
+    step > 0
+        && groups
+            .iter()
+            .all(|g| g.fields == 1 && !g.gathered && !g.pair)
+}
+
+impl<'a> Widened<'a> {
+    /// Two rounds that start from the header values `now`, where one passes `next` back.
+    fn new(
+        egraph: &mut EGraph,
+        params: &Params,
+        defined: &'a BTreeSet<ClassId>,
+        in_a_row: bool,
+        next: &[ClassId],
+        now: &[ClassId],
+    ) -> Option<Self> {
+        let named = |values: &[ClassId]| -> BTreeMap<ClassId, ClassId> {
+            let names = params.classes[params.scalars()].iter().copied();
+            names.zip(values.iter().copied()).collect()
+        };
+        let mut first = Round::new(named(now));
+        let second: Option<Vec<ClassId>> = params
+            .scalars()
+            .map(|i| rebuild_at_entry(egraph, next[i], &first.names, defined, &mut first.memo))
+            .collect();
+        let second = Round::new(named(&second?));
+        let vectors = params.vectors();
+        let both = vectors
+            .map(|i| (egraph.find_immutable(params.classes[i]), Some(now[i])))
+            .collect();
+        Some(Self {
+            defined,
+            in_a_row,
+            rounds: [first, second],
+            both,
+        })
+    }
+
+    /// The scalar `c`, where it is the same in both rounds.
+    fn in_either(&mut self, egraph: &mut EGraph, c: ClassId) -> Option<ClassId> {
+        let [first, second] = self.in_each(egraph, c)?;
+        (first == second).then_some(first)
+    }
+
+    /// The header values after the two rounds, where one passes `next` back.
+    fn after(
+        &mut self,
+        egraph: &mut EGraph,
+        params: &Params,
+        next: &[ClassId],
+    ) -> Option<Vec<ClassId>> {
+        let mut after = Vec::with_capacity(next.len());
+        for i in params.scalars() {
+            after.push(self.in_round(egraph, 1, next[i])?);
+        }
+        for i in params.vectors() {
+            let mut moved = self.in_both(egraph, next[i])?;
+            if params.induction == Some(i) {
+                // Each half has moved by one round, and is due two.
+                let node = single_node(egraph, next[i])?.clone();
+                let Op::Pure(PureOp::Vec(VecOp::Add(lanes))) = node.op else {
+                    return None;
+                };
+                let param = egraph.find_immutable(params.classes[i]);
+                let mut added = node.children.iter();
+                let step = added.find(|&&c| egraph.find_immutable(c) != param)?;
+                let step = self.in_both(egraph, *step)?;
+                moved = Translator::vec(egraph, VecOp::Add(lanes), &[moved, step]);
+            }
+            after.push(moved);
+        }
+        Some(after)
+    }
+}
+
+/// What [`enter`] and [`leave`] need to know about the loop of 16-byte vectors.
+struct Around<'a> {
+    params: Params,
+    reductions: &'a [Reduction],
+    lanes: Lanes,
+    /// What the counter moves by in one round.
+    step: i64,
+}
+
+impl Around<'_> {
+    /// Makes the preheader's jump to `header` one to `wide`, with the vectors it passes made
+    /// twice as wide.
+    fn enter(
+        &self,
+        func: &mut Function,
+        egraph: &mut EGraph,
+        preheader_idx: usize,
+        header: BlockId,
+        wide: BlockId,
+    ) -> Option<()> {
+        enter_instead(func, preheader_idx, header, wide, Vec::new()).ok()?;
+        let entry = func.blocks[preheader_idx].ops.last_mut();
+        let Some(EffectfulOp::Jump { args, .. }) = entry else {
+            unreachable!("the preheader enters the loop with a jump");
+        };
+        let mut entry: Vec<ClassId> = args.class_ids().collect();
+        let vectors = entry.iter_mut().enumerate().skip(self.params.accumulators);
+        for (i, arg) in vectors {
+            // Every accumulator starts at its operation's identity, so a second one may too.
+            *arg = if self.params.induction == Some(i) {
+                let step = VecOp::Const(self.lanes.splat_bits(self.step));
+                let step = Translator::vec(egraph, step, &[]);
+                let second = Translator::vec(egraph, VecOp::Add(self.lanes), &[*arg, step]);
+                Translator::vec(egraph, VecOp::Join, &[*arg, second])
+            } else {
+                Translator::vec(egraph, VecOp::Twice, &[*arg])
+            };
+        }
+        *args = TermArgs::Classes(entry);
+        Some(())
+    }
+
+    /// The block on the way out into the 16-byte loop, which gives it accumulators and an
+    /// induction vector of its own size. A block, since on the edge they would be computed
+    /// in the header, every round.
+    fn leave(&self, egraph: &mut EGraph, id: BlockId, header: BlockId) -> BasicBlock {
+        let types = widened_types(&self.params.types);
+        let mut args = block_params(egraph, id, &types);
+        let vectors = args.iter_mut().enumerate().skip(self.params.accumulators);
+        for (i, arg) in vectors {
+            let low = Translator::vec(egraph, VecOp::LowHalf, &[*arg]);
+            *arg = if self.params.induction == Some(i) {
+                low
+            } else {
+                let r = &self.reductions[i - self.params.accumulators];
+                let high = Translator::vec(egraph, VecOp::HighHalf, &[*arg]);
+                r.combine.in_lanes(egraph, r.acc_lanes(), low, high)
+            };
+        }
+        block(id, types, vec![], jump(header, args))
+    }
+}
+
+fn jump(target: BlockId, args: Vec<ClassId>) -> EffectfulOp {
+    EffectfulOp::Jump {
+        target,
+        args: TermArgs::Classes(args),
+    }
+}
+
+/// A header's test, which passes `out_args` on where the loop ends.
+fn test(
+    (cond, cc): (ClassId, CondCode),
+    [inside, out]: [BlockId; 2],
+    out_args: Vec<ClassId>,
+    line: Line,
+) -> EffectfulOp {
+    EffectfulOp::Branch {
+        cond: EffOperand::Class(cond),
+        cc,
+        bb_true: inside,
+        bb_false: out,
+        true_args: TermArgs::Classes(vec![]),
+        false_args: TermArgs::Classes(out_args),
+        line,
+    }
+}
+
+fn block(id: BlockId, types: Vec<Type>, ops: Vec<EffectfulOp>, end: EffectfulOp) -> BasicBlock {
+    let mut made = BasicBlock::new(id, types);
+    made.ops = ops;
+    made.ops.push(end);
+    made
 }
 
 /// Puts a loop that does `vectors` of 16 bytes a round, two to a register, between the block
@@ -229,200 +457,152 @@ pub(super) fn in_front(
     preheader_idx: usize,
     plan: &Plan,
     spliced: &Spliced,
-    (test, vectors): (&WideTest, i64),
+    (wide_test, vectors): (&WideTest, i64),
 ) -> Option<BlockId> {
-    let header = spliced.header;
-    let at = |id| func.blocks.iter().position(|b| b.id == id);
-    let header_idx = at(header)?;
-    let Some(EffectfulOp::Branch { bb_true, .. }) = func.blocks[header_idx].ops.last() else {
-        return None;
-    };
-    let body_idx = at(*bb_true)?;
-    let defined = definitions(func, egraph, &BTreeSet::from([header_idx, body_idx]))?;
-    let body = func.blocks[body_idx].clone();
-    let types = func.blocks[header_idx].param_types.clone();
-    let classes: Option<Vec<ClassId>> = (0..types.len())
-        .map(|i| egraph.block_param_class(header, i as u32))
-        .collect();
-    let params = Params {
-        accumulators: types
-            .iter()
-            .position(|t| *t == Type::V128)
-            .unwrap_or(types.len()),
-        induction: spliced.induction.then(|| types.len() - 1),
-        types,
-        classes: classes?,
-    };
     if plan.reductions.iter().any(|r| r.position.is_some()) {
         return None;
     }
+    let header_idx = func.blocks.iter().position(|b| b.id == spliced.header)?;
+    let Some(EffectfulOp::Branch { bb_true, .. }) = func.blocks[header_idx].ops.last() else {
+        return None;
+    };
+    let body_idx = func.blocks.iter().position(|b| b.id == *bb_true)?;
+    let defined = definitions(func, egraph, &BTreeSet::from([header_idx, body_idx]))?;
+    let body = func.blocks[body_idx].clone();
+    let (work, next) = work_and_args(&body)?;
+    let around = Around {
+        params: Params::of(egraph, &func.blocks[header_idx], spliced.induction)?,
+        reductions: &plan.reductions,
+        lanes: plan.lanes,
+        step: plan.counter.step * plan.per_vector,
+    };
+    let params = &around.params;
 
-    let wide_types: Vec<Type> = params
-        .types
-        .iter()
-        .map(|ty| match ty {
-            Type::V128 => Type::V256,
-            _ => ty.clone(),
-        })
-        .collect();
-    let wide = func.fresh_block_id();
-    let work = func.fresh_block_id();
-    let out = func.fresh_block_id();
+    let wide_types = widened_types(&params.types);
+    let [wide, wide_body, out] = std::array::from_fn(|_| func.fresh_block_id());
     let wide_params = block_params(egraph, wide, &wide_types);
-    let in_a_row = plan
-        .groups
-        .iter()
-        .all(|g| g.fields == 1 && !g.gathered && !g.pair)
-        && plan.counter.step > 0;
+    let in_a_row = all_in_a_row(&plan.groups, plan.counter.step);
     let mut ops = Vec::new();
     let mut now = wide_params.clone();
     for _ in 0..vectors / 2 {
-        now = two_rounds(egraph, &body, &params, &defined, in_a_row, now, &mut ops)?;
+        let mut widened = Widened::new(egraph, params, &defined, in_a_row, &next, &now)?;
+        for op in work {
+            widened.effect(egraph, op, &mut ops)?;
+        }
+        now = widened.after(egraph, params, &next)?;
     }
-    ops.push(EffectfulOp::Jump {
-        target: wide,
-        args: TermArgs::Classes(now),
-    });
 
-    enter_instead(func, preheader_idx, header, wide, Vec::new()).ok()?;
-    let entry = func.blocks[preheader_idx].ops.last_mut();
-    let Some(EffectfulOp::Jump { args, .. }) = entry else {
-        unreachable!("the preheader enters the loop with a jump");
-    };
-    let mut entry: Vec<ClassId> = args.class_ids().collect();
-    for i in params.accumulators..entry.len() {
-        // Every accumulator starts at its operation's identity, so a second one may too.
-        entry[i] = if params.induction == Some(i) {
-            let step = step_of(egraph, plan);
-            let second = Translator::vec(egraph, VecOp::Add(plan.lanes), &[entry[i], step]);
-            Translator::vec(egraph, VecOp::Join, &[entry[i], second])
-        } else {
-            Translator::vec(egraph, VecOp::Twice, &[entry[i]])
-        };
-    }
-    *args = TermArgs::Classes(entry);
-
-    let cond = egraph.add_op(
-        PureOp::Icmp(test.cc),
-        &[wide_params[test.counter], test.bound],
-    );
-    let mut wide_header = BasicBlock::new(wide, wide_types.clone());
-    wide_header.ops.push(EffectfulOp::Branch {
-        cond: EffOperand::Class(cond),
-        cc: test.cc,
-        bb_true: work,
-        bb_false: out,
-        true_args: TermArgs::Classes(vec![]),
-        false_args: TermArgs::Classes(wide_params),
-        line: body.end_line(),
-    });
-    let mut wide_body = BasicBlock::new(work, vec![]);
-    wide_body.ops = ops;
-    let left = leave(egraph, plan, &params, out, header, wide_types);
-    func.blocks.extend([wide_header, wide_body, left]);
+    around.enter(func, egraph, preheader_idx, spliced.header, wide)?;
+    let compared = [wide_params[wide_test.counter], wide_test.bound];
+    let cond = egraph.add_op(PureOp::Icmp(wide_test.cc), &compared);
+    let stay = (cond, wide_test.cc);
+    let end = test(stay, [wide_body, out], wide_params, body.end_line());
+    let left = around.leave(egraph, out, spliced.header);
+    func.blocks.extend([
+        block(wide, wide_types, vec![], end),
+        block(wide_body, vec![], ops, jump(wide, now)),
+        left,
+    ]);
     Some(wide)
 }
 
-/// What the induction vector moves by in one round of the 16-byte loop.
-fn step_of(egraph: &mut EGraph, plan: &Plan) -> ClassId {
-    let step = plan.lanes.splat_bits(plan.counter.step * plan.per_vector);
-    Translator::vec(egraph, VecOp::Const(step), &[])
-}
-
-/// The block on the way out into the 16-byte loop, which gives it accumulators and an
-/// induction vector of its own size. A block, since on the edge they would be computed in
-/// the header, every round.
-fn leave(
+/// Puts a nest that does two vectors of outer iterations a round in front of `nest`, the
+/// outer header, the block before the inner loop, the inner header, its body and the block
+/// after it, as [`super::outer`] made them with vectors of 16 bytes.
+///
+/// The inner loop runs once for both rounds, so what it is entered with, what it tests and
+/// what it carries as a scalar have to be the same in the two. Returns the headers, or
+/// `None` where something is not said in halves, and then nothing was changed.
+pub(super) fn nest_in_front(
+    func: &mut Function,
     egraph: &mut EGraph,
-    plan: &Plan,
-    params: &Params,
-    id: BlockId,
-    header: BlockId,
-    types: Vec<Type>,
-) -> BasicBlock {
-    let mut args = block_params(egraph, id, &types);
-    for (i, arg) in args.iter_mut().enumerate().skip(params.accumulators) {
-        let low = Translator::vec(egraph, VecOp::LowHalf, &[*arg]);
-        *arg = if params.induction == Some(i) {
-            low
+    preheader_idx: usize,
+    nest: [BlockId; 5],
+    groups: &[Group],
+    (lanes, wide_test): (Lanes, &WideTest),
+) -> Option<[BlockId; 2]> {
+    let within = |b: &BasicBlock| nest.contains(&b.id);
+    let indices = (0..func.blocks.len()).filter(|&i| within(&func.blocks[i]));
+    let defined = definitions(func, egraph, &indices.collect())?;
+    let blocks: Option<Vec<BasicBlock>> =
+        nest.iter().map(|&id| block_of(func, id).cloned()).collect();
+    let [outer, pre, inner, body, post] = &blocks?[..] else {
+        unreachable!("a nest is five blocks");
+    };
+    let around = Around {
+        // The one vector an outer header takes is the induction vector.
+        params: Params::of(egraph, outer, outer.param_types.last() == Some(&Type::V128))?,
+        reductions: &[],
+        lanes,
+        step: i64::from(lanes.count()),
+    };
+    let params = &around.params;
+    let [wide_outer, wide_pre, wide_inner, wide_body, wide_post, out] =
+        std::array::from_fn(|_| func.fresh_block_id());
+    let outer_types = widened_types(&params.types);
+    let outer_params = block_params(egraph, wide_outer, &outer_types);
+    let inner_types = widened_types(&inner.param_types);
+    let inner_params = block_params(egraph, wide_inner, &inner_types);
+
+    let (pre_work, entry) = work_and_args(pre)?;
+    let (body_work, back) = work_and_args(body)?;
+    let (post_work, next) = work_and_args(post)?;
+    let in_a_row = all_in_a_row(groups, 1);
+    let mut widened = Widened::new(egraph, params, &defined, in_a_row, &next, &outer_params)?;
+    let inner_classes = classes_of(egraph, inner)?;
+    for ((class, ty), &wide) in inner_classes.iter().zip(&inner_types).zip(&inner_params) {
+        let class = egraph.find_immutable(*class);
+        if *ty == Type::V256 {
+            widened.both.insert(class, Some(wide));
         } else {
-            let r = &plan.reductions[i - params.accumulators];
-            let high = Translator::vec(egraph, VecOp::HighHalf, &[*arg]);
-            r.combine.in_lanes(egraph, r.acc_lanes(), low, high)
-        };
+            for round in &mut widened.rounds {
+                round.names.insert(class, wide);
+            }
+        }
     }
-    let mut block = BasicBlock::new(id, types);
-    block.ops.push(EffectfulOp::Jump {
-        target: header,
-        args: TermArgs::Classes(args),
+    let parts = [pre_work, body_work, post_work].map(|work| {
+        let mut ops = Vec::new();
+        let done = work
+            .iter()
+            .try_for_each(|op| widened.effect(egraph, op, &mut ops));
+        done.map(|()| ops)
     });
-    block
-}
-
-/// Appends two rounds of `body` from the header values `now` to `ops`, and returns the header
-/// values after them.
-fn two_rounds(
-    egraph: &mut EGraph,
-    body: &BasicBlock,
-    params: &Params,
-    defined: &BTreeSet<ClassId>,
-    in_a_row: bool,
-    now: Vec<ClassId>,
-    ops: &mut Vec<EffectfulOp>,
-) -> Option<Vec<ClassId>> {
-    let (last, work) = body.ops.split_last()?;
-    let EffectfulOp::Jump { args, .. } = last else {
+    let [Some(pre_ops), Some(body_ops), Some(post_ops)] = parts else {
         return None;
     };
-    let next: Vec<ClassId> = args.class_ids().collect();
-    let scalars = 0..params.accumulators;
-    let named = |values: &[ClassId]| -> BTreeMap<ClassId, ClassId> {
-        let names = params.classes[scalars.clone()].iter().copied();
-        names.zip(values.iter().copied()).collect()
+    let mut pass = |egraph: &mut EGraph, args: &[ClassId]| -> Option<Vec<ClassId>> {
+        let typed = args.iter().zip(&inner_types);
+        typed
+            .map(|(&c, ty)| match ty {
+                Type::V256 => widened.in_both(egraph, c),
+                _ => widened.in_either(egraph, c),
+            })
+            .collect()
     };
-    let mut first = Round::new(named(&now));
-    let second: Option<Vec<ClassId>> = scalars
-        .clone()
-        .map(|i| rebuild_at_entry(egraph, next[i], &first.names, defined, &mut first.memo))
-        .collect();
-    let second = Round::new(named(&second?));
-    let vectors = params.accumulators..params.types.len();
-    let both = vectors
-        .clone()
-        .map(|i| (egraph.find_immutable(params.classes[i]), Some(now[i])))
-        .collect();
-    let mut widened = Widened {
-        defined,
-        in_a_row,
-        rounds: [first, second],
-        both,
+    let entry = pass(egraph, &entry)?;
+    let back = pass(egraph, &back)?;
+    let Some(EffectfulOp::Branch { cond, cc, .. }) = inner.ops.last() else {
+        return None;
     };
-    for op in work {
-        widened.effect(egraph, op, ops)?;
-    }
-    let mut after = Vec::with_capacity(now.len());
-    for i in scalars {
-        after.push(widened.in_round(egraph, 1, next[i])?);
-    }
-    for i in vectors {
-        let mut moved = widened.in_both(egraph, next[i])?;
-        if params.induction == Some(i) {
-            // Each half has moved by one round, and is due two.
-            let Op::Pure(PureOp::Vec(VecOp::Add(lanes))) = single_node(egraph, next[i])?.op else {
-                return None;
-            };
-            let node = single_node(egraph, next[i])?.clone();
-            let param = egraph.find_immutable(params.classes[i]);
-            let step = node
-                .children
-                .iter()
-                .find(|&&c| egraph.find_immutable(c) != param)?;
-            let step = widened.in_both(egraph, *step)?;
-            moved = Translator::vec(egraph, VecOp::Add(lanes), &[moved, step]);
-        }
-        after.push(moved);
-    }
-    Some(after)
+    let again = (widened.in_either(egraph, cond.class())?, *cc);
+    let after = widened.after(egraph, params, &next)?;
+
+    around.enter(func, egraph, preheader_idx, outer.id, wide_outer)?;
+    let compared = [outer_params[wide_test.counter], wide_test.bound];
+    let cond = egraph.add_op(PureOp::Icmp(wide_test.cc), &compared);
+    let stay = (cond, wide_test.cc);
+    let outer_end = test(stay, [wide_pre, out], outer_params, outer.end_line());
+    let inner_end = test(again, [wide_body, wide_post], vec![], inner.end_line());
+    let left = around.leave(egraph, out, outer.id);
+    func.blocks.extend([
+        block(wide_outer, outer_types, vec![], outer_end),
+        block(wide_pre, vec![], pre_ops, jump(wide_inner, entry)),
+        block(wide_inner, inner_types, vec![], inner_end),
+        block(wide_body, vec![], body_ops, jump(wide_inner, back)),
+        block(wide_post, vec![], post_ops, jump(wide_outer, after)),
+        left,
+    ]);
+    Some([wide_outer, wide_inner])
 }
 
 #[cfg(test)]

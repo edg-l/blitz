@@ -873,6 +873,12 @@ pub enum MachInst {
         low: Operand,
         high: Operand,
     },
+    /// Lane 0 of `src` in every lane: `vpbroadcast{b,w,d,q} ymm, xmm`.
+    YmmBroadcast {
+        lanes: Lanes,
+        dst: Operand,
+        src: Operand,
+    },
     /// `vbroadcasti128 ymm, [rip + vconst_symbol(bits)]`.
     YmmTwiceConst {
         dst: Operand,
@@ -1253,6 +1259,7 @@ impl MachInst {
             | MachInst::YmmLoad { dst, .. }
             | MachInst::YmmLow { dst, .. }
             | MachInst::YmmHigh { dst, .. }
+            | MachInst::YmmBroadcast { dst, .. }
             | MachInst::YmmJoin { dst, .. }
             | MachInst::YmmTwiceConst { dst, .. } => collect(&[dst]),
             // The lower halves stay, and nothing reads an upper one after it.
@@ -1438,7 +1445,8 @@ impl MachInst {
             | MachInst::YmmPshufd { src, .. }
             | MachInst::YmmIntsToFloats { src, .. }
             | MachInst::YmmLow { src, .. }
-            | MachInst::YmmHigh { src, .. } => collect(&[src]),
+            | MachInst::YmmHigh { src, .. }
+            | MachInst::YmmBroadcast { src, .. } => collect(&[src]),
             MachInst::YmmLoad { addr, .. } => addr_regs(addr),
             MachInst::YmmStore { addr, src } => {
                 let mut regs = addr_regs(addr);

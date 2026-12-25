@@ -87,11 +87,12 @@ come first, then speed, then what waits for a use.
 4. **Extensions of C and the IR: what is left**, each only when a program needs it.
   - `a + b` of two registers' width computes its low half twice, by `lea` for the value and by `add` for the carry, when an
     operand is not dead. *First*: find why the pair's first result is not used for the sum in `tests/lit/arithmetic/int128.c`'s `add`.
-  - **Vectors of 32 bytes** (`vectorize/ymm.rs`) are not made for a loop done a vector of outer iterations at a time
-    (`outer.rs`), one that keeps a position, one that gathers its lanes, or in a function of or with calls in the Microsoft
-    convention. Accesses that do not move by one vector a round (records, counting down) are done as two halves.
-    `vcvtdq2pd` and `vpbroadcastd` of 32 bytes are not selected. A 16-byte operation is still emitted as `movaps` and
-    a two-operand form where three operands would save the copy. *First*: widen `outer.rs`'s loops, for `matmul`.
+  - **Vectors of 32 bytes** (`vectorize/ymm.rs`) are not made for a loop that keeps a position, one that gathers its lanes, or in
+    a function of or with calls in the Microsoft convention. Accesses that do not move by one vector a round (records,
+    counting down) are done as two halves. `vcvtdq2pd` of 32 bytes is not selected, nor `vpbroadcastd` from memory. A 16-byte
+    operation is still emitted as `movaps` and a two-operand form where three operands would save the copy. The induction
+    vector's step is doubled inside the loop. *First*: three operands for the 16-byte operations of a function that has
+    32-byte ones.
   - Of SSE4.1, `pblendvb`, `pblendw`, `pmovzx` and `pmovsx` are not selected, nor SSSE3's `pshufb`.
   - `popcnt`, `lzcnt`, `andn` and the shifts of BMI2 can read memory, and only the register forms are emitted. `mulx`, `adcx`, `pdep`,
     `pext` and `bextr` are not selected. A `popcount` written out by hand is not recognized.

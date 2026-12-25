@@ -114,10 +114,14 @@ fuzz_lane() {
     gate fuzz 'grep -E "programs \\(" | sed -E "s/^([0-9]+) programs \\(([a-z]+)[^:]*: ([0-9]+) passed.*/\\2 \\3\\/\\1/"' -- \
         env JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh
     # The shapes with the operations that instructions past the baseline are chosen for.
-    local shape
+    local shape must
     for shape in exact bits cond mask index float; do
+        case $shape in
+            index) must="vec-ymm vec-outer-ymm" ;;
+            *) must="" ;;
+        esac
         gate "fuzz-v3-$shape" 'grep "programs ("' -- \
-            env BLITZ_CPU=x86-64-v3 JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh 300 "$shape"
+            env BLITZ_CPU=x86-64-v3 MUST_USE="$must" JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh 300 "$shape"
     done
 }
 

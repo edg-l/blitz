@@ -8,6 +8,8 @@
 //! class holds by the cost model, which is the point of stating them as
 //! equalities rather than lowering one fixed sequence.
 
+use std::iter;
+
 use smallvec::smallvec;
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
@@ -427,7 +429,11 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::Extreme(which, l) => two(SseOp::Extreme(which, l)),
         VecOp::Twice => match const_bits(egraph, c[0]) {
             Some(bits) => Some((SseOp::TwiceConst(bits), 0)),
-            None => one(SseOp::Twice),
+            None => {
+                let twice = sse_node(egraph, SseOp::Twice, &c[..1]);
+                let spread = broadcast(egraph, c[0]);
+                return iter::once(twice).chain(spread).collect();
+            }
         },
         VecOp::Join => two(SseOp::Join),
         VecOp::LowHalf => one(SseOp::LowHalf),
@@ -467,16 +473,38 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
 }
 
-/// `scalar` in every lane: into lane 0 with `movd`/`movq`, then doubled out by
-/// unpacking with itself until a dword or qword holds copies, then `pshufd`
-/// across the four dwords.
-fn splat(egraph: &mut EGraph, lanes: Lanes, scalar: ClassId) -> ClassId {
+/// Both halves of a vector that is one scalar in every lane, spread from lane 0 at once.
+fn broadcast(egraph: &mut EGraph, half: ClassId) -> Option<ClassId> {
+    let (lanes, scalar, in_gpr) = egraph.class(half).nodes.iter().find_map(|n| match n.op {
+        Op::Pure(PureOp::Vec(VecOp::Splat(lanes))) => Some((lanes, n.children[0], true)),
+        Op::Pure(PureOp::Vec(VecOp::SplatFloat(lanes))) => {
+            Some((lanes.lanes(), n.children[0], false))
+        }
+        _ => None,
+    })?;
+    let lane = if in_gpr {
+        lane_from_gpr(egraph, lanes, scalar)
+    } else {
+        scalar
+    };
+    Some(sse_node(egraph, SseOp::Broadcast(lanes), &[lane]))
+}
+
+/// `scalar` in lane 0, with `movd` or `movq`.
+fn lane_from_gpr(egraph: &mut EGraph, lanes: Lanes, scalar: ClassId) -> ClassId {
     let into = if lanes == Lanes::I64x2 {
         Lanes::I64x2
     } else {
         Lanes::I32x4
     };
-    let mut v = sse_node(egraph, SseOp::FromGpr(into), &[scalar]);
+    sse_node(egraph, SseOp::FromGpr(into), &[scalar])
+}
+
+/// `scalar` in every lane: into lane 0 with `movd`/`movq`, then doubled out by
+/// unpacking with itself until a dword or qword holds copies, then `pshufd`
+/// across the four dwords.
+fn splat(egraph: &mut EGraph, lanes: Lanes, scalar: ClassId) -> ClassId {
+    let mut v = lane_from_gpr(egraph, lanes, scalar);
     let unpacks: &[Lanes] = match lanes {
         Lanes::I8x16 => &[Lanes::I8x16, Lanes::I16x8],
         Lanes::I16x8 => &[Lanes::I16x8],

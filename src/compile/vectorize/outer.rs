@@ -53,12 +53,17 @@ use crate::compile::licm::{LoopInfo, collect_loop_defined_classes};
 use super::flatten::Joins;
 use super::group::{Group, Member, group_moves, groups_of, store_effects};
 use super::ranges::{MAX_RANGE_CHECKS, RangeCheck, Reach, Span, rises};
+use super::repeat::WideTest;
 use super::splice::{
     Entry, NOT_ENTERED, block_params, constant, enter_instead, entry_bound, induction_start,
     loaded_fields, place_uniform_loads,
 };
 use super::translate::Translator;
-use super::{Counter, VecBound, accesses_of, chain, counter_of, effects_of, header_test};
+use super::ymm;
+use super::{
+    Counter, VecBound, accesses_of, chain, checks_on_entry, counter_of, effects_of, header_test,
+    in_ymm_bound,
+};
 
 /// An outer counted loop and the one loop inside it, each a chain of blocks.
 pub(super) struct Nest {
@@ -254,12 +259,19 @@ pub(super) fn vectorize_outer(
     if !groups.iter().all(one_part) {
         return Err("one record's accesses in two parts of the nest".into());
     }
-    let checks = around_checks(egraph, alias, &accesses, &body_range, &iv, per_vector)?;
+    let over_reads = groups.iter().any(Group::over_reads);
+    // A nest's body is long, whatever it holds: the inner loop is in it.
+    let in_ymm = in_ymm_bound(func, egraph, &counter, (per_vector, over_reads), usize::MAX);
+    let (in_twos, checks) = checks_on_entry(in_ymm.is_some(), |vectors| {
+        let window = vectors * per_vector;
+        around_checks(egraph, alias, &accesses, &body_range, &iv, window)
+    })?;
+    let in_ymm = in_ymm.filter(|_| in_twos);
     let inner_counter = counter_of(func, egraph, &nest.inner, nest.inner.entries[0]);
     let spans = Span::of(&counter).zip(inner_counter.as_ref().and_then(Span::of));
     let ranges = range_checks(egraph, alias, &accesses, &body_range, &iv, spans)?;
 
-    let vec_bound = counter.vector_bound(per_vector, groups.iter().any(Group::over_reads))?;
+    let vec_bound = counter.vector_bound(per_vector, over_reads)?;
     let param_steps: BTreeMap<ClassId, i64> = induction_vars(func, egraph, outer)
         .into_iter()
         .map(|iv| (iv.class, iv.step))
@@ -287,15 +299,23 @@ pub(super) fn vectorize_outer(
         ranges,
     };
     let entry_params = entry_values(func, egraph, outer, &edges).ok_or(NOT_ENTERED)?;
-    let vec_headers = splice_outer(func, egraph, &shape, &groups, &counter, &entry_params)?;
-    for (name, is) in [
-        ("vec-outer-runtime", counter.range().is_none()),
-        ("vec-outer-ranges", !shape.ranges.is_empty()),
-    ] {
-        if is {
-            crate::trace::fired(name);
-        }
+    // Before the splice: nothing may be refused once the function has changed.
+    let ymm_bound = in_ymm
+        .map(|(_, bound)| shape.bound_on_entry(egraph, &counter, &bound, &entry_params))
+        .transpose()?;
+    let blocks = splice_outer(func, egraph, &shape, &groups, &counter, &entry_params)?;
+    let mut vec_headers = vec![blocks[0], blocks[2]];
+    if let Some(bound) = ymm_bound {
+        let test = WideTest {
+            counter: counter.param_idx,
+            cc: counter.vector_test(),
+            bound,
+        };
+        let how = (lanes, &test);
+        let wide = ymm::nest_in_front(func, egraph, shape.preheader_idx, blocks, &groups, how);
+        vec_headers.extend(wide.into_iter().flatten());
     }
+    count_shape(&shape, &counter, vec_headers.len() > 2);
     let elements = match counter.range() {
         Some((lo, hi)) => format!("elements {lo}..{hi}"),
         None => "a runtime trip count".into(),
@@ -310,6 +330,19 @@ pub(super) fn vectorize_outer(
             shape.ranges.len()
         ),
     ))
+}
+
+/// Counts what the nest was a case of, for the fuzz harness's table.
+fn count_shape(shape: &Shape, counter: &Counter, in_ymm: bool) {
+    for (name, is) in [
+        ("vec-outer-runtime", counter.range().is_none()),
+        ("vec-outer-ranges", !shape.ranges.is_empty()),
+        ("vec-outer-ymm", in_ymm),
+    ] {
+        if is {
+            crate::trace::fired(name);
+        }
+    }
 }
 
 /// Which chain of the nest the effect at `position` is in: 0 before the inner
@@ -520,10 +553,28 @@ struct Shape {
     ranges: Vec<RangeCheck>,
 }
 
+impl Shape {
+    /// The limit a vector nest tests the outer counter against, computed on entry.
+    fn bound_on_entry(
+        &self,
+        egraph: &mut EGraph,
+        counter: &Counter,
+        bound: &VecBound,
+        params: &BTreeMap<ClassId, ClassId>,
+    ) -> Result<ClassId, String> {
+        let entry = Entry {
+            params,
+            loop_defined: &self.loop_defined,
+        };
+        entry_bound(egraph, counter, bound, &entry, &self.checks, &self.ranges)
+    }
+}
+
 /// Put a vector nest between the outer preheader and the outer header:
 /// `vec_outer` tests the counter, `vec_pre` runs the chain before the inner
 /// loop, `vec_inner`/`vec_body` the inner loop with its varying parameters as
-/// vectors, `vec_post` the chain after it, back to `vec_outer`.
+/// vectors, `vec_post` the chain after it, back to `vec_outer`. Returns the five in that
+/// order.
 fn splice_outer(
     func: &mut Function,
     egraph: &mut EGraph,
@@ -531,7 +582,7 @@ fn splice_outer(
     groups: &[Group],
     counter: &Counter,
     entry_params: &BTreeMap<ClassId, ClassId>,
-) -> Result<Vec<BlockId>, String> {
+) -> Result<[BlockId; 5], String> {
     let lanes = shape.lanes;
     let ids: [BlockId; 5] = std::array::from_fn(|_| func.fresh_block_id());
     let [vec_outer, vec_pre, vec_inner, vec_body, vec_post] = ids;
@@ -618,18 +669,7 @@ fn splice_outer(
 
     // The outer counter steps a vector at a time, the induction vector with it.
     let vec_j = outer_params[counter.param_idx];
-    let entry = Entry {
-        params: entry_params,
-        loop_defined: &shape.loop_defined,
-    };
-    let bound = entry_bound(
-        egraph,
-        counter,
-        &shape.vec_bound,
-        &entry,
-        &shape.checks,
-        &shape.ranges,
-    )?;
+    let bound = shape.bound_on_entry(egraph, counter, &shape.vec_bound, entry_params)?;
     let order = counter.vector_test();
     let keep_going = egraph.add_op(PureOp::Icmp(order), &[vec_j, bound]);
     let step = constant(egraph, shape.per_vector, &counter.ty);
@@ -688,5 +728,5 @@ fn splice_outer(
     block(vec_inner, inner_types, vec![], inner_test);
     block(vec_body, vec![], body_ops, jump(vec_inner, back_args));
     block(vec_post, vec![], post_ops, jump(vec_outer, next));
-    Ok(vec![vec_outer, vec_inner])
+    Ok(ids)
 }

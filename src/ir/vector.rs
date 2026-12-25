@@ -487,6 +487,8 @@ pub enum SseOp {
     LowHalf,
     /// `vextracti128` of the upper half.
     HighHalf,
+    /// `vpbroadcast{b,w,d,q}`: lane 0 in every lane of 32 bytes.
+    Broadcast(Lanes),
 }
 
 impl SseOp {
@@ -524,6 +526,7 @@ impl SseOp {
             | SseOp::Twice
             | SseOp::LowHalf
             | SseOp::HighHalf
+            | SseOp::Broadcast(_)
             | SseOp::ToGpr(_) => 1,
         }
     }
@@ -540,6 +543,7 @@ impl SseOp {
                 | SseOp::Join
                 | SseOp::LowHalf
                 | SseOp::HighHalf
+                | SseOp::Broadcast(_)
                 | SseOp::Pshufd(_)
                 | SseOp::IntsToFloats(_)
                 | SseOp::FromGpr(_)
@@ -571,7 +575,7 @@ impl SseOp {
     pub fn result_type(&self, first: Option<&Type>) -> Type {
         match self {
             SseOp::ToGpr(lanes) => lanes.lane_type(),
-            SseOp::TwiceConst(_) | SseOp::Twice | SseOp::Join => Type::V256,
+            SseOp::TwiceConst(_) | SseOp::Twice | SseOp::Join | SseOp::Broadcast(_) => Type::V256,
             SseOp::LowHalf | SseOp::HighHalf => Type::V128,
             _ if first == Some(&Type::V256) => Type::V256,
             _ => Type::V128,
@@ -591,6 +595,7 @@ impl SseOp {
         match self {
             SseOp::Const(_) | SseOp::TwiceConst(_) => (4.0, 0.5, 8.0),
             SseOp::Twice | SseOp::Join => (1.0, 0.5, 6.0),
+            SseOp::Broadcast(_) => (1.0, 0.5, 5.0),
             SseOp::LowHalf => (0.0, 0.25, 4.0),
             SseOp::HighHalf => (1.0, 1.0, 6.0),
             SseOp::Padd(_)
@@ -631,6 +636,7 @@ impl SseOp {
             SseOp::TwiceConst(bits) => format!("x86_vconst_twice(0x{bits:032x})"),
             SseOp::Twice => "x86_vinserti128_twice".into(),
             SseOp::Join => "x86_vinserti128".into(),
+            SseOp::Broadcast(l) => format!("x86_vpbroadcast{}", l.suffix()),
             SseOp::LowHalf => "x86_vlow128".into(),
             SseOp::HighHalf => "x86_vextracti128".into(),
             SseOp::Padd(l) => format!("x86_padd{}", l.suffix()),

@@ -31,6 +31,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::iter;
 
 use super::cfg::{DomOrder, compute_idom, compute_rpo};
 use crate::egraph::EGraph;
@@ -2101,6 +2102,11 @@ fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
         SseOp::Const(bits) => Some(Value::Vec(*bits)),
         SseOp::TwiceConst(bits) => Some(Value::Halves([*bits; 2])),
         SseOp::Twice => Some(Value::Halves([vector(args, 0)?; 2])),
+        SseOp::Broadcast(l) => {
+            let lane = lanes_of(vector(args, 0)?, *l)[0];
+            let half = from_lanes(iter::repeat_n(lane, l.count() as usize), *l);
+            Some(Value::Halves([vector(&[half], 0)?; 2]))
+        }
         SseOp::Join => two().map(|(a, b)| Value::Halves([a, b])),
         SseOp::LowHalf => Some(Value::Vec(halves(args)?[0])),
         SseOp::HighHalf => Some(Value::Vec(halves(args)?[1])),

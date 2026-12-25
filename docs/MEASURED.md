@@ -1242,6 +1242,10 @@ changes: geomean -10.2%. `branchy_filter` -47.5%, `call_inlinable` -46.2%, `part
 `clamp` -23.2%, `min_max` -21.6%, `bitscan` -12.9%, `heat_grid` -12.1%, `array_stride` -8.4%, `sieve` -7.6%. The rest are
 within 5%.
 
+Nests done a vector of outer iterations at a time (`nest_in_front`), against the same with 16 bytes: `matmul_rt` -43.9%,
+`matmul_arg` -31.3%. The value every column multiplies by is spread with one `vpbroadcastd`. `early_exit` costs 1.5% to 1.7%
+with 32-byte vectors, in two runs.
+
 AVX2 does to each half of a register what SSE2 does to a whole one, shuffles included. So the 16-byte loop is widened as it
 is, one half per round, and the vectorizer did not have to learn a second width.
 
