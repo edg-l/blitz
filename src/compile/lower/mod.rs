@@ -202,6 +202,7 @@ fn lower_value_op(
         size,
         dst: ctx.regs.reg(inst.dst),
         srcs: &srcs,
+        cpu: ctx.st.opts.cpu,
     }
     .lower()
     .map_err(|what| fail(&what))

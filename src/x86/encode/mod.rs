@@ -512,6 +512,19 @@ impl Encoder {
                 dst,
                 src,
             } => self.encode_bit_scan(*end, *size, reg(dst), reg(src)),
+            MachInst::Bits {
+                op,
+                size,
+                dst,
+                src,
+                second,
+            } => self.encode_bits(*op, *size, reg(dst), reg(src), second.as_ref().map(reg)),
+            MachInst::Rorx {
+                size,
+                dst,
+                src,
+                imm,
+            } => self.encode_rorx(*size, reg(dst), reg(src), *imm),
             MachInst::Imul3RRI {
                 size,
                 dst,

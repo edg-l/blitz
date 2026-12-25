@@ -47,6 +47,7 @@ impl Rebuilt {
 pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
     let mut new = EGraph::new();
     new.rewrite_on_add = true;
+    new.features = old.features;
     let mut map: Vec<Option<ClassId>> = vec![None; old.classes.len()];
 
     let order = postorder(old, roots);

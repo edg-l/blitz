@@ -1,6 +1,7 @@
 mod classes;
 mod typing;
 
+pub use crate::ir::bits::BitInst;
 use crate::ir::call_conv::CallConv;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::SyncOp;
@@ -182,6 +183,9 @@ pub enum PureOp {
     MulLow {
         signed: bool,
     },
+
+    /// How many bits of an integer of 32 or 64 bits are set, in its type.
+    CountOnes,
 }
 
 /// x86-64 machine operations: what instruction selection produces and what
@@ -459,6 +463,10 @@ pub enum MachOp {
     X86MulWide {
         signed: bool,
     },
+
+    /// A bit instruction of its children that the processor may lack; produces the type of the
+    /// first one.
+    X86Bits(BitInst),
 }
 
 /// Schedule-level pseudo operations.

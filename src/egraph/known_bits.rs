@@ -210,13 +210,17 @@ pub(crate) fn transfer(egraph: &EGraph, snap: &NodeSnap) -> Option<KnownBits> {
                 }
             })
         }
-        Op::Pure(PureOp::BitScan(_)) => {
+        Op::Pure(op @ (PureOp::BitScan(_) | PureOp::CountOnes)) => {
             let ty = &egraph
                 .class(egraph.unionfind.find_immutable(snap.children[0]))
                 .ty;
+            let most = match op {
+                PureOp::CountOnes => ty.bit_width(),
+                _ => ty.bit_width() - 1,
+            };
             Some(KnownBits {
                 known_ones: 0,
-                known_zeros: type_mask(ty) & !u64::from(ty.bit_width() - 1),
+                known_zeros: type_mask(ty) & !(u64::from(most + 1).next_power_of_two() - 1),
             })
         }
         // Zero-extend: upper bits are known-zero
@@ -317,7 +321,7 @@ pub(crate) fn bound_over(
         PureOp::Shl | PureOp::Shr | PureOp::Sar => children,
         PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem => children,
         PureOp::Zext(_) | PureOp::Sext(_) | PureOp::Trunc(_) => children,
-        PureOp::BitScan(_) => children,
+        PureOp::BitScan(_) | PureOp::CountOnes => children,
         PureOp::Select(_) => &children[1..],
         _ => return None,
     };
@@ -349,6 +353,7 @@ pub(crate) fn bound_over(
             Some(max(0).min(max(1).checked_sub(1)?))
         }
         PureOp::BitScan(_) => Some(u64::from(ty.bit_width() - 1)),
+        PureOp::CountOnes => Some(u64::from(ty.bit_width())),
         PureOp::Zext(_) => Some(max(0)),
         PureOp::Sext(_) => {
             let from = &egraph

@@ -1,6 +1,7 @@
 //! What a caller chooses about a compilation: the level and its pass switches.
 
 use crate::stress::{self, Part};
+use crate::x86::features::CpuFeatures;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptLevel {
@@ -46,6 +47,9 @@ pub struct CompileOptions {
     /// Use SSE registers. Without them no loop is vectorized and a floating-point value
     /// does not compile. A kernel turns this off to leave the program's registers alone.
     pub sse: bool,
+    /// What the processor has besides the x86-64 baseline. The code runs only on one that has
+    /// all of it.
+    pub cpu: CpuFeatures,
     /// Enable Loop-Invariant Code Motion (LICM) before e-graph optimization.
     pub enable_licm: bool,
     /// Turn an address recomputed from the induction variable into a pointer the
@@ -254,7 +258,9 @@ impl CompileOptions {
     /// bisecting the pass set to attribute a miscompile. It lives in the
     /// environment beside `BLITZ_DEBUG` and `BLITZ_VERIFY` for that reason.
     ///
-    /// The syntax is signed deltas against the level, comma separated:
+    /// `BLITZ_CPU` names a processor as `-march=` does, and wins over it.
+    ///
+    /// The syntax of `BLITZ_PASSES` is signed deltas against the level, comma separated:
     ///
     /// ```text
     /// BLITZ_PASSES=-licm            # -O1 without LICM
@@ -269,12 +275,25 @@ impl CompileOptions {
     /// a bisection step that quietly changes nothing would attribute a bug to the
     /// wrong pass, which is worse than not bisecting.
     ///
-    /// `BLITZ_STRESS` flips one pass in six first, and what `BLITZ_PASSES` names wins.
+    /// `BLITZ_STRESS` turns on half of what this processor has past the baseline, and flips one
+    /// pass in six first, and what `BLITZ_PASSES` names wins.
     pub fn apply_pass_overrides(&mut self) -> Result<(), String> {
         for (salt, (_, field)) in PASSES.iter().enumerate() {
             if stress::choice(Part::Passes, salt as u64).is_some_and(|r| r % 6 == 0) {
                 *field(self) = !*field(self);
             }
+        }
+        #[cfg(target_arch = "x86_64")]
+        for (salt, name) in ["popcnt", "lzcnt", "bmi", "bmi2"].iter().enumerate() {
+            let is_on = stress::choice(Part::Cpu, salt as u64).is_some_and(|r| r % 2 == 0);
+            let has_it = CpuFeatures::native().switch(name).is_some_and(|on| *on);
+            if is_on && has_it {
+                *self.cpu.switch(name).expect("a known name") = true;
+            }
+        }
+        if let Ok(level) = std::env::var("BLITZ_CPU") {
+            self.cpu = CpuFeatures::of_level(&level)
+                .ok_or_else(|| format!("BLITZ_CPU: unknown processor `{level}`"))?;
         }
         let Ok(spec) = std::env::var("BLITZ_PASSES") else {
             return Ok(());
@@ -313,6 +332,7 @@ impl CompileOptions {
             force_frame_pointer: false,
             red_zone: true,
             sse: true,
+            cpu: CpuFeatures::BASELINE,
             enable_licm: false,
             enable_lsr: false,
             enable_carry: false,
@@ -364,6 +384,7 @@ impl CompileOptions {
             force_frame_pointer: false,
             red_zone: true,
             sse: true,
+            cpu: CpuFeatures::BASELINE,
             enable_licm: true,
             enable_lsr: true,
             enable_carry: true,

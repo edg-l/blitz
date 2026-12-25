@@ -123,6 +123,8 @@ pub fn fmt_op(op: &Op) -> String {
         Op::Mach(MachOp::X86MulWide { signed: false }) => "x86_mul_wide".into(),
         Op::Pure(PureOp::MulLow { signed: true }) => "smullow".into(),
         Op::Pure(PureOp::MulLow { signed: false }) => "umullow".into(),
+        Op::Pure(PureOp::CountOnes) => "count_ones".into(),
+        Op::Mach(MachOp::X86Bits(op)) => format!("x86_{}", op.name()),
         Op::Pure(PureOp::ByteSwap) => "bswap".into(),
         Op::Pure(PureOp::Rotl) => "rotl".into(),
         Op::Pure(PureOp::ArithFlags(op)) => format!("flags_of({op:?})"),

@@ -143,7 +143,7 @@ fn pure(op: &PureOp, operands: &Operands) -> Type {
             operands.all::<2>(&Type::I64);
             Type::I64
         }
-        PureOp::BitScan(_) | PureOp::ByteSwap => operands.integer().clone(),
+        PureOp::BitScan(_) | PureOp::CountOnes | PureOp::ByteSwap => operands.integer().clone(),
         PureOp::ArithFlags(op) => {
             let ty = operands.same_integers();
             operands.require(
@@ -269,6 +269,15 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         | MachOp::X86BtrI(_)
         | MachOp::X86BtcI(_)
         | MachOp::X86Neg => with_flags(operands.integer()),
+        MachOp::X86Bits(op) => {
+            let ty = match op.arity() {
+                1 => operands.integer(),
+                _ if op.is_shift() => operands.shifted(),
+                _ => operands.same_integers(),
+            };
+            operands.require(has_lea(ty), format_args!("takes I32 or I64"));
+            ty.clone()
+        }
         MachOp::X86Bswap => {
             let ty = operands.integer();
             operands.require(has_lea(ty), format_args!("swaps I32 or I64"));

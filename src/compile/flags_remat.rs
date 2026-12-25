@@ -105,7 +105,7 @@ pub(crate) fn writes_flags(op: &Op) -> bool {
                 | MachOp::X86Cvtss2sd
                 | MachOp::X86Sse(_)
         )
-    )
+    ) && !matches!(op, Op::Mach(MachOp::X86Bits(op)) if !op.writes_flags())
 }
 
 /// Where the flags `flags` hold were written: the index in `sched` of the

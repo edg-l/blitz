@@ -58,6 +58,7 @@ impl MachOp {
             | MachOp::X86SubI(_)
             | MachOp::X86ImulI(_)
             | MachOp::X86BitScan(_)
+            | MachOp::X86Bits(_)
             | MachOp::X86AndI(_)
             | MachOp::X86OrI(_)
             | MachOp::X86XorI(_)
@@ -161,6 +162,7 @@ impl PureOp {
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
             | PureOp::BitScan(_)
+            | PureOp::CountOnes
             | PureOp::MulLow { .. }
             | PureOp::ByteSwap
             | PureOp::Rotl
@@ -213,6 +215,7 @@ impl PureOp {
             | PureOp::Lookup(_)
             | PureOp::MulHi { .. }
             | PureOp::BitScan(_)
+            | PureOp::CountOnes
             | PureOp::MulLow { .. }
             | PureOp::ByteSwap
             | PureOp::Rotl

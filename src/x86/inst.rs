@@ -1,9 +1,10 @@
+use std::iter;
 use std::sync::Arc;
 
 use crate::egraph::extract::VReg;
 use crate::ir::condcode::CondCode;
 use crate::ir::machine_code::MachineCode;
-use crate::ir::op::BitEnd;
+use crate::ir::op::{BitEnd, BitInst};
 use crate::ir::types::Type;
 use crate::ir::vector::{FloatCmp, FloatLanes, FloatOp, Lanes};
 
@@ -656,6 +657,22 @@ pub enum MachInst {
         src: Operand,
     },
 
+    /// `op dst, src` or `op dst, src, second`, as [`BitInst::arity`] says.
+    Bits {
+        op: BitInst,
+        size: OpSize,
+        dst: Operand,
+        src: Operand,
+        second: Option<Operand>,
+    },
+    /// `rorx dst, src, imm`, which writes no flags. It needs BMI2.
+    Rorx {
+        size: OpSize,
+        dst: Operand,
+        src: Operand,
+        imm: u8,
+    },
+
     // ── NOP ───────────────────────────────────────────────────────────────────
     Nop {
         size: u8,
@@ -1081,7 +1098,9 @@ impl MachInst {
             | MachInst::MovdToXmm { src, .. }
             | MachInst::MovqToXmm { src, .. }
             | MachInst::Cvtsi2sdRR { src, .. }
+            | MachInst::Rorx { src, .. }
             | MachInst::Cvtsi2ssRR { src, .. } => vec![src],
+            MachInst::Bits { src, second, .. } => iter::once(src).chain(second).collect(),
             _ => Vec::new(),
         }
     }
@@ -1154,7 +1173,9 @@ impl MachInst {
             MachInst::Cvtsi2sdRR { dst, .. } => collect(&[dst]),
             MachInst::Cvtsi2ssRR { dst, .. } => collect(&[dst]),
             MachInst::Imul3RRI { dst, .. } => collect(&[dst]),
-            MachInst::BitScan { dst, .. } => collect(&[dst]),
+            MachInst::BitScan { dst, .. }
+            | MachInst::Bits { dst, .. }
+            | MachInst::Rorx { dst, .. } => collect(&[dst]),
             MachInst::Cmov { dst, .. } => collect(&[dst]),
             MachInst::CmpRR { .. } => Vec::new(),
             MachInst::TestRR { .. } => Vec::new(),
@@ -1327,7 +1348,11 @@ impl MachInst {
             MachInst::Cvtsi2sdRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Cvtsi2ssRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Imul3RRI { dst: _, src, .. } => collect(&[src]),
-            MachInst::BitScan { src, .. } => collect(&[src]),
+            MachInst::BitScan { src, .. } | MachInst::Rorx { src, .. } => collect(&[src]),
+            MachInst::Bits { src, second, .. } => match second {
+                Some(second) => collect(&[src, second]),
+                None => collect(&[src]),
+            },
             MachInst::Cmov { dst, src, .. } => collect(&[dst, src]),
             MachInst::CmpRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::TestRR { dst, src, .. } => collect(&[dst, src]),

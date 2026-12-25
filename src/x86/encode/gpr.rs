@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::op::BitEnd;
+use crate::ir::op::{BitEnd, BitInst};
 use crate::x86::abi::SCRATCH_GPR;
 
 impl Encoder {
@@ -430,6 +430,70 @@ impl Encoder {
         self.emit_byte(0x0F);
         self.emit_byte(opcode);
         self.emit_modrm(0b11, d, s);
+    }
+
+    /// The three-byte VEX prefix (Intel SDM vol. 2A, 2.3.5) of an instruction on general
+    /// registers, 128-bit form. `map` is 2 for opcodes behind 0F 38 and 3 for 0F 3A, and `pp`
+    /// stands for a prefix: 1 for 66, 2 for F3, 3 for F2.
+    fn emit_vex(&mut self, map: u8, pp: u8, size: OpSize, reg: u8, vvvv: u8, rm: u8) {
+        assert!(
+            matches!(size, OpSize::S32 | OpSize::S64),
+            "a bit instruction of {size:?}"
+        );
+        let clear_if = |high: bool, bit: u8| if high { 0 } else { bit };
+        self.emit_byte(0xC4);
+        self.emit_byte(clear_if(reg > 7, 0x80) | 0x40 | clear_if(rm > 7, 0x20) | map);
+        let wide = if size == OpSize::S64 { 0x80 } else { 0 };
+        self.emit_byte(wide | (!vvvv & 0xF) << 3 | pp);
+    }
+
+    /// `op dst, src` or `op dst, src, second`.
+    pub fn encode_bits(
+        &mut self,
+        op: BitInst,
+        size: OpSize,
+        dst: Reg,
+        src: Reg,
+        second: Option<Reg>,
+    ) {
+        let (d, s) = (dst.hw_enc(), src.hw_enc());
+        let second = || second.expect("the instruction has two operands").hw_enc();
+        // The one-operand group of BMI1 is one opcode, with the operation in ModRM.reg and
+        // the destination in VEX.vvvv.
+        let group = |slash_n| (0xF3, 0, slash_n, d, s);
+        let (opcode, pp, reg, vvvv, rm) = match op {
+            BitInst::Popcnt | BitInst::Lzcnt => {
+                assert!(
+                    matches!(size, OpSize::S32 | OpSize::S64),
+                    "a bit instruction of {size:?}"
+                );
+                self.emit_byte(0xF3);
+                self.emit_rex_for_size(size, d, 0, s);
+                self.emit_byte(0x0F);
+                self.emit_byte(if op == BitInst::Popcnt { 0xB8 } else { 0xBD });
+                self.emit_modrm(0b11, d, s);
+                return;
+            }
+            BitInst::Andn => (0xF2, 0, d, s, second()),
+            BitInst::Blsr => group(1),
+            BitInst::Blsmsk => group(2),
+            BitInst::Blsi => group(3),
+            BitInst::Shlx => (0xF7, 1, d, second(), s),
+            BitInst::Sarx => (0xF7, 2, d, second(), s),
+            BitInst::Shrx => (0xF7, 3, d, second(), s),
+        };
+        self.emit_vex(2, pp, size, reg, vvvv, rm);
+        self.emit_byte(opcode);
+        self.emit_modrm(0b11, reg, rm);
+    }
+
+    /// `rorx dst, src, imm`.
+    pub fn encode_rorx(&mut self, size: OpSize, dst: Reg, src: Reg, imm: u8) {
+        let (d, s) = (dst.hw_enc(), src.hw_enc());
+        self.emit_vex(3, 3, size, d, 0, s);
+        self.emit_byte(0xF0);
+        self.emit_modrm(0b11, d, s);
+        self.emit_byte(imm);
     }
 
     pub fn encode_imul3_rri(&mut self, size: OpSize, dst: Reg, src: Reg, imm: i32) {

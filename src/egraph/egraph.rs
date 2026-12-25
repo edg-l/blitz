@@ -11,6 +11,7 @@ use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
+use crate::x86::features::CpuFeatures;
 
 /// Whether `v` is how an `Iconst` of type `ty` holds its value: sign-extended to
 /// 64 bits from the type's width, so `I16` `0xF000` is `-4096`. Constant
@@ -130,6 +131,8 @@ pub struct EGraph {
     pub(crate) rewrite_depth: u32,
     /// The source line that classes made from here on are for.
     pub(crate) line: Line,
+    /// What the processor has, which says what instruction selection may offer.
+    pub(crate) features: CpuFeatures,
 }
 
 impl Default for EGraph {
@@ -152,6 +155,7 @@ impl EGraph {
             rewrite_on_add: false,
             rewrite_depth: 0,
             line: Line::NONE,
+            features: CpuFeatures::BASELINE,
         }
     }
 

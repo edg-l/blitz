@@ -7,6 +7,7 @@
 // `BLITZ_PASSES=+inlining` -- beside BLITZ_DEBUG and BLITZ_VERIFY.
 
 use blitzgen::compile::CompileOptions;
+use blitzgen::x86::features::CpuFeatures;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -26,6 +27,7 @@ fn usage() -> ! {
         "Usage: tinyc <input.c> [input2.c ...] [-o <output>] [-c] [-g] [--emit-ir] [--emit-asm]"
     );
     eprintln!("       [-O0] [-O1] [-fPIC] [-shared] [-mno-red-zone] [-mno-sse]");
+    eprintln!("       [-march=x86-64|x86-64-v2|x86-64-v3|native] [-m[no-]popcnt|lzcnt|bmi|bmi2]");
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");
     eprintln!("  BLITZ_PASSES=-licm  |  BLITZ_PASSES=+inlining,-dse   (signed deltas)");
@@ -44,6 +46,26 @@ struct Args {
     opts: Options,
 }
 
+/// Takes `-march=`, `-m` and `-mno-` of what a processor has into `cpu`. Returns whether `arg`
+/// is one of them.
+fn cpu_flag(arg: &str, cpu: &mut CpuFeatures) -> bool {
+    if let Some(level) = arg.strip_prefix("-march=") {
+        *cpu = CpuFeatures::of_level(level).unwrap_or_else(|| {
+            eprintln!("tinyc: unknown processor '{level}'");
+            exit(1);
+        });
+        return true;
+    }
+    let Some(name) = arg.strip_prefix("-m") else {
+        return false;
+    };
+    let (name, on) = match name.strip_prefix("no-") {
+        Some(name) => (name, false),
+        None => (name, true),
+    };
+    cpu.switch(name).map(|switch| *switch = on).is_some()
+}
+
 fn parse_args() -> Args {
     let mut inputs = Vec::new();
     let mut output = "a.out".to_string();
@@ -53,6 +75,7 @@ fn parse_args() -> Args {
     let mut pic = false;
     let mut makes = Output::Program;
     let mut opts = CompileOptions::o1();
+    let mut cpu = CpuFeatures::BASELINE;
     let mut without: Vec<fn(&mut CompileOptions)> = Vec::new();
 
     let mut args = std::env::args().skip(1);
@@ -74,6 +97,7 @@ fn parse_args() -> Args {
                     exit(1);
                 });
             }
+            _ if cpu_flag(&arg, &mut cpu) => {}
             _ => inputs.push(arg),
         }
     }
@@ -81,6 +105,7 @@ fn parse_args() -> Args {
     for change in without {
         change(&mut opts);
     }
+    opts.cpu = cpu;
     if compile_only {
         mode = Mode::CompileOnly;
     }

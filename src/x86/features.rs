@@ -1,0 +1,70 @@
+//! Which instructions past the x86-64 baseline the processor has.
+
+/// The instruction sets the code may use besides the baseline, which has SSE2 and none of
+/// these. Code that uses one faults, or computes something else, on a processor without it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CpuFeatures {
+    pub popcnt: bool,
+    /// A processor without it runs `lzcnt` as `bsr`, which gives another number.
+    pub lzcnt: bool,
+    /// `andn`, `blsr`, `blsi` and `blsmsk`.
+    pub bmi1: bool,
+    /// `shlx`, `shrx`, `sarx` and `rorx`.
+    pub bmi2: bool,
+}
+
+impl CpuFeatures {
+    /// What every x86-64 processor has.
+    pub const BASELINE: Self = Self {
+        popcnt: false,
+        lzcnt: false,
+        bmi1: false,
+        bmi2: false,
+    };
+    /// Level x86-64-v2 of the System V ABI (3.1.1).
+    pub const V2: Self = Self {
+        popcnt: true,
+        ..Self::BASELINE
+    };
+    /// Level x86-64-v3 of the System V ABI (3.1.1).
+    pub const V3: Self = Self {
+        popcnt: true,
+        lzcnt: true,
+        bmi1: true,
+        bmi2: true,
+    };
+
+    /// What the processor this runs on has.
+    #[cfg(target_arch = "x86_64")]
+    pub fn native() -> Self {
+        Self {
+            popcnt: is_x86_feature_detected!("popcnt"),
+            lzcnt: is_x86_feature_detected!("lzcnt"),
+            bmi1: is_x86_feature_detected!("bmi1"),
+            bmi2: is_x86_feature_detected!("bmi2"),
+        }
+    }
+
+    /// The set `-march=name` stands for in gcc and clang, or `None` for one not known here.
+    pub fn of_level(name: &str) -> Option<Self> {
+        Some(match name {
+            "x86-64" => Self::BASELINE,
+            "x86-64-v2" => Self::V2,
+            "x86-64-v3" => Self::V3,
+            #[cfg(target_arch = "x86_64")]
+            "native" => Self::native(),
+            _ => return None,
+        })
+    }
+
+    /// The switch `-mname` stands for in gcc and clang.
+    pub fn switch(&mut self, name: &str) -> Option<&mut bool> {
+        Some(match name {
+            "popcnt" => &mut self.popcnt,
+            "lzcnt" => &mut self.lzcnt,
+            "bmi" => &mut self.bmi1,
+            "bmi2" => &mut self.bmi2,
+            _ => return None,
+        })
+    }
+}

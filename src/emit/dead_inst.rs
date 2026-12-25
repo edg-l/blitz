@@ -259,6 +259,16 @@ fn zero_extended_def(inst: &MachInst) -> Option<(Reg, u32)> {
             dst,
             ..
         }
+        | MachInst::Bits {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
+        | MachInst::Rorx {
+            size: OpSize::S32,
+            dst,
+            ..
+        }
         | MachInst::ShlRI {
             size: OpSize::S32,
             dst,

@@ -339,6 +339,14 @@ impl CostModel {
             // the one immediate form that is *not* two-address -- the register
             // form needs a `mov dst, a` before the multiply as well as the
             // `mov r, imm32` that `operand_needs_register` charges it.
+            // A shift by any register is worth more than its five bytes: no `mov` to CL and no
+            // copy of what it shifts.
+            Op::Mach(MachOp::X86Bits(op)) => CostTuple {
+                latency: 1.0,
+                throughput: 0.5,
+                size: if op.is_shift() { 2.5 } else { 5.0 },
+            }
+            .weighted(),
             // Zen runs `bsr` as eight micro-operations.
             Op::Mach(MachOp::X86BitScan(end)) => {
                 let (latency, throughput) = match end {

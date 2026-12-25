@@ -22,13 +22,16 @@ pub(crate) enum Part {
     Forms,
     /// Which passes run.
     Passes,
+    /// Which instructions past the baseline are used, of those this processor has.
+    Cpu,
 }
 
-const PARTS: [(&str, Part); 4] = [
+const PARTS: [(&str, Part); 5] = [
     ("regs", Part::Regs),
     ("order", Part::Order),
     ("forms", Part::Forms),
     ("passes", Part::Passes),
+    ("cpu", Part::Cpu),
 ];
 
 struct Stress {

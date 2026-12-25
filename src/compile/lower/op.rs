@@ -6,6 +6,7 @@ use crate::ir::types::Type;
 use crate::ir::vector::{Lanes, SseOp};
 use crate::x86::abi::SCRATCH_GPR;
 use crate::x86::addr::Addr;
+use crate::x86::features::CpuFeatures;
 use crate::x86::inst::{MachInst, OpSize, Operand, SseBinary, SseShift};
 use crate::x86::reg::{Reg, RegClass};
 
@@ -23,6 +24,7 @@ pub(super) struct PlacedOp<'a> {
     pub size: OpSize,
     pub dst: Option<Reg>,
     pub srcs: &'a [Option<Reg>],
+    pub cpu: CpuFeatures,
 }
 
 fn mov(size: OpSize, dst: Reg, src: Reg) -> MachInst {
@@ -156,6 +158,18 @@ impl PlacedOp<'_> {
             &MachOp::X86ShlImm(imm) => self.unary(|dst| MachInst::ShlRI { size, dst, imm }),
             &MachOp::X86ShrImm(imm) => self.unary(|dst| MachInst::ShrRI { size, dst, imm }),
             &MachOp::X86SarImm(imm) => self.unary(|dst| MachInst::SarRI { size, dst, imm }),
+            &MachOp::X86RolImm(imm)
+                if self.cpu.bmi2
+                    && matches!(size, OpSize::S32 | OpSize::S64)
+                    && self.dst != self.srcs[0] =>
+            {
+                Ok(vec![MachInst::Rorx {
+                    size,
+                    dst: Operand::Reg(self.dst()?),
+                    src: Operand::Reg(self.src(0)?),
+                    imm: size.byte_width() as u8 * 8 - imm,
+                }])
+            }
             &MachOp::X86RolImm(imm) => self.unary(|dst| MachInst::RolRI { size, dst, imm }),
             &MachOp::X86BtsI(imm) => self.unary(|dst| MachInst::BtsRI { size, dst, imm }),
             &MachOp::X86BtrI(imm) => self.unary(|dst| MachInst::BtrRI { size, dst, imm }),
@@ -191,6 +205,16 @@ impl PlacedOp<'_> {
             }
 
             MachOp::X86Imul3 => self.multiply(),
+            &MachOp::X86Bits(op) => {
+                let second = (op.arity() == 2).then(|| self.src(1)).transpose()?;
+                Ok(vec![MachInst::Bits {
+                    op,
+                    size,
+                    dst: Operand::Reg(self.dst()?),
+                    src: Operand::Reg(self.src(0)?),
+                    second: second.map(Operand::Reg),
+                }])
+            }
             &MachOp::X86BitScan(end) => Ok(vec![MachInst::BitScan {
                 end,
                 size: without_byte_form(size),
@@ -734,6 +758,7 @@ mod tests {
             size: OpSize::S32,
             dst: Some(dst),
             srcs: &srcs.map(Some),
+            cpu: CpuFeatures::BASELINE,
         }
         .lower()
         .unwrap()
@@ -807,6 +832,7 @@ mod tests {
             size: OpSize::S64,
             dst: Some(Reg::XMM1),
             srcs: &[Some(Reg::XMM0), Some(Reg::XMM1)],
+            cpu: CpuFeatures::BASELINE,
         }
         .lower();
         assert!(refused.is_err());

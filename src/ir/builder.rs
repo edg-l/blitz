@@ -681,41 +681,10 @@ impl FunctionBuilder {
     }
 
     /// How many bits of `val` are set, in its own type. `val` has 32 or 64 bits.
-    ///
-    /// Baseline x86-64 has no instruction for it, so this counts pairs, then nibbles, then
-    /// bytes in place, and adds the bytes with a multiply.
     pub fn count_ones(&mut self, val: Value) -> Value {
         let ty = self.type_of(val);
         assert!(matches!(ty, Type::I32 | Type::I64), "a count of {ty:?}");
-        let repeated = |byte: u8| match ty {
-            Type::I32 => i64::from(i32::from_ne_bytes([byte; 4])),
-            _ => i64::from_ne_bytes([byte; 8]),
-        };
-        let every = |b: &mut Self, byte| b.iconst(repeated(byte), ty.clone());
-        let down = |b: &mut Self, x, by| {
-            let by = b.iconst(by, ty.clone());
-            b.shr(x, by)
-        };
-
-        let half = down(self, val, 1);
-        let odd = every(self, 0x55);
-        let high = self.and(half, odd);
-        let pairs = self.sub(val, high);
-
-        let two_of_four = every(self, 0x33);
-        let low = self.and(pairs, two_of_four);
-        let high = down(self, pairs, 2);
-        let high = self.and(high, two_of_four);
-        let nibbles = self.add(low, high);
-
-        let high = down(self, nibbles, 4);
-        let both = self.add(nibbles, high);
-        let low_nibble = every(self, 0x0f);
-        let bytes = self.and(both, low_nibble);
-
-        let ones = every(self, 0x01);
-        let sum = self.mul(bytes, ones);
-        down(self, sum, i64::from(ty.bit_width()) - 8)
+        self.add_op(PureOp::CountOnes, &[val.0])
     }
 
     // ── Arithmetic that can overflow ──────────────────────────────────────────

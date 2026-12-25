@@ -81,6 +81,7 @@ mod store_join;
 mod tail_call;
 mod tail_cycle;
 mod tail_loop;
+mod target;
 mod terminator;
 mod unroll;
 mod vectorize;
@@ -117,6 +118,7 @@ pub fn compile(
 ) -> Result<ObjectFile, CompileError> {
     trace::init_tracing();
     check_abi(&func)?;
+    target::fit(&mut func, opts.cpu);
     let mut egraph = func
         .egraph
         .take()

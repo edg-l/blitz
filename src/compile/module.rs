@@ -4,7 +4,7 @@ use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, check_abi, compile, dce, tail_cycle, tail_loop};
+use super::{CompileError, CompileOptions, check_abi, compile, dce, tail_cycle, tail_loop, target};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -29,6 +29,10 @@ pub(super) fn run_module_passes(
     in_data: &BTreeSet<&str>,
 ) {
     verify_all("ir-construction", functions);
+    for func in functions.iter_mut() {
+        target::fit(func, opts.cpu);
+    }
+    verify_all("target", functions);
 
     if opts.enable_tail_loop {
         for func in functions.iter_mut() {

@@ -54,6 +54,7 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::Imul2RR { .. }
             | MachInst::Imul3RRI { .. }
             | MachInst::BitScan { .. }
+            | MachInst::Bits { .. }
             | MachInst::CmpRR { .. }
             | MachInst::CmpRI { .. }
             | MachInst::UcomisdRR { .. }
@@ -118,6 +119,8 @@ fn kills_reg(inst: &MachInst) -> Option<Reg> {
         MachInst::MovRI { size, dst, .. }
         | MachInst::MovRM { size, dst, .. }
         | MachInst::Lea { size, dst, .. }
+        | MachInst::Bits { size, dst, .. }
+        | MachInst::Rorx { size, dst, .. }
         | MachInst::Imul3RRI { size, dst, .. } => (size, dst),
         // Widening moves and the moves out of an XMM register carry no size:
         // each writes the whole destination by construction.

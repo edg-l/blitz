@@ -1806,6 +1806,7 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         },
         PureOp::Addr { scale, disp } => address_sum(args, *scale, *disp, ty),
         PureOp::Vec(v) => lanewise(v, args),
+        PureOp::CountOnes => Some(Value::Int(u64::from(int(args, 0)?.count_ones()))),
         PureOp::BitScan(end) => Some(Value::Int(bit_scan(*end, int(args, 0)?))),
         PureOp::MulHi { signed } => {
             let (_, high) = wide_product(int(args, 0)?, int(args, 1)?, *signed);
@@ -1968,6 +1969,10 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86SarImm(by) => shifted(*by as u64, &MachOp::X86Sar),
         MachOp::X86RolImm(by) => value_only(rotate_left(int(args, 0)?, u64::from(*by), w)),
         MachOp::X86Rol => value_only(rotate_left(int(args, 0)?, int(args, 1)?, w)),
+        MachOp::X86Bits(op) => {
+            let b = if op.arity() == 2 { int(args, 1)? } else { 0 };
+            Some(Value::Int(op.eval(int(args, 0)?, b, w)))
+        }
         MachOp::X86Bswap => Some(Value::Int(swap_bytes(int(args, 0)?, w))),
         MachOp::X86ShldImm(by) => {
             let ((a, b), by) = (two()?, *by as u32);

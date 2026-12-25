@@ -1,10 +1,10 @@
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::enode::ENode;
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::condcode::CondCode;
-use crate::ir::op::{Arith, ClassId, MachOp, Op, PureOp};
+use crate::ir::op::{Arith, BitEnd, BitInst, ClassId, MachOp, Op, PureOp};
 use crate::ir::types::Type;
 
 /// Every isel rule, in the order a round runs them.
@@ -32,6 +32,9 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("rotate", rotate),
     ("rotate_of_shifts", rotate_of_shifts),
     ("bit_scan", bit_scan),
+    ("count_ones", count_ones),
+    ("bit_inst", bit_inst),
+    ("shift_by_any", shift_by_any),
     ("vector", super::vector::isel),
 ];
 
@@ -41,7 +44,106 @@ fn bit_scan(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         return smallvec![];
     };
     let scan = egraph.add_op(MachOp::X86BitScan(end), &snap.children);
-    smallvec![egraph.add_op(PureOp::Proj0, &[scan])]
+    let mut equal = smallvec![egraph.add_op(PureOp::Proj0, &[scan])];
+    if end == BitEnd::High
+        && let Some(ty) = infer_class_type(egraph, snap.children[0])
+        && let Some(above) = offered(egraph, BitInst::Lzcnt, &snap.children)
+    {
+        let last = i64::from(ty.bit_width()) - 1;
+        let last = egraph.add_op(PureOp::Iconst(last, ty), &[]);
+        equal.push(egraph.add_op(PureOp::Xor, &[above, last]));
+    }
+    equal
+}
+
+/// `op` of `children`, if the processor has it for their width.
+fn offered(egraph: &mut EGraph, op: BitInst, children: &[ClassId]) -> Option<ClassId> {
+    let has_form = op.is_in(egraph.features)
+        && matches!(
+            infer_class_type(egraph, children[0]),
+            Some(Type::I32 | Type::I64)
+        );
+    has_form.then(|| egraph.add_op(MachOp::X86Bits(op), children))
+}
+
+/// CountOnes(x) -> X86Bits(Popcnt)(x), and the value it is of a constant. A processor without
+/// it has none left by now.
+fn count_ones(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if snap.op != Op::Pure(PureOp::CountOnes) {
+        return smallvec![];
+    }
+    if let Some((value, ty)) = egraph.get_constant(snap.children[0]) {
+        let count = match ty {
+            Type::I32 => (value as i32).count_ones(),
+            _ => value.count_ones(),
+        };
+        return smallvec![egraph.add_op(PureOp::Iconst(count.into(), ty), &[])];
+    }
+    offered(egraph, BitInst::Popcnt, &snap.children)
+        .into_iter()
+        .collect()
+}
+
+/// The instructions of BMI1, in either order of the operands:
+///
+/// - `And(x, x - 1)`  -> `Blsr(x)`
+/// - `And(x, -x)`     -> `Blsi(x)`
+/// - `Xor(x, x - 1)`  -> `Blsmsk(x)`
+/// - `And(x, !y)`     -> `Andn(y, x)`
+fn bit_inst(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let is_and = match snap.op {
+        Op::Pure(PureOp::And) => true,
+        Op::Pure(PureOp::Xor) => false,
+        _ => return smallvec![],
+    };
+    if !egraph.features.bmi1 {
+        return smallvec![];
+    }
+    let canon = |c| egraph.unionfind.find_immutable(c);
+    let is = |c, value| egraph.get_constant(c).is_some_and(|(v, _)| v == value);
+    let mut found: SmallVec<[(BitInst, SmallVec<[ClassId; 2]>); 2]> = smallvec![];
+    let (a, b) = (canon(snap.children[0]), canon(snap.children[1]));
+    for (x, other) in [(a, b), (b, a)] {
+        for node in &egraph.class(other).nodes {
+            let (Op::Pure(op), &[l, r]) = (&node.op, &node.children[..]) else {
+                continue;
+            };
+            let (l, r) = (canon(l), canon(r));
+            let one_less = match op {
+                PureOp::Add => l == x && is(r, -1) || r == x && is(l, -1),
+                PureOp::Sub => l == x && is(r, 1),
+                _ => false,
+            };
+            let negated = *op == PureOp::Sub && is(l, 0) && r == x;
+            match op {
+                _ if one_less && is_and => found.push((BitInst::Blsr, smallvec![x])),
+                _ if one_less => found.push((BitInst::Blsmsk, smallvec![x])),
+                _ if negated && is_and => found.push((BitInst::Blsi, smallvec![x])),
+                PureOp::Xor if is_and && is(r, -1) => found.push((BitInst::Andn, smallvec![l, x])),
+                PureOp::Xor if is_and && is(l, -1) => found.push((BitInst::Andn, smallvec![r, x])),
+                _ => {}
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(op, children)| offered(egraph, op, &children))
+        .collect()
+}
+
+/// A shift by an amount that is no constant, with the instructions of BMI2, which take it from
+/// any register.
+fn shift_by_any(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let op = match snap.op {
+        Op::Pure(PureOp::Shl) => BitInst::Shlx,
+        Op::Pure(PureOp::Shr) => BitInst::Shrx,
+        Op::Pure(PureOp::Sar) => BitInst::Sarx,
+        _ => return smallvec![],
+    };
+    if egraph.get_constant(snap.children[1]).is_some() {
+        return smallvec![];
+    }
+    offered(egraph, op, &snap.children).into_iter().collect()
 }
 
 /// MulHi(a, b) -> Proj1(X86MulWide(a, b)), MulLow(a, b) -> Proj0(X86MulWide(a, b))

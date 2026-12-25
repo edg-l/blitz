@@ -1,3 +1,4 @@
+pub mod bits;
 pub mod builder;
 pub mod call_conv;
 pub mod condcode;
