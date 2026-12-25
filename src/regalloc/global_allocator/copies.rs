@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::egraph::extract::VReg;
-use crate::ir::op::{Op, PureOp};
+use crate::ir::op::{MachOp, Op, PureOp};
 use crate::regalloc::coalesce::CoalesceAliases;
 use crate::regalloc::coloring::ColorHints;
 use crate::regalloc::interference::division_results;
@@ -55,10 +55,15 @@ pub(super) fn two_address_pairs(schedules: &[Vec<ScheduledInst>]) -> Vec<(VReg, 
 ///
 /// Each end hints at the other, since the colourer takes a hint only from a VReg
 /// it has coloured and reaches the two in no particular order.
+///
+/// A zero extension and its operand are such a pair. The extension goes where the bits are
+/// clear already and the two share a register (`emit::dead_inst`). They are never merged:
+/// an instruction's width is its result's type, and the two types differ.
 pub(super) fn two_address_hints(schedules: &[Vec<ScheduledInst>]) -> ColorHints {
     let mut hints = ColorHints::new();
     for inst in schedules.iter().flatten() {
-        let Some(first) = inst.op.two_address_src() else {
+        let extends = matches!(inst.op, Op::Mach(MachOp::X86Movzx { .. }));
+        let Some(first) = inst.op.two_address_src().or(extends.then_some(0)) else {
             continue;
         };
         for (src, dst) in reuse_pairs(inst, first) {
