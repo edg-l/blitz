@@ -7,6 +7,7 @@
 //! definition and reloaded at each use. [`apply_plan_to`] commits the plan.
 //!
 //! - `liveness`: what is live at each instruction, and the pressure it makes
+//! - `uses`: how each value is used, and what moving it costs
 //! - `victims`: relieving one overfull point
 //! - `params`: block parameters that have to live in a slot
 //! - `plan`: the plan, how it is built and how it is applied
@@ -37,6 +38,7 @@ mod format;
 mod liveness;
 mod params;
 mod plan;
+mod uses;
 mod victims;
 
 #[cfg(test)]
@@ -46,6 +48,7 @@ pub(super) use plan::{BlockParamSlotMap, SlotSpilledParamInfo, SplitPlan, apply_
 
 use liveness::{Count, Sweep, call_crossing_overshoot, pressure_of};
 use plan::PlanBuilder;
+use uses::{Uses, collect_uses};
 use victims::{BlockScan, Overshoot, SplitScope, relieve};
 
 /// How many times the caller re-plans splits before giving up.
@@ -149,6 +152,8 @@ struct Round<'a> {
     vreg_classes: BTreeMap<VReg, RegClass>,
     gpr: ClassBudget,
     xmm: ClassBudget,
+    /// How each VReg is used, by its number.
+    uses: Vec<Uses>,
 }
 
 impl<'a> Round<'a> {
@@ -178,12 +183,17 @@ impl<'a> Round<'a> {
             gpr: class_budget(RegClass::GPR, req.gpr_budget),
             xmm: class_budget(RegClass::XMM, req.xmm_budget),
             vreg_classes,
+            uses: collect_uses(req, next_vreg as usize),
             req,
         }
     }
 
     fn is_of_class(&self, vreg: VReg, class: RegClass) -> bool {
         self.vreg_classes.get(&vreg) == Some(&class)
+    }
+
+    fn uses(&self, vreg: VReg) -> &Uses {
+        &self.uses[vreg.0 as usize]
     }
 
     fn loop_depth(&self, vreg: VReg) -> u32 {
@@ -208,6 +218,12 @@ pub(super) fn plan_splits(
     let round = Round::new(req, next_vreg);
     let mut plan = PlanBuilder::new(req.schedules.len(), next_vreg, slots, vreg_types);
 
+    // What cannot live across a call leaves at every use in the function, so it goes first:
+    // the rules after it then judge each point by what is left there.
+    params::route_xmm_live_at_calls(&round, &mut plan);
+    for block_idx in 0..req.schedules.len() {
+        relieve_calls(&round, block_idx, &mut plan);
+    }
     // Before the pressure below, which cannot move a parameter: its predecessors'
     // phi copies write it, so relieving one changes every predecessor.
     params::route_to_slots(&round, &mut plan);
@@ -227,8 +243,7 @@ pub(super) fn plan_splits(
     plan
 }
 
-/// Plans splits for the overfull points of one block: the first with more values live than
-/// registers, and the worst that takes registers away.
+/// Plans splits for the points of one block with more values live than registers.
 fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
     let req = round.req;
     let schedule = &req.schedules[block_idx];
@@ -247,7 +262,16 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
     }
 
     relieve_points(round, &scan, plan);
+}
 
+/// Plans splits for the worst point of one block at an instruction that takes registers away.
+fn relieve_calls(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
+    let req = round.req;
+    let takes_any = |inst: &ScheduledInst| !clobbered_registers(&inst.op).is_empty();
+    if !req.schedules[block_idx].iter().any(takes_any) {
+        return;
+    }
+    let scan = BlockScan::new(round, block_idx);
     // A value live across an instruction that takes registers away has only the
     // others to sit in. A call takes its convention's caller-saved ones, a division RAX and
     // RDX, a variable shift RCX, and machine code what it says. The allocator makes a
@@ -261,12 +285,12 @@ fn relieve_block(round: &Round, block_idx: usize, plan: &mut PlanBuilder) {
         };
         Some(left_after(&round.gpr, op)?.saturating_sub(reserve))
     };
-    if let Some(overshoot) = call_crossing_overshoot(&round.gpr, &scan, gpr_left) {
+    if let Some(overshoot) = call_crossing_overshoot(&round.gpr, &scan, plan.victims(), gpr_left) {
         trace::fired("spill-across-call");
         relieve(round, &scan, overshoot, plan);
     }
     let xmm_left = |op: &Op| left_after(&round.xmm, op);
-    if let Some(overshoot) = call_crossing_overshoot(&round.xmm, &scan, xmm_left) {
+    if let Some(overshoot) = call_crossing_overshoot(&round.xmm, &scan, plan.victims(), xmm_left) {
         trace::fired("xmm-across-call");
         relieve(round, &scan, overshoot, plan);
     }

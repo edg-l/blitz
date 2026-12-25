@@ -114,10 +114,10 @@ where one target and one e-graph can do what gcc and clang do not.
   is from kernels written for this project. *First*: on a quiet machine, time those of `tests/outside/` that run long
   enough with an argument, CoreMark among them, against gcc and clang, as a ranking of its own. tinyc has no `goto` to a
   computed label. Lua's interpreter loop uses it in other compilers.
-  **Lua is 1.6 times slower than gcc's** (69M cycles against 43M, 319M instructions against 202M;
-  `~/.cache/blitz-perf/lua-switch/`). 79% of the instructions are in `luaV_execute`, whose frame is 2576 bytes where gcc's
-  is 136: the program counter, the base and the instruction live in the stack while the block every Lua
-  instruction runs reloads them. *First*: what the splitter keeps in registers across the `switch`, and why not those.
+  **Lua is 1.3 times slower than gcc's** (55M cycles against 43M, 259M instructions against 202M;
+  `~/.cache/blitz-perf/lua-switch/`). The block every Lua instruction runs is as short as gcc's. What is left is in the
+  cases: `luaV_execute` still has a frame of 1144 bytes where gcc's is 136. *First*: count cycles by case, and hand-edit
+  the worst one towards gcc's.
 
 8. **Vectorizer: what is left.** Legality is one rule
   (`compile::dependence::overlap_checks`), pointers that may overlap are compared on entry

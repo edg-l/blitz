@@ -96,11 +96,6 @@ impl<'a> PlanBuilder<'a> {
         }
     }
 
-    /// One more than the highest VReg in use.
-    pub(super) fn vreg_count(&self) -> usize {
-        self.next_vreg as usize
-    }
-
     pub(super) fn victims(&self) -> &BTreeSet<VReg> {
         &self.victims
     }
@@ -208,6 +203,11 @@ impl<'a> PlanBuilder<'a> {
 
     pub(super) fn end_range_at_last_reference(&mut self, vreg: VReg) {
         self.plan.shortened.push(vreg);
+    }
+
+    /// Whether the plan already keeps the parameter at `position` in a slot.
+    pub(super) fn has_param_in_slot(&self, position: (BlockId, u32)) -> bool {
+        self.plan.slot_params.contains_key(&position)
     }
 
     pub(super) fn put_param_in_slot(

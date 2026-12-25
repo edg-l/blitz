@@ -201,10 +201,18 @@ pub(super) fn relieve(
     let offered = candidates.len();
     // A long range relieves more points, and a spill in a loop costs an access
     // every iteration.
-    candidates.sort_by_key(|v| {
+    let relief = |v: &VReg| {
         let length = scan.range_lengths.get(v).copied().unwrap_or(0) as u64;
         Reverse(length / depth_penalty(round.loop_depth(*v)))
-    });
+    };
+    match overshoot.scope {
+        SplitScope::InBlock => candidates.sort_by_key(relief),
+        // The value leaves at every use in the function. Its range in this block says nothing
+        // about those, and a value defined ahead of a loop may be read all over it.
+        SplitScope::AcrossBlocks => {
+            candidates.sort_by_key(|v| (round.uses(*v).cost_to_move(), relief(v)));
+        }
+    }
     candidates.truncate(excess as usize);
     let victims = candidates;
     if round.traced() && !victims.is_empty() {

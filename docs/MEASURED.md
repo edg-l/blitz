@@ -133,6 +133,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Register copies in loops: sorted, and not a cycle cost](#register-copies-in-loops-sorted-and-not-a-cycle-cost)
 - [Reload reuse](#reload-reuse)
 - [Belady's rule for the spill victim](#beladys-rule-for-the-spill-victim)
+- [Which values leave the registers at a call](#which-values-leave-the-registers-at-a-call)
 - [Correcting LICM's pressure estimate](#correcting-licms-pressure-estimate)
 - [Exempting the rematerializable classes from the placement threshold](#exempting-the-rematerializable-classes-from-the-placement-threshold)
 - [The last capacity failure](#the-last-capacity-failure)
@@ -1129,6 +1130,36 @@ all corpora, changed rows: insts -0.19%  bytes -0.26%  copies +0.96%
 
 The copies rise because a `cmov` is two-address; see the next entry for why
 that is not a cost.
+
+## Which values leave the registers at a call
+
+Lua's interpreter loop kept its program counter, base and current instruction on the stack while five of the six
+callee-saved registers stood empty. Three flaws of the splitter, each measured on a Lua script (gcc 42.7M cycles):
+
+| change | M cycles | M instructions |
+|---|---|---|
+| before | 69.4 | 318.8 |
+| a value already moved for one call is not counted at the next | 65.1 | 304.0 |
+| the values read least leave, reads weighted by loop depth | 57.6 | 271.7 |
+| what leaves for calls leaves before block parameters are judged | 54.9 | 259.4 |
+
+The first is a miscount: each of 85 cases with a call saw all 19 values live across the loop, though the calls before it had
+already moved most of them, and made up for the difference with values of its own. The second replaces the length of a
+value's range in the block of the call, which says nothing of a value that leaves at every use in the function. Inside one
+block length still wins (see Belady's rule). The third halved the frame: parameters went to slots for pressure that was
+about to go away.
+
+Over the changed codesize rows reloads fall 23%, instructions 0.8%, and spills rise 4%. The kernels that change
+are level: seven of them from -0.7% to +1.3%, geomean +0.08%.
+
+**Cost for each call crossed lost.** A value live across ten calls relieves all ten, so dividing its cost by the calls it
+crosses looked right: `args` seed 19 stores 91 values where it stored 28. Lua took 16% more cycles (63.8M), since the values its
+loop reads cross the most calls. Counting the store with the reads, or crossings as a tiebreak, changed nothing.
+
+**Block frequencies instead of loop depth lost.** Depth gives a rare branch in a loop the weight of the loop. Guessing
+each block's frequency from the CFG (Wu and Larus: equal branches, a loop stayed in 7 times out of 8) mends that, and made
+Lua 10% slower (60.1M) and the stack accesses of 748 test programs 0.5% more. It moved three of the five values picked at the
+first call, and which of those a script reads depends on the script. A profile would settle it. A guess does not.
 
 ## Slot routing ranked by cost, not by count
 

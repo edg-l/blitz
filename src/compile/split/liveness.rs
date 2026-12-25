@@ -66,13 +66,14 @@ pub(super) fn live_before(
 /// The pressure of each class at every point of a block, without keeping what is
 /// live there.
 ///
-/// Counts what [`pressure_of`] does with no value evicted. A live set is as wide
+/// Counts what [`pressure_of`] does with `evicted`. A live set is as wide
 /// as the function's highest live VReg, and most blocks have no overfull point to
 /// read one at.
 pub(super) fn pressures_only(
     schedule: &[ScheduledInst],
     live_out: &VRegSet,
     classes: [&ClassBudget; 2],
+    evicted: &VRegBitSet,
     arg_locs: &[ArgLoc],
 ) -> [Vec<u32>; 2] {
     let (end, params) = entry_residents(schedule, arg_locs);
@@ -85,6 +86,10 @@ pub(super) fn pressures_only(
         let in_class = |v: &VReg| class.members.contains(*v);
         params.iter().filter(in_class).collect()
     });
+    let evicted_in_class = classes.map(|class| -> VRegBitSet {
+        let in_class = |v: &VReg| class.members.contains(*v);
+        evicted.iter().filter(in_class).collect()
+    });
     let mut out = classes.map(|_| vec![0; schedule.len() + 1]);
     let mut record = |i: usize, live: &VRegBitSet| {
         for (c, class) in classes.iter().enumerate() {
@@ -93,6 +98,14 @@ pub(super) fn pressures_only(
                 count += params_in_class[c].len() - live.count_in(&params_in_class[c]);
             }
             let counted = |v: VReg| live.contains(v) || (i < end && params.contains(v));
+            if !evicted_in_class[c].is_empty() {
+                let read_here = schedule.get(i).map_or(&[][..], |inst| &inst.operands);
+                let read: BTreeSet<VReg> = read_here.iter().copied().collect();
+                let in_register =
+                    |v: &&VReg| live.contains(**v) && evicted_in_class[c].contains(**v);
+                count -= live.count_in(&evicted_in_class[c]);
+                count += read.iter().filter(in_register).count() as u32;
+            }
             if defines_uncounted(schedule.get(i), class, counted) {
                 count += 1;
             }
@@ -241,10 +254,12 @@ impl<'a> Sweep<'a> {
 ///
 /// A call argument that dies at the call is not counted. It must be in its ABI
 /// register there, so no spill can help. `add_clobber_interferences` excludes the
-/// same ones.
+/// same ones. Nor is a value in `evicted`, which the plan keeps in its slot across it: one
+/// live across every call of a function would otherwise be made up for at each of them.
 pub(super) fn call_crossing_overshoot(
     class: &ClassBudget,
     scan: &BlockScan,
+    evicted: &BTreeSet<VReg>,
     left_at: impl Fn(&Op) -> Option<u32>,
 ) -> Option<Overshoot> {
     let mut worst: Option<Overshoot> = None;
@@ -255,7 +270,7 @@ pub(super) fn call_crossing_overshoot(
         let live_after = &scan.live[inst_idx + 1];
         let crossing = scan.live[inst_idx]
             .iter()
-            .filter(|&v| class.members.contains(v))
+            .filter(|&v| class.members.contains(v) && !evicted.contains(&v))
             .filter(|&v| !scan.call_args.contains(&v) || live_after.contains(v))
             .count() as u32;
         let excess = crossing.saturating_sub(left);

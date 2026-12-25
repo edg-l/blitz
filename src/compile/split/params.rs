@@ -11,21 +11,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::barrier::{terminator_arg_destinations, terminator_arg_operands};
-use crate::compile::cfg::{block_loop_depths, resolve_block_param_vreg};
+use crate::compile::cfg::resolve_block_param_vreg;
 use crate::egraph::extract::VReg;
 use crate::ir::effectful::BlockId;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::regalloc::VRegBitSet;
 use crate::regalloc::interference::clobbered_registers;
 use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::{live_before, pressures_only};
 use super::plan::{PlanBuilder, SlotSpilledParamInfo};
-use super::{ClassBudget, Round, call_args};
+use super::{ClassBudget, Round};
 
-/// Plans a slot for every parameter that cannot keep a register.
-pub(super) fn route_to_slots(round: &Round, plan: &mut PlanBuilder) {
+/// Plans a slot for every XMM parameter no register can hold across a call.
+pub(super) fn route_xmm_live_at_calls(round: &Round, plan: &mut PlanBuilder) {
     let mut router = ParamRouter::new(round, plan);
     router.route_xmm_live_at_calls();
+    router.commit(plan);
+}
+
+/// Plans a slot for every parameter that cannot keep a register where more values are live
+/// than there are registers. What `plan` has moved by now holds none.
+pub(super) fn route_to_slots(round: &Round, plan: &mut PlanBuilder) {
+    let mut router = ParamRouter::new(round, plan);
     router.route_block_entry_excess();
     router.route_edge_argument_excess();
     router.route_interior_excess();
@@ -44,33 +52,13 @@ struct ParamGroup {
     positions: Vec<(BlockId, u32, usize)>,
 }
 
-/// How a value is used, over the whole function.
-#[derive(Default, Clone)]
-struct Uses {
-    /// What reloading it at every read would cost. A read counts 8 for each loop
-    /// around it, a guess at the trip count. The order is all that matters: one
-    /// level has to outweigh any number of reads a level further out.
-    cost: u64,
-    /// The blocks that read it, ascending.
-    blocks: Vec<usize>,
-    /// The block defining it, unless a `BlockParam` marker does.
-    ///
-    /// A parameter that passes a dominating definition straight through has no
-    /// marker: it and that value are one VReg. Routing it moves the value, so the
-    /// block defining it keeps it in a register, and every predecessor stores it.
-    def_block: Option<usize>,
-    /// It can be emitted again at each use for nothing.
-    recomputable: bool,
-}
-
 struct ParamRouter<'a> {
     round: &'a Round<'a>,
-    /// Indexed by VReg. This runs every split round, and a map node per value
-    /// would be most of what those rounds spend.
-    uses: Vec<Uses>,
     groups: BTreeMap<VReg, ParamGroup>,
     /// The parameters of each block that still hold a register.
     block_params: Vec<BTreeSet<VReg>>,
+    /// What the plan moves already.
+    evicted: VRegBitSet,
     /// The parameters to move, with the rule and the block that first asked.
     routed: BTreeMap<VReg, (&'static str, usize)>,
 }
@@ -79,9 +67,9 @@ impl<'a> ParamRouter<'a> {
     fn new(round: &'a Round<'a>, plan: &mut PlanBuilder) -> Self {
         let mut router = ParamRouter {
             round,
-            uses: collect_uses(round, plan.vreg_count()),
             groups: BTreeMap::new(),
             block_params: vec![BTreeSet::new(); round.req.func.blocks.len()],
+            evicted: plan.victims().iter().copied().collect(),
             routed: BTreeMap::new(),
         };
         router.collect_params(plan);
@@ -96,6 +84,9 @@ impl<'a> ParamRouter<'a> {
                 // as a victim or given a second slot.
                 if let Some(info) = req.slot_params.get(&(block.id, pidx)) {
                     plan.claim(info.vreg);
+                    continue;
+                }
+                if plan.has_param_in_slot((block.id, pidx)) {
                     continue;
                 }
                 let Some(&class) = req.block_param_map.get(&(block.id, pidx)) else {
@@ -129,16 +120,12 @@ impl<'a> ParamRouter<'a> {
         }
     }
 
-    fn uses(&self, vreg: VReg) -> &Uses {
-        &self.uses[vreg.0 as usize]
-    }
-
     /// Whether `vreg` names parameters that can live in one slot without changing
     /// what the program computes. Every rule asks this, and none decides it alone.
     ///
-    /// All its positions have to be in one block. A shared e-class is one
-    /// expression, and the parameters of two blocks can share one while holding
-    /// different values at their entries.
+    /// The plan must not move it already. All its positions have to be in one block. A
+    /// shared e-class is one expression, and the parameters of two blocks can share one
+    /// while holding different values at their entries.
     ///
     /// And every use has to follow the stores that fill the slot, which are on the
     /// edges into the parameter's block. The block defining an aliased value is the
@@ -147,8 +134,11 @@ impl<'a> ParamRouter<'a> {
         let Some(group) = self.groups.get(&vreg) else {
             return false;
         };
+        if self.evicted.contains(vreg) {
+            return false;
+        }
         let (block, _, block_idx) = group.positions[0];
-        let uses = self.uses(vreg);
+        let uses = self.round.uses(vreg);
         group.positions.iter().all(|position| position.0 == block)
             && uses.blocks.iter().all(|&used| {
                 uses.def_block == Some(used) || self.round.req.dom.dominates(block_idx, used)
@@ -227,7 +217,7 @@ impl<'a> ParamRouter<'a> {
                 .copied()
                 .filter(|&vreg| self.routable(vreg))
                 .collect();
-            by_cost.sort_by_key(|&vreg| (self.uses(vreg).cost, vreg));
+            by_cost.sort_by_key(|&vreg| (self.round.uses(vreg).cost, vreg));
             for budget in [&self.round.gpr, &self.round.xmm] {
                 let taken = others
                     .iter()
@@ -310,7 +300,7 @@ impl<'a> ParamRouter<'a> {
                     .filter_map(|(arg, params)| Some((arg, params?)))
                     .filter(|(_, params)| !params.iter().all(|p| self.routed.contains_key(p)))
                     .map(|(arg, params)| {
-                        let costs = params.iter().map(|&p| self.uses(p).cost);
+                        let costs = params.iter().map(|&p| self.round.uses(p).cost);
                         (costs.fold(0, u64::saturating_add), arg, params)
                     })
                     .collect();
@@ -327,7 +317,7 @@ impl<'a> ParamRouter<'a> {
     /// Whether `vreg` holds its value at the end of `block_idx` on every path there.
     /// The store into a slot would otherwise read a register nothing wrote.
     fn reaches_every_path(&self, vreg: VReg, block_idx: usize) -> bool {
-        self.uses(vreg).def_block == Some(block_idx)
+        self.round.uses(vreg).def_block == Some(block_idx)
             || self.round.req.liveness.live_in[block_idx].contains(vreg.0 as usize)
     }
 
@@ -341,7 +331,8 @@ impl<'a> ParamRouter<'a> {
                 continue;
             }
             let live_out = &req.liveness.live_out[block_idx];
-            let pressures = pressures_only(schedule, live_out, classes, req.arg_locs);
+            let pressures =
+                pressures_only(schedule, live_out, classes, &self.evicted, req.arg_locs);
             let overfull = |(pressure, class): (&Vec<u32>, &ClassBudget)| {
                 pressure.iter().any(|&p| p > class.for_block_params())
             };
@@ -358,7 +349,7 @@ impl<'a> ParamRouter<'a> {
                     let movable: Vec<VReg> = live[point]
                         .iter()
                         .filter(|v| self.round.is_of_class(*v, class.class))
-                        .filter(|v| !read_here.contains(v))
+                        .filter(|v| !read_here.contains(v) && !self.evicted.contains(*v))
                         .collect();
                     self.relieve_point(
                         &movable,
@@ -385,11 +376,11 @@ impl<'a> ParamRouter<'a> {
             .iter()
             .filter(|v| !is_routed(v))
             .filter_map(|&vreg| {
-                let uses = self.uses(vreg);
+                let uses = self.round.uses(vreg);
                 if self.groups.contains_key(&vreg) {
                     return self.routable(vreg).then_some((uses.cost, true, vreg));
                 }
-                Some((if uses.recomputable { 0 } else { uses.cost }, false, vreg))
+                Some((uses.cost_to_move(), false, vreg))
             })
             .collect();
         candidates.sort_unstable();
@@ -415,7 +406,7 @@ impl<'a> ParamRouter<'a> {
                 );
             }
             let slot = plan.slot_for(vreg);
-            let def_block = self.uses(vreg).def_block;
+            let def_block = self.round.uses(vreg).def_block;
             // Its uses there read the value before the edge, and reloading them would
             // point the predecessor's own store at the slot it is about to fill.
             debug_assert!(
@@ -424,7 +415,7 @@ impl<'a> ParamRouter<'a> {
                 func.name,
             );
             let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
-            for &block in &self.uses(vreg).blocks {
+            for &block in &self.round.uses(vreg).blocks {
                 if def_block != Some(block) {
                     let schedule = &self.round.req.schedules[block];
                     plan.reload_runs(vreg, Some(group.class), &load, block, schedule);
@@ -442,32 +433,4 @@ impl<'a> ParamRouter<'a> {
             plan.claim(vreg);
         }
     }
-}
-
-fn collect_uses(round: &Round, vreg_count: usize) -> Vec<Uses> {
-    let req = round.req;
-    let mut uses = vec![Uses::default(); vreg_count];
-    let depths = block_loop_depths(req.func);
-    for (block_idx, schedule) in req.schedules.iter().enumerate() {
-        let weight = 8u64.pow(depths[block_idx].min(8));
-        for inst in schedule {
-            for operand in &inst.operands {
-                let uses = &mut uses[operand.0 as usize];
-                uses.cost = uses.cost.saturating_add(weight);
-                if uses.blocks.last() != Some(&block_idx) {
-                    uses.blocks.push(block_idx);
-                }
-            }
-            let defined = &mut uses[inst.dst.0 as usize];
-            defined.recomputable |= inst.op.is_rematerializable();
-            if !matches!(inst.op, Op::Pure(PureOp::BlockParam(..))) && !inst.op.has_no_result() {
-                defined.def_block = Some(block_idx);
-            }
-        }
-    }
-    // A call argument has to be live at its call, so it is never emitted again.
-    for vreg in req.schedules.iter().flat_map(|sched| call_args(sched)) {
-        uses[vreg.0 as usize].recomputable = false;
-    }
-    uses
 }

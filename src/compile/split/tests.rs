@@ -286,6 +286,49 @@ fn xmm_values_across_a_call_are_split() {
 
 // ── How a victim leaves ──────────────────────────────────────────────────────
 
+/// A value that only a slot can bring back.
+fn loaded(dst: u32) -> ScheduledInst {
+    let load = PseudoOp::LoadResult(dst, Type::I64);
+    inst(dst, Op::Pseudo(load), &[])
+}
+
+/// Two blocks with a call each, and `n` values from the first live to the end of the second.
+/// The second reads `reads` before its call.
+fn across_two_calls(n: u32, reads: &[u32]) -> Fixture {
+    let mut first: Vec<ScheduledInst> = (0..n).map(loaded).collect();
+    first.push(void_call(100, &[]));
+    let mut second: Vec<ScheduledInst> =
+        (110..).zip(reads).map(|(dst, &v)| add(dst, v, v)).collect();
+    second.push(void_call(101, &[]));
+    let mut f = Fixture::new(vec![first, second]);
+    let all = || (0..n as usize).collect::<VRegSet>();
+    f.liveness.live_out = vec![all(), all()];
+    f.liveness.live_in[1] = all();
+    f
+}
+
+/// The values a plan stores to slots.
+fn stored(plan: &SplitPlan) -> Vec<VReg> {
+    let insts = plan.insertions.iter().flatten().map(|(_, inst)| inst);
+    insts
+        .filter(|inst| matches!(inst.op, Op::Pseudo(PseudoOp::SpillStore(_))))
+        .map(|inst| inst.operands[0])
+        .collect()
+}
+
+#[test]
+fn a_value_moved_for_one_call_is_not_made_up_for_at_the_next() {
+    // Six registers survive a call here with a budget of 15.
+    let plan = across_two_calls(9, &[]).plan();
+    assert_eq!(stored(&plan).len(), 2);
+}
+
+#[test]
+fn the_values_read_least_leave_at_a_call() {
+    let plan = across_two_calls(9, &[0, 1, 2, 3, 4, 5, 6]).plan();
+    assert_eq!(stored(&plan), [VReg(7), VReg(8)]);
+}
+
 #[test]
 fn a_value_that_recomputes_from_nothing_is_rematerialized() {
     let ops = [
@@ -415,7 +458,10 @@ fn param_fixture(predecessors: usize, schedule: Vec<ScheduledInst>) -> Fixture {
 }
 
 fn route(f: &mut Fixture) -> SplitPlan {
-    f.split(params::route_to_slots)
+    f.split(|round, plan| {
+        params::route_xmm_live_at_calls(round, plan);
+        params::route_to_slots(round, plan);
+    })
 }
 
 #[test]
@@ -430,6 +476,17 @@ fn an_xmm_parameter_live_at_a_call_gets_a_slot() {
     let class = f.egraph.block_param_classes()[&(1, 0)];
     let at_entry = f.class_to_vreg.lookup(class, ProgramPoint::block_entry(1));
     assert_eq!(at_entry, None, "no register holds it at the entry");
+}
+
+#[test]
+fn a_parameter_the_plan_moved_already_gets_no_second_slot() {
+    let mut f = param_fixture(1, vec![float_call(1, &[0])]);
+    let plan = f.split(|round, plan| {
+        plan.claim(VReg(0));
+        params::route_xmm_live_at_calls(round, plan);
+        params::route_to_slots(round, plan);
+    });
+    assert!(plan.is_empty());
 }
 
 #[test]
