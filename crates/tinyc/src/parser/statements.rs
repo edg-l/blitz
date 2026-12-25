@@ -139,6 +139,13 @@ impl Parser {
                 if self.eat(Token::Star) {
                     let address = self.parse_expr()?;
                     self.expect(Token::Semi)?;
+                    self.jumps.computed += 1;
+                    if let Expr::Index { base, .. } = &address.expr
+                        && let Expr::Var(name) = &base.expr
+                        && let Some(table) = self.jumps.tables.get_mut(name)
+                    {
+                        table.jumps += 1;
+                    }
                     stmts.push(Stmt::GotoAddress(address, span));
                     return Ok(());
                 }

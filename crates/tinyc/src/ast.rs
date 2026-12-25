@@ -5,6 +5,7 @@ use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
 use blitzgen::ir::function::{Linkage, Placement};
 use blitzgen::ir::types::Type;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -429,6 +430,33 @@ pub struct Jumps {
     pub varying: HashMap<String, usize>,
     /// The labels whose address is taken. That address is the label's number here, from 1.
     pub addressed: Vec<(String, Span)>,
+    /// How many `goto *` there are.
+    pub computed: usize,
+    /// The `static` arrays of label addresses, by the name of the global.
+    pub tables: HashMap<String, LabelTable>,
+}
+
+/// A `static` array whose elements are all addresses of labels.
+pub struct LabelTable {
+    /// The number of each element's label, and 0 for one without.
+    pub labels: Vec<usize>,
+    /// How often the function names it.
+    pub mentions: Cell<usize>,
+    /// How many of those are the table of a `goto *table[index]`.
+    pub jumps: usize,
+}
+
+impl Jumps {
+    /// The table every `goto *` goes through. Nothing else names it, so that nothing writes it.
+    pub fn only_table(&self) -> Option<&LabelTable> {
+        let is_only = |table: &&LabelTable| {
+            table.jumps == self.computed && table.mentions.get() == table.jumps
+        };
+        self.tables
+            .values()
+            .find(is_only)
+            .filter(|_| self.computed > 0)
+    }
 }
 
 #[derive(Clone)]

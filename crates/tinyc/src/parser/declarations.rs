@@ -1,7 +1,9 @@
 //! Declarations (C17, section 6.7) and what stands outside of functions (6.9).
 
 use super::*;
-use crate::ast::{BinOp, Expr, SpannedExpr, Stmt};
+use std::cell::Cell;
+
+use crate::ast::{BinOp, Expr, LabelTable, SpannedExpr, Stmt};
 use crate::constant::{Constant, evaluate};
 use crate::initializer::{Designator, Initializer, Item, Member, flatten};
 use crate::layout::{MemberDecl, RecordKind};
@@ -762,6 +764,14 @@ impl Parser {
                     let (ty, init) = self.parse_initialized(ty)?;
                     self.scopes[0].insert(global.clone(), Meaning::Declared(ty.clone()));
                     self.structs().check_complete(&ty, span)?;
+                    if let Some(labels) = self.label_numbers(&ty, init.as_deref()) {
+                        let table = LabelTable {
+                            labels,
+                            mentions: Cell::new(0),
+                            jumps: 0,
+                        };
+                        self.jumps.tables.insert(global.clone(), table);
+                    }
                     self.program.global_vars.push(GlobalVar {
                         name: global,
                         declared_in: Some((self.function.clone(), name)),
@@ -1043,11 +1053,38 @@ impl Parser {
         })
     }
 
+    /// The number of the label each element of an array of label addresses names.
+    fn label_numbers(&self, ty: &CType, init: Option<&[Item]>) -> Option<Vec<usize>> {
+        let CType::Array(element, length) = ty else {
+            return None;
+        };
+        if !matches!(element.unqualified(), CType::Ptr(_)) {
+            return None;
+        }
+        let mut labels = vec![0; *length as usize];
+        for item in init? {
+            let Constant::Int(number) = evaluate(&item.value, self.structs())? else {
+                return None;
+            };
+            let number = usize::try_from(number.bits).ok()?;
+            if number > self.jumps.addressed.len() {
+                return None;
+            }
+            *labels.get_mut(item.offset as usize / 8)? = number;
+        }
+        Some(labels)
+    }
+
     /// What `name` is in an expression.
     pub(super) fn named(&self, name: String) -> Expr {
         match self.meaning(&name) {
             Some(Meaning::Constant(value)) => Expr::IntLit(value.clone()),
-            Some(Meaning::Global(global)) => Expr::Var(global.clone()),
+            Some(Meaning::Global(global)) => {
+                if let Some(table) = self.jumps.tables.get(global) {
+                    table.mentions.set(table.mentions.get() + 1);
+                }
+                Expr::Var(global.clone())
+            }
             _ => Expr::Var(name),
         }
     }

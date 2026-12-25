@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use blitzgen::ir::effectful::BlockId;
 use blitzgen::ir::types::Type;
 
-use crate::ast::{CType, IntConst, SpannedExpr, Stmt};
+use crate::ast::{CType, Expr, IntConst, SpannedExpr, Stmt};
 use crate::constant::Constant;
 use crate::error::TinyErr;
 use crate::lexer::Span;
@@ -169,6 +169,11 @@ impl FnCtx<'_> {
             let msg = "'goto *' out of the scope of an array of variable length";
             return Err(err(span, msg));
         }
+        // The table is read here and not by the program.
+        let address = match &address.expr {
+            Expr::Index { index, .. } if self.jumps.only_table().is_some() => index,
+            _ => address,
+        };
         let (value, ty) = self.compile_expr(address)?;
         let number = self.emit_convert(value, &ty, &CType::ULong);
         let (block, var) = *self.dispatch.get_or_insert_with(|| {
@@ -195,6 +200,9 @@ impl FnCtx<'_> {
             // The numbers start at 1, and what is 0 is no label.
             Some(first) => {
                 targets.insert(0, first);
+                if let Some(table) = self.jumps.only_table() {
+                    targets = table.labels.iter().map(|&label| targets[label]).collect();
+                }
                 let number = self.builder.use_var(var);
                 self.builder.jump_table(number, &targets);
             }
