@@ -103,7 +103,7 @@ object_lane() {
     gate library 'tail -1' -- bash tests/run_library.sh
     gate kernel 'tail -1' -- bash tests/run_kernel.sh
     gate outside 'tail -1' -- bash tests/run_outside.sh
-    gate corpus 'tail -1' -- bash tests/fuzz/run_corpus.sh
+    gate corpus 'tail -1' -- env BLITZ_VERIFY=1 bash tests/fuzz/run_corpus.sh
     gate codesize 'grep -E "^(lit|bench|live|fuzz):" | awk "{printf \"%s %s changed  \", \$1, \$4}"' -- \
         bash tests/run_codesize.sh --check
     gate scaling 'tail -2' -- bash tests/run_scaling.sh

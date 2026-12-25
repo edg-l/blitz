@@ -599,7 +599,9 @@ fn expand(
     // That pair has no slot -- its producer stores the value half and nothing
     // else -- so reading it as an ordinary operand asked for storage that does
     // not exist. The flags are where the producer left them, and the
-    // projection names the producer as it was emitted.
+    // projection names the producer as it was emitted. It goes behind the
+    // producer's other projections: further on, the producer's register holds
+    // something else.
     if matches!(inst.op, Op::Pure(PureOp::Proj0 | PureOp::Proj1))
         && ctx.is_flags(inst.dst)
         && let Some(&pair) = inst
@@ -607,12 +609,18 @@ fn expand(
             .first()
             .and_then(|v| frame.emitted_pair.get(v))
     {
-        out.push(ScheduledInst {
-            op: inst.op.clone(),
-            dst: inst.dst,
-            operands: vec![pair],
-            line: inst.line,
-        });
+        let of_pair = |i: &ScheduledInst| i.dst == pair || i.operands.first() == Some(&pair);
+        let last = out.iter().rposition(of_pair);
+        let at = last.map_or(out.len(), |last| last + 1);
+        out.insert(
+            at,
+            ScheduledInst {
+                op: inst.op.clone(),
+                dst: inst.dst,
+                operands: vec![pair],
+                line: inst.line,
+            },
+        );
         return Ok(());
     }
 
