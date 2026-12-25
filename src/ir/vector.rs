@@ -4,8 +4,11 @@
 //! how the bits divide says so with a [`Lanes`]. Two layers, as for scalars:
 //! [`VecOp`] is what a value *is* (`PureOp::Vec`), which the e-graph's rules
 //! rewrite, and [`SseOp`] is one SSE2 instruction (`MachOp::X86Sse`), which
-//! instruction selection chooses. SSE2 is architectural on x86-64, so nothing
-//! here needs a CPU check.
+//! instruction selection chooses. SSE2 is architectural on x86-64. What takes
+//! more (`CpuFeatures`) is offered by the rules where the processor has it.
+//!
+//! A [`Type::V256`] is two `V128` side by side, and an operation on one is the same
+//! operation on each half ([`VecOp::is_by_halves`]).
 //!
 //! The primitives are small on purpose. A splat or a horizontal sum is several
 //! instructions, and the middle of one needs a second XMM register; built from
@@ -282,11 +285,46 @@ pub enum VecOp {
     IntsToFloats(FloatLanes),
     /// Lanes of up to 32 bits, where the processor has the instruction.
     Extreme(IntExtreme, Lanes),
+    /// A `V256` with the operand, a `V128`, in both halves.
+    Twice,
+    /// The `V256` of two `V128`, the first in the lower half.
+    Join,
+    /// The lower half of a `V256`.
+    LowHalf,
+    /// The upper half of a `V256`.
+    HighHalf,
 }
 
 impl VecOp {
+    /// Whether it does to each half of a `V256` what it does to a `V128`. The others are of a
+    /// scalar, make their value from nothing, or are of one width.
+    pub fn is_by_halves(&self) -> bool {
+        !matches!(
+            self,
+            VecOp::Const(_)
+                | VecOp::Splat(_)
+                | VecOp::SplatFloat(_)
+                | VecOp::Insert0(_)
+                | VecOp::Extract0(_)
+                | VecOp::IntsToFloats(FloatLanes::F64x2)
+                | VecOp::Twice
+                | VecOp::Join
+                | VecOp::LowHalf
+                | VecOp::HighHalf
+        )
+    }
+
     /// The type this op produces from its operands' types, checking them.
     pub fn result_type(&self, child_types: &[Type]) -> Type {
+        if self.is_by_halves() && child_types.first() == Some(&Type::V256) {
+            let halves = vec![Type::V128; child_types.len()];
+            assert!(
+                child_types.iter().all(|t| *t == Type::V256),
+                "{self:?} takes operands of one width, got {child_types:?}"
+            );
+            self.result_type(&halves);
+            return Type::V256;
+        }
         let expect = |n: usize| {
             assert_eq!(
                 child_types.len(),
@@ -354,6 +392,20 @@ impl VecOp {
             | VecOp::IntsToFloats(_) => {
                 expect(1);
                 all_v128();
+                Type::V128
+            }
+            VecOp::Twice => {
+                expect(1);
+                all_v128();
+                Type::V256
+            }
+            VecOp::Join => {
+                expect(2);
+                all_v128();
+                Type::V256
+            }
+            VecOp::LowHalf | VecOp::HighHalf => {
+                assert_eq!(child_types, [Type::V256], "{self:?} takes a V256");
                 Type::V128
             }
             VecOp::Extract0(lanes) => {
@@ -425,13 +477,23 @@ pub enum SseOp {
     Extreme(IntExtreme, Lanes),
     /// `pmulld`: the low half of each 32-bit lane's product. SSE4.1.
     Pmulld,
+    /// `vbroadcasti128` from a 16-byte constant in `.rodata`.
+    TwiceConst(u128),
+    /// `vinserti128` of the operand above itself.
+    Twice,
+    /// `vinserti128` of the second operand above the first.
+    Join,
+    /// `vmovdqa` of the lower half.
+    LowHalf,
+    /// `vextracti128` of the upper half.
+    HighHalf,
 }
 
 impl SseOp {
     /// How many operands it reads.
     pub fn arity(&self) -> usize {
         match self {
-            SseOp::Const(_) => 0,
+            SseOp::Const(_) | SseOp::TwiceConst(_) => 0,
             SseOp::Padd(_)
             | SseOp::Psub(_)
             | SseOp::Pmullw
@@ -451,6 +513,7 @@ impl SseOp {
             | SseOp::FloatCmp(..)
             | SseOp::Extreme(..)
             | SseOp::Pmulld
+            | SseOp::Join
             | SseOp::Pandn => 2,
             SseOp::PsllI(..)
             | SseOp::PsrlI(..)
@@ -458,6 +521,9 @@ impl SseOp {
             | SseOp::Pshufd(_)
             | SseOp::IntsToFloats(_)
             | SseOp::FromGpr(_)
+            | SseOp::Twice
+            | SseOp::LowHalf
+            | SseOp::HighHalf
             | SseOp::ToGpr(_) => 1,
         }
     }
@@ -469,6 +535,11 @@ impl SseOp {
         !matches!(
             self,
             SseOp::Const(_)
+                | SseOp::TwiceConst(_)
+                | SseOp::Twice
+                | SseOp::Join
+                | SseOp::LowHalf
+                | SseOp::HighHalf
                 | SseOp::Pshufd(_)
                 | SseOp::IntsToFloats(_)
                 | SseOp::FromGpr(_)
@@ -495,10 +566,14 @@ impl SseOp {
         )
     }
 
-    /// The type of the result.
-    pub fn result_type(&self) -> Type {
+    /// The type of the result, where the first operand is of type `first`. An instruction
+    /// on two vectors of 32 bytes is the one on two of 16.
+    pub fn result_type(&self, first: Option<&Type>) -> Type {
         match self {
             SseOp::ToGpr(lanes) => lanes.lane_type(),
+            SseOp::TwiceConst(_) | SseOp::Twice | SseOp::Join => Type::V256,
+            SseOp::LowHalf | SseOp::HighHalf => Type::V128,
+            _ if first == Some(&Type::V256) => Type::V256,
             _ => Type::V128,
         }
     }
@@ -514,7 +589,10 @@ impl SseOp {
     /// RIP-relative operand's four displacement bytes.
     pub fn cost(&self) -> (f64, f64, f64) {
         match self {
-            SseOp::Const(_) => (4.0, 0.5, 8.0),
+            SseOp::Const(_) | SseOp::TwiceConst(_) => (4.0, 0.5, 8.0),
+            SseOp::Twice | SseOp::Join => (1.0, 0.5, 6.0),
+            SseOp::LowHalf => (0.0, 0.25, 4.0),
+            SseOp::HighHalf => (1.0, 1.0, 6.0),
             SseOp::Padd(_)
             | SseOp::Psub(_)
             | SseOp::Pand
@@ -550,6 +628,11 @@ impl SseOp {
     pub fn name(&self) -> String {
         match self {
             SseOp::Const(bits) => format!("x86_vconst(0x{bits:032x})"),
+            SseOp::TwiceConst(bits) => format!("x86_vconst_twice(0x{bits:032x})"),
+            SseOp::Twice => "x86_vinserti128_twice".into(),
+            SseOp::Join => "x86_vinserti128".into(),
+            SseOp::LowHalf => "x86_vlow128".into(),
+            SseOp::HighHalf => "x86_vextracti128".into(),
             SseOp::Padd(l) => format!("x86_padd{}", l.suffix()),
             SseOp::Psub(l) => format!("x86_psub{}", l.suffix()),
             SseOp::Extreme(which, l) => format!("x86_{}{}", which.name(), l.suffix()),
@@ -618,6 +701,10 @@ impl std::fmt::Display for VecOp {
             VecOp::Eq(l) => write!(f, "veq.{l:?}"),
             VecOp::Gt(l) => write!(f, "vgt.{l:?}"),
             VecOp::Extreme(which, l) => write!(f, "v{}.{l:?}", which.name()),
+            VecOp::Twice => write!(f, "vtwice"),
+            VecOp::Join => write!(f, "vjoin"),
+            VecOp::LowHalf => write!(f, "vlow"),
+            VecOp::HighHalf => write!(f, "vhigh"),
             VecOp::AndNot => write!(f, "vandnot"),
             VecOp::SplatFloat(l) => write!(f, "vsplat.{l:?}"),
             VecOp::Float(op, l) => write!(f, "v{}.{l:?}", op.name()),

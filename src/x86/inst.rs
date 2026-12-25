@@ -823,6 +823,63 @@ pub enum MachInst {
         dst: Operand,
         bits: u128,
     },
+    /// `op dst, a, b` on 32-byte vectors, each half as [`MachInst::SseRR`] does it.
+    YmmRR {
+        op: SseBinary,
+        dst: Operand,
+        a: Operand,
+        b: Operand,
+    },
+    /// [`MachInst::SseShiftI`] on 32-byte vectors.
+    YmmShiftI {
+        op: SseShift,
+        lanes: Lanes,
+        dst: Operand,
+        src: Operand,
+        imm: u8,
+    },
+    /// [`MachInst::Pshufd`] of each half.
+    YmmPshufd {
+        dst: Operand,
+        src: Operand,
+        imm: u8,
+    },
+    /// `vcvtdq2ps ymm, ymm`.
+    YmmIntsToFloats {
+        dst: Operand,
+        src: Operand,
+    },
+    YmmLoad {
+        dst: Operand,
+        addr: Addr,
+    },
+    YmmStore {
+        addr: Addr,
+        src: Operand,
+    },
+    /// The lower half: `vmovdqa xmm, xmm`.
+    YmmLow {
+        dst: Operand,
+        src: Operand,
+    },
+    /// The upper half: `vextracti128 xmm, ymm, 1`.
+    YmmHigh {
+        dst: Operand,
+        src: Operand,
+    },
+    /// A vector of two halves: `vinserti128 ymm, low, high, 1`.
+    YmmJoin {
+        dst: Operand,
+        low: Operand,
+        high: Operand,
+    },
+    /// `vbroadcasti128 ymm, [rip + vconst_symbol(bits)]`.
+    YmmTwiceConst {
+        dst: Operand,
+        bits: u128,
+    },
+    /// `vzeroupper`. The upper halves cost every older-encoded instruction after them a wait.
+    ZeroUpper,
     /// `movdqu` -- a whole XMM register to or from memory or another register.
     MovdquRR {
         dst: Operand,
@@ -1025,6 +1082,7 @@ impl MachInst {
             | MachInst::MovsdRM { addr, .. }
             | MachInst::FloatRM { addr, .. }
             | MachInst::MovdquRM { addr, .. }
+            | MachInst::YmmLoad { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
             | MachInst::LockAluMR { addr, .. }
@@ -1045,6 +1103,7 @@ impl MachInst {
             | MachInst::AluMI { addr, .. }
             | MachInst::MovsdMR { addr, .. }
             | MachInst::MovdquMR { addr, .. }
+            | MachInst::YmmStore { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
             | MachInst::LockAluMR { addr, .. }
@@ -1076,6 +1135,8 @@ impl MachInst {
             | MachInst::FloatRM { addr, .. }
             | MachInst::MovdquRM { addr, .. }
             | MachInst::MovdquMR { addr, .. }
+            | MachInst::YmmLoad { addr, .. }
+            | MachInst::YmmStore { addr, .. }
             | MachInst::Xchg { addr, .. }
             | MachInst::LockXadd { addr, .. }
             | MachInst::LockAluMR { addr, .. }
@@ -1185,6 +1246,17 @@ impl MachInst {
             MachInst::MovdquRR { dst, .. } => collect(&[dst]),
             MachInst::MovapsRR { dst, .. } => collect(&[dst]),
             MachInst::PxorRR { dst, .. } => collect(&[dst]),
+            MachInst::YmmRR { dst, .. }
+            | MachInst::YmmShiftI { dst, .. }
+            | MachInst::YmmPshufd { dst, .. }
+            | MachInst::YmmIntsToFloats { dst, .. }
+            | MachInst::YmmLoad { dst, .. }
+            | MachInst::YmmLow { dst, .. }
+            | MachInst::YmmHigh { dst, .. }
+            | MachInst::YmmJoin { dst, .. }
+            | MachInst::YmmTwiceConst { dst, .. } => collect(&[dst]),
+            // The lower halves stay, and nothing reads an upper one after it.
+            MachInst::YmmStore { .. } | MachInst::ZeroUpper => Vec::new(),
             MachInst::SseRR { dst, .. }
             | MachInst::SseShiftI { dst, .. }
             | MachInst::Pshufd { dst, .. }
@@ -1360,6 +1432,20 @@ impl MachInst {
             MachInst::MovdquRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovapsRR { dst: _, src } => collect(&[src]),
             MachInst::PxorRR { dst, src } => collect(&[dst, src]),
+            MachInst::YmmRR { a, b, .. } => collect(&[a, b]),
+            MachInst::YmmJoin { low, high, .. } => collect(&[low, high]),
+            MachInst::YmmShiftI { src, .. }
+            | MachInst::YmmPshufd { src, .. }
+            | MachInst::YmmIntsToFloats { src, .. }
+            | MachInst::YmmLow { src, .. }
+            | MachInst::YmmHigh { src, .. } => collect(&[src]),
+            MachInst::YmmLoad { addr, .. } => addr_regs(addr),
+            MachInst::YmmStore { addr, src } => {
+                let mut regs = addr_regs(addr);
+                regs.extend(collect(&[src]));
+                regs
+            }
+            MachInst::YmmTwiceConst { .. } | MachInst::ZeroUpper => Vec::new(),
             MachInst::SseRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::SseShiftI { dst, .. } => collect(&[dst]),
             MachInst::Pshufd { src, .. }

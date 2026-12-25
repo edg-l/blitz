@@ -3,7 +3,7 @@
 use crate::ir::condcode::CondCode;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp, SymbolModel, TlsModel};
 use crate::ir::types::Type;
-use crate::ir::vector::{Lanes, SseOp};
+use crate::ir::vector::{FloatLanes, Lanes, SseOp};
 use crate::x86::abi::SCRATCH_GPR;
 use crate::x86::addr::Addr;
 use crate::x86::features::CpuFeatures;
@@ -25,6 +25,8 @@ pub(super) struct PlacedOp<'a> {
     pub dst: Option<Reg>,
     pub srcs: &'a [Option<Reg>],
     pub cpu: CpuFeatures,
+    /// Whether the result is a `V256`.
+    pub is_ymm: bool,
 }
 
 fn mov(size: OpSize, dst: Reg, src: Reg) -> MachInst {
@@ -269,6 +271,7 @@ impl PlacedOp<'_> {
             }
             MachOp::X86Bitcast { from, to } => self.bitcast(from, to),
 
+            MachOp::X86Sse(sse) if self.is_ymm => self.ymm(sse),
             MachOp::X86Sse(sse) => self.sse(sse),
 
             MachOp::X86Addsd => self.float(double, |dst, src| MachInst::AddsdRR { dst, src }),
@@ -626,7 +629,63 @@ impl PlacedOp<'_> {
         Ok(insts)
     }
 
+    /// An instruction whose result is 32 bytes wide. None of them overwrites an operand.
+    fn ymm(&self, sse: &SseOp) -> Lowered {
+        let dst = Operand::Reg(self.dst()?);
+        let src = |i| self.src(i).map(Operand::Reg);
+        let shift = |op, lanes, imm| {
+            Ok(MachInst::YmmShiftI {
+                op,
+                lanes,
+                dst: Operand::Reg(self.dst()?),
+                src: src(0)?,
+                imm,
+            })
+        };
+        let inst = match *sse {
+            SseOp::PsllI(lanes, imm) => shift(SseShift::Left, lanes, imm),
+            SseOp::PsrlI(lanes, imm) => shift(SseShift::RightLogical, lanes, imm),
+            SseOp::PsraI(lanes, imm) => shift(SseShift::RightArith, lanes, imm),
+            SseOp::TwiceConst(0) => Ok(MachInst::PxorRR {
+                dst: dst.clone(),
+                src: dst,
+            }),
+            SseOp::TwiceConst(bits) => Ok(MachInst::YmmTwiceConst { dst, bits }),
+            SseOp::Twice => Ok(MachInst::YmmJoin {
+                dst,
+                low: src(0)?,
+                high: src(0)?,
+            }),
+            SseOp::Join => Ok(MachInst::YmmJoin {
+                dst,
+                low: src(0)?,
+                high: src(1)?,
+            }),
+            SseOp::Pshufd(imm) => Ok(MachInst::YmmPshufd {
+                dst,
+                src: src(0)?,
+                imm,
+            }),
+            SseOp::IntsToFloats(FloatLanes::F32x4) => {
+                Ok(MachInst::YmmIntsToFloats { dst, src: src(0)? })
+            }
+            ref other => match two_operand(other) {
+                Some(op) => Ok(MachInst::YmmRR {
+                    op,
+                    dst,
+                    a: src(0)?,
+                    b: src(1)?,
+                }),
+                None => Err(format!("{} has no form of 32 bytes", other.name())),
+            },
+        };
+        inst.map(|inst| vec![inst])
+    }
+
     fn sse(&self, sse: &SseOp) -> Lowered {
+        if let Some(op) = two_operand(sse) {
+            return self.sse_binary(op);
+        }
         let shift = |op, lanes, imm| {
             let (dst, src) = (self.dst()?, self.src(0)?);
             let mut insts = Vec::new();
@@ -644,26 +703,6 @@ impl PlacedOp<'_> {
         let dst = Operand::Reg(self.dst()?);
         let src = || self.src(0).map(Operand::Reg);
         let inst = match *sse {
-            SseOp::Padd(l) => return self.sse_binary(SseBinary::Padd(l)),
-            SseOp::Psub(l) => return self.sse_binary(SseBinary::Psub(l)),
-            SseOp::Pmulld => return self.sse_binary(SseBinary::Pmulld),
-            SseOp::Extreme(which, l) => return self.sse_binary(SseBinary::Extreme(which, l)),
-            SseOp::Pmullw => return self.sse_binary(SseBinary::Pmullw),
-            SseOp::Pand => return self.sse_binary(SseBinary::Pand),
-            SseOp::Por => return self.sse_binary(SseBinary::Por),
-            SseOp::Pxor => return self.sse_binary(SseBinary::Pxor),
-            SseOp::Psadbw => return self.sse_binary(SseBinary::Psadbw),
-            SseOp::Pmaddwd => return self.sse_binary(SseBinary::Pmaddwd),
-            SseOp::Pmuludq => return self.sse_binary(SseBinary::Pmuludq),
-            SseOp::Pandn => return self.sse_binary(SseBinary::Pandn),
-            SseOp::Pcmpeq(l) => return self.sse_binary(SseBinary::Pcmpeq(l)),
-            SseOp::Pcmpgt(l) => return self.sse_binary(SseBinary::Pcmpgt(l)),
-            SseOp::Punpckl(l) => return self.sse_binary(SseBinary::Punpckl(l)),
-            SseOp::Punpckh(l) => return self.sse_binary(SseBinary::Punpckh(l)),
-            SseOp::Pack(l) => return self.sse_binary(SseBinary::Pack(l)),
-            SseOp::Shufps(imm) => return self.sse_binary(SseBinary::Shufps(imm)),
-            SseOp::Float(op, l) => return self.sse_binary(SseBinary::Float(op, l)),
-            SseOp::FloatCmp(cmp, l) => return self.sse_binary(SseBinary::FloatCmp(cmp, l)),
             SseOp::PsllI(lanes, imm) => return shift(SseShift::Left, lanes, imm),
             SseOp::PsrlI(lanes, imm) => return shift(SseShift::RightLogical, lanes, imm),
             SseOp::PsraI(lanes, imm) => return shift(SseShift::RightArith, lanes, imm),
@@ -684,8 +723,12 @@ impl PlacedOp<'_> {
             },
             SseOp::FromGpr(Lanes::I64x2) => MachInst::MovqToXmm { dst, src: src()? },
             SseOp::FromGpr(_) => MachInst::MovdToXmm { dst, src: src()? },
+            SseOp::LowHalf if src()? == dst => return Ok(Vec::new()),
+            SseOp::LowHalf => MachInst::YmmLow { dst, src: src()? },
+            SseOp::HighHalf => MachInst::YmmHigh { dst, src: src()? },
             SseOp::ToGpr(Lanes::I64x2) => MachInst::MovqFromXmm { dst, src: src()? },
             SseOp::ToGpr(_) => MachInst::MovdFromXmm { dst, src: src()? },
+            ref other => return Err(format!("{} has no form of 16 bytes", other.name())),
         };
         Ok(vec![inst])
     }
@@ -712,6 +755,33 @@ impl PlacedOp<'_> {
         });
         Ok(insts)
     }
+}
+
+/// The instruction on two vector registers `sse` is, if it is one.
+fn two_operand(sse: &SseOp) -> Option<SseBinary> {
+    Some(match *sse {
+        SseOp::Padd(l) => SseBinary::Padd(l),
+        SseOp::Psub(l) => SseBinary::Psub(l),
+        SseOp::Pmulld => SseBinary::Pmulld,
+        SseOp::Extreme(which, l) => SseBinary::Extreme(which, l),
+        SseOp::Pmullw => SseBinary::Pmullw,
+        SseOp::Pand => SseBinary::Pand,
+        SseOp::Por => SseBinary::Por,
+        SseOp::Pxor => SseBinary::Pxor,
+        SseOp::Psadbw => SseBinary::Psadbw,
+        SseOp::Pmaddwd => SseBinary::Pmaddwd,
+        SseOp::Pmuludq => SseBinary::Pmuludq,
+        SseOp::Pandn => SseBinary::Pandn,
+        SseOp::Pcmpeq(l) => SseBinary::Pcmpeq(l),
+        SseOp::Pcmpgt(l) => SseBinary::Pcmpgt(l),
+        SseOp::Punpckl(l) => SseBinary::Punpckl(l),
+        SseOp::Punpckh(l) => SseBinary::Punpckh(l),
+        SseOp::Pack(l) => SseBinary::Pack(l),
+        SseOp::Shufps(imm) => SseBinary::Shufps(imm),
+        SseOp::Float(op, l) => SseBinary::Float(op, l),
+        SseOp::FloatCmp(cmp, l) => SseBinary::FloatCmp(cmp, l),
+        _ => return None,
+    })
 }
 
 /// The address of a thread-local variable. None of this writes a flag, since the address can
@@ -762,6 +832,7 @@ mod tests {
             dst: Some(dst),
             srcs: &srcs.map(Some),
             cpu: CpuFeatures::BASELINE,
+            is_ymm: false,
         }
         .lower()
         .unwrap()
@@ -836,6 +907,7 @@ mod tests {
             dst: Some(Reg::XMM1),
             srcs: &[Some(Reg::XMM0), Some(Reg::XMM1)],
             cpu: CpuFeatures::BASELINE,
+            is_ymm: false,
         }
         .lower();
         assert!(refused.is_err());

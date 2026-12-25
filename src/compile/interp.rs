@@ -80,6 +80,8 @@ enum Value {
     F32(u32),
     F64(u64),
     Vec(u128),
+    /// The lower and the upper half of a `V256`.
+    Halves([u128; 2]),
     /// One entry per form of the comparison that sets different flags.
     Flags(Vec<Flags>),
     Pair(Box<Value>, Box<Value>),
@@ -271,6 +273,7 @@ fn show(v: &Value) -> String {
         Value::F32(x) => format!("{:?}", f32::from_bits(*x)),
         Value::F64(x) => format!("{:?}", f64::from_bits(*x)),
         Value::Vec(x) => format!("{x:#034x}"),
+        Value::Halves([low, high]) => format!("{high:#034x}:{low:#034x}"),
         other => format!("{other:?}"),
     }
 }
@@ -359,6 +362,7 @@ fn edge_value(h: u64, ty: &Type) -> Value {
         Type::F32 => Value::F32(((edge(h, 32) as i32) as f32).to_bits()),
         Type::F64 => Value::F64((edge(h, 32) as i32 as f64).to_bits()),
         Type::V128 => Value::Vec(((h as u128) << 64) | digest(&h) as u128),
+        Type::V256 => Value::Halves([u128::from(h), !u128::from(h)]),
         _ => Value::Int(edge(h, ty.bit_width())),
     }
 }
@@ -628,16 +632,27 @@ impl<'a> Run<'a> {
                     } => {
                         let at = self.address(addr.class(), ty)?;
                         let bytes = ty.byte_size().expect("a loaded type has a size") as u64;
-                        let raw = (0..bytes)
-                            .fold(0u128, |acc, i| acc | (self.byte(at + i) as u128) << (8 * i));
-                        self.define(result.class(), from_bits(raw, ty));
+                        let raw = |from: u64, bytes: u64| {
+                            (0..bytes).fold(0u128, |acc, i| {
+                                acc | (self.byte(at + from + i) as u128) << (8 * i)
+                            })
+                        };
+                        let value = match ty {
+                            Type::V256 => Value::Halves([raw(0, 16), raw(16, 16)]),
+                            _ => from_bits(raw(0, bytes), ty),
+                        };
+                        self.define(result.class(), value);
                     }
                     EffectfulOp::Store { addr, val, ty, .. } => {
                         let at = self.address(addr.class(), ty)?;
                         let v = self.need(val.class(), "a stored value")?;
-                        let bits = to_bits(&v);
+                        let halves = match v {
+                            Value::Halves(halves) => halves,
+                            _ => [to_bits(&v), 0],
+                        };
                         for i in 0..ty.byte_size().expect("a stored type has a size") as u64 {
-                            self.write(at + i, (bits >> (8 * i)) as u8);
+                            let half = halves[(i / 16) as usize];
+                            self.write(at + i, (half >> (8 * (i % 16))) as u8);
                         }
                         self.forget();
                     }
@@ -1269,6 +1284,7 @@ fn to_bits(v: &Value) -> u128 {
         Value::Int(x) | Value::F64(x) => *x as u128,
         Value::F32(x) => *x as u128,
         Value::Vec(x) => *x,
+        Value::Halves(_) => unreachable!("a V256 has more than 128 bits"),
         Value::Flags(_) | Value::Pair(..) | Value::Poison => 0,
     }
 }
@@ -1834,7 +1850,29 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
     }
 }
 
+/// `f` of the lower halves of `args` and of the upper ones, where they have halves.
+fn by_halves(args: &[Value], f: impl Fn(&[Value]) -> Option<Value>) -> Option<Value> {
+    let half = |i: usize| {
+        let halves = args.iter().map(|a| match a {
+            Value::Halves(halves) => Some(Value::Vec(halves[i])),
+            _ => None,
+        });
+        vector(&[f(&halves.collect::<Option<Vec<_>>>()?)?], 0)
+    };
+    Some(Value::Halves([half(0)?, half(1)?]))
+}
+
+fn halves(args: &[Value]) -> Option<[u128; 2]> {
+    match args {
+        [Value::Halves(halves)] => Some(*halves),
+        _ => None,
+    }
+}
+
 fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
+    if op.is_by_halves() && matches!(args.first(), Some(Value::Halves(_))) {
+        return by_halves(args, |args| lanewise(op, args));
+    }
     let two = || Some((vector(args, 0)?, vector(args, 1)?));
     let deal = |l: Lanes, from: usize| {
         let (a, b) = two()?;
@@ -1843,6 +1881,10 @@ fn lanewise(op: &VecOp, args: &[Value]) -> Option<Value> {
     };
     match op {
         VecOp::Const(bits) => Some(Value::Vec(*bits)),
+        VecOp::Twice => Some(Value::Halves([vector(args, 0)?; 2])),
+        VecOp::Join => two().map(|(a, b)| Value::Halves([a, b])),
+        VecOp::LowHalf => Some(Value::Vec(halves(args)?[0])),
+        VecOp::HighHalf => Some(Value::Vec(halves(args)?[1])),
         VecOp::Splat(l) => Some(Value::Vec(l.splat_bits(int(args, 0)? as i64))),
         VecOp::Insert0(l) => {
             let lane = u128::MAX >> (128 - l.lane_bits());
@@ -2050,9 +2092,18 @@ fn extreme(a: u128, b: u128, lanes: Lanes, which: IntExtreme) -> Value {
 }
 
 fn packed(op: &SseOp, args: &[Value], ty: &Type) -> Option<Value> {
+    let takes_halves = matches!(op, SseOp::LowHalf | SseOp::HighHalf);
+    if !takes_halves && matches!(args.first(), Some(Value::Halves(_))) {
+        return by_halves(args, |args| packed(op, args, &Type::V128));
+    }
     let two = || Some((vector(args, 0)?, vector(args, 1)?));
     match op {
         SseOp::Const(bits) => Some(Value::Vec(*bits)),
+        SseOp::TwiceConst(bits) => Some(Value::Halves([*bits; 2])),
+        SseOp::Twice => Some(Value::Halves([vector(args, 0)?; 2])),
+        SseOp::Join => two().map(|(a, b)| Value::Halves([a, b])),
+        SseOp::LowHalf => Some(Value::Vec(halves(args)?[0])),
+        SseOp::HighHalf => Some(Value::Vec(halves(args)?[1])),
         SseOp::Padd(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_add)),
         SseOp::Psub(l) => two().map(|(a, b)| pairwise(a, b, *l, u64::wrapping_sub)),
         SseOp::Pmulld => two().map(|(a, b)| pairwise(a, b, Lanes::I32x4, u64::wrapping_mul)),

@@ -111,7 +111,7 @@ impl MachOp {
             MachOp::X86Bitcast { from, to } => (from.reg_class(), to.reg_class()),
             MachOp::X86Sse(op) => {
                 let operands = if op.reads_gpr() { GPR } else { XMM };
-                (operands, op.result_type().reg_class())
+                (operands, op.result_type(None).reg_class())
             }
         }
     }

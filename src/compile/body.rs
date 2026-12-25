@@ -21,6 +21,7 @@ use crate::ir::call_conv::CallConv;
 use crate::ir::function::{Function, Linkage, Placement};
 use crate::ir::op::{MachOp, Op, XorTable};
 use crate::ir::source::{Line, LocalVariable};
+use crate::ir::types::Type;
 use crate::regalloc::SlotAllocator;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_regs};
@@ -51,6 +52,8 @@ pub(super) struct Body<'a> {
     items: Vec<Vec<BlockItem>>,
     /// The body block each rotated loop's header now falls into, by label.
     rotated_headers: BTreeMap<LabelId, LabelId>,
+    /// Whether a vector register holds 32 bytes anywhere.
+    has_ymm: bool,
 }
 
 /// The body as one instruction list.
@@ -78,6 +81,7 @@ impl<'a> Body<'a> {
             layout_order,
             items: lowered.items,
             rotated_headers: BTreeMap::new(),
+            has_ymm: ctx.st.vreg_types.values().any(|ty| *ty == Type::V256),
         };
         let func = body.func;
         thread_branches(&mut body.items, func, layout_order);
@@ -220,7 +224,7 @@ impl<'a> Body<'a> {
             &flat.insts,
             &flat.labels,
             &self.loop_spans(&flat),
-            encoded_size(&prologue(self.frame)),
+            encoded_size(&prologue(self.frame), self.has_ymm),
             &|inst| self.inst_size(inst),
         );
         self.insert_pads(&pads);
@@ -303,8 +307,24 @@ impl<'a> Body<'a> {
     /// Measured by the function that encodes it, so no instruction can come out
     /// longer than relaxation was told and leave a short jump out of range.
     fn inst_size(&self, inst: &MachInst) -> usize {
-        let left = teardown_before(inst, self.frame);
-        encoded_size(&left) + encoded_size(slice::from_ref(as_encoded(inst, self.frame)))
+        let encoded = slice::from_ref(as_encoded(inst, self.frame));
+        encoded_size(&self.put_before(inst), self.has_ymm) + encoded_size(encoded, self.has_ymm)
+    }
+
+    /// What goes in front of `inst` on its way out: the teardown of the frame, and what
+    /// clears the upper halves for code that may be encoded the older way.
+    fn put_before(&self, inst: &MachInst) -> Vec<MachInst> {
+        let leaves = matches!(
+            inst,
+            MachInst::Ret
+                | MachInst::CallDirect { .. }
+                | MachInst::CallIndirect { .. }
+                | MachInst::TailCallDirect { .. }
+                | MachInst::TailCallIndirect { .. }
+        );
+        let clear = (self.has_ymm && leaves).then_some(MachInst::ZeroUpper);
+        let teardown = teardown_before(inst, self.frame);
+        clear.into_iter().chain(teardown).collect()
     }
 
     /// Encodes the function into an object of its own.
@@ -323,6 +343,7 @@ impl<'a> Body<'a> {
         );
 
         let mut encoder = Encoder::new();
+        encoder.has_ymm = self.has_ymm;
         let mut unwind = UnwindRecorder::new(self.func.conv);
         for inst in prologue(self.frame) {
             encoder.encode_inst(&inst);
@@ -349,7 +370,7 @@ impl<'a> Body<'a> {
                     BlockItem::Inst(inst, _) => {
                         push_row(&mut rows, encoder.buf.len(), places[idx]);
                         debug_assert_eq!(*inst, insts[idx]);
-                        for torn_down in teardown_before(inst, self.frame) {
+                        for torn_down in self.put_before(inst) {
                             encoder.encode_inst(&torn_down);
                             unwind.body(&torn_down, encoder.buf.len());
                         }
@@ -514,8 +535,9 @@ impl<'a> Body<'a> {
 }
 
 /// The bytes `insts` take, with every jump in its long form.
-fn encoded_size(insts: &[MachInst]) -> usize {
+fn encoded_size(insts: &[MachInst], has_ymm: bool) -> usize {
     let mut scratch = Encoder::new();
+    scratch.has_ymm = has_ymm;
     for inst in insts {
         scratch.encode_inst(inst);
     }
@@ -552,7 +574,9 @@ fn vector_constants(insts: &[MachInst]) -> Vec<GlobalInfo> {
     let bits: BTreeSet<u128> = insts
         .iter()
         .filter_map(|inst| match inst {
-            MachInst::MovdquConst { bits, .. } => Some(*bits),
+            MachInst::MovdquConst { bits, .. } | MachInst::YmmTwiceConst { bits, .. } => {
+                Some(*bits)
+            }
             _ => None,
         })
         .collect();

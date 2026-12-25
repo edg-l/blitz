@@ -10,8 +10,8 @@ use crate::egraph::egraph::EGraph;
 use crate::ir::op::ClassId;
 use crate::ir::types::Type;
 
-/// The width of the widest access, a `V128`.
-const WIDEST: i64 = 16;
+/// The width of the widest access, a `V256`.
+const WIDEST: i64 = 32;
 
 /// Where an access is, as far as that is known.
 #[derive(Clone, Debug)]
@@ -210,7 +210,7 @@ mod tests {
             }
         }
         let alias = AliasInfo::new();
-        let types = [Type::I8, Type::I32, Type::I64, Type::V128];
+        let types = [Type::I8, Type::I32, Type::I64, Type::V128, Type::V256];
         let all = || {
             addrs
                 .iter()

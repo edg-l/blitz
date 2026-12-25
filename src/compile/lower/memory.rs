@@ -18,6 +18,7 @@ pub(in crate::compile) fn load(ty: &Type, dst: Reg, addr: Addr) -> MachInst {
         Type::F32 => MachInst::MovssRM { dst, addr },
         Type::F64 => MachInst::MovsdRM { dst, addr },
         Type::V128 => MachInst::MovdquRM { dst, addr },
+        Type::V256 => MachInst::YmmLoad { dst, addr },
         Type::I8 => MachInst::MovzxBRM { dst, addr },
         Type::I16 => MachInst::MovzxWRM { dst, addr },
         _ => MachInst::MovRM {
@@ -35,6 +36,7 @@ pub(in crate::compile) fn store(ty: &Type, addr: Addr, src: Reg) -> MachInst {
         Type::F32 => MachInst::MovssMR { addr, src },
         Type::F64 => MachInst::MovsdMR { addr, src },
         Type::V128 => MachInst::MovdquMR { addr, src },
+        Type::V256 => MachInst::YmmStore { addr, src },
         _ => MachInst::MovMR {
             size: OpSize::from_int_type(ty),
             addr,
@@ -87,6 +89,10 @@ pub(in crate::compile) fn slot_store(
 ) -> MachInst {
     let addr = spill_addr(frame_layout, slot as i32);
     match slot_move_kind(slots, slot, src) {
+        SlotMove::WideVector => MachInst::YmmStore {
+            addr,
+            src: Operand::Reg(src),
+        },
         SlotMove::Vector => MachInst::MovdquMR {
             addr,
             src: Operand::Reg(src),
@@ -112,6 +118,10 @@ pub(in crate::compile) fn slot_load(
 ) -> MachInst {
     let addr = spill_addr(frame_layout, slot as i32);
     match slot_move_kind(slots, slot, dst) {
+        SlotMove::WideVector => MachInst::YmmLoad {
+            dst: Operand::Reg(dst),
+            addr,
+        },
         SlotMove::Vector => MachInst::MovdquRM {
             dst: Operand::Reg(dst),
             addr,
@@ -132,6 +142,7 @@ enum SlotMove {
     Gpr,
     Xmm,
     Vector,
+    WideVector,
 }
 
 fn slot_move_kind(slots: &SlotAllocator, slot: u32, reg: Reg) -> SlotMove {
@@ -143,6 +154,7 @@ fn slot_move_kind(slots: &SlotAllocator, slot: u32, reg: Reg) -> SlotMove {
         slots.bytes(slot),
     );
     match (reg.is_xmm(), wide) {
+        (true, true) if slots.bytes(slot) == Some(32) => SlotMove::WideVector,
         (true, true) => SlotMove::Vector,
         (true, false) => SlotMove::Xmm,
         (false, _) => SlotMove::Gpr,

@@ -561,7 +561,7 @@ fn latency(op: &Op) -> u32 {
         | PureOp::BlockParam(..)
         | PureOp::Proj0
         | PureOp::Proj1
-        | PureOp::Vec(VecOp::Const(_)) => 0,
+        | PureOp::Vec(VecOp::Const(_) | VecOp::Twice | VecOp::LowHalf) => 0,
         PureOp::Mul | PureOp::BitScan(_) | PureOp::CountOnes => 3,
         PureOp::UDiv | PureOp::SDiv | PureOp::URem | PureOp::SRem | PureOp::Fdiv => 12,
         PureOp::Fsqrt => 20,

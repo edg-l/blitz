@@ -270,7 +270,7 @@ pub fn classify(ty: &Type) -> Result<AbiClass, String> {
     match ty {
         Type::I8 | Type::I16 | Type::I32 | Type::I64 => Ok(AbiClass::Integer),
         Type::F32 | Type::F64 => Ok(AbiClass::Sse),
-        Type::V128 => Err("a 128-bit vector cannot be passed or returned by value".into()),
+        Type::V128 | Type::V256 => Err("a vector cannot be passed or returned by value".into()),
         Type::Flags => Err("a flags value cannot be passed or returned".into()),
         Type::Pair(..) => Err("a pair cannot be passed or returned as one value".into()),
     }

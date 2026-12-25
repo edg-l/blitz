@@ -284,7 +284,7 @@ impl CompileOptions {
             }
         }
         #[cfg(target_arch = "x86_64")]
-        for (salt, name) in ["popcnt", "lzcnt", "bmi", "bmi2", "sse4.1"]
+        for (salt, name) in ["popcnt", "lzcnt", "bmi", "bmi2", "sse4.1", "avx2"]
             .iter()
             .enumerate()
         {

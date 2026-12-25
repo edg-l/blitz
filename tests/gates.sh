@@ -115,7 +115,7 @@ fuzz_lane() {
         env JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh
     # The shapes with the operations that instructions past the baseline are chosen for.
     local shape
-    for shape in exact bits cond mask index; do
+    for shape in exact bits cond mask index float; do
         gate "fuzz-v3-$shape" 'grep "programs ("' -- \
             env BLITZ_CPU=x86-64-v3 JOBS="${lane_jobs:-$((2 * third))}" bash tests/fuzz/run_fuzz.sh 300 "$shape"
     done

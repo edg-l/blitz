@@ -13,6 +13,8 @@ pub struct CpuFeatures {
     pub bmi2: bool,
     /// `pmulld`, and the minimum and maximum of every integer lane up to 32 bits.
     pub sse41: bool,
+    /// Integer vectors of 32 bytes, with an operating system that keeps their registers.
+    pub avx2: bool,
 }
 
 impl CpuFeatures {
@@ -23,6 +25,7 @@ impl CpuFeatures {
         bmi1: false,
         bmi2: false,
         sse41: false,
+        avx2: false,
     };
     /// Level x86-64-v2 of the System V ABI (3.1.1).
     pub const V2: Self = Self {
@@ -37,6 +40,7 @@ impl CpuFeatures {
         bmi1: true,
         bmi2: true,
         sse41: true,
+        avx2: true,
     };
 
     /// What the processor this runs on has.
@@ -48,6 +52,7 @@ impl CpuFeatures {
             bmi1: is_x86_feature_detected!("bmi1"),
             bmi2: is_x86_feature_detected!("bmi2"),
             sse41: is_x86_feature_detected!("sse4.1"),
+            avx2: is_x86_feature_detected!("avx2"),
         }
     }
 
@@ -71,6 +76,7 @@ impl CpuFeatures {
             "bmi" => &mut self.bmi1,
             "bmi2" => &mut self.bmi2,
             "sse4.1" => &mut self.sse41,
+            "avx2" => &mut self.avx2,
             _ => return None,
         })
     }

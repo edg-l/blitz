@@ -28,7 +28,7 @@ fn usage() -> ! {
     );
     eprintln!("       [-O0] [-O1] [-fPIC] [-shared] [-mno-red-zone] [-mno-sse]");
     eprintln!(
-        "       [-march=x86-64|x86-64-v2|x86-64-v3|native] [-m[no-]popcnt|lzcnt|bmi|bmi2|sse4.1]"
+        "       [-march=x86-64|x86-64-v2|x86-64-v3|native] [-m[no-]popcnt|lzcnt|bmi|bmi2|sse4.1|avx2]"
     );
     eprintln!();
     eprintln!("Pass set: -O0 and -O1 configure it. To deviate while debugging, set");

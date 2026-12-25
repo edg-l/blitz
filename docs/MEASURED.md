@@ -1237,6 +1237,14 @@ The width pays in `branchy_filter` -45%, `bitscan` -45%, `particles` -42%, `arra
 `matmul_arg` -39.2%, `clamp` -33.9%, `branchy_filter` -19.9%. A minimum was a comparison, two `pxor` and a `pand`. The rule
 (`extreme` in `egraph/vector.rs`) reads it back from that choice, so the vectorizer does not ask what the processor has.
 
+**Vectors of 32 bytes in blitz** (`vectorize/ymm.rs`), as `x86-64-v3` with and without them, over the 30 kernels whose code
+changes: geomean -10.2%. `branchy_filter` -47.5%, `call_inlinable` -46.2%, `particles` -41.6%, `blend_pixels` -33.5%,
+`clamp` -23.2%, `min_max` -21.6%, `bitscan` -12.9%, `heat_grid` -12.1%, `array_stride` -8.4%, `sieve` -7.6%. The rest are
+within 5%.
+
+AVX2 does to each half of a register what SSE2 does to a whole one, shuffles included. So the 16-byte loop is widened as it
+is, one half per round, and the vectorizer did not have to learn a second width.
+
 ## A plan that does not colour, made again for fewer registers
 
 When the splitter had nothing left to do and the function still did not colour, it held back one register across calls, once, and

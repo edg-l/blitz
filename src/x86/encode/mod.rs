@@ -71,11 +71,15 @@ pub struct Encoder {
     labels: BTreeMap<LabelId, usize>,
     fixups: Vec<Fixup>,
     pub relocations: Vec<Reloc>,
+    /// Whether the function has 32-byte vectors. Every instruction on a vector register is
+    /// then VEX-encoded.
+    pub has_ymm: bool,
 }
 
 impl Encoder {
     pub fn new() -> Self {
         Self {
+            has_ymm: false,
             buf: Vec::new(),
             labels: BTreeMap::new(),
             fixups: Vec::new(),
@@ -597,6 +601,33 @@ impl Encoder {
             MachInst::IntsToFloats { dst, src, to } => {
                 self.encode_ints_to_floats(reg(dst), reg(src), *to);
             }
+            MachInst::YmmRR { op, dst, a, b } => {
+                self.encode_ymm_binary(*op, reg(dst), reg(a), reg(b));
+            }
+            MachInst::YmmShiftI {
+                op,
+                lanes,
+                dst,
+                src,
+                imm,
+            } => self.encode_ymm_shift_imm(*op, *lanes, reg(dst), reg(src), *imm),
+            MachInst::YmmPshufd { dst, src, imm } => {
+                self.encode_ymm_pshufd(reg(dst), reg(src), *imm);
+            }
+            MachInst::YmmIntsToFloats { dst, src } => {
+                self.encode_ymm_ints_to_floats(reg(dst), reg(src));
+            }
+            MachInst::YmmLoad { dst, addr } => self.encode_ymm_load(reg(dst), addr),
+            MachInst::YmmStore { addr, src } => self.encode_ymm_store(addr, reg(src)),
+            MachInst::YmmLow { dst, src } => self.encode_ymm_low(reg(dst), reg(src)),
+            MachInst::YmmHigh { dst, src } => self.encode_ymm_high(reg(dst), reg(src)),
+            MachInst::YmmJoin { dst, low, high } => {
+                self.encode_ymm_join(reg(dst), reg(low), reg(high));
+            }
+            MachInst::YmmTwiceConst { dst, bits } => {
+                self.encode_ymm_twice_rip(reg(dst), &crate::x86::inst::vconst_symbol(*bits));
+            }
+            MachInst::ZeroUpper => self.encode_zero_upper(),
             MachInst::Pshufd { dst, src, imm } => self.encode_pshufd(reg(dst), reg(src), *imm),
             MachInst::MovdToXmm { dst, src } => self.encode_movd_to_xmm(reg(dst), reg(src)),
             MachInst::MovdFromXmm { dst, src } => self.encode_movd_from_xmm(reg(dst), reg(src)),

@@ -122,6 +122,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
+use crate::ir::call_conv::CallConv;
 use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::function::Function;
@@ -147,6 +148,7 @@ mod repeat;
 mod splice;
 mod translate;
 mod widen;
+mod ymm;
 
 use flatten::{Body, Frame, Joins, body_of};
 use group::{Group, group_moves, groups_of};
@@ -530,6 +532,8 @@ struct Plan {
     vec_bound: VecBound,
     /// How many vectors a round of a loop in front does, and that loop's bound.
     in_front: Option<(i64, VecBound)>,
+    /// The same for a loop in front that has two vectors to a register ([`ymm`]).
+    in_ymm: Option<(i64, VecBound)>,
     /// Which groups a copy of the body finds loaded by the copy before it
     /// ([`repeat::shared_loads`]).
     shared: Vec<(usize, usize)>,
@@ -713,10 +717,22 @@ fn vectorize_loop(
     };
     let mut shared = repeat::shared_loads(&groups, &accesses, &iv, per_vector);
     shared.retain(|_| in_place > 1 || in_front(true).is_some());
-    let (shared, (checks, ranges)) = checks_on_entry(shared, |vectors| {
+    let in_ymm = keeps_ymm(func, egraph)
+        .then(|| ymm::vectors_a_round(vectors, ops))
+        .flatten()
+        .and_then(|per_round| {
+            let bound = counter.vector_bound(per_round * per_vector, over_reads);
+            Some((per_round, bound.ok()?))
+        });
+    let in_twos = !shared.is_empty() || in_ymm.is_some();
+    let (in_twos, (checks, ranges)) = checks_on_entry(in_twos, |vectors| {
         let window = vectors * per_vector;
         apart_over(&accesses, &counter, &iv, window, frame, egraph)
     })?;
+    if !in_twos {
+        shared.clear();
+    }
+    let in_ymm = in_ymm.filter(|_| in_twos);
     let in_front = in_front(!shared.is_empty());
     let stores = groups
         .iter()
@@ -742,6 +758,7 @@ fn vectorize_loop(
         loop_defined,
         vec_bound,
         in_front,
+        in_ymm,
         shared,
         checks,
         ranges,
@@ -799,21 +816,30 @@ fn vectorize_loop(
     ))
 }
 
-/// What has to hold on entry, as `apart` finds it for so many vectors, and which loads are
-/// `shared` then.
+/// What has to hold on entry, as `apart` finds it for so many vectors, and whether that is
+/// for two of them, as `in_twos` asks.
 ///
-/// A copy that takes a load from the one before needs the stores of both to miss it. Loops
-/// that cannot be asked that on entry share none.
+/// A copy that takes a load from the one before needs the stores of both to miss it, and two
+/// vectors in one register load before either stores. Loops that cannot be asked that on
+/// entry do neither.
 fn checks_on_entry(
-    shared: Vec<(usize, usize)>,
+    in_twos: bool,
     apart: impl Fn(i64) -> Result<Checks, String>,
-) -> Result<(Vec<(usize, usize)>, Checks), String> {
-    if !shared.is_empty()
-        && let Ok(checks) = apart(2)
-    {
-        return Ok((shared, checks));
+) -> Result<(bool, Checks), String> {
+    if in_twos && let Ok(checks) = apart(2) {
+        return Ok((true, checks));
     }
-    Ok((Vec::new(), apart(1)?))
+    Ok((false, apart(1)?))
+}
+
+/// Whether the function may have vectors of 32 bytes. In the Microsoft convention a call
+/// keeps the lower halves of some registers and not the upper ones.
+fn keeps_ymm(func: &Function, egraph: &EGraph) -> bool {
+    let is_sysv = |conv: CallConv| conv == CallConv::SysV;
+    let mut ops = func.blocks.iter().flat_map(|b| &b.ops);
+    egraph.features.avx2
+        && is_sysv(func.conv)
+        && ops.all(|op| !matches!(op, EffectfulOp::Call { conv, .. } if !is_sysv(*conv)))
 }
 
 /// What must not hold on entry for a vector loop to run.
@@ -900,6 +926,20 @@ fn several_a_round(
     in_place: i64,
 ) -> (Vec<BlockId>, i64) {
     let mut vec_headers = vec![spliced.header];
+    let test_against = |bound| WideTest {
+        counter: plan.counter.param_idx,
+        cc: plan.counter.vector_test(),
+        bound,
+    };
+    if let (Some((per_round, _)), Some(bound)) = (&plan.in_ymm, spliced.ymm_bound) {
+        let test = test_against(bound);
+        let round = (&test, *per_round);
+        if let Some(wide) = ymm::in_front(func, egraph, preheader_idx, plan, spliced, round) {
+            crate::trace::fired("vec-ymm");
+            vec_headers.push(wide);
+            return (vec_headers, *per_round);
+        }
+    }
     let mut copies = in_place;
     if copies > 1 {
         if repeat::repeat(func, egraph, spliced, copies).is_some() {
@@ -909,11 +949,7 @@ fn several_a_round(
         }
     }
     if let (Some((per_round, _)), Some(bound)) = (&plan.in_front, spliced.wide_bound) {
-        let test = WideTest {
-            counter: plan.counter.param_idx,
-            cc: plan.counter.vector_test(),
-            bound,
-        };
+        let test = test_against(bound);
         let wide = repeat::in_front(func, egraph, preheader_idx, spliced, &test, *per_round);
         if let Some(wide) = wide {
             crate::trace::fired("vec-repeat-runtime");

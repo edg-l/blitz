@@ -203,6 +203,7 @@ fn lower_value_op(
         dst: ctx.regs.reg(inst.dst),
         srcs: &srcs,
         cpu: ctx.st.opts.cpu,
+        is_ymm: *ty == Type::V256,
     }
     .lower()
     .map_err(|what| fail(&what))

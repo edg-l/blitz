@@ -252,7 +252,7 @@ the IR or a small program that shows it.
 |---|---|
 | **Platform** | x86-64 Linux, ELF object files. System V calling convention, and the Windows one per function |
 | **Types** | 8 to 64-bit integers, 128-bit sums and products in two registers, `f32`, `f64`; pointers are 64-bit integers; structs and tagged enums live in memory |
-| **Instructions** | x86-64 with SSE2, and `popcnt`, `lzcnt`, BMI1, BMI2 and some of SSE4.1 where `cpu` allows them; no AVX yet |
+| **Instructions** | x86-64 with SSE2, and `popcnt`, `lzcnt`, BMI1, BMI2, some of SSE4.1, and AVX2 in vectorized loops where `cpu` allows them |
 | **Memory** | Volatile and atomic accesses, fences, thread-local variables, stack space sized at run time |
 | **Low level** | Interrupt handlers, port access and other single instructions, inline machine code, sections and alignment per symbol, and code without a red zone or SSE for kernels |
 | **Debugging** | Unwind tables always; DWARF 5 source lines, functions, inlined calls and, in unoptimized code, variables, for a frontend that describes them |

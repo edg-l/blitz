@@ -77,6 +77,8 @@ pub(super) struct Spliced {
     pub(super) shared: Vec<(ClassId, ClassId)>,
     /// The bound of a loop doing [`Plan::in_front`] vectors a round.
     pub(super) wide_bound: Option<ClassId>,
+    /// The bound of one doing [`Plan::in_ymm`] vectors a round.
+    pub(super) ymm_bound: Option<ClassId>,
 }
 
 /// Put a vector loop between the preheader and the header.
@@ -156,6 +158,11 @@ pub(super) fn splice(
     let in_front = plan.in_front.as_ref();
     let wide_bound = in_front
         .map(|(_, wide)| bound_of(egraph, wide))
+        .transpose()?;
+    let ymm_bound = plan
+        .in_ymm
+        .as_ref()
+        .map(|(_, bound)| bound_of(egraph, bound))
         .transpose()?;
     // From the wide bound where that says as much, so that what the checks found does not
     // have to be kept for a second bound while the wide loop runs.
@@ -240,6 +247,7 @@ pub(super) fn splice(
         extremes,
         shared,
         wide_bound,
+        ymm_bound,
     })
 }
 

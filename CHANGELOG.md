@@ -8,6 +8,7 @@
   `shlx`, `shrx`, `sarx` and `rorx` are used. tinyc takes `-march=x86-64-v2`, `-v3` and `native`, and `-mpopcnt`, `-mlzcnt`, `-mbmi` and `-mbmi2`.
   `BLITZ_CPU` sets it for a whole test run.
 - With SSE4.1 (`x86-64-v2`, `-msse4.1`), vectorized loops use `pminsd`, `pmaxsd` and their kin, and `pmulld`.
+- With AVX2 (`x86-64-v3`, `-mavx2`), loops are done in vectors of 32 bytes, and `Type::V256` is a type.
 
 ### Changed
 

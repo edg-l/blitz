@@ -1114,10 +1114,11 @@ fn verify_spill_slots(
 
     // The eight-byte cells an access starting at `slot` covers, counted from `spill_lo`. A
     // slot is one, and a `V128` lives in two consecutive ones that `movdqu` reads or writes
-    // at once.
+    // at once, and a `V256` in four.
     let cells = |inst: &MachInst, slot: i32| -> std::ops::Range<usize> {
         let count = match inst {
             MachInst::MovdquRM { .. } | MachInst::MovdquMR { .. } => 2,
+            MachInst::YmmLoad { .. } | MachInst::YmmStore { .. } => 4,
             _ => 1,
         };
         let first = (slot - spill_lo) as usize;
@@ -1127,8 +1128,8 @@ fn verify_spill_slots(
         );
         first / 8..first / 8 + count
     };
-    // A `V128` in the last slot reaches one cell further.
-    let words = ((spill_hi - spill_lo) as usize / 8 + 1).div_ceil(64);
+    // A `V256` in the last slot reaches three cells further.
+    let words = ((spill_hi - spill_lo) as usize / 8 + 3).div_ceil(64);
     let write = |set: &mut [u64], cells: std::ops::Range<usize>| {
         for c in cells {
             set[c / 64] |= 1 << (c % 64);

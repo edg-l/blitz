@@ -20,6 +20,9 @@ pub enum Type {
     /// backend targets, and a 16-byte-aligned stack array is not something a C
     /// frontend can promise.
     V128,
+    /// Two [`Type::V128`] side by side in a YMM register, which takes AVX2. Its instructions
+    /// do to each half what those of a `V128` do.
+    V256,
     Pair(Box<Type>, Box<Type>),
 }
 
@@ -34,6 +37,7 @@ impl Type {
             Type::F32 => 32,
             Type::F64 => 64,
             Type::V128 => 128,
+            Type::V256 => 256,
             Type::Flags => panic!("bit_width() called on Flags type"),
             Type::Pair(_, _) => panic!("bit_width() called on Pair type"),
         }
@@ -59,7 +63,7 @@ impl Type {
     /// value half of every pair this backend builds.
     pub fn reg_class(&self) -> RegClass {
         match self {
-            Type::F32 | Type::F64 | Type::V128 => RegClass::XMM,
+            Type::F32 | Type::F64 | Type::V128 | Type::V256 => RegClass::XMM,
             Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Flags => RegClass::GPR,
             Type::Pair(first, _) => first.reg_class(),
         }
@@ -79,6 +83,7 @@ impl Type {
             Type::F32 => Some(4),
             Type::F64 => Some(8),
             Type::V128 => Some(16),
+            Type::V256 => Some(32),
             Type::Flags | Type::Pair(_, _) => None,
         }
     }

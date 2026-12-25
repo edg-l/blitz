@@ -1727,3 +1727,136 @@ fn push_from_memory() {
     assert_eq!(encoded(Reg::R11, 16), [0x41, 0xff, 0x73, 0x10]);
     assert_eq!(encoded(Reg::RSP, 8), [0xff, 0x74, 0x24, 0x08]);
 }
+
+/// The bytes `f` emits in a function with 32-byte vectors.
+fn with_ymm(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
+    let mut e = enc();
+    e.has_ymm = true;
+    f(&mut e);
+    e.buf
+}
+
+#[test]
+fn vectors_of_32_bytes_match_the_assembler() {
+    let reg = |n: usize| {
+        [
+            Reg::XMM1,
+            Reg::XMM2,
+            Reg::XMM3,
+            Reg::XMM9,
+            Reg::XMM10,
+            Reg::XMM12,
+        ][n]
+    };
+    let [x1, x2, x3, x9, x10, x12] = [0, 1, 2, 3, 4, 5].map(reg);
+    let least = SseBinary::Extreme(
+        IntExtreme {
+            is_max: false,
+            is_signed: true,
+        },
+        Lanes::I32x4,
+    );
+    let binary = |op, dst, a, b| with_ymm(|e| e.encode_ymm_binary(op, dst, a, b));
+    let single = FloatLanes::F32x4;
+    check(
+        &binary(SseBinary::Padd(Lanes::I32x4), x1, x9, x3),
+        &[0xC5, 0xB5, 0xFE, 0xCB],
+    );
+    check(
+        &binary(least, Reg::XMM8, x2, x12),
+        &[0xC4, 0x42, 0x6D, 0x39, 0xC4],
+    );
+    check(
+        &binary(SseBinary::Float(FloatOp::Mul, single), x1, x2, x3),
+        &[0xC5, 0xEC, 0x59, 0xCB],
+    );
+    check(
+        &binary(SseBinary::Shufps(0x88), x1, x2, x3),
+        &[0xC5, 0xEC, 0xC6, 0xCB, 0x88],
+    );
+    check(
+        &with_ymm(|e| e.encode_ymm_shift_imm(SseShift::Left, Lanes::I32x4, x9, x2, 5)),
+        &[0xC5, 0xB5, 0x72, 0xF2, 0x05],
+    );
+    check(
+        &with_ymm(|e| e.encode_ymm_pshufd(x1, x10, 0x1B)),
+        &[0xC4, 0xC1, 0x7D, 0x70, 0xCA, 0x1B],
+    );
+    check(
+        &with_ymm(|e| e.encode_ymm_ints_to_floats(x1, x2)),
+        &[0xC5, 0xFC, 0x5B, 0xCA],
+    );
+    let addr = Addr::new(Some(Reg::RDI), Some(Reg::R9), 4, 16);
+    check(
+        &with_ymm(|e| e.encode_ymm_load(x9, &addr)),
+        &[0xC4, 0x21, 0x7E, 0x6F, 0x4C, 0x8F, 0x10],
+    );
+    let addr = Addr::new(Some(Reg::RSI), None, 1, 0);
+    check(
+        &with_ymm(|e| e.encode_ymm_store(&addr, x3)),
+        &[0xC5, 0xFE, 0x7F, 0x1E],
+    );
+    check(
+        &with_ymm(|e| e.encode_ymm_join(x9, x2, Reg::XMM11)),
+        &[0xC4, 0x43, 0x6D, 0x38, 0xCB, 0x01],
+    );
+    check(
+        &with_ymm(|e| e.encode_ymm_high(x10, x3)),
+        &[0xC4, 0xC3, 0x7D, 0x39, 0xDA, 0x01],
+    );
+    check(&with_ymm(Encoder::encode_zero_upper), &[0xC5, 0xF8, 0x77]);
+}
+
+#[test]
+fn a_function_with_32_byte_vectors_has_no_older_encoding() {
+    let (x1, x2, x9, rax) = (Reg::XMM1, Reg::XMM2, Reg::XMM9, Reg::RAX);
+    let rdi = Addr::new(Some(Reg::RDI), None, 1, 0);
+    check(
+        &with_ymm(|e| e.encode_pxor_rr(x1, x2)),
+        &[0xC5, 0xF5, 0xEF, 0xCA],
+    );
+    check(
+        &with_ymm(|e| e.encode_movaps_rr(x9, x1)),
+        &[0xC5, 0x7C, 0x28, 0xC9],
+    );
+    check(
+        &with_ymm(|e| e.encode_addsd_rr(x1, x9)),
+        &[0xC4, 0xC1, 0x73, 0x58, 0xC9],
+    );
+    check(
+        &with_ymm(|e| e.encode_movsd_rm(x1, &rdi)),
+        &[0xC5, 0xFB, 0x10, 0x0F],
+    );
+    check(
+        &with_ymm(|e| e.encode_float_rm(FloatOp::Add, false, x1, &rdi)),
+        &[0xC5, 0xF2, 0x58, 0x0F],
+    );
+    check(
+        &with_ymm(|e| e.encode_cvtsi2sd_rr(OpSize::S64, x1, rax)),
+        &[0xC4, 0xE1, 0xF3, 0x2A, 0xC8],
+    );
+    check(
+        &with_ymm(|e| e.encode_cvttsd2si_rr(rax, x9)),
+        &[0xC4, 0xC1, 0xFB, 0x2C, 0xC1],
+    );
+    check(
+        &with_ymm(|e| e.encode_movq_to_xmm(x9, rax)),
+        &[0xC4, 0x61, 0xF9, 0x6E, 0xC8],
+    );
+    check(
+        &with_ymm(|e| e.encode_movq_from_xmm(rax, x9)),
+        &[0xC4, 0x61, 0xF9, 0x7E, 0xC8],
+    );
+    check(
+        &with_ymm(|e| e.encode_ucomiss_rr(x1, x2)),
+        &[0xC5, 0xF8, 0x2E, 0xCA],
+    );
+    check(
+        &with_ymm(|e| e.encode_sse_binary(SseBinary::Padd(Lanes::I32x4), x1, x9)),
+        &[0xC4, 0xC1, 0x71, 0xFE, 0xC9],
+    );
+    check(
+        &with_ymm(|e| e.encode_sse_shift_imm(SseShift::Left, Lanes::I32x4, x9, 5)),
+        &[0xC4, 0xC1, 0x31, 0x72, 0xF1, 0x05],
+    );
+}

@@ -1020,7 +1020,7 @@ impl Op {
             self,
             Op::Pure(PureOp::Iconst(_, _))
                 | Op::Pure(PureOp::Fconst(_, _))
-                | Op::Mach(MachOp::X86Sse(SseOp::Const(_)))
+                | Op::Mach(MachOp::X86Sse(SseOp::Const(_) | SseOp::TwiceConst(_)))
                 | Op::Pseudo(PseudoOp::StackAddr(_))
                 | Op::Pseudo(PseudoOp::GlobalAddr(..))
                 | Op::Pseudo(PseudoOp::ThreadLocalAddr(..))

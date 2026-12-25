@@ -233,7 +233,7 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
     match op {
         MachOp::X86Sse(sse) => {
             operands.count(sse.arity());
-            sse.result_type()
+            sse.result_type(operands.types.first())
         }
         MachOp::X86Lookup(table) => {
             operands.all::<2>(&Type::I64);

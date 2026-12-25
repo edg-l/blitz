@@ -13,6 +13,7 @@ use smallvec::smallvec;
 use crate::egraph::egraph::{EGraph, NodeSnap};
 use crate::egraph::rewrite::{Equivalents, NodeRule};
 use crate::ir::op::{ClassId, MachOp, Op, PureOp};
+use crate::ir::types::Type;
 use crate::ir::vector::{FloatLanes, IntExtreme, Lanes, SseOp, VecOp};
 
 /// The pure-level equalities, run with the other algebraic families.
@@ -36,25 +37,32 @@ fn sse_node(egraph: &mut EGraph, op: SseOp, children: &[ClassId]) -> ClassId {
     egraph.add_op(MachOp::X86Sse(op), children)
 }
 
+/// The constant with `bits` in every 16 bytes, as wide as `like`.
+fn const_like(egraph: &mut EGraph, like: ClassId, bits: u128) -> ClassId {
+    let half = vec_node(egraph, VecOp::Const(bits), &[]);
+    let like = egraph.find_immutable(like);
+    if egraph.class(like).ty == Type::V256 {
+        vec_node(egraph, VecOp::Twice, &[half])
+    } else {
+        half
+    }
+}
+
 /// The one value every lane of `class` holds, if it is a constant whose lanes
 /// (as `lanes` divides it) are all equal.
 fn uniform_lane(egraph: &EGraph, class: ClassId, lanes: Lanes) -> Option<u64> {
-    let class = egraph.find_immutable(class);
-    egraph.class(class).nodes.iter().find_map(|n| match n.op {
-        Op::Pure(PureOp::Vec(VecOp::Const(bits))) => {
-            let mask = (1u128 << lanes.lane_bits()) - 1;
-            let lane = bits & mask;
-            (lanes.splat_bits(lane as i64) == bits).then_some(lane as u64)
-        }
-        _ => None,
-    })
+    let bits = const_bits(egraph, class)?;
+    let mask = (1u128 << lanes.lane_bits()) - 1;
+    let lane = bits & mask;
+    (lanes.splat_bits(lane as i64) == bits).then_some(lane as u64)
 }
 
-/// The constant a class holds, if it holds one.
+/// The constant a class holds, if it holds one: of a `V256`, that of both halves.
 fn const_bits(egraph: &EGraph, class: ClassId) -> Option<u128> {
     let class = egraph.find_immutable(class);
     egraph.class(class).nodes.iter().find_map(|n| match n.op {
         Op::Pure(PureOp::Vec(VecOp::Const(bits))) => Some(bits),
+        Op::Pure(PureOp::Vec(VecOp::Twice)) => const_bits(egraph, n.children[0]),
         _ => None,
     })
 }
@@ -83,7 +91,7 @@ fn identity(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         (VecOp::And, u128::MAX) | (VecOp::Or | VecOp::Xor | VecOp::Add(_) | VecOp::Sub(_), 0) => {
             smallvec![x]
         }
-        (VecOp::And, 0) => smallvec![vec_node(egraph, VecOp::Const(0), &[])],
+        (VecOp::And, 0) => smallvec![const_like(egraph, x, 0)],
         _ => smallvec![],
     }
 }
@@ -153,13 +161,13 @@ fn mul_const(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         (None, None) => return smallvec![],
     };
     if k == 0 {
-        return smallvec![vec_node(egraph, VecOp::Const(0), &[])];
+        return smallvec![const_like(egraph, x, 0)];
     }
     // `x * (2^n - 1) = (x << n) - x`, two operations however many bits are set. With every
     // bit of the lane set nothing is left of the shift, and it is `0 - x`.
     let n = k.trailing_ones();
     if n == lanes.lane_bits() {
-        let zero = vec_node(egraph, VecOp::Const(0), &[]);
+        let zero = const_like(egraph, x, 0);
         return smallvec![vec_node(egraph, VecOp::Sub(lanes), &[zero, x])];
     }
     let mut terms = (0..lanes.lane_bits())
@@ -206,13 +214,13 @@ fn fold_offset(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     };
     if is_mul {
         let offset = lane_wise(lanes, c, d, u64::wrapping_mul);
-        let offset = vec_node(egraph, VecOp::Const(offset), &[]);
-        let by = vec_node(egraph, VecOp::Const(d), &[]);
+        let offset = const_like(egraph, x, offset);
+        let by = const_like(egraph, x, d);
         let product = vec_node(egraph, VecOp::Mul(lanes), &[x, by]);
         smallvec![vec_node(egraph, VecOp::Add(lanes), &[product, offset])]
     } else {
         let offset = lane_wise(lanes, c, d, u64::wrapping_add);
-        let offset = vec_node(egraph, VecOp::Const(offset), &[]);
+        let offset = const_like(egraph, x, offset);
         smallvec![vec_node(egraph, VecOp::Add(lanes), &[x, offset])]
     }
 }
@@ -380,11 +388,8 @@ fn byte_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         _ => return smallvec![],
     };
     let shifted = vec_node(egraph, wide, &[snap.children[0]]);
-    let mask = vec_node(
-        egraph,
-        VecOp::Const(Lanes::I8x16.splat_bits(i64::from(keep))),
-        &[],
-    );
+    let keep = Lanes::I8x16.splat_bits(i64::from(keep));
+    let mask = const_like(egraph, snap.children[0], keep);
     smallvec![vec_node(egraph, VecOp::And, &[shifted, mask])]
 }
 
@@ -420,6 +425,13 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         VecOp::MulEvenU32 => two(SseOp::Pmuludq),
         VecOp::Mul(Lanes::I32x4) if egraph.features.sse41 => two(SseOp::Pmulld),
         VecOp::Extreme(which, l) => two(SseOp::Extreme(which, l)),
+        VecOp::Twice => match const_bits(egraph, c[0]) {
+            Some(bits) => Some((SseOp::TwiceConst(bits), 0)),
+            None => one(SseOp::Twice),
+        },
+        VecOp::Join => two(SseOp::Join),
+        VecOp::LowHalf => one(SseOp::LowHalf),
+        VecOp::HighHalf => one(SseOp::HighHalf),
         VecOp::AndNot => two(SseOp::Pandn),
         VecOp::Eq(l) if l != Lanes::I64x2 => two(SseOp::Pcmpeq(l)),
         VecOp::Gt(l) if l != Lanes::I64x2 => two(SseOp::Pcmpgt(l)),
@@ -439,11 +451,11 @@ pub(crate) fn isel(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
     match *v {
         VecOp::SumBytes => {
-            let zero = vec_node(egraph, VecOp::Const(0), &[]);
+            let zero = const_like(egraph, c[0], 0);
             smallvec![sse_node(egraph, SseOp::Psadbw, &[c[0], zero])]
         }
         VecOp::SumWordPairs => {
-            let ones = vec_node(egraph, VecOp::Const(Lanes::I16x8.splat_bits(1)), &[]);
+            let ones = const_like(egraph, c[0], Lanes::I16x8.splat_bits(1));
             smallvec![sse_node(egraph, SseOp::Pmaddwd, &[c[0], ones])]
         }
         VecOp::Splat(lanes) => smallvec![splat(egraph, lanes, c[0])],
