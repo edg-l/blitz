@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 
 use crate::egraph::egraph::EGraph;
 use crate::egraph::enode::ENode;
+use crate::ir::function::Function;
 use crate::ir::op::ClassId;
 use crate::ir::source::Line;
 
@@ -26,6 +27,26 @@ pub struct Rebuilt {
 }
 
 impl Rebuilt {
+    /// Points everything in `func` that names a class of `old` at what it became.
+    pub(crate) fn rename_in(&self, func: &mut Function, old: &EGraph) {
+        let ops = func.blocks.iter_mut().flat_map(|block| &mut block.ops);
+        ops.for_each(|op| op.for_each_class_id_mut(|class| self.rename(class, old)));
+        func.param_class_ids
+            .iter_mut()
+            .for_each(|class| self.rename(class, old));
+    }
+
+    /// Makes `class`, one of `old` that the roots reach, what it became.
+    pub(crate) fn rename(&self, class: &mut ClassId, old: &EGraph) {
+        if *class == ClassId::NONE {
+            return;
+        }
+        let canon = old.find_immutable(*class);
+        *class = self
+            .class(canon)
+            .unwrap_or_else(|| panic!("root {canon:?} was not rebuilt"));
+    }
+
     /// The new class `old` became, or `None` if the roots do not reach it.
     pub fn class(&self, old_canon: ClassId) -> Option<ClassId> {
         self.map.get(old_canon.0 as usize).copied().flatten()
@@ -45,8 +66,17 @@ impl Rebuilt {
 /// with no node built would be a graph no pass produces, and is a panic naming
 /// it.
 pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
+    rebuild(old, roots, true)
+}
+
+/// Copies every class reachable from `roots` into a fresh graph, as it is.
+pub fn copy_reachable(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
+    rebuild(old, roots, false)
+}
+
+fn rebuild(old: &EGraph, roots: &[ClassId], with_rules: bool) -> Rebuilt {
     let mut new = EGraph::new();
-    new.rewrite_on_add = true;
+    new.rewrite_on_add = with_rules;
     new.features = old.features;
     let mut map: Vec<Option<ClassId>> = vec![None; old.classes.len()];
 
@@ -109,7 +139,7 @@ pub fn rebuild_with_rules(old: &EGraph, roots: &[ClassId]) -> Rebuilt {
 
     if let Some(&class) = order.iter().find(|c| map[c.0 as usize].is_none()) {
         panic!(
-            "rebuild_with_rules: class {class:?} has no node whose children could be built: {:?}",
+            "rebuild: class {class:?} has no node whose children could be built: {:?}",
             old.class(class).nodes
         );
     }

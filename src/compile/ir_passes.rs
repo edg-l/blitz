@@ -49,25 +49,9 @@ fn rewrite_egraph(
     roots.extend(extra_roots.values().flatten().copied());
     let rebuilt = rebuild_with_rules(egraph, &roots);
 
-    let remap = |c: ClassId| -> ClassId {
-        if c == ClassId::NONE {
-            return c;
-        }
-        let canon = egraph.find_immutable(c);
-        rebuilt
-            .class(canon)
-            .unwrap_or_else(|| panic!("rewrite_egraph: root {canon:?} was not rebuilt"))
-    };
-    for block in &mut func.blocks {
-        for op in &mut block.ops {
-            op.for_each_class_id_mut(|id| *id = remap(*id));
-        }
-    }
-    for class in &mut func.param_class_ids {
-        *class = remap(*class);
-    }
+    rebuilt.rename_in(func, egraph);
     for class in extra_roots.values_mut().flatten() {
-        *class = remap(*class);
+        rebuilt.rename(class, egraph);
     }
     *egraph = rebuilt.egraph;
 

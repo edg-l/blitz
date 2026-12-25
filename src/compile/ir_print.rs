@@ -81,7 +81,7 @@ pub fn compile_module_to_ir(
     mut functions: Vec<Function>,
     opts: &CompileOptions,
 ) -> Result<String, CompileError> {
-    run_module_passes(&mut functions, opts, &BTreeSet::new());
+    run_module_passes(&mut functions, opts, &BTreeSet::new(), &[]);
     let printed: Result<Vec<String>, CompileError> = functions
         .into_iter()
         .map(|func| compile_to_ir_string(func, opts))

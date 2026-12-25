@@ -6,11 +6,13 @@ built-ins, which read the flags of the operation itself; the bit built-ins and r
 whose length is known at run time, which move the stack pointer; and `goto` to an address from
 a table. It goes wrong where a carry is lost or something changes the flags on the way, where a
 half of a value is taken for the other, and where a slot is reached from a stack pointer that
-has moved.
+has moved. Small copies of memory too, which are loads and stores of whatever width covers them,
+through a function that is always inlined and told by a constant what to do.
 
 Free of undefined behavior by construction: arithmetic is on unsigned values, shifts are by less
 than the width, divisors have a bit set, a signed division is by a positive number, the scans
-get a value with a bit set, and lengths, indices and rounds are masked into bounds.
+get a value with a bit set, and lengths, indices and rounds are masked into bounds. The bytes copied lie in one array, and
+only `memmove` is given two places in it.
 """
 import swarm
 
@@ -25,6 +27,8 @@ TYPES = {
     "s128": ("__int128", 128, True), "u128": ("unsigned __int128", 128, False),
 }
 WORD = (1 << 64) - 1
+# In the array that is copied in.
+BYTES = 96
 
 
 def wrap(value, ty):
@@ -234,10 +238,47 @@ class Gen:
                     break
         return lines, run
 
+    def copy(self):
+        """Bytes written, moved, set or read back at any offset."""
+        r = self.r
+        kind = r.choice(["write", "write", "move", "set", "read", "read", "length"])
+        if kind == "length":
+            text = "".join(r.choice("abc") for _ in range(r.randrange(12)))
+            return [f'h = h * 5 + length("{text}");'], lambda e: e.update(h=e["h"] * 5 + len(text) & WORD)
+        if kind in ("write", "read"):
+            ty = r.choice(["u8", "s16", "u32", "u64", "s64", "u128"])
+            size = TYPES[ty][1] // 8
+            at = r.randrange(BYTES - size + 1)
+            if kind == "read":
+                to = self.target(ty)
+                run = self.sets(to, lambda e: int.from_bytes(e["m"][at:at + size], "little"))
+                return ["{", f"    {ty} part;", f"    move(&part, m + {at}, sizeof part, 0);", f"    {to} = part;", "}"], run
+            a, x = self.operand(ty)
+
+            def write(e):
+                e["m"][at:at + size] = (x(e) & (1 << 8 * size) - 1).to_bytes(size, "little")
+            return ["{", f"    {ty} part = {a};", f"    move(m + {at}, &part, sizeof part, 0);", "}"], write
+        most = r.choice([1, 3, 7, 15, 16, 31, 33, 63, 64, 65])
+        to, at = r.randrange(BYTES - most + 1), r.randrange(BYTES - most + 1)
+        # Mostly a length that is known.
+        size, length = (str(most), lambda e: most)
+        if r.random() < 0.25:
+            n, count = self.operand("u32")
+            size, length = f"(u64)({n} % {most + 1}u)", lambda e: count(e) % (most + 1)
+        if kind == "move":
+            def move(e):
+                e["m"][to:to + length(e)] = e["m"][at:at + length(e)]
+            return [f"move(m + {to}, m + {at}, {size}, 1);"], move
+        byte = r.randrange(256)
+
+        def fill(e):
+            e["m"][to:to + length(e)] = bytes([byte]) * length(e)
+        return [f"move(m + {to}, m, {size}, {byte + 2});"], fill
+
     def program(self):
         r = self.r
         self.names, self.types, self.declared, self.fixed = ["a", "b", "c", "i"], dict(a="u128", b="s128", c="u64", i="u32"), [], {"i"}
-        kinds = [self.wide] * 6 + [self.overflow] * 3 + [self.bits] * 3 + [self.array, self.jump]
+        kinds = [self.wide] * 6 + [self.overflow] * 3 + [self.bits] * 3 + [self.copy] * 3 + [self.array, self.jump]
         lines, runs = [], []
         for _ in range(r.randrange(3, 16)):
             body, run = r.choice(kinds)()
@@ -247,20 +288,30 @@ class Gen:
         calls = [(r.getrandbits(128), self.number(128), self.number(64)) for _ in range(3)]
         answers = []
         for a, b, c in calls:
-            env = dict.fromkeys(self.names, 0) | dict(a=a, b=wrap(b, "s128"), c=c, h=0)
+            env = dict.fromkeys(self.names, 0) | dict(a=a, b=wrap(b, "s128"), c=c, h=0, m=bytearray(BYTES))
             for env["i"] in range(rounds):
                 for run in runs:
                     run(env)
                 for name in self.names:
                     env["h"] = mix(env["h"], env[name])
+            for at in range(0, BYTES, 8):
+                env["h"] = mix(env["h"], int.from_bytes(env["m"][at:at + 8], "little"))
             answers.append(env["h"])
-        out = ["// OUTPUT: " + " ".join(map(str, answers)), "// EXIT: 0", "", "extern int printf(char* fmt, ...);", "",
+        out = ["// OUTPUT: " + " ".join(map(str, answers)), "// EXIT: 0", "", "extern int printf(char* fmt, ...);", "void *memcpy(void *, const void *, unsigned long);",
+               "void *memmove(void *, const void *, unsigned long);", "void *memset(void *, int, unsigned long);",
+               "unsigned long strlen(const char *);", "",
                *[f"typedef {c} {name};" for name, (c, _, _) in TYPES.items()], "",
                "__attribute__((noinline)) u64 mix(u64 h, u128 v) {",
                "    h = (h ^ (u64)v) * 0x9e3779b97f4a7c15ul;", "    h = (h ^ (u64)(v >> 64)) * 0x9e3779b97f4a7c15ul;", "    return h ^ h >> 29;", "}", "",
-               f"{r.choice(['__attribute__((noinline)) ', 'static '])}u64 run(u128 a, s128 b, u64 c) {{", "    u64 h = 0;", *["    " + d for d in self.declared],
+               f"static unsigned char m[{BYTES}];",
+               "static inline __attribute__((always_inline)) void move(void *to, const void *from, u64 size, const int how) {",
+               "    if (how == 0) memcpy(to, from, size);", "    else if (how == 1) memmove(to, from, size);",
+               "    else memset(to, how - 2, size);", "}",
+               "static u64 length(const char *of) { return strlen(of); }", "",
+               f"{r.choice(['__attribute__((noinline)) ', 'static '])}u64 run(u128 a, s128 b, u64 c) {{", "    u64 h = 0;", "    memset(m, 0, sizeof m);", *["    " + d for d in self.declared],
                f"    for (u32 i = 0; i < {rounds}u; i++) {{", *["        " + line for line in lines],
-               *[f"        h = mix(h, (u128){name});" for name in self.names], "    }", "    return h;", "}", "",
+               *[f"        h = mix(h, (u128){name});" for name in self.names], "    }",
+               f"    for (u32 k = 0; k < {BYTES // 8}u; k++) {{", "        u64 word;", "        memcpy(&word, m + 8 * k, 8);", "        h = mix(h, word);", "    }", "    return h;", "}", "",
                "int main(int argc, char** argv) {",
                *[f"    u64 r{i} = run({self.literal(a)}, (s128){self.literal(b)}, {c}ul);" for i, (a, b, c) in enumerate(calls)],
                '    printf("%lu %lu %lu\\n", r0, r1, r2);', "    return 0;", "}"]

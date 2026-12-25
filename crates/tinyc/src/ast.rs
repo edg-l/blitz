@@ -3,7 +3,7 @@ use crate::initializer::Item;
 use crate::layout::StructRegistry;
 use crate::lexer::Span;
 use blitzgen::ir::call_conv::CallConv;
-use blitzgen::ir::function::{Linkage, Placement};
+use blitzgen::ir::function::{Inlining, Linkage, Placement};
 use blitzgen::ir::types::Type;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -411,7 +411,7 @@ pub struct FnDef {
     pub params: Vec<(CType, String)>,
     pub variadic: bool,
     pub body: Vec<Stmt>,
-    pub noinline: bool,
+    pub inlining: Inlining,
     pub linkage: Linkage,
     pub conv: CallConv,
     pub placement: Placement,

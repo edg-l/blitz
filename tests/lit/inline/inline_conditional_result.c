@@ -2,10 +2,10 @@
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 0
 // Inlined function with conditional return, used in further arithmetic.
-// abs_val(-42) and abs_val(42) both constfold to 42 after inlining.
+// abs_val(-42) and abs_val(42) are both 42 after inlining, and no comparison is left.
 // CHECK: function main
-// CHECK: iconst(42
-// CHECK: iconst(50
+// CHECK-NOT: branch
+// CHECK: iconst(0
 
 int abs_val(int x) {
     if (x < 0) { return 0 - x; }

@@ -9,7 +9,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::CompileOptions;
-use crate::ir::function::{Function, Linkage};
+use crate::compile::dead_arms::remove_dead_arms;
+use crate::ir::function::{Function, Inlining, Linkage};
 
 use callgraph::{CallFacts, addresses_taken, build_call_graph, should_inline, topological_order};
 use direct::{agrees, name_callees};
@@ -49,16 +50,11 @@ pub fn inline_module(
             continue; // external, not defined
         };
 
-        // Safety cap on inner rescan iterations.
+        // The most calls inlined in one function that did not ask for it.
         let max_rescans = opts.max_inline_nodes * 2;
         let mut rescan = 0;
 
         loop {
-            if rescan >= max_rescans {
-                break;
-            }
-            rescan += 1;
-
             // What was inlined last may be handed the function it is to call.
             let named = name_callees(functions, caller_idx, &func_names);
             let calls = call_graph.entry(func_name.clone()).or_default();
@@ -85,7 +81,10 @@ pub fn inline_module(
                             continue;
                         }
                         let caller_count = facts.caller_count(&callee.name);
-                        if should_inline(callee, caller_count, opts) {
+                        let wanted = callee.inlining == Inlining::Always;
+                        if (wanted || rescan < max_rescans)
+                            && should_inline(callee, caller_count, opts)
+                        {
                             found = Some((block_idx, op_idx, callee_idx));
                             break;
                         }
@@ -100,6 +99,7 @@ pub fn inline_module(
                 break; // no more inlining opportunities
             };
 
+            rescan += usize::from(functions[callee_idx].inlining != Inlining::Always);
             let callee_clone = functions[callee_idx].clone();
             let caller = &mut functions[caller_idx];
             // The tail calls of the callee then are the caller's, and stay ones.
@@ -109,6 +109,10 @@ pub fn inline_module(
                 inline_call_site(caller, block_idx, op_idx, &callee_clone);
             }
             crate::trace::fired("inline");
+        }
+        // Before its callers ask how large it is.
+        if opts.enable_sccp && remove_dead_arms(&mut functions[caller_idx]) {
+            crate::trace::fired("dead-arms");
         }
     }
 

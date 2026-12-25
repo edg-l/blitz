@@ -245,7 +245,11 @@ impl Codegen {
                 init,
                 addresses,
             });
-            if let Some(types) = &mut source_types {
+            // A compound literal has a name that no program can write, and none for a debugger.
+            if let Some(types) = source_types
+                .as_mut()
+                .filter(|_| !gvar.name.starts_with('<'))
+            {
                 let (function, name) = gvar.declared_in.clone().unzip();
                 source_globals.push(GlobalVariable {
                     name: name.unwrap_or_else(|| gvar.name.clone()),

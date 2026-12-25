@@ -12,11 +12,10 @@
 //!
 //! # What it is not
 //!
-//! The *conditional* half of SCCP is missing: an edge a constant branch can
-//! never take still contributes its argument, so a parameter two arms disagree
-//! about survives even when one arm is unreachable. The blocks themselves do go
-//! -- `dce`'s constant branch folding removes them -- but that runs after
-//! extraction, too late to feed this.
+//! The *conditional* half of SCCP is [`super::dead_arms`], which runs this pass and
+//! removes the arms no path takes in turn, right after inlining. A condition that only the
+//! rules prove constant still has both its arms here, and `dce` removes the dead one after
+//! extraction.
 //!
 //! # Why this removes the parameter rather than merging it
 //!

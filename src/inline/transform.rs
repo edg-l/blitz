@@ -1,59 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use smallvec::smallvec;
-
-use crate::egraph::enode::ENode;
 use crate::ir::call_conv::ArgType;
 use crate::ir::effectful::{EffOperand, EffectfulOp, TermArgs};
 use crate::ir::function::{BasicBlock, Function, StackSlotData};
-use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
+use crate::ir::op::{ClassId, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 use crate::ir::source::{Scope, ScopeId, ScopeKind};
 
 use super::remap::RemapContext;
-
-/// Collect all ClassIds referenced as operands by effectful ops.
-fn collect_referenced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
-    let mut ids = BTreeSet::new();
-    for op in ops {
-        match op {
-            EffectfulOp::Load { .. }
-            | EffectfulOp::Store { .. }
-            | EffectfulOp::Sync { .. }
-            | EffectfulOp::Call { .. } => {
-                ids.extend(op.reads().into_iter().map(EffOperand::class));
-            }
-            EffectfulOp::Branch {
-                cond,
-                true_args,
-                false_args,
-                ..
-            } => {
-                ids.insert(cond.class());
-                ids.extend(true_args.expect_classes());
-                ids.extend(false_args.expect_classes());
-            }
-            EffectfulOp::Jump { args, .. } => {
-                ids.extend(args.expect_classes());
-            }
-            EffectfulOp::Switch { index, .. } => {
-                ids.insert(index.class());
-            }
-            EffectfulOp::Ret { vals, .. } => ids.extend(vals.iter().map(EffOperand::class)),
-        }
-    }
-    ids.remove(&ClassId::NONE);
-    ids
-}
-
-/// Collect ClassIds produced (defined) by effectful ops (Load results, Call results).
-fn collect_produced_ids(ops: &[EffectfulOp]) -> BTreeSet<ClassId> {
-    ops.iter()
-        .flat_map(EffectfulOp::results)
-        .map(EffOperand::class)
-        .collect()
-}
 
 /// Makes the copies of memory that the call `ops[op_idx]` of `block_idx` passes, each in a
 /// new stack slot whose address the call then passes as a value. Returns the call's new index.
@@ -175,13 +128,10 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     let op_idx = make_copies(caller, block_idx, op_idx);
     // Extract the Call op details.
     let call_op = &caller.blocks[block_idx].ops[op_idx];
-    let (call_args, ret_tys, call_results) = match call_op {
+    let (ret_tys, call_results) = match call_op {
         EffectfulOp::Call {
-            args,
-            ret_tys,
-            results,
-            ..
-        } => (args.clone(), ret_tys.clone(), results.clone()),
+            ret_tys, results, ..
+        } => (ret_tys.clone(), results.clone()),
         _ => panic!("inline_call_site: op at [{block_idx}][{op_idx}] is not a Call"),
     };
 
@@ -206,67 +156,10 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     let ops_before: Vec<_> = original_ops[..op_idx].to_vec();
     let ops_after: Vec<_> = original_ops[op_idx + 1..].to_vec();
 
-    // Find ClassIds referenced in ops_after that need to survive across inlined blocks.
-    // These are values available before the call but used after it, excluding call results
-    // (which get their own block params via the return value mechanism).
-    let referenced_in_after = collect_referenced_ids(&ops_after);
-    let produced_in_after = collect_produced_ids(&ops_after);
-    let available_before: BTreeSet<ClassId> = {
-        let mut avail = BTreeSet::new();
-        // Caller function params dominate every block and are always available.
-        avail.extend(caller.param_class_ids.iter().copied());
-        avail.extend(collect_referenced_ids(&ops_before));
-        avail.extend(collect_produced_ids(&ops_before));
-        avail.extend(call_args.iter().map(EffOperand::class));
-        avail.extend(call_results.iter().map(EffOperand::class));
-        avail
-    };
-
-    let call_result_set: BTreeSet<ClassId> = call_results.iter().map(EffOperand::class).collect();
-    let external_ids: Vec<ClassId> = referenced_in_after
-        .difference(&produced_in_after)
-        .filter(|id| available_before.contains(id) && !call_result_set.contains(id))
-        .copied()
-        .collect();
-
-    // Build continuation block param types: returned values + external live-through values.
-    let mut cont_param_types = ret_tys.clone();
-    let caller_egraph = caller.egraph.as_ref().expect("caller must have egraph");
-    for &id in &external_ids {
-        let canonical = caller_egraph.unionfind.find_immutable(id);
-        let ty = caller_egraph.classes[canonical.0 as usize].ty.clone();
-        cont_param_types.push(ty);
-    }
-
-    let mut cont_block = BasicBlock::new(cont_id, cont_param_types);
-
-    // Create BlockParam e-nodes for external params and build substitution map.
-    let caller_egraph = caller.egraph.as_mut().expect("caller must have egraph");
-    let ret_param_count = ret_tys.len();
-    let mut subst_map: BTreeMap<ClassId, ClassId> = BTreeMap::new();
-
-    for (i, &ext_id) in external_ids.iter().enumerate() {
-        let param_idx = (ret_param_count + i) as u32;
-        let canonical = caller_egraph.find(ext_id);
-        let ty = caller_egraph.classes[canonical.0 as usize].ty.clone();
-        let bp_enode = ENode {
-            op: Op::Pure(PureOp::BlockParam(cont_id, param_idx, ty)),
-            children: smallvec![],
-        };
-        let bp_class = caller_egraph.add(bp_enode);
-        subst_map.insert(ext_id, bp_class);
-    }
-
-    // Substitute external ClassIds in ops_after with their BlockParam equivalents.
-    let substituted_ops: Vec<EffectfulOp> = ops_after
-        .iter()
-        .map(|op| {
-            let mut op = op.clone();
-            op.for_each_class_id_mut(|id| *id = subst_map.get(id).copied().unwrap_or(*id));
-            op
-        })
-        .collect();
-    cont_block.ops = substituted_ops;
+    // What was computed before the call is visible behind it, whose block only the callee's
+    // returns lead to. As a parameter of that block, a constant would no longer be one.
+    let mut cont_block = BasicBlock::new(cont_id, ret_tys.clone());
+    cont_block.ops = ops_after;
 
     // Original block: ops before + jump to callee entry.
     caller.blocks[block_idx].ops = ops_before;
@@ -275,14 +168,12 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
         args: TermArgs::default(),
     });
 
-    // Rewrite callee Ret ops to Jump to continuation block,
-    // passing the returned values + external live-through values.
+    // The callee's returns jump to the continuation with what they return.
     for block in &mut remapped_blocks {
         if let Some(op) = block.ops.last_mut()
             && let EffectfulOp::Ret { vals, .. } = op
         {
-            let returned = vals.iter().map(EffOperand::class);
-            let args = TermArgs::classes(returned.chain(external_ids.iter().copied()));
+            let args = TermArgs::classes(vals.iter().map(EffOperand::class));
             *op = EffectfulOp::Jump {
                 target: cont_id,
                 args,

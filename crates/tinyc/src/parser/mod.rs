@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use blitzgen::ir::call_conv::CallConv;
-use blitzgen::ir::function::{Linkage, Placement};
+use blitzgen::ir::function::{Inlining, Linkage, Placement};
 
 use crate::ast::{
     CType, ExternDecl, ExternGlobalVar, FnDef, FunctionType, GlobalVar, IntConst, Jumps, NakedFn,
@@ -24,7 +24,7 @@ mod statements;
 /// What the `__attribute__((...))` of a definition say.
 #[derive(Clone, Default)]
 struct Attributes {
-    noinline: bool,
+    inlining: Inlining,
     naked: bool,
     returns_twice: bool,
     /// Goes on a struct or a union and not on what is declared with it.
@@ -357,12 +357,13 @@ impl Parser {
             .and_then(|name| name.strip_suffix("__"));
         let name = plain.unwrap_or(&name);
         match name {
-            "noinline" => attributes.noinline = true,
+            "noinline" => attributes.inlining = Inlining::Never,
+            "always_inline" => attributes.inlining = Inlining::Always,
             // Changes nothing a program can see.
-            "always_inline" | "noreturn" | "unused" | "cold" | "hot" | "pure" | "const"
-            | "malloc" | "nonnull" | "returns_nonnull" | "warn_unused_result" | "deprecated"
-            | "format" | "alloc_size" | "no_sanitize" | "optimize" | "gnu_inline"
-            | "artificial" | "fallthrough" | "nothrow" | "leaf" => self.skip_arguments()?,
+            "noreturn" | "unused" | "cold" | "hot" | "pure" | "const" | "malloc" | "nonnull"
+            | "returns_nonnull" | "warn_unused_result" | "deprecated" | "format" | "alloc_size"
+            | "no_sanitize" | "optimize" | "gnu_inline" | "artificial" | "fallthrough"
+            | "nothrow" | "leaf" => self.skip_arguments()?,
             "returns_twice" => attributes.returns_twice = true,
             "naked" => attributes.naked = true,
             "packed" => attributes.packed = true,

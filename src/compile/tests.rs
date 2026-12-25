@@ -5,6 +5,7 @@ use super::*;
 use crate::egraph::extract::VReg;
 use crate::ir::builder::{Arg, FunctionBuilder, Value};
 use crate::ir::condcode::CondCode;
+use crate::ir::function::Inlining;
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 use crate::schedule::scheduler::ScheduledInst;
@@ -4368,7 +4369,9 @@ int main(void) {
 }
 "#;
     let apart = |mut functions: Vec<Function>| {
-        functions.iter_mut().for_each(|f| f.noinline = true);
+        functions
+            .iter_mut()
+            .for_each(|f| f.inlining = Inlining::Never);
         functions
     };
     let inlined = functions_with_copies();

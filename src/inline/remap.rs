@@ -44,11 +44,16 @@ impl RemapContext {
             block_map.insert(block.id, block_base + i as u32);
         }
 
-        // Seed class_map: callee param i -> call argument i.
+        // Seed class_map: callee param i -> call argument i. A parameter can have been merged
+        // with another value since, whose class then stands for both.
+        let graph = callee.egraph.as_ref();
         let mut class_map = BTreeMap::new();
         for (i, &callee_param_id) in callee.param_class_ids.iter().enumerate() {
             if i < call_args.len() {
                 class_map.insert(callee_param_id, call_args[i]);
+                if let Some(graph) = graph {
+                    class_map.insert(graph.find_immutable(callee_param_id), call_args[i]);
+                }
             }
         }
 

@@ -123,6 +123,7 @@ Source (C via tinyc)
   - `availability.rs` -- Which forms of a value need something that appears later than the value, for extraction to refuse
   - `traps.rs` -- Which divisions may trap, and so may not be computed in front of a loop, above a branch or before a call
   - `sccp.rs` -- Block parameters the meet over all predecessors proves constant, removed rather than merged, before extraction
+  - `dead_arms.rs` -- The arms a constant condition never takes, removed from a function right after calls were inlined in it, with `sccp.rs` in turn. The graph is copied without what only they computed. Part of inlining (`BLITZ_PASSES=-sccp` or `-inlining`)
   - `dce.rs` -- Dead Code Elimination (two-pass: unreachable blocks, constant branch folding, dead loads)
   - `latency.rs` -- Which innermost loops wait on a chain of results rather than on the ALUs, read off the schedules before the splitter; `emit/const_mul.rs` acts on it
   - `licm.rs` -- Loop-Invariant Code Motion (loop detection, preheader insertion, invariant hoisting)
@@ -195,6 +196,7 @@ Source (C via tinyc)
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `target.rs` -- Tells a function's graph what the processor has (`x86/features.rs`) and writes out as arithmetic what it has no instruction for. Module-level, first
+  - `memory_calls.rs` -- `memcpy`, `memmove` and `memset` of up to 64 bytes become loads and stores, `strlen` of a constant its length. Module-level, before inlining and after it. On at -O1 (`BLITZ_PASSES=-memory-calls`)
   - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
   - `tail_cycle.rs` -- Functions that call each other in tail position: one takes in the bodies of the rest, and `tail_loop.rs` makes the calls to itself that are left a loop. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-cycle`)
   - `escape.rs` -- Which stack slots other code can reach, each judged on its own. Asked by the tail-call passes and by the vectorizer before it adds a store

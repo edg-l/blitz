@@ -7,8 +7,10 @@
 // CHECK: cmp
 // CHECK: j
 
+int ten = 10;
+
 int main() {
-    int x = 10;
+    int x = ten;
     // basic ternary
     int a = x > 5 ? 1 : 0;
     if (a != 1) { return 1; }

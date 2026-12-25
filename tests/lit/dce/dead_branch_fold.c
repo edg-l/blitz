@@ -16,9 +16,7 @@ int main() {
     return 0;
 }
 
-// After branch folding, block0 should jump unconditionally (no branch).
 // CHECK-LABEL: function main
-// CHECK: jump block
 // The dead else block (with 99) should not appear.
 // CHECK-NOT: iconst(99
 // Only one call to printf should remain.

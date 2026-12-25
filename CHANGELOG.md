@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `Function::noinline` is now `Function::inlining`, an `Inlining`: `ByCost`, `Always` or `Never`.
+- `CompileOptions` has the new field `enable_memory_calls`.
+
+### Added
+
+- `Inlining::Always`, and `always_inline` in tinyc.
+- Calls of the C library's `memcpy`, `memmove` and `memset` for up to 64 bytes are loads and stores at `-O1`, and `strlen` of a
+  constant string is its length. A function of one of those names that the module defines itself stays a call.
+- tinyc: alignment of members and variables, ranges in `case` and in initializers, repeated declarations, hexadecimal floats, binary
+  constants, `_Static_assert`, `_Alignof`, compound literals outside of functions, and more of gcc's attributes.
+
+### Changed
+
+- The arms that a constant argument rules out are removed as soon as a call is inlined, so they no longer count in the size of
+  the function.
+
+### Fixed
+
+- tinyc ignored `__attribute__((aligned(N)))` on the members of a struct, which then was laid out unlike gcc's.
+
 ## 0.10.0 (2026-12-25)
 
 Code for a given processor, with vectors of 32 bytes where it has AVX2, calls that are always a jump, and code that runs

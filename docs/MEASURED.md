@@ -4291,3 +4291,43 @@ Mostly it is more instructions, not slower ones. What the profiles show:
 - bzip2: 66% in `BZ2_decompress`, against 35% of half as many cycles.
 - quickjs: 49% in `JS_CallInternal`, its interpreter loop.
 - kissfft: 34% in `sin` and `cos`, which gcc calls as one `sincos`.
+
+### Small copies, `always_inline`, and dead arms
+
+Three changes, timed together with 3 runs of each: `memcpy`, `memmove` and `memset` of up to 64 bytes as loads and stores,
+`always_inline` obeyed, and the arms that a constant argument rules out removed as soon as a call is inlined.
+
+| program | against gcc | was | against clang | was |
+|---|---|---|---|---|
+| bzip2 | x2.069 | x2.089 | x1.898 | x1.920 |
+| cjson | x1.092 | x1.112 | x1.056 | x1.058 |
+| coremark | x1.628 | x1.667 | x2.032 | x2.073 |
+| kissfft | x1.567 | x1.822 | x1.383 | x1.610 |
+| lodepng | x1.260 | x1.240 | x1.327 | x1.308 |
+| lz4 | x1.237 | x1.577 | x1.194 | x1.504 |
+| miniz | x2.058 | x1.645 | x2.029 | x1.635 |
+| minimp3 | x1.463 | x1.483 | x1.085 | x1.100 |
+| monocypher | x1.421 | x1.430 | x1.422 | x1.432 |
+| qbe | x1.575 | x1.586 | x1.658 | x1.660 |
+| quickjs | x1.606 | x1.733 | x1.666 | x1.790 |
+| sqlite | x1.255 | x1.301 | x1.241 | x1.280 |
+| stb_image | x1.222 | x1.222 | x1.372 | x1.371 |
+| tweetnacl | x1.292 | x1.291 | x2.127 | x2.121 |
+| wren | x1.132 | x1.151 | x1.144 | x1.165 |
+| yyjson | x1.166 | x1.466 | x1.166 | x1.465 |
+| zlib | x1.180 | x1.189 | x1.251 | x1.263 |
+| zstd | x1.359 | x2.224 | x1.379 | x2.278 |
+
+Geomean `x1.40` of gcc from `x1.48`, `x1.43` of clang from `x1.52`. The calls of `memcpy` and its like in zstd's object code went from
+784 to 117, in SQLite's from 1088 to 615.
+
+- **`always_inline` without the dead arms made lz4 five times as large** (75 KB to 368 KB): each copy of a body kept every arm
+  until after extraction. With them removed right away it is 221 KB, one function of it 13.7 KB instead of 67.0 KB, and
+  compiling takes less than before (zstd 7.4G instructions to 6.2G, SQLite 98.9G to 95.7G).
+- The inliner passed what is live behind a call through the parameters of the block there. That hid constants, and nothing
+  needed it, since the block before the call dominates the one behind it.
+- A constant that is found by evaluating must not be merged with the class it was found for: `0 * x` is 0, and the class of 0
+  would then be computed from itself, which LICM follows without end.
+- **miniz is slower by a quarter with 3% fewer instructions.** The time is in `tinfl_decompress`, where values go from slot to
+  slot. The build before the dead arms went took 373M cycles there, the one
+  after 838M, and that one without the small copies 497M.

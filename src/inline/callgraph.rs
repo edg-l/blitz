@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::compile::CompileOptions;
 use crate::ir::call_conv::ArgType;
 use crate::ir::effectful::EffectfulOp;
-use crate::ir::function::Function;
+use crate::ir::function::{Function, Inlining};
 use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 
 /// Build a call graph: caller name -> set of callee names.
@@ -316,6 +316,10 @@ pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptio
     }
     if callee.blocks.is_empty() {
         return false;
+    }
+
+    if callee.inlining == Inlining::Always {
+        return true;
     }
 
     // Each eight bytes of a copy are a load and a store in the caller.

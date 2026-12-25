@@ -1,7 +1,7 @@
 # program	level	insts	bytes	spills	reloads	copies	waste
 # corpus: bench -- written by tests/run_codesize.sh --update
 binary_search.c	O0	311	1385	84	106	52	55
-binary_search.c	O1	97	412	0	0	18	0
+binary_search.c	O1	96	408	0	0	17	0
 bitcount.c	O0	281	1217	72	89	54	58
 bitcount.c	O1	66	274	0	0	16	0
 crc32.c	O0	251	1100	67	79	47	50
@@ -25,7 +25,7 @@ sieve.c	O1	69	328	0	0	9	1
 sort_insert.c	O0	428	2077	102	140	85	89
 sort_insert.c	O1	92	410	0	0	18	3
 sort_quick.c	O0	485	2229	120	170	83	85
-sort_quick.c	O1	118	443	0	0	29	3
+sort_quick.c	O1	118	449	0	0	29	3
 strops.c	O0	556	2455	135	177	105	111
 strops.c	O1	136	602	0	0	16	2
 struct_walk.c	O0	393	1825	91	124	79	83

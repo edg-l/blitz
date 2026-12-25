@@ -154,6 +154,17 @@ impl BasicBlock {
     }
 }
 
+/// When the inliner puts a function's body in place of a call of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Inlining {
+    /// Where the body is small for what the call costs.
+    #[default]
+    ByCost,
+    /// Whatever its size, unless it is recursive or [`Function::can_be_inlined`] says no.
+    Always,
+    Never,
+}
+
 /// A function in the Blitz IR, consisting of a CFG skeleton of `BasicBlock`s.
 ///
 /// `Clone` so a pass that rewrites the CFG can keep the version it started from
@@ -180,8 +191,7 @@ pub struct Function {
     pub stack_slots: Vec<StackSlotData>,
     /// What the function's [`SyncOp::Asm`](crate::ir::effectful::SyncOp::Asm) operations run.
     pub machine_code: Vec<Arc<MachineCode>>,
-    /// If true, the inliner should never inline this function.
-    pub noinline: bool,
+    pub inlining: Inlining,
     /// Whether it calls a function that can return a second time, as `setjmp` does. It then
     /// keeps its own frame until it returns: it makes no tail call, and is not inlined.
     pub calls_returning_twice: bool,
@@ -231,7 +241,7 @@ impl Function {
     /// Whether its body can take the place of a call of it. What it allocates on the stack
     /// would be freed later than when it returns.
     pub fn can_be_inlined(&self) -> bool {
-        !self.noinline
+        self.inlining != Inlining::Never
             && !self.calls_returning_twice
             && self.linkage != Linkage::Weak
             && !self.moves_stack()
@@ -253,7 +263,7 @@ impl Function {
             egraph: None,
             stack_slots: Vec::new(),
             machine_code: Vec::new(),
-            noinline: false,
+            inlining: Inlining::default(),
             calls_returning_twice: false,
             linkage: Linkage::default(),
             placement: Placement::default(),

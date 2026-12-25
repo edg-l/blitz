@@ -172,6 +172,10 @@ pub struct CompileOptions {
     /// Turn a tail call to this same function into a jump to the top of its own
     /// body. Off at `-O0`: the recursion's frames are what a debugger walks.
     pub enable_tail_calls: bool,
+    /// Turn calls of `memcpy`, `memmove` and `memset` for a few bytes into loads and stores,
+    /// and `strlen` of a constant into its length;
+    /// see `compile::memory_calls`.
+    pub enable_memory_calls: bool,
     /// Turn a self tail call into a loop in the IR; see `compile::tail_loop`.
     pub enable_tail_loop: bool,
     /// Make functions that call each other in tail position one loop; see
@@ -232,6 +236,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("phi-removal", |o| &mut o.enable_phi_removal),
     ("sccp", |o| &mut o.enable_sccp),
     ("inlining", |o| &mut o.enable_inlining),
+    ("memory-calls", |o| &mut o.enable_memory_calls),
     ("tail-calls", |o| &mut o.enable_tail_calls),
     ("tail-loop", |o| &mut o.enable_tail_loop),
     ("tail-cycle", |o| &mut o.enable_tail_cycle),
@@ -365,6 +370,7 @@ impl CompileOptions {
             enable_inlining: false,
             whole_program: false,
             enable_tail_calls: false,
+            enable_memory_calls: false,
             enable_tail_loop: false,
             enable_tail_cycle: false,
             enable_dead_insts: false,
@@ -417,6 +423,7 @@ impl CompileOptions {
             enable_inlining: true,
             whole_program: false,
             enable_tail_calls: true,
+            enable_memory_calls: true,
             enable_tail_loop: true,
             enable_tail_cycle: true,
             enable_dead_insts: true,

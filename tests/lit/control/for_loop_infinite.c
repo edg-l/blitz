@@ -1,9 +1,9 @@
 // EXIT: 5
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # main
-// Infinite loop with early return: must have backward jmp and a ret.
+// Infinite loop with early return: it is left where the test at its end fails.
 // CHECK: je
-// CHECK: jmp
+// CHECK: jne
 // CHECK: ret
 
 int main() {

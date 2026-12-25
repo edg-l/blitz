@@ -4,7 +4,10 @@ use crate::emit::object::{GlobalInfo, ObjectFile};
 use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
-use super::{CompileError, CompileOptions, check_abi, compile, dce, tail_cycle, tail_loop, target};
+use super::{
+    CompileError, CompileOptions, check_abi, compile, dce, memory_calls, tail_cycle, tail_loop,
+    target,
+};
 
 /// Verify every function in the module at a module-level pass boundary.
 /// No-op unless `BLITZ_VERIFY` is set.
@@ -22,11 +25,13 @@ fn verify_all(stage: &str, functions: &[Function]) {
 /// Runs the passes that see every function of the module at once: inlining, what
 /// makes more calls inlinable before it, and what it makes removable after.
 ///
-/// `in_data` has the names whose addresses the module's data holds.
+/// `in_data` has the names whose addresses the module's data holds, and `rodata` is its constant
+/// data.
 pub(super) fn run_module_passes(
     functions: &mut Vec<Function>,
     opts: &CompileOptions,
     in_data: &BTreeSet<&str>,
+    rodata: &[GlobalInfo],
 ) {
     verify_all("ir-construction", functions);
     for func in functions.iter_mut() {
@@ -34,6 +39,10 @@ pub(super) fn run_module_passes(
     }
     verify_all("target", functions);
 
+    if opts.enable_memory_calls {
+        memory_calls::expand_memory_calls(functions, rodata);
+        verify_all("memory-calls", functions);
+    }
     if opts.enable_tail_loop {
         for func in functions.iter_mut() {
             tail_loop::run_tail_loop(func);
@@ -47,6 +56,10 @@ pub(super) fn run_module_passes(
 
     inline::inline_module(functions, opts, in_data);
     verify_all("inlining", functions);
+    if opts.enable_memory_calls && opts.enable_inlining {
+        memory_calls::expand_memory_calls(functions, rodata);
+        verify_all("memory-calls", functions);
+    }
 
     // DCE1: remove unreachable blocks created by inlining. Unconditional, for
     // the same reason DCE2's CFG half is: an unreachable block is not an
@@ -103,7 +116,7 @@ pub fn compile_module_with_globals(
     functions.iter().try_for_each(check_abi)?;
     let addresses = globals.iter().chain(&rodata).flat_map(|g| &g.addresses);
     let in_data = addresses.map(|address| address.symbol.as_str()).collect();
-    run_module_passes(&mut functions, opts, &in_data);
+    run_module_passes(&mut functions, opts, &in_data, &rodata);
 
     let mut module = ObjectFile {
         globals,

@@ -916,7 +916,7 @@ impl Parser {
         let Declarator { name, ty, span, .. } = declarator;
         let (name, span) = (name.clone(), *span);
         let error = |msg: String| Err(TinyErr::at(span, msg));
-        let of_function = attributes.noinline || attributes.naked;
+        let of_function = attributes.inlining == Inlining::Never || attributes.naked;
         if of_function || attributes.placement != Placement::default() {
             return error("this attribute goes on a definition".into());
         }
@@ -1041,7 +1041,7 @@ impl Parser {
         specifiers: &Specifiers,
     ) -> Result<(), TinyErr> {
         let Declarator { name, ty, span, .. } = declarator;
-        if attributes.noinline || attributes.naked {
+        if attributes.inlining == Inlining::Never || attributes.naked {
             let msg = "this attribute cannot be applied to a global variable";
             return Err(TinyErr::at(span, msg));
         }
@@ -1141,7 +1141,7 @@ impl Parser {
             params,
             variadic: declared.ty.variadic,
             body,
-            noinline: attributes.noinline,
+            inlining: attributes.inlining,
             conv: declared.ty.conv,
             placement: attributes.placement,
             span,
