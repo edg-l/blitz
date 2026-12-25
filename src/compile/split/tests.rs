@@ -465,8 +465,8 @@ fn route(f: &mut Fixture) -> SplitPlan {
 }
 
 #[test]
-fn an_xmm_parameter_live_at_a_call_gets_a_slot() {
-    let mut f = param_fixture(1, vec![float_call(1, &[0])]);
+fn an_xmm_parameter_read_after_a_call_gets_a_slot() {
+    let mut f = param_fixture(1, vec![float_call(1, &[]), addsd(2, 0, 1)]);
     let plan = route(&mut f);
     let info = &plan.slot_params[&(1, 0)];
     assert_eq!((info.vreg, info.slot), (VReg(0), 0));
@@ -479,8 +479,22 @@ fn an_xmm_parameter_live_at_a_call_gets_a_slot() {
 }
 
 #[test]
+fn an_xmm_parameter_a_call_reads_last_keeps_its_register() {
+    let mut f = param_fixture(1, vec![addsd(1, 0, 0), float_call(2, &[0, 1])]);
+    assert!(route(&mut f).is_empty());
+}
+
+/// It holds its register from the block's entry, so a call ahead of the marker takes it.
+#[test]
+fn an_xmm_parameter_whose_marker_follows_a_call_gets_a_slot() {
+    let param = Op::Pure(PureOp::BlockParam(1, 0, Type::F64));
+    let mut f = param_fixture(1, vec![float_call(1, &[]), inst(0, param, &[])]);
+    assert_eq!(route(&mut f).slot_params[&(1, 0)].vreg, VReg(0));
+}
+
+#[test]
 fn a_parameter_the_plan_moved_already_gets_no_second_slot() {
-    let mut f = param_fixture(1, vec![float_call(1, &[0])]);
+    let mut f = param_fixture(1, vec![float_call(1, &[]), addsd(2, 0, 1)]);
     let plan = f.split(|round, plan| {
         plan.claim(VReg(0));
         params::route_xmm_live_at_calls(round, plan);
@@ -499,7 +513,7 @@ fn a_parameter_is_reloaded_before_each_use_a_call_separates() {
 
 #[test]
 fn consecutive_uses_of_a_parameter_share_a_reload() {
-    let mut f = param_fixture(1, vec![addsd(1, 0, 0), addsd(2, 0, 1), float_call(3, &[2])]);
+    let mut f = param_fixture(1, vec![float_call(1, &[]), addsd(2, 0, 0), addsd(3, 0, 2)]);
     let plan = route(&mut f);
     assert_eq!(inserted(&plan, 1), [&XMM_LOAD]);
     assert_eq!(plan.rewrites.len(), 3);
@@ -507,7 +521,7 @@ fn consecutive_uses_of_a_parameter_share_a_reload() {
 
 #[test]
 fn every_predecessor_of_a_parameter_shares_its_slot() {
-    let mut f = param_fixture(2, vec![float_call(1, &[0])]);
+    let mut f = param_fixture(2, vec![float_call(1, &[]), addsd(2, 0, 1)]);
     let plan = route(&mut f);
     assert_eq!(f.slots.count(), 1);
     assert_eq!(plan.slot_params[&(2, 0)].slot, 0);

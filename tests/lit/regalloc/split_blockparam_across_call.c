@@ -1,17 +1,13 @@
-// Test: XMM block param live across a call inside a loop - explicit block-param split.
+// A loop's float total that is read after a call in the loop. The call takes every XMM
+// register, so the block parameter lives in a stack slot: predecessors store their argument
+// there and each use reloads it.
 //
-// An XMM block parameter (the loop accumulator `acc`) crosses a call on each
-// iteration. The splitter detects the block-param victim and applies the
-// SlotSpillBlockParam strategy: predecessor terminators emit slot stores instead
-// of register phi copies, and uses in the block reload from the slot.
-//
-// This is a focused test for the Phase 6 SlotSpillBlockParam path, distinct from
-// xmm_loop_crossing.c. Here we verify a loop accumulator that is itself a block
-// param survives being slot-spilled across a call.
-//
-// Requires BLITZ_SPLIT=1.
-//
-// OUTPUT: 15.000000
+// RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
+// CHECK-LABEL: # main
+// CHECK: call
+// CHECK: movsd  {{xmm[0-9]+}},QWORD PTR [rsp
+// CHECK: movsd  QWORD PTR [rsp{{.*}},xmm
+// OUTPUT: 93.000000
 // EXIT: 0
 
 extern int printf(char* fmt, ...);
@@ -24,10 +20,8 @@ double add_one(double x) {
 int main() {
     double acc = 0.0;
     int i = 0;
-    // Loop: acc = add_one(acc) 5 times => acc = 5.0
-    // Then multiply by 3.0 => 15.0
     while (i < 5) {
-        acc = add_one(acc);
+        acc = acc + add_one(acc);
         i = i + 1;
     }
     acc = acc * 3.0;

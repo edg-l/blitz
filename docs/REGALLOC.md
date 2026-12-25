@@ -75,7 +75,9 @@ through a snapshot from before the splitter, is a bug.**
 
 A spill cannot relieve a value that is live *because the instruction there reads
 it*. A terminator passing 28 arguments needs them out of the register file, and
-only routing does that. It has three triggers:
+only routing does that. An XMM parameter that is live past a call is routed first, since a
+call takes every XMM register; one the call reads last stays where it is. Then there are three
+triggers:
 
 1. a block's parameters of one class outnumber the budget;
 2. an edge's distinct arguments of one class outnumber it;

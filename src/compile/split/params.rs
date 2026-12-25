@@ -152,33 +152,58 @@ impl<'a> ParamRouter<'a> {
         is_new
     }
 
-    /// Routes each XMM parameter live into a block with a call, or with machine code that
-    /// overwrites XMM registers.
+    /// Routes each XMM parameter live past a call, or past machine code that overwrites XMM
+    /// registers.
     ///
     /// A SysV call takes every XMM register, so the parameter interferes with all of
     /// them at the call and has no colour. A Win64 call leaves ten, and a parameter is
-    /// routed there too.
+    /// routed there too. One the call reads last is not in its way
+    /// (`interference::clobber_exempt_operands`).
     fn route_xmm_live_at_calls(&mut self) {
-        let req = self.round.req;
-        let takes_xmm = |op: &Op| clobbered_registers(op).iter().any(|reg: Reg| reg.is_xmm());
-        let call_blocks: Vec<usize> = (0..req.schedules.len())
-            .filter(|&block| req.schedules[block].iter().any(|inst| takes_xmm(&inst.op)))
-            .collect();
-        let routed: Vec<(VReg, usize)> = self
+        let candidates: BTreeSet<VReg> = self
             .groups
             .iter()
-            .filter(|&(&vreg, group)| {
-                group.reg_class == RegClass::XMM
-                    && call_blocks
-                        .iter()
-                        .any(|&block| req.liveness.live_in[block].contains(vreg.0 as usize))
-                    && self.routable(vreg)
-            })
-            .map(|(&vreg, group)| (vreg, group.positions[0].2))
+            .filter(|&(&vreg, group)| group.reg_class == RegClass::XMM && self.routable(vreg))
+            .map(|(&vreg, _)| vreg)
             .collect();
-        for (vreg, block_idx) in routed {
+        for vreg in self.live_past_xmm_clobbers(&candidates) {
+            let block_idx = self.groups[&vreg].positions[0].2;
             self.route(vreg, "XMM live across a call", block_idx);
         }
+    }
+
+    /// The `candidates` some instruction that overwrites XMM registers has to preserve.
+    fn live_past_xmm_clobbers(&self, candidates: &BTreeSet<VReg>) -> BTreeSet<VReg> {
+        let req = self.round.req;
+        let takes_xmm = |op: &Op| clobbered_registers(op).iter().any(|reg: Reg| reg.is_xmm());
+        let mut found = BTreeSet::new();
+        if candidates.is_empty() {
+            return found;
+        }
+        for (schedule, live_out) in req.schedules.iter().zip(&req.liveness.live_out) {
+            if !schedule.iter().any(|inst| takes_xmm(&inst.op)) {
+                continue;
+            }
+            let mut live: BTreeSet<VReg> = candidates
+                .iter()
+                .copied()
+                .filter(|v| live_out.contains(v.0 as usize))
+                .collect();
+            for inst in schedule.iter().rev() {
+                if takes_xmm(&inst.op) {
+                    found.extend(live.iter().copied());
+                }
+                // A parameter holds its register from the block's entry, wherever the
+                // scheduler put its marker.
+                if !inst.op.is_param_marker() {
+                    live.remove(&inst.dst);
+                } else if candidates.contains(&inst.dst) {
+                    live.insert(inst.dst);
+                }
+                live.extend(inst.operands.iter().filter(|v| candidates.contains(v)));
+            }
+        }
+        found
     }
 
     /// Routes the parameters a block has beyond what their class can hold at its

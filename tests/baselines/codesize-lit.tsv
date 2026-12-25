@@ -315,13 +315,13 @@ csurface/division_pairs.c	O1	104	360	0	0	26	4
 csurface/division_signs.c	O0	133	686	31	35	24	22
 csurface/division_signs.c	O1	78	322	0	0	34	14
 csurface/float_arithmetic.c	O0	385	2175	97	106	44	46
-csurface/float_arithmetic.c	O1	183	893	4	6	22	7
+csurface/float_arithmetic.c	O1	179	875	2	4	22	6
 csurface/float_compare_nan.c	O0	355	1817	71	114	41	37
 csurface/float_compare_nan.c	O1	200	914	1	11	32	10
 csurface/float_conversions.c	O0	283	1746	72	71	32	32
 csurface/float_conversions.c	O1	131	602	0	0	24	7
 csurface/float_edges.c	O0	440	2373	109	127	55	55
-csurface/float_edges.c	O1	187	860	4	4	24	11
+csurface/float_edges.c	O1	178	819	0	0	23	11
 csurface/globals.c	O0	156	675	38	47	21	22
 csurface/globals.c	O1	42	161	0	0	5	3
 csurface/increment_compound.c	O0	235	1237	53	58	46	40
@@ -447,7 +447,7 @@ float/pointer_write.c	O1	5	27	0	0	0	0
 float/pointer_write_f32.c	O0	16	85	4	4	0	0
 float/pointer_write_f32.c	O1	5	23	0	0	0	0
 float/unsigned_conversions.c	O0	1047	5527	246	317	225	226
-float/unsigned_conversions.c	O1	272	1174	6	8	51	16
+float/unsigned_conversions.c	O1	268	1143	4	6	51	16
 float/variadic_al_register.c	O0	25	126	7	6	2	2
 float/variadic_al_register.c	O1	8	44	0	0	0	0
 functions/asm_frame.c	O0	56	244	14	16	5	5
@@ -965,7 +965,7 @@ regalloc/div_proj_crosses_block.c	O1	28	82	0	0	5	1
 regalloc/div_width_from_op.c	O0	217	1079	56	69	44	44
 regalloc/div_width_from_op.c	O1	39	163	0	0	16	1
 regalloc/double_array_base_shares_counter.c	O0	115	513	31	36	15	17
-regalloc/double_array_base_shares_counter.c	O1	46	250	2	2	2	1
+regalloc/double_array_base_shares_counter.c	O1	42	202	0	0	3	0
 regalloc/dup_const_block_params.c	O0	711	3937	208	244	98	99
 regalloc/dup_const_block_params.c	O1	54	204	0	0	3	0
 regalloc/entry_param_parallel_copy.c	O0	179	780	46	50	43	36
@@ -974,6 +974,8 @@ regalloc/entry_param_stack_scratch.c	O0	182	1040	43	41	2	2
 regalloc/entry_param_stack_scratch.c	O1	138	743	9	9	5	2
 regalloc/float_sum_guard_seed23.c	O0	1861	10838	577	682	226	232
 regalloc/float_sum_guard_seed23.c	O1	381	1704	7	11	45	9
+regalloc/float_total_read_before_call.c	O0	123	551	33	38	17	19
+regalloc/float_total_read_before_call.c	O1	90	443	0	0	6	3
 regalloc/folded_addr_under_pressure.c	O0	1385	7764	340	464	251	247
 regalloc/folded_addr_under_pressure.c	O1	216	973	0	0	26	0
 regalloc/high_pressure_with_calls.c	O0	38	163	10	9	7	7
@@ -1018,8 +1020,8 @@ regalloc/slot_param_read_after_loop.c	O0	596	3078	154	202	128	124
 regalloc/slot_param_read_after_loop.c	O1	166	698	7	6	37	9
 regalloc/spill_store_into_read_slot.c	O0	581	3181	143	184	108	109
 regalloc/spill_store_into_read_slot.c	O1	29	136	0	0	0	0
-regalloc/split_blockparam_across_call.c	O0	61	294	18	18	5	6
-regalloc/split_blockparam_across_call.c	O1	27	128	2	2	2	2
+regalloc/split_blockparam_across_call.c	O0	66	320	19	20	6	7
+regalloc/split_blockparam_across_call.c	O1	29	169	2	3	2	2
 regalloc/split_blockparam_multi_pred.c	O0	36	200	10	9	2	2
 regalloc/split_blockparam_multi_pred.c	O1	17	90	0	0	2	0
 regalloc/split_live_out_only_victim.c	O0	1641	10077	561	641	144	153
