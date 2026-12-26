@@ -52,8 +52,8 @@ use crate::ir::op::{ClassId, Op, PureOp};
 
 use super::barrier::{terminator_edges, terminator_edges_mut};
 use super::cfg::{
-    block_id_to_idx, compute_idom, compute_rpo, dominates, natural_loops, predecessor_indices,
-    successor_indices,
+    block_id_to_idx, compute_idom, compute_rpo, dominates, is_reducible, natural_loops,
+    predecessor_indices,
 };
 use super::copy_loop::{MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op};
 use super::indvar::{rebuild_at_entry, single_node};
@@ -674,25 +674,6 @@ fn retarget(term: &mut EffectfulOp, targets: &[BlockId]) {
         ) => (*bb_true, *bb_false) = (t, f),
         _ => {}
     }
-}
-
-/// Whether every cycle is entered at one block: each edge that goes backward in
-/// reverse postorder goes to a block that dominates its source.
-fn is_reducible(func: &Function) -> bool {
-    let rpo = compute_rpo(func);
-    let idom = compute_idom(func, &rpo);
-    let mut position = vec![0; func.blocks.len()];
-    for (i, &b) in rpo.iter().enumerate() {
-        position[b] = i;
-    }
-    successor_indices(func)
-        .iter()
-        .enumerate()
-        .all(|(from, targets)| {
-            targets
-                .iter()
-                .all(|&to| position[to] > position[from] || dominates(to, from, &idom))
-        })
 }
 
 #[cfg(test)]

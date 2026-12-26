@@ -21,7 +21,7 @@ use super::{
     CompileError, CompileOptions, DiagnosticSink, availability, block_join, branch_cond,
     branch_facts, carry, closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm,
     linear_loop, load_hoist, lsr, mask_sink, phi_removal, range_check, reassociate, sccp,
-    specialize, store_join, unroll, vectorize, xor_tables,
+    specialize, split_rounds, store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -194,6 +194,15 @@ fn forward_loads(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions
     crate::verify::verify_stage(stage, func, egraph);
 }
 
+/// Runs apart the round in which a loop's choices change.
+fn split_rounds_apart(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions) {
+    if opts.enable_split_rounds && split_rounds::run_split_rounds(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("split-rounds", func, egraph);
+        straighten_single_rounds(func, egraph, opts);
+    }
+}
+
 /// Makes straight code of the loops the vectorizer left with one round or none, and has what one stores
 /// reach what the next one loads.
 fn straighten_single_rounds(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions) {
@@ -338,6 +347,10 @@ pub(super) fn run_ir_passes(
             crate::verify::verify_stage("sccp-unrolled", func, egraph);
         }
     }
+
+    // The round in which a choice by the counter comes out differently, apart. After the unroller,
+    // which decides every such choice in the loops it takes.
+    split_rounds_apart(func, egraph, opts);
 
     // A total masked every iteration, masked where it is read. After
     // if-conversion, so a conditional step is a `Select` it can look through,

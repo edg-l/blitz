@@ -101,3 +101,8 @@ pub(super) fn leaf(egraph: &mut EGraph, op: Op) -> ClassId {
 pub(super) fn param(egraph: &mut EGraph, block: BlockId, index: u32, ty: Type) -> ClassId {
     leaf(egraph, Op::Pure(PureOp::BlockParam(block, index, ty)))
 }
+
+/// Points `term` at the copies of the blocks that `ids` has one of.
+pub(super) fn retarget(term: &mut EffectfulOp, ids: &BTreeMap<BlockId, BlockId>) {
+    term.for_each_target_mut(|target| *target = *ids.get(target).unwrap_or(target));
+}

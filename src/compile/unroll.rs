@@ -41,7 +41,9 @@ use crate::ir::op::{ClassId, Op, PureOp};
 
 use super::barrier::terminator_edges;
 use super::cfg::{block_id_to_idx, collect_block_roots};
-use super::copy_loop::{MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op};
+use super::copy_loop::{
+    MAX_COPIED_OPS, definitions, leaf, name_results, param, rebuild_op, retarget,
+};
 use super::dce::eliminate_unreachable_blocks;
 use super::indvar::{
     entry_values, header_arg, header_edges, induction_vars, rebuild_at_entry, single_node,
@@ -54,13 +56,18 @@ const MAX_TRIPS: usize = 8;
 /// The same for an innermost loop: the bits of a 16-bit word.
 const MAX_INNER_TRIPS: usize = 16;
 
+/// The most rounds of a loop whose choices are followed round by round.
+const MAX_SPLIT_TRIPS: usize = 4096;
+
 /// Which loops to take.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Take {
+pub(super) enum Take {
     /// Those that are worth their copies.
     Short,
     /// Those that run once, whose one copy costs nothing, and those that never run.
     AtMostOneRound,
+    /// Innermost ones of any number of rounds, for [`super::split_rounds`], which makes one copy.
+    Split,
 }
 
 /// Unrolls every loop that qualifies. Returns whether any did.
@@ -100,7 +107,7 @@ fn unroll(func: &mut Function, egraph: &mut EGraph, take: Take) -> bool {
                 }
                 crate::trace::fired(match take {
                     Take::Short => "unroll",
-                    Take::AtMostOneRound => "single-round",
+                    Take::AtMostOneRound | Take::Split => "single-round",
                 });
                 continue;
             }
@@ -124,21 +131,21 @@ fn nest_around<'a>(inner: &LoopInfo, loops: &'a [LoopInfo]) -> &'a BTreeSet<usiz
 }
 
 /// How a loop comes apart.
-struct Plan {
-    counter: ClassId,
+pub(super) struct Plan {
+    pub counter: ClassId,
     /// The counter's value in each iteration.
-    values: Vec<i64>,
+    pub values: Vec<i64>,
     /// What the back edge passes for the counter.
-    next: ClassId,
+    pub next: ClassId,
     /// The counter's value after the last iteration.
-    left_at: i64,
+    pub left_at: i64,
     /// Where the header's branch goes into the body.
     inside: (BlockId, TermArgs),
     /// Where it leaves the loop.
     outside: (BlockId, TermArgs),
 }
 
-fn plan(
+pub(super) fn plan(
     func: &Function,
     egraph: &EGraph,
     outer: &LoopInfo,
@@ -155,11 +162,15 @@ fn plan(
     if !matches!(func.blocks[latch].ops.last()?, EffectfulOp::Jump { .. }) {
         return None;
     }
-    let max_trips = if take == Take::AtMostOneRound {
+    let max_trips = if take != Take::Short {
         if !inner.is_empty() {
             return None;
         }
-        1
+        if take == Take::Split {
+            MAX_SPLIT_TRIPS
+        } else {
+            1
+        }
     } else if inner.is_empty() {
         if !flattens(outer, loops) {
             return None;
@@ -214,6 +225,7 @@ fn plan(
     let (first, ty) = egraph.get_constant(header_arg(func, entry, header.id, iv.param_idx)?)?;
     let limit = egraph.get_constant(if iv.class == a { b } else { a })?.0;
     let wrap = 64 - ty.bit_width();
+    let copies = |rounds| if take == Take::Split { 1 } else { rounds };
     let mut values = Vec::new();
     let mut at = first;
     while if iv.class == a {
@@ -222,7 +234,7 @@ fn plan(
         eval_icmp(cc, limit, at)?
     } {
         values.push(at);
-        if values.len() > max_trips || values.len() * ops > MAX_COPIED_OPS {
+        if values.len() > max_trips || copies(values.len()) * ops > MAX_COPIED_OPS {
             return None;
         }
         at = at.wrapping_add(iv.step) << wrap >> wrap;
@@ -515,9 +527,4 @@ fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Pl
         );
     }
     Some(())
-}
-
-/// Points every edge of `term` at the copy of the block it leads to.
-fn retarget(term: &mut EffectfulOp, ids: &BTreeMap<BlockId, BlockId>) {
-    term.for_each_target_mut(|target| *target = ids[target]);
 }

@@ -34,6 +34,13 @@ pub(super) struct Access {
     pub line: Line,
 }
 
+impl Access {
+    /// Whether the two are the same operation.
+    pub(super) fn is(&self, other: &Access) -> bool {
+        (self.block, self.op) == (other.block, other.op)
+    }
+}
+
 /// The loads and the stores of a loop, in the order of its blocks.
 pub(super) struct Accesses {
     pub loads: Vec<Access>,

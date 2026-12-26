@@ -425,7 +425,13 @@ impl AliasInfo {
 /// identity rather than [`AddrBase`] kind: two `StackSlot(0)` addresses can be
 /// reached through different expressions, and only the same expression makes
 /// the displacements comparable.
-fn ranges_disjoint(a: ClassId, a_ty: &Type, b: ClassId, b_ty: &Type, egraph: &EGraph) -> bool {
+pub(super) fn ranges_disjoint(
+    a: ClassId,
+    a_ty: &Type,
+    b: ClassId,
+    b_ty: &Type,
+    egraph: &EGraph,
+) -> bool {
     let (Some(aw), Some(bw)) = (a_ty.byte_size(), b_ty.byte_size()) else {
         return false;
     };

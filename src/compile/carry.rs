@@ -21,9 +21,9 @@
 //!   for the store is the round.
 //! - **The store runs on every iteration**: its block dominates every back
 //!   edge. A conditional store leaves the location holding an older value.
-//! - **Nothing else in the loop writes the location**: no call, and no other
-//!   store that `AliasInfo::may_alias` the load. The store itself writes the
-//!   current iteration's address, never the one being read.
+//! - **Nothing writes the location in between** ([`Between`]): no call, no store of the last
+//!   round, and none of this round in front of the load. The store itself is one of those of
+//!   this round. It reaches into the location where it is wider than the step.
 //! - **The first iteration's value can be had on entry** ([`Seed`]). The preheader runs even
 //!   when the loop does not, so a load there has to be one the program makes
 //!   anyway, or one inside a stack slot. Where neither is known, the load goes behind a copy of
@@ -39,8 +39,8 @@ use crate::ir::effectful::BlockId;
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, PureOp};
 
-use super::alias::AliasInfo;
-use super::cfg::{compute_idom, compute_rpo, dominates, predecessor_indices};
+use super::alias::{AliasInfo, ranges_disjoint};
+use super::cfg::{compute_idom, compute_rpo, dominates, is_reducible, predecessor_indices};
 use super::entry_loads::{
     Access, Accesses, Entry, accesses, entry_test, make_seeds, remove_ops, replace_load,
 };
@@ -58,6 +58,7 @@ pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
     let mut seen: BTreeSet<BlockId> = BTreeSet::new();
     let mut loops = detect_loops(func);
     let mut idom = Vec::new();
+    let mut reducible = true;
     // Innermost first, as `detect_loops` orders headers outermost first.
     while let Some(loop_info) = loops
         .iter()
@@ -67,11 +68,13 @@ pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
         let blocks = func.blocks.len();
         if idom.len() != blocks {
             idom = compute_idom(func, &compute_rpo(func));
+            reducible = is_reducible(func);
         }
-        let innermost = !loops.iter().any(|l| {
-            l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
-        });
-        match carry_loop(func, egraph, loop_info, innermost, &idom, trace) {
+        let ordered = reducible
+            && !loops.iter().any(|l| {
+                l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
+            });
+        match carry_loop(func, egraph, loop_info, ordered, &idom, trace) {
             Ok(n) => {
                 changed |= n > 0;
                 if trace {
@@ -95,15 +98,39 @@ pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
     changed
 }
 
+/// The bytes a load reads, and where the stores of its round and of the one before put theirs.
+/// `ahead` is how far a store's address is above the load's in one round.
+struct Between {
+    /// The load's width.
+    load: i64,
+    /// How far every address moves in a round.
+    per_iteration: i64,
+}
+
+impl Between {
+    /// Whether a store of `bytes` in the load's own round leaves what it reads alone.
+    fn misses_now(&self, ahead: i64, bytes: i64) -> bool {
+        ahead >= self.load || ahead <= -bytes
+    }
+
+    /// Whether a store of `bytes` in the round before did.
+    fn missed_before(&self, ahead: i64, bytes: i64) -> bool {
+        ahead
+            .checked_sub(self.per_iteration)
+            .is_some_and(|ahead| self.misses_now(ahead, bytes))
+    }
+}
+
 /// Pairs each load with the store whose previous iteration it reads, when no
-/// other store can have written those bytes in between.
+/// store can have written those bytes in between. `ordered` says that a block which dominates
+/// another runs before it in every round.
 fn pairs_of(
     func: &Function,
     egraph: &EGraph,
     loop_info: &LoopInfo,
     loop_defined: &BTreeSet<ClassId>,
     Accesses { loads, stores, .. }: &Accesses,
-    innermost: bool,
+    ordered: bool,
     idom: &[Option<usize>],
 ) -> Vec<(Access, Access)> {
     let ivs = induction_vars(func, egraph, loop_info);
@@ -118,37 +145,32 @@ fn pairs_of(
             .all(|&latch| dominates(s.block, latch, idom))
     };
 
-    let others_clear = |store: &Access, load: &Access| {
-        stores.iter().all(|other| {
-            (other.block, other.op) == (store.block, store.op)
-                || !alias.may_alias(other.addr, load.addr, egraph)
-        })
-    };
     let before = |load: &Access, store: &Access| {
-        if load.block == store.block {
-            load.op < store.op
-        } else {
-            dominates(load.block, store.block, idom)
-        }
+        ordered
+            && if load.block == store.block {
+                load.op < store.op
+            } else {
+                dominates(load.block, store.block, idom)
+            }
     };
 
     let mut pairs: Vec<(Access, Access)> = Vec::new();
     for load in loads {
         let addr = egraph.find_immutable(load.addr);
-        if innermost
-            && is_invariant(
-                egraph,
-                addr,
-                &param_steps,
-                loop_defined,
-                &mut invariant_cache,
-            )
+        let mut fixed =
+            |c| is_invariant(egraph, c, &param_steps, loop_defined, &mut invariant_cache);
+        if fixed(addr)
             && let Some(store) = stores.iter().find(|store| {
                 egraph.find_immutable(store.addr) == addr
                     && store.ty == load.ty
                     && every_iteration(store)
                     && before(load, store)
-                    && others_clear(store, load)
+            })
+            && stores.iter().all(|other| {
+                other.is(store)
+                    || !alias.may_alias(other.addr, load.addr, egraph)
+                    || fixed(other.addr)
+                        && ranges_disjoint(other.addr, &other.ty, load.addr, &load.ty, egraph)
             })
         {
             pairs.push((load.clone(), store.clone()));
@@ -175,7 +197,27 @@ fn pairs_of(
                 let one_back = written.constant.checked_sub(per_iteration)?;
                 let reads_previous =
                     per_iteration != 0 && read.terms == written.terms && read.constant == one_back;
-                (reads_previous && others_clear(store, load)).then(|| store.clone())
+                if !reads_previous {
+                    return None;
+                }
+                let between = Between {
+                    load: load.ty.byte_size()? as i64,
+                    per_iteration,
+                };
+                let clear = stores.iter().all(|other| {
+                    if !other.is(store) && !alias.may_alias(other.addr, load.addr, egraph) {
+                        return true;
+                    }
+                    let (Some(at), Some(bytes)) = (form(other.addr), other.ty.byte_size()) else {
+                        return false;
+                    };
+                    at.terms == read.terms
+                        && at.constant.checked_sub(read.constant).is_some_and(|ahead| {
+                            (before(load, other) || between.misses_now(ahead, bytes as i64))
+                                && (other.is(store) || between.missed_before(ahead, bytes as i64))
+                        })
+                });
+                clear.then(|| store.clone())
             })
         });
         if let Some(store) = paired {
@@ -189,7 +231,7 @@ fn carry_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
-    innermost: bool,
+    ordered: bool,
     idom: &[Option<usize>],
     trace: bool,
 ) -> Result<usize, &'static str> {
@@ -212,7 +254,7 @@ fn carry_loop(
         loop_info,
         &loop_defined,
         &found,
-        innermost,
+        ordered,
         idom,
     );
     if pairs.is_empty() {

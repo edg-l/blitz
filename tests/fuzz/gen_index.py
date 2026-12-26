@@ -8,7 +8,8 @@ fails or they meet their limit, between ends that are constants or known only wh
 the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
 previous iteration stored (`compile::carry`), one that keeps a total behind a pointer, which may
-be an element of the array it reads, and a loop around a loop with a total
+be an element of the array it reads, one whose first or last round goes to the other end of the array
+(`compile::split_rounds`), one whose stores reach into what the next load reads, and a loop around a loop with a total
 of its own (`compile::vectorize::outer`), both lengths constants or known only when the
 program runs, over arrays or over pointers into one array a few elements apart
 (`compile::vectorize::ranges`), and a few rounds of a loop whose stride is
@@ -229,6 +230,88 @@ class Gen:
                 env[x][i if second == "x[i]" else n - 1 - i] = i
             if again:
                 s = (s * 3 + cells[there]) & 65535
+        env["s"] = (env["s"] + s) & 65535
+
+    def ring(self, ty, arrays, env, out):
+        """`a[(i + 1) * (i < n - 1)] += a[i] ...`: each round adds to its neighbour, one round to the far end.
+
+        What the neighbour gets is what the next round reads, unless one of the other stores
+        of either round lands there too.
+        """
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        a, b = r.choice(arrays), r.choice(arrays)
+        n = r.choice([3, 9, 17, 18, 24, N])
+        text, at = r.choice([
+            (f"(i + 1) * (i < {n - 1})", lambda i: (i + 1) * (i < n - 1)),
+            (f"(i + 1) * (i < {n - 1})", lambda i: (i + 1) * (i < n - 1)),
+            (f"i == {n - 1} ? 0 : i + 1", lambda i: 0 if i == n - 1 else i + 1),
+            (f"i == 0 ? {n - 1} : i - 1", lambda i: n - 1 if i == 0 else i - 1),
+            (f"i > 0 ? i - 1 : {n - 1}", lambda i: n - 1 if i == 0 else i - 1),
+        ])
+        k = r.choice([1, 5, 37])
+        last = r.choice([0, n - 1])
+        extra = r.random() < 0.3
+        lines = [
+            f"{a}[i] = ({a}[i] + {k}) & {mask};",
+            f"{a}[{text}] = ({a}[{text}] + ({a}[i] >> 2) + {k} * (i == {last})) & {mask};",
+            f"{a}[i] = {a}[i] ^ ({a}[i] >> 3);",
+        ]
+        if extra:
+            lines.insert(r.randrange(4), f"{b}[i] = i;")
+        if r.random() < 0.3:
+            lines.append(f"if ((i & 3) == 1) {{ {a}[{text}] = i; }}")
+        out.append(f"    for (int i = 0; i < {n}; i = i + 1) {{")
+        out.extend(f"        {line}" for line in lines)
+        out.append("    }")
+        e = env[a]
+        for i in range(n):
+            for line in lines:
+                if line == f"{b}[i] = i;":
+                    env[b][i] = i
+                elif line is lines[-1] and line.startswith("if"):
+                    if i & 3 == 1:
+                        e[at(i)] = i
+                elif line.startswith(f"{a}[i] = ({a}[i] +"):
+                    e[i] = (e[i] + k) & mask
+                elif line.startswith(f"{a}[i] = {a}[i] ^"):
+                    e[i] ^= e[i] >> 3
+                else:
+                    e[at(i)] = (e[at(i)] + (e[i] >> 2) + k * (i == last)) & mask
+
+    def overlapping(self, _ty, _arrays, env, out):
+        """Stores and loads that reach into their neighbours: a step shorter than the access."""
+        r = self.r
+        wide, width = r.choice([("int", 4), ("long", 8), ("short", 2)])
+        step = r.randrange(1, width + 1)
+        n = r.choice([1, 5, 12, 20])
+        off = r.choice([step, step, step, 0, 2 * step])
+        size = step * n + off + width
+        k, fn = r.choice([3, 7, 1021]), f"h{len(self.helpers)}"
+        cell = f"struct packed_{wide}"
+        if not any(cell + " {" in h for h in self.helpers):
+            self.helpers.append(f"{cell} {{ {wide} v; }} __attribute__((packed));\n")
+        fn = f"h{len(self.helpers)}"
+        store = f"(({cell}*)(p + {step} * i + {off}))->v = (i * {k} + s) & 32767;"
+        load = f"s = (s * 3 + (int)((({cell}*)(p + {step} * i))->v & 4095)) & 32767;"
+        body = [store, load] if r.random() < 0.6 else [load, store]
+        text = "".join(f"        {line}\n" for line in body)
+        self.helpers.append(
+            f"__attribute__((noinline)) int {fn}(unsigned char* p, int n) {{\n    int s = 0;\n"
+            f"    for (int i = 0; i < n; i = i + 1) {{\n{text}    }}\n    return s;\n}}\n")
+        name = f"raw{len(self.helpers)}"
+        out.append(f"    unsigned char {name}[{size}];")
+        out.append(f"    for (int i = 0; i < {size}; i = i + 1) {{ {name}[i] = i * 7; }}")
+        out.append(f"    s = (s + {fn}({name}, {n})) & 65535;")
+        raw, s = bytearray(i * 7 & 255 for i in range(size)), 0
+        for i in range(n):
+            for line in body:
+                if line is store:
+                    at = step * i + off
+                    raw[at:at + width] = ((i * k + s) & 32767).to_bytes(width, "little")
+                else:
+                    at = step * i
+                    s = (s * 3 + (int.from_bytes(raw[at:at + width], "little") & 4095)) & 32767
         env["s"] = (env["s"] + s) & 65535
 
     def nest(self, ty, arrays, env, out):
@@ -623,7 +706,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.kept] * 2 + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3 + [self.paired])
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.ring, self.ring, self.overlapping] + [self.kept] * 2 + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3 + [self.paired])
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return

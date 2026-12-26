@@ -44,6 +44,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
+- [One round apart, and a third of `tweetnacl` with it](#one-round-apart-and-a-third-of-tweetnacl-with-it)
 - [Loads that a loop repeats: 9% on `tweetnacl`, 2% on `coremark`](#loads-that-a-loop-repeats-9-on-tweetnacl-2-on-coremark)
 - [The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`](#the-inliner-stopped-at-100-calls-12-on-monocypher-4-on-quickjs)
 - [A vector loop of one round is straight code: 19% on `minimp3`](#a-vector-loop-of-one-round-is-straight-code-19-on-minimp3)
@@ -4321,6 +4322,32 @@ transform, the two calls took 1019M cycles and gcc's one 808M. Together with the
 
 What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
 said something else.
+
+## One round apart, and a third of `tweetnacl` with it
+
+`car25519` carries a big number: `o[(i+1)*(i<15)] += c-1+37*(c-1)*(i==15)`, 16 rounds. The two conditions change in the last round alone. Three forms by
+hand and then the two passes (5 runs, of gcc's cycles):
+
+| | |
+|---|---|
+| before | `x1.170` |
+| the conditions as a branch | `x0.785` |
+| the last round apart, still through memory | `x0.826` |
+| the last round apart, `o[i+1]` kept in a register | `x0.689` |
+| `split_rounds` alone | `x0.895` |
+| `split_rounds`, and `carry` beside other stores | `x0.789` |
+
+**The comparisons and multiplications are not what it cost.** Each round loads what the one before stored, at an address that comes out of a `cmov`
+and an `imul`. gcc has the `cmov` too. The branch wins as much as the split does, since a predicted branch makes the address known at once.
+
+`carry` found nothing in the split loop because it asked whether any other store has the load's base. It compares bytes now, in the load's round and in the
+one before. The old question was also wrong for the pair's own store, which it never asked about: where the step is shorter than the store is wide,
+the store of the same round overwrites part of what the load reads. No generated program had such a step. `gen_index.py` makes them now.
+
+What the hand-made form has beyond ours is the stores: ours writes `o[i]` twice in every round.
+
+Over the 8 of 18 programs whose code changed `x1.184` to `x1.120`: `kissfft` -5.6%, the others within 1.1%. The 18 go from `x1.135` to about `x1.107`,
+worked out from those 8. Compile time in instructions: `sqlite` +0.6%, `quickjs` +0.7%.
 
 ## Loads that a loop repeats: 9% on `tweetnacl`, 2% on `coremark`
 

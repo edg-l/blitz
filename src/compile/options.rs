@@ -118,6 +118,9 @@ pub struct CompileOptions {
     /// Copy the body of a short loop once per iteration;
     /// see `compile::unroll`.
     pub enable_unroll: bool,
+    /// Run the first or the last round of a loop apart, where a choice by the counter changes
+    /// there (`compile::split_rounds`).
+    pub enable_split_rounds: bool,
     /// Mask a running total where it is read rather than on every iteration;
     /// see `compile::mask_sink`.
     pub enable_mask_sink: bool,
@@ -242,6 +245,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("ifconv", |o| &mut o.enable_ifconv),
     ("specialize", |o| &mut o.enable_specialize),
     ("unroll", |o| &mut o.enable_unroll),
+    ("split-rounds", |o| &mut o.enable_split_rounds),
     ("mask-sink", |o| &mut o.enable_mask_sink),
     ("closed-form", |o| &mut o.enable_closed_form),
     ("xor-tables", |o| &mut o.enable_xor_tables),
@@ -379,6 +383,7 @@ impl CompileOptions {
             enable_ifconv: false,
             enable_specialize: false,
             enable_unroll: false,
+            enable_split_rounds: false,
             enable_mask_sink: false,
             enable_closed_form: false,
             enable_xor_tables: false,
@@ -437,6 +442,7 @@ impl CompileOptions {
             enable_ifconv: true,
             enable_specialize: true,
             enable_unroll: true,
+            enable_split_rounds: true,
             enable_mask_sink: true,
             enable_closed_form: true,
             enable_xor_tables: true,

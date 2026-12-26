@@ -1211,6 +1211,25 @@ pub(super) fn keep_block_params(
     }
 }
 
+/// Whether every cycle is entered at one block: each edge that goes backward in
+/// reverse postorder goes to a block that dominates its source.
+pub(super) fn is_reducible(func: &Function) -> bool {
+    let rpo = compute_rpo(func);
+    let idom = compute_idom(func, &rpo);
+    let mut position = vec![0; func.blocks.len()];
+    for (i, &b) in rpo.iter().enumerate() {
+        position[b] = i;
+    }
+    successor_indices(func)
+        .iter()
+        .enumerate()
+        .all(|(from, targets)| {
+            targets
+                .iter()
+                .all(|&to| position[to] > position[from] || dominates(to, from, &idom))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
