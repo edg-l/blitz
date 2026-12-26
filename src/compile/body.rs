@@ -15,6 +15,7 @@ use crate::emit::loop_header_pads;
 use crate::emit::mem_fold::fold_memory_updates;
 use crate::emit::object::{FunctionInfo, GlobalAddress, GlobalInfo, ObjectFile};
 use crate::emit::relax::relax_branches;
+use crate::emit::slot_registers::{Edits, Limits, SpillArea, read_slots_from_registers};
 use crate::emit::unwind::UnwindRecorder;
 use crate::emit::waste::find_waste;
 use crate::ir::call_conv::CallConv;
@@ -27,10 +28,13 @@ use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_regs};
 use crate::x86::encode::Encoder;
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
+use crate::x86::reg::{Reg, RegSet};
 use crate::{trace, verify};
 
 use super::blocks::LoweredBlocks;
-use super::cfg::{DomOrder, compute_idom, compute_rpo, natural_loops, predecessor_indices};
+use super::cfg::{
+    DomOrder, block_loop_depths, compute_idom, compute_rpo, natural_loops, predecessor_indices,
+};
 use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::lower::slot_addr_in;
 use super::rotate::rotate_loops;
@@ -143,6 +147,74 @@ impl<'a> Body<'a> {
             }
         }
         flat
+    }
+
+    /// Reads spilled values from registers that are free where the values are needed.
+    pub(super) fn read_slots_from_registers(&mut self) {
+        // A register gets back what it held at the first return, and the slot does not.
+        if self.func.calls_returning_twice || self.slots.count() == 0 {
+            return;
+        }
+        let mut flat = self.flatten();
+        let depths = block_loop_depths(self.func);
+        let weight = |&block: &usize| {
+            // A rotated loop's header runs once, as the guard in front of it.
+            let guards = self
+                .rotated_headers
+                .contains_key(&self.func.blocks[block].id);
+            8i64.pow((depths[block] - u32::from(guards)).min(8))
+        };
+        let block_weights: Vec<i64> = self.layout_order.iter().map(weight).collect();
+        let weights: Vec<i64> = flat
+            .origin
+            .iter()
+            .map(|&(layout_pos, _)| block_weights[layout_pos])
+            .collect();
+        let frame = self.frame;
+        let mut usable = RegSet::ALL.difference(frame.gives_back);
+        usable.extend(frame.callee_saved.iter().copied());
+        usable.extend(frame.saved_xmm.iter().map(|&(reg, _)| reg));
+        usable.remove(Reg::RSP);
+        if frame.uses_frame_pointer {
+            usable.remove(Reg::RBP);
+        }
+        let limits = Limits {
+            area: SpillArea {
+                base: frame.spill_base,
+                offset: frame.spill_offset,
+                cells: self.slots.count(),
+            },
+            usable,
+            exit: self.exit(),
+            weights: &weights,
+        };
+        let edits = read_slots_from_registers(&mut flat.insts, &flat.labels, &limits);
+        if edits.removed.is_empty() && edits.before.is_empty() && edits.after.is_empty() {
+            return;
+        }
+        trace::fired("slot-in-register");
+        self.apply(flat, edits);
+    }
+
+    /// Puts back the instructions of `flat` with what a pass changed about them.
+    fn apply(&mut self, flat: Flat, mut edits: Edits) {
+        let mut insts = flat.insts.into_iter().enumerate();
+        for items in &mut self.items {
+            let old = std::mem::take(items);
+            for item in old {
+                let BlockItem::Inst(_, line) = item else {
+                    items.push(item);
+                    continue;
+                };
+                let (at, inst) = insts.next().expect("the items are what was flattened");
+                let lined = |inst| BlockItem::Inst(inst, line);
+                items.extend(edits.before.remove(&at).into_iter().flatten().map(lined));
+                if !edits.removed.contains(&at) {
+                    items.push(lined(inst));
+                }
+                items.extend(edits.after.remove(&at).into_iter().flatten().map(lined));
+            }
+        }
     }
 
     /// Drops instructions whose result nothing reads, and folds a load, one

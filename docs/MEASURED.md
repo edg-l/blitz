@@ -39,6 +39,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
+- [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
 - [`hash_mix`: the same instructions in 6.1 or 7.3 cycles](#hash_mix-the-same-instructions-in-61-or-73-cycles)
@@ -4230,6 +4231,24 @@ with one thing changed at a time, cycles in geomean: no inlining +8.6%, no jump 
 +5.5%, no builtins +4.7%, no if-conversion +4.5%, no strict aliasing +3.5% (`kissfft` +12.2%), no partial redundancy elimination +0.2%, no
 vectorizer -0.1%. `-fwrapv`, signed overflow defined as in blitz, +0.5%. `-funroll-loops` made it 2.1% slower. blitz has a form of
 each of the large ones but strict aliasing. All 522 builds are in `~/.cache/blitz-perf/ablate`, and `time.py` there times the other 12.
+
+## Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd
+
+Of the stack loads blitz ran in the 18 outside programs, 1% were at points where every register was taken. The rest had a
+register free since the slot was last touched in the block, or were the first in their block. A third of all stack accesses had one
+register free for the slot's whole life or a whole loop. Causes were sorted with `causes.py` and `promote.py` in `~/.cache/blitz-perf/ablate`.
+
+`emit::slot_registers` reads those slots from the free register. Loads from the stack for each 1000 instructions of gcc's went from
+150 to 90 (gcc 40), stores from 61 to 55 (gcc 18). Cycles: zlib -7.0%, zstd -6.6%, miniz -5.5%, bzip2 -5.2%, monocypher -3.8%, lz4 -2.6%,
+lodepng -2.5%, stb_image -2.4%, kissfft -2.0%, the other nine between -1.3% and +0.6%. Over the 18, `x1.251` of gcc to `x1.223`. The 40
+kernels: -0.6%, `call_in_pressure` -15.9%. In the code size rows that changed, 47% fewer reloads, 22% more copies, 1.2% more
+instructions and 1% fewer bytes. Compile time in instructions: +1% on `big.c`, +3% on quickjs, +5% on sqlite.
+
+**The copies it leaves are nearly free.** Pointing every reader past them (`emit::copies` with `Reach::Everywhere`) takes out 3% of the
+instructions and 0.3% of the cycles over the 18 (`x1.220`): lodepng -1.9%, quickjs -1.6%, wren +1.2%, sqlite +1.1%. Left out.
+
+**Timed beside a renderer, zstd showed -13.8% and -5.4% for one binary.** Its data does not fit the caches a neighbour uses. The counts
+of loads repeat to 0.1% on any machine, so they say whether a change like this works before the cycles do.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 

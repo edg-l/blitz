@@ -4,12 +4,13 @@
 
 ### Breaking
 
-- `CompileOptions` has the new field `enable_linear_loop`.
+- `CompileOptions` has the new fields `enable_linear_loop` and `enable_slot_registers`.
 
 ### Changed
 
 - A counted loop that only shifts and xors, over any number of values, is computed from two small tables: a CRC of one byte.
 - A total kept behind a pointer, and an element made from the one before it, stay in a register through the loop.
+- A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A variable that has no register stays in one stack slot across the joins of a loop.
 - A masked value compared with zero is one `test`, also of a byte that was widened first.
 - A state machine whose state is read behind several ways out of its loop gets a copy of the loop per state.

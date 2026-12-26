@@ -13,6 +13,7 @@ pub mod peephole;
 pub mod phi_elim;
 pub mod placement;
 pub mod relax;
+pub mod slot_registers;
 pub mod unwind;
 pub mod waste;
 

@@ -217,6 +217,9 @@ pub fn compile(
     let lowered = lower_blocks(&ctx, &layout_order, &tail_calls)?;
 
     let mut body = Body::new(&ctx, &layout_order, lowered);
+    if opts.enable_slot_registers {
+        body.read_slots_from_registers();
+    }
     if opts.enable_dead_insts || opts.enable_mem_fold {
         body.drop_dead_insts();
     }

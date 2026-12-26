@@ -118,6 +118,22 @@ value. What has to hold:
 - **Slots share with slots of their width**, since `SlotAllocator` records one width per index.
 - **Nothing moves in a function that a call returns to twice.**
 
+## Registers that are left over
+
+The splitter spills by the pressure it estimates, and reloads at every use, since a longer range could fail to colour. So the
+final code has registers that are free where a slot is read again. `emit::slot_registers` hands them out on machine code,
+where nothing can fail any more: for each slot it finds the registers that hold its value at each load, on every way there,
+and takes the one that spares the most. What has to hold:
+
+- **A register is taken only where it is dead.** What it held is then written before it is read on every way on, and that
+  write ends the claim. A claim that is used makes the register live for the slots after it.
+- **Every store is still made**, until no load of the slot is left behind it. So memory is right for the loads that stay.
+- **A slot is touched only by whole moves of one kind.** Any other access to its cells, or one made while arguments are being
+  pushed, leaves it alone.
+- **Nothing moves in a function that a call returns to twice.**
+- **A rotated loop's header is outside its loop**: it runs once, as the guard. Counted as inside, a load there looks as
+  dear as the one it spares, and no loop gets one.
+
 ## Rules
 
 - **A marker's position is not its value's position.** `Op::BlockParam` and

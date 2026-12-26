@@ -182,6 +182,9 @@ pub struct CompileOptions {
     /// Give the values that are spilled to the frame a slot in common where they are not
     /// needed at once (`compile::slot_sharing`).
     pub enable_slot_sharing: bool,
+    /// Read a spilled value from a register that is free where it is needed; see
+    /// `emit::slot_registers`.
+    pub enable_slot_registers: bool,
     /// Turn a self tail call into a loop in the IR; see `compile::tail_loop`.
     pub enable_tail_loop: bool,
     /// Make functions that call each other in tail position one loop; see
@@ -245,6 +248,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("inlining", |o| &mut o.enable_inlining),
     ("memory-calls", |o| &mut o.enable_memory_calls),
     ("slot-sharing", |o| &mut o.enable_slot_sharing),
+    ("slot-registers", |o| &mut o.enable_slot_registers),
     ("tail-calls", |o| &mut o.enable_tail_calls),
     ("tail-loop", |o| &mut o.enable_tail_loop),
     ("tail-cycle", |o| &mut o.enable_tail_cycle),
@@ -381,6 +385,7 @@ impl CompileOptions {
             enable_tail_calls: false,
             enable_memory_calls: false,
             enable_slot_sharing: false,
+            enable_slot_registers: false,
             enable_tail_loop: false,
             enable_tail_cycle: false,
             enable_dead_insts: false,
@@ -436,6 +441,7 @@ impl CompileOptions {
             enable_tail_calls: true,
             enable_memory_calls: true,
             enable_slot_sharing: true,
+            enable_slot_registers: true,
             enable_tail_loop: true,
             enable_tail_cycle: true,
             enable_dead_insts: true,

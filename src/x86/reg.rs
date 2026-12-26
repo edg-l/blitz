@@ -102,6 +102,7 @@ pub struct RegSet(u32);
 
 impl RegSet {
     pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const ALL: Self = Self(u32::MAX);
 
     pub(crate) const fn of(regs: &[Reg]) -> Self {
         let mut bits = 0;
@@ -139,6 +140,10 @@ impl RegSet {
 
     pub(crate) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    pub(crate) const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
     }
 
     pub(crate) const fn difference(self, other: Self) -> Self {
