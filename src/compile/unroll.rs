@@ -54,8 +54,28 @@ const MAX_TRIPS: usize = 8;
 /// The same for an innermost loop: the bits of a 16-bit word.
 const MAX_INNER_TRIPS: usize = 16;
 
+/// Which loops to take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    /// Those that are worth their copies.
+    Short,
+    /// Those that run once, whose one copy costs nothing, and those that never run.
+    AtMostOneRound,
+}
+
 /// Unrolls every loop that qualifies. Returns whether any did.
 pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
+    unroll(func, egraph, Take::Short)
+}
+
+/// Makes straight code of every innermost loop that is known to run once, and takes away every one
+/// that is known not to run. The vectorizer leaves one of each of a loop over as many elements as a
+/// vector has. Returns whether there was any.
+pub(super) fn run_single_rounds(func: &mut Function, egraph: &mut EGraph) -> bool {
+    unroll(func, egraph, Take::AtMostOneRound)
+}
+
+fn unroll(func: &mut Function, egraph: &mut EGraph, take: Take) -> bool {
     let mut changed = false;
     // The headers of the loops that were turned down.
     let mut refused: BTreeSet<BlockId> = BTreeSet::new();
@@ -70,7 +90,7 @@ pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
             if stale.contains(&outer.header_idx) || refused.contains(&header) {
                 continue;
             }
-            if let Some(plan) = plan(func, egraph, outer, &loops)
+            if let Some(plan) = plan(func, egraph, outer, &loops, take)
                 && replace(func, egraph, outer, &plan).is_some()
             {
                 // The answer for a loop depends on the ones around it and beside it.
@@ -78,7 +98,10 @@ pub(super) fn run_unroll(func: &mut Function, egraph: &mut EGraph) -> bool {
                     refused.remove(&func.blocks[block].id);
                     stale.insert(block);
                 }
-                crate::trace::fired("unroll");
+                crate::trace::fired(match take {
+                    Take::Short => "unroll",
+                    Take::AtMostOneRound => "single-round",
+                });
                 continue;
             }
             refused.insert(header);
@@ -105,13 +128,23 @@ struct Plan {
     counter: ClassId,
     /// The counter's value in each iteration.
     values: Vec<i64>,
+    /// What the back edge passes for the counter.
+    next: ClassId,
+    /// The counter's value after the last iteration.
+    left_at: i64,
     /// Where the header's branch goes into the body.
     inside: (BlockId, TermArgs),
     /// Where it leaves the loop.
     outside: (BlockId, TermArgs),
 }
 
-fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) -> Option<Plan> {
+fn plan(
+    func: &Function,
+    egraph: &EGraph,
+    outer: &LoopInfo,
+    loops: &[LoopInfo],
+    take: Take,
+) -> Option<Plan> {
     let inner: Vec<&LoopInfo> = loops
         .iter()
         .filter(|l| l.header_idx != outer.header_idx && outer.body.contains(&l.header_idx))
@@ -122,7 +155,12 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
     if !matches!(func.blocks[latch].ops.last()?, EffectfulOp::Jump { .. }) {
         return None;
     }
-    let max_trips = if inner.is_empty() {
+    let max_trips = if take == Take::AtMostOneRound {
+        if !inner.is_empty() {
+            return None;
+        }
+        1
+    } else if inner.is_empty() {
         if !flattens(outer, loops) {
             return None;
         }
@@ -169,8 +207,8 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
     let iv = induction_vars(func, egraph, outer)
         .into_iter()
         .find(|iv| iv.step != 0 && (iv.class == a || iv.class == b))?;
+    let next = header_arg(func, latch, header.id, iv.param_idx)?;
     if inner.is_empty() {
-        let next = header_arg(func, latch, header.id, iv.param_idx)?;
         ops += computed(func, egraph, outer, next)?;
     }
     let (first, ty) = egraph.get_constant(header_arg(func, entry, header.id, iv.param_idx)?)?;
@@ -190,12 +228,14 @@ fn plan(func: &Function, egraph: &EGraph, outer: &LoopInfo, loops: &[LoopInfo]) 
         at = at.wrapping_add(iv.step) << wrap >> wrap;
     }
     let worth = inner.is_empty() || inner.iter().any(|l| scales(func, egraph, l, iv.class));
-    if values.is_empty() || !worth {
+    if !worth || (values.is_empty() && take == Take::Short) {
         return None;
     }
     Some(Plan {
         counter: iv.class,
         values,
+        next: egraph.find_immutable(next),
+        left_at: at,
         inside: (*bb_true, true_args.clone()),
         outside: (*bb_false, false_args.clone()),
     })
@@ -401,10 +441,16 @@ fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Pl
     let mut first = None;
     let mut waiting: Option<usize> = None;
     let mut last_args = Vec::new();
-    for &value in &plan.values {
-        let constant = PureOp::Iconst(value, counter_ty.clone());
-        entry.insert(plan.counter, leaf(egraph, Op::Pure(constant)));
+    let after = plan.values.iter().skip(1).chain([&plan.left_at]);
+    for (&value, &after) in plan.values.iter().zip(after) {
+        let mut constant = |value| {
+            let value = PureOp::Iconst(value, counter_ty.clone());
+            leaf(egraph, Op::Pure(value))
+        };
+        entry.insert(plan.counter, constant(value));
         let mut names = entry.clone();
+        // No rule folds the sum before the passes behind this one ask what it is.
+        names.insert(plan.next, constant(after));
         let mut ids = BTreeMap::new();
         for &b in &body {
             let id = func.fresh_block_id();
@@ -455,7 +501,10 @@ fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Pl
         }
     }
 
-    *func.blocks[edges.preheader_idx].ops.last_mut()? = first?;
+    // With no copy the header is entered as before.
+    if let Some(first) = first {
+        *func.blocks[edges.preheader_idx].ops.last_mut()? = first;
+    }
     let (target, args) = plan.outside.clone();
     *func.blocks[outer.header_idx].ops.last_mut()? = EffectfulOp::Jump { target, args };
     func.blocks.extend(copies);

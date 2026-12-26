@@ -170,7 +170,6 @@ enum Outcome {
 /// Vectorize every loop that has the shape. Returns how many were.
 pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     let trace = crate::trace::enabled_for("vectorize", &func.name);
-    let frame = Frame::default();
     let mut count = 0usize;
 
     // Innermost first: `detect_loops` orders headers by RPO position, so a
@@ -186,6 +185,12 @@ pub(super) fn run_vectorize(func: &mut Function, egraph: &mut EGraph) -> usize {
     let mut waiting = BTreeSet::new();
     let mut may_gather = false;
     let mut loops = detect_loops(func);
+    if loops.is_empty() {
+        return 0;
+    }
+    // The loops made here step an index and leave the addresses it is added to as they are, so
+    // what is known of those holds to the end.
+    let frame = Frame::of(func, egraph);
     loop {
         let next = loops.iter().rev().find(|l| {
             let id = func.blocks[l.header_idx].id;

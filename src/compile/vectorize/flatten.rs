@@ -173,6 +173,16 @@ pub(super) struct Frame {
     escaped: OnceCell<BTreeSet<u32>>,
 }
 
+impl Frame {
+    /// What is known of `func` as it is now.
+    pub(super) fn of(func: &Function, egraph: &EGraph) -> Self {
+        Frame {
+            alias: AliasInfo::with_private_slots(func, egraph),
+            escaped: OnceCell::new(),
+        }
+    }
+}
+
 /// What one address is known to hold.
 struct Known {
     addr: ClassId,

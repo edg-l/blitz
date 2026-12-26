@@ -194,6 +194,56 @@ fn forward_loads(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions
     crate::verify::verify_stage(stage, func, egraph);
 }
 
+/// Makes straight code of the loops the vectorizer left with one round or none, and has what one stores
+/// reach what the next one loads.
+fn straighten_single_rounds(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions) {
+    if !opts.enable_unroll {
+        return;
+    }
+    let mut changed = false;
+    while unroll::run_single_rounds(func, egraph) {
+        changed = true;
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("single-rounds", func, egraph);
+        // The counter of the loop behind it, over the elements that are left over, then starts
+        // from a constant. The next turn finds that it runs no round.
+        if !opts.enable_sccp || !sccp::run_sccp(func, egraph) {
+            break;
+        }
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("sccp-single-rounds", func, egraph);
+    }
+    if !changed {
+        return;
+    }
+    forward_loads(func, egraph, opts, "forwarding-single-rounds");
+    if opts.enable_dse && dse::drop_unread_locals(func, egraph, &AliasInfo::new()) > 0 {
+        crate::trace::fired("dse");
+        crate::verify::verify_stage("dse-single-rounds", func, egraph);
+    }
+}
+
+/// Joins each block with the only one it jumps to, where nothing else does. It runs after every pass
+/// that reads a loop by the blocks the frontend gave it.
+fn join_blocks(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    opts: &CompileOptions,
+    extra_roots: &mut licm::ExtraRoots,
+) {
+    if !opts.enable_block_join || !block_join::run_block_join(func, egraph, extra_roots) {
+        return;
+    }
+    crate::trace::fired("block-join");
+    canonicalize_class_refs(func, egraph);
+    crate::verify::verify_stage("block-join", func, egraph);
+    // Two stores to one place are in one block now that were not before.
+    if opts.enable_dse && dse::run_dse(func, egraph, &AliasInfo::new()) > 0 {
+        crate::trace::fired("dse");
+        crate::verify::verify_stage("dse-joined", func, egraph);
+    }
+}
+
 /// Moves stores that end every way into a join to the join.
 fn join_stores(func: &mut Function, egraph: &mut EGraph, opts: &CompileOptions, stage: &str) {
     if opts.enable_store_join && store_join::run_store_join(func, egraph) {
@@ -315,6 +365,7 @@ pub(super) fn run_ir_passes(
         vectorize::run_vectorize(func, egraph);
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("vectorize", func, egraph);
+        straighten_single_rounds(func, egraph, opts);
     }
 
     // A CRC's bit loop, unrolled by now, read from two small tables. After the vectorizer,
@@ -403,12 +454,7 @@ pub(super) fn run_ir_passes(
         crate::verify::verify_stage("exit-edges", func, egraph);
     }
 
-    // After every pass that reads a loop by the blocks the frontend gave it.
-    if opts.enable_block_join && block_join::run_block_join(func, egraph, &mut extra_roots) {
-        crate::trace::fired("block-join");
-        canonicalize_class_refs(func, egraph);
-        crate::verify::verify_stage("block-join", func, egraph);
-    }
+    join_blocks(func, egraph, opts, &mut extra_roots);
 
     // Last before the rewrite, so it sees the loops every pass above has
     // finished reshaping, and the rules see its facts from their first round.

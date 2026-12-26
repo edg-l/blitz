@@ -1,4 +1,4 @@
-// PASSES: -closed-form
+// PASSES: -closed-form,-vectorize
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // EXIT: 30
 //

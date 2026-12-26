@@ -44,6 +44,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
+- [A vector loop of one round is straight code: 19% on `minimp3`](#a-vector-loop-of-one-round-is-straight-code-19-on-minimp3)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
@@ -4318,6 +4319,25 @@ transform, the two calls took 1019M cycles and gcc's one 808M. Together with the
 
 What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
 said something else.
+
+## A vector loop of one round is straight code: 19% on `minimp3`
+
+`mp3d_synth`, half of `minimp3`'s cycles, adds up `float a[4], b[4]` in eight loops of four rounds. Each became a vector loop of one round
+with a scalar loop of none behind it, and stayed two loops. So the arrays were stored and loaded again between the eight, and each loop asked
+at run time whether they overlap what a pointer reads. Three things were missing, none of them about sound:
+
+- The dependence test takes a slot that only the function reaches as apart from every address it cannot place
+  (`AliasInfo::with_private_slots`). No check is left.
+- `unroll::run_single_rounds` makes straight code of a loop of one round and removes one of none, until there is no other, and forwarding runs again.
+- The unroller hands on the counter's next value as a constant. It was the sum `0 + 4`, which nothing folds before the rewrite, so the loop
+  behind did not know where it starts.
+
+`minimp3` takes 19.0% fewer cycles: `x1.390` of gcc to `x1.126`. Of the other 17 none moves by more than 1.7%. Over the 18, `x1.171` to `x1.155`. In the
+code size rows that changed, 7.8% fewer instructions. Compile time in instructions: +0.7% on sqlite, +1.8% on `big.c`.
+
+**A timing on a fixed core invented a 16% loss and a 20% gain.** Beside a renderer, `zlib` read +16.1% and `monocypher` -20.4% with the same
+instructions. With a core chosen as the quietest and disturbed runs repeated, both are level. `tests/compare_outside.py` does that. The four steps
+since the leftover registers, timed together by it: `x1.222`, `x1.185` (pieces of stored values), `x1.171` (`sincos` and float copies), `x1.155`.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 

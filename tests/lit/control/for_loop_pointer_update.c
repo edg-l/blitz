@@ -1,3 +1,4 @@
+// PASSES: -vectorize
 // EXIT: 15
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # main

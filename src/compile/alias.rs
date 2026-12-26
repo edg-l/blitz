@@ -4,9 +4,11 @@
 //! store-to-load forwarding and dead store elimination.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::compile::escape::private_slots;
 use crate::egraph::egraph::EGraph;
+use crate::ir::function::Function;
 use crate::ir::op::{ClassId, MachOp, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -27,13 +29,24 @@ pub enum AddrBase {
 /// Caches per-class `AddrBase` classifications keyed by canonical `ClassId`.
 pub struct AliasInfo {
     base_cache: RefCell<BTreeMap<ClassId, AddrBase>>,
+    /// The slots that are only reached through addresses classified as theirs.
+    private: BTreeSet<u32>,
 }
 
 impl AliasInfo {
     pub fn new() -> Self {
         Self {
             base_cache: RefCell::new(BTreeMap::new()),
+            private: BTreeSet::new(),
         }
+    }
+
+    /// The same, knowing too which slots of `func` no address of an unknown base is in. It holds
+    /// for the addresses that `func` has now.
+    pub(super) fn with_private_slots(func: &Function, egraph: &EGraph) -> Self {
+        let mut alias = Self::new();
+        alias.private = private_slots(func, egraph, &alias);
+        alias
     }
 
     /// Classify the address base of `class`.
@@ -353,7 +366,11 @@ impl AliasInfo {
     pub fn may_alias(&self, a: ClassId, b: ClassId, egraph: &EGraph) -> bool {
         let ba = self.classify(a, egraph);
         let bb = self.classify(b, egraph);
-        bases_may_alias(&ba, &bb)
+        let apart = |slot: &AddrBase, other: &AddrBase| {
+            matches!(slot, AddrBase::StackSlot(slot) if self.private.contains(slot))
+                && *other == AddrBase::Unknown
+        };
+        bases_may_alias(&ba, &bb) && !apart(&ba, &bb) && !apart(&bb, &ba)
     }
 
     /// Returns `true` if the two addresses *must* alias (definitely the same location).
