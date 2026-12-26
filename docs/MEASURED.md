@@ -44,6 +44,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
+- [A helper in a cycle of calls was never inlined: 11% on `quickjs`](#a-helper-in-a-cycle-of-calls-was-never-inlined-11-on-quickjs)
 - [One round apart, and a third of `tweetnacl` with it](#one-round-apart-and-a-third-of-tweetnacl-with-it)
 - [Loads that a loop repeats: 9% on `tweetnacl`, 2% on `coremark`](#loads-that-a-loop-repeats-9-on-tweetnacl-2-on-coremark)
 - [The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`](#the-inliner-stopped-at-100-calls-12-on-monocypher-4-on-quickjs)
@@ -4322,6 +4323,35 @@ transform, the two calls took 1019M cycles and gcc's one 808M. Together with the
 
 What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
 said something else.
+
+## A helper in a cycle of calls was never inlined: 11% on `quickjs`
+
+`JS_FreeValue` is nine instructions and stayed a call at 1826 places. Freeing a value can run a finalizer, which can run code that frees values, so it is part of
+a cycle, and the inliner refused every such function. In an interpreter that is most of them. Inlining is only without end around a cycle whose functions
+are all inlined, so `CallFacts` now leaves out one function of each cycle that the small ones form among themselves. What remains has no cycle, and
+gives an order in which every callee is ready before its callers. Before, whatever called into a cycle came in any order.
+
+Then the budget: `JS_CallInternal` used up its 5000 nodes, and one-line helpers further down stayed calls. A callee no larger than its call is
+free now, and a function may take in as many nodes as it has.
+
+| of gcc's cycles | `quickjs` | `sqlite` |
+|---|---|---|
+| before | `x1.461` | `x1.157` |
+| cycles of calls opened | `x1.391` | `x1.159` |
+| and the budget | `x1.295` | `x1.144` |
+
+`cjson`, `lz4`, `qbe`, `wren`, `yyjson` and `zstd` change by -1.0% to -0.1%, the other ten not at all. The price is code: `quickjs` +14% (gcc's is a third smaller),
+`sqlite` +3%, and compile time in instructions, about +25% on `quickjs` and +3% on `sqlite`.
+
+### Loads that a store blocks, and a counter that does not count them
+
+The same profile led to `js_alloc_string_rt`: `is_wide_char : 1` stored as a byte, and then `len : 31` loaded with the four bytes around it. A load wider than
+the store it needs waits until that is in the cache, here 16 of the 19 cycles of a call. tinyc took the fewest bytes for each field. A write now goes in units of the whole run
+of adjacent bit-fields, which are one memory location (C17, 3.14), and dead stores are found by their bytes, which leaves one store of four: -0.9% on `quickjs`.
+
+`ls_bad_status2.stli_other` is described as counting these loads and does not: `monocypher` has 103 for every 1000 cycles, on spills that are reloaded at
+the same width. A trace of the addresses (valgrind's `lackey`) finds 0.22 for every 1000 instructions there, as in gcc's code. By the trace only `quickjs` (0.39 to 0.10)
+and `yyjson` (1.56 to 0.52) had more than gcc. `lackey` shows `bts` between registers as a store and a load, which is all that `qbe`'s 1.91 is.
 
 ## One round apart, and a third of `tweetnacl` with it
 

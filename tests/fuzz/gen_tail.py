@@ -12,6 +12,9 @@ array, sometimes handed to the next invocation, which reads it after filling its
 stores through a pointer parameter; a second call whose result is used; and `musttail` on the
 calls that hand over no local array.
 
+Beside them stands a web of small functions that call each other anywhere but in tail position, which the
+inliner may expand around a cycle as long as that ends (`inline::callgraph::CallFacts`).
+
 Free of undefined behavior by construction. `n` falls by at least one a call and the
 function returns at zero. Every other argument is masked to its parameter's range,
 at most 4095, so no `int` sum of the few terms here comes near 2^31. A local array is
@@ -163,6 +166,45 @@ class Gen:
         body.append(f"{last[2]} {last[0]};")
         return body, step
 
+    def web(self):
+        """(C text of functions w0 to wk, function of (which, n, x, state) giving what a call returns)."""
+        r = self.r
+        count = r.randrange(2, 7)
+        heads, bodies, runs = [], [], []
+        for i in range(count):
+            base, k, large = r.randrange(9), r.choice([1, 3, 5, 9]), r.random() < 0.25
+            calls = [(r.randrange(count), r.choice([1, 1, 2, 3]), r.choice([0, 1, 6, 511]))
+                     for _ in range(r.choice([1, 1, 2, 2]))]
+            op = r.choice(["+", "^", "-"])
+            attr = r.choice(["static ", "static ", "static inline ", "", "static __attribute__((noinline)) "])
+            head = f"{attr}int w{i}(int n, int x)"
+            text = [f"    if (n <= 0) return x + {base};", f"    seen = (seen * 3 + x + {i}) & 65535;"]
+            if large:
+                text += ["    int t[4];", f"    for (int i = 0; i < 4; i = i + 1) t[i] = (x * {k} + i) & 1023;",
+                         "    x = t[x & 3] + t[seen & 3];"]
+            terms = [f"w{to}(n - {less}, (x ^ {mix}) & 1023)" for to, less, mix in calls]
+            # Each call is a statement: the order of two in one expression is not said.
+            text += [f"    int r{j} = {term};" for j, term in enumerate(terms)]
+            text.append(f"    return (r0 * {k}" + (f" {op} r1" if len(terms) == 2 else "") + " + x) & 4095;")
+            heads.append(head + ";")
+            bodies.append(head + " {\n" + "\n".join(text) + "\n}\n")
+
+            def run(n, x, state, i=i, base=base, k=k, large=large, calls=calls, op=op):
+                if n <= 0:
+                    return x + base
+                state[0] = (state[0] * 3 + x + i) & 65535
+                if large:
+                    t = [(x * k + j) & 1023 for j in range(4)]
+                    x = t[x & 3] + t[state[0] & 3]
+                got = [runs[to](n - less, (x ^ mix) & 1023, state) for to, less, mix in calls]
+                total = got[0] * k + x
+                if len(got) == 2:
+                    total = {"+": got[0] * k + got[1], "-": got[0] * k - got[1], "^": (got[0] * k) ^ (got[1] + x)}[op]
+                    total += 0 if op == "^" else x
+                return total & 4095
+            runs.append(run)
+        return "int seen;\n" + "\n".join(heads) + "\n" + "\n".join(bodies), runs
+
     def program(self):
         r = self.r
         functions = {name: self.function() for name in self.names}
@@ -194,8 +236,15 @@ class Gen:
                          "    m[i] = (i * 37) & 255;", "}"] + main_body
         if self.escapes:
             main_body = ["int q[4];"] + [f"q[{i}] = {v};" for i, v in enumerate(first)] + main_body
+        web, runs = self.web()
+        state = [0]
+        for _ in range(3):
+            which, n, x = r.randrange(len(runs)), r.choice([0, 1, 4, 9]), r.randrange(1024)
+            main_body.append(f'printf("%d ", w{which}({n} + argc, {x}));')
+            main_body.append('printf("%d\\n", seen);')
+            answers.append(f"{runs[which](n + 1, x, state)} {state[0]}")
         expect = "".join(f"// OUTPUT: {a}\n" for a in answers)
-        text = "".join(f"int {name}({params});\n" for name in self.names[1:])
+        text = web + "\n" + "".join(f"int {name}({params});\n" for name in self.names[1:])
         for name, (body, _) in functions.items():
             attr = "__attribute__((noinline)) " if r.random() < 0.3 else ""
             text += (f"{attr}int {name}({params}) {{\n"

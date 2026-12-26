@@ -13,6 +13,8 @@
 - A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A small struct passed or copied by value stays in registers while its members are read and written: 2.8% fewer cycles over 18 programs, 27% in qbe.
 - **Fixed a wrong answer**: a loop that stores with a step shorter than the store's width, and loads what the round before stored, read a value that the store of the same round had partly overwritten. 0.11.0 has it.
+- A small function is inlined even where it is part of a cycle of calls: 11% fewer cycles in quickjs.
+- A store is removed when later ones cover all its bytes, however the addresses are written.
 - A loop that treats its first or last round differently runs that round apart, and a value stored for the next round stays in a register beside other stores: 32% fewer cycles in tweetnacl, 5% in kissfft.
 - A load that every round of a loop repeats is made once in front of it, and `a[i] += x` is one instruction: 9% fewer cycles in tweetnacl, 2% in coremark.
 - A small helper is inlined at every call, however many a function has, and a rotate written with `^` or `+` is one instruction: 12% fewer cycles in monocypher, 4% in quickjs.

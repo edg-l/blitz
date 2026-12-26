@@ -2,15 +2,11 @@
 //!
 //! Walks each block's `EffectfulOp` list forward, tracking stores that
 //! haven't yet been observed (by a may-aliasing load or call) or killed
-//! (by a later must-aliasing store that fully covers them).
+//! (by a later store to every byte of theirs).
 //!
-//! A "later covers earlier" decision requires two things:
-//! 1. The two addresses must-alias (canonical e-class equality).
-//! 2. The later store's byte width is at least the earlier store's width.
-//!
-//! Rule 2 keeps us correct when, e.g., an `I64` store is followed by an
-//! `I32` store at the same address: only the low 4 bytes are overwritten,
-//! so the upper 4 bytes of the earlier write are still observable.
+//! The bytes are compared where both addresses count from the same expression. Any other store is
+//! killed only by one at the same address that is at least as wide: behind an `I64` store, an `I32`
+//! store leaves the upper 4 bytes to be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -37,25 +33,16 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
             match op {
                 EffectfulOp::Store { addr, ty, .. } => {
                     let canon = egraph.unionfind.find_immutable(addr.class());
-                    // A later store at a must-aliasing address kills earlier
-                    // pending stores whose width it fully covers.
                     let place = Place::new(canon, ty, alias, egraph);
-                    let earlier = pending.at_mut(&place);
-                    earlier.retain(|store| {
-                        if store.addr == canon && later_covers_earlier(&store.ty, ty) {
-                            let idx = store.held;
-                            if crate::trace::enabled_for("alias", &func.name) {
-                                eprintln!(
-                                    "[alias] dse bb-op{idx} store killed by later store at op{i}"
-                                );
-                            }
-                            to_remove.push(idx);
-                            false
-                        } else {
-                            true
+                    for idx in pending.take_covered(canon, ty, &place) {
+                        if crate::trace::enabled_for("alias", &func.name) {
+                            eprintln!(
+                                "[alias] dse bb-op{idx} store killed by later store at op{i}"
+                            );
                         }
-                    });
-                    earlier.push(Access {
+                        to_remove.push(idx);
+                    }
+                    pending.at_mut(&place).push(Access {
                         addr: canon,
                         ty: ty.clone(),
                         held: i,
@@ -143,16 +130,6 @@ pub fn drop_unread_locals(func: &mut Function, egraph: &EGraph, alias: &AliasInf
         removed += before - block.ops.len();
     }
     removed
-}
-
-/// True if a later store of type `later` fully overwrites an earlier store of
-/// type `earlier` at the same address. Requires the later width to be at least
-/// the earlier width.
-fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
-    match (earlier.byte_size(), later.byte_size()) {
-        (Some(e), Some(l)) => l >= e,
-        _ => false,
-    }
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────

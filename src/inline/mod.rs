@@ -20,8 +20,12 @@ use transform::{inline_call_site, inline_tail_call};
 use crate::compile::tail_call::is_must_tail;
 
 /// How many callees of the largest size, `max_inline_nodes`, one function may take in. Smaller ones
-/// count by their nodes, so that a helper of a few instructions is inlined at every call.
+/// count by their nodes. A function with more nodes than that may take in as many as it has.
 const MAX_FULL_SIZE_CALLEES: usize = 100;
+
+/// The nodes of a callee that its call takes as much code as: the arguments put into registers, the
+/// call, and what the caller keeps across it. One this small is inlined whatever the budget.
+const NODES_OF_A_CALL: usize = 12;
 
 /// Inline function calls across a module, then eliminate dead functions.
 ///
@@ -38,16 +42,26 @@ pub fn inline_module(
     }
 
     let mut call_graph = build_call_graph(functions);
-    let mut facts = CallFacts::new(&call_graph);
-    let all_names: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
-    let order = topological_order(&call_graph, &all_names);
-
     // Build a name->index map for callee lookup.
     let func_names: BTreeMap<String, usize> = functions
         .iter()
         .enumerate()
         .map(|(i, f)| (f.name.clone(), i))
         .collect();
+    let facts_of = |call_graph: &BTreeMap<_, _>, functions: &[Function]| {
+        CallFacts::new(call_graph, |name, callers| {
+            let callee = func_names.get(name).map(|&at| &functions[at]);
+            callee.is_some_and(|callee| should_inline(callee, callers, opts))
+        })
+    };
+    let mut facts = facts_of(&call_graph, functions);
+    let all_names: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
+    // Only what is to be inlined has to be ready before its callers, and no cycle is left in that.
+    let mut before = call_graph.clone();
+    for callees in before.values_mut() {
+        callees.retain(|callee| facts.comes_to_an_end(callee));
+    }
+    let order = topological_order(&before, &all_names);
 
     // Process functions bottom-up: callees before callers.
     for func_name in &order {
@@ -57,7 +71,11 @@ pub fn inline_module(
 
         // The nodes that inlining may still add to this function. What asked to be inlined is
         // not counted.
-        let mut budget = opts.max_inline_nodes * MAX_FULL_SIZE_CALLEES;
+        let own = functions[caller_idx]
+            .egraph
+            .as_ref()
+            .map_or(0, EGraph::node_count);
+        let mut budget = own.max(opts.max_inline_nodes * MAX_FULL_SIZE_CALLEES);
 
         loop {
             // What was inlined last may be handed the function it is to call.
@@ -66,7 +84,7 @@ pub fn inline_module(
             let known = calls.len();
             calls.extend(named);
             if calls.len() > known {
-                facts = CallFacts::new(&call_graph);
+                facts = facts_of(&call_graph, functions);
             }
 
             // Scan blocks for a Call op to inline.
@@ -82,12 +100,13 @@ pub fn inline_module(
                         }
                         let callee = &functions[callee_idx];
                         // A call can pass more than the callee names, or less.
-                        if !agrees(op, callee) || facts.is_recursive(&callee.name) {
+                        if !agrees(op, callee) || !facts.comes_to_an_end(&callee.name) {
                             continue;
                         }
                         let caller_count = facts.caller_count(&callee.name);
-                        let wanted = callee.inlining == Inlining::Always;
-                        if (wanted || budget > 0) && should_inline(callee, caller_count, opts) {
+                        let nodes = callee.egraph.as_ref().map_or(0, EGraph::node_count);
+                        let free = callee.inlining == Inlining::Always || nodes <= NODES_OF_A_CALL;
+                        if (free || budget > 0) && should_inline(callee, caller_count, opts) {
                             found = Some((block_idx, op_idx, callee_idx));
                             break;
                         }
@@ -103,10 +122,10 @@ pub fn inline_module(
             };
 
             let callee_clone = functions[callee_idx].clone();
-            if callee_clone.inlining != Inlining::Always {
-                let nodes = callee_clone.egraph.as_ref().map_or(0, EGraph::node_count);
+            let nodes = callee_clone.egraph.as_ref().map_or(0, EGraph::node_count);
+            if callee_clone.inlining != Inlining::Always && nodes > NODES_OF_A_CALL {
                 // The only call to a function moves its code and adds none, whatever its size.
-                budget = budget.saturating_sub(nodes.clamp(1, opts.max_inline_nodes));
+                budget = budget.saturating_sub(nodes.min(opts.max_inline_nodes));
             }
             let caller = &mut functions[caller_idx];
             // The tail calls of the callee then are the caller's, and stay ones.
@@ -115,7 +134,11 @@ pub fn inline_module(
             } else {
                 inline_call_site(caller, block_idx, op_idx, &callee_clone);
             }
-            crate::trace::fired("inline");
+            crate::trace::fired(if facts.is_recursive(&callee_clone.name) {
+                "inline-in-cycle"
+            } else {
+                "inline"
+            });
         }
         if let Some(egraph) = &mut functions[caller_idx].egraph {
             egraph.rebuild();

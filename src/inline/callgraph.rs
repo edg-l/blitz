@@ -37,26 +37,43 @@ pub fn addresses_taken(func: &Function) -> BTreeSet<&String> {
 /// What the inliner asks of a call graph about each function, found once for all of them.
 pub struct CallFacts {
     recursive: BTreeSet<String>,
+    /// Those of `recursive` that can be inlined all the same.
+    unrolled: BTreeSet<String>,
     callers: BTreeMap<String, usize>,
 }
 
 impl CallFacts {
-    pub fn new(call_graph: &BTreeMap<String, BTreeSet<String>>) -> CallFacts {
+    /// `wanted` says whether a function that so many others call is one to inline.
+    pub fn new(
+        call_graph: &BTreeMap<String, BTreeSet<String>>,
+        wanted: impl Fn(&str, usize) -> bool,
+    ) -> CallFacts {
         let mut recursive: BTreeSet<String> = mutually_recursive(call_graph)
             .into_iter()
             .flatten()
             .collect();
         let mut callers = BTreeMap::new();
+        let mut calls_itself = BTreeSet::new();
         for (caller, callees) in call_graph {
             for callee in callees {
                 if callee == caller {
                     recursive.insert(caller.clone());
+                    calls_itself.insert(caller);
                 } else {
                     *callers.entry(callee.clone()).or_insert(0) += 1;
                 }
             }
         }
-        CallFacts { recursive, callers }
+        let candidates = recursive.iter().filter(|name| {
+            let count = callers.get(*name).copied().unwrap_or(0);
+            !calls_itself.contains(name) && wanted(name, count)
+        });
+        let unrolled = without_cycles(call_graph, candidates.map(String::as_str).collect());
+        CallFacts {
+            recursive,
+            unrolled,
+            callers,
+        }
     }
 
     /// Whether `name` calls itself, directly or through others.
@@ -64,10 +81,52 @@ impl CallFacts {
         self.recursive.contains(name)
     }
 
+    /// Whether calls of `name` can be inlined, and those in what that brings, until none is left.
+    /// Around a cycle of calls that ends where one of its functions is not inlined.
+    pub fn comes_to_an_end(&self, name: &str) -> bool {
+        !self.is_recursive(name) || self.unrolled.contains(name)
+    }
+
     /// How many functions other than `name` call it.
     pub fn caller_count(&self, name: &str) -> usize {
         self.callers.get(name).copied().unwrap_or(0)
     }
+}
+
+/// `names` without one function of each cycle that they alone form: those that a call leads back
+/// to in a walk along the calls.
+fn without_cycles(
+    call_graph: &BTreeMap<String, BTreeSet<String>>,
+    names: BTreeSet<&str>,
+) -> BTreeSet<String> {
+    let callees = |name: &str| call_graph.get(name).into_iter().flatten();
+    let mut kept = names.clone();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut on_path: BTreeSet<&str> = BTreeSet::new();
+    for &name in &names {
+        if !seen.insert(name) {
+            continue;
+        }
+        on_path.insert(name);
+        let mut path = vec![(name, callees(name))];
+        while let Some((at, rest)) = path.last_mut() {
+            match rest.next() {
+                Some(callee) if on_path.contains(callee.as_str()) => {
+                    kept.remove(callee.as_str());
+                }
+                Some(callee) if names.contains(callee.as_str()) && seen.insert(callee) => {
+                    on_path.insert(callee);
+                    path.push((callee, callees(callee)));
+                }
+                Some(_) => {}
+                None => {
+                    on_path.remove(at);
+                    path.pop();
+                }
+            }
+        }
+    }
+    kept.into_iter().map(str::to_string).collect()
 }
 
 /// The groups of two functions or more that each call all the others, directly or not: the

@@ -172,6 +172,45 @@ impl<T: Clone + PartialEq> Accesses<T> {
         offsets.entry(place.offset).or_default()
     }
 
+    /// Takes out the accesses all of whose bytes the one of type `ty` at `addr`, which is `place`,
+    /// has as well, and returns what is held for them.
+    pub(super) fn take_covered(&mut self, addr: ClassId, ty: &Type, place: &Place) -> Vec<T> {
+        let mut taken = Vec::new();
+        let shard = &mut self.shards[shard_of(&place.base)];
+        let near = |roots: &Roots<T>| {
+            let offsets = roots.get(&place.root)?;
+            offsets.range(place.offset..).next()?;
+            Some(())
+        };
+        if shard.get(&place.base).and_then(near).is_none() {
+            return taken;
+        }
+        let roots = Rc::make_mut(shard).get_mut(&place.base);
+        let offsets = roots.and_then(|roots| roots.get_mut(&place.root));
+        let end = place.bytes().end.max(place.offset + 1);
+        for (&offset, accesses) in offsets
+            .into_iter()
+            .flat_map(|o| o.range_mut(place.offset..end))
+        {
+            accesses.retain(|access| {
+                let covered = if place.root.is_some() {
+                    let width = access
+                        .ty
+                        .byte_size()
+                        .expect("an access with a root has a width");
+                    offset + width as i64 <= end
+                } else {
+                    access.addr == addr && later_covers_earlier(&access.ty, ty)
+                };
+                if covered {
+                    taken.push(access.held.clone());
+                }
+                !covered
+            });
+        }
+        taken
+    }
+
     /// Drops each access that may share a byte with the one at `place`: what
     /// [`AliasInfo::store_clobbers_load`] says of the two. One whose base is not known is at none
     /// of the slots in `private`.
@@ -208,6 +247,16 @@ impl<T: Clone + PartialEq> Accesses<T> {
                 keep_shared_in(Rc::make_mut(shard), other);
             }
         }
+    }
+}
+
+/// True if a later store of type `later` fully overwrites an earlier store of
+/// type `earlier` at the same address. Requires the later width to be at least
+/// the earlier width.
+fn later_covers_earlier(earlier: &Type, later: &Type) -> bool {
+    match (earlier.byte_size(), later.byte_size()) {
+        (Some(e), Some(l)) => l >= e,
+        _ => false,
     }
 }
 

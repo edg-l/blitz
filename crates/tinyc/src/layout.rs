@@ -46,6 +46,18 @@ pub struct Bits {
     /// Less than eight.
     pub start: u32,
     pub width: u32,
+    /// The bytes of the bit-fields it is adjacent to, itself included. They are one memory
+    /// location (C17, section 3.14), and a write to one may write them all.
+    pub run: Run,
+}
+
+/// Where a run of adjacent bit-fields lies, counted from the first byte of one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// How many bytes of the run are in front.
+    pub before: u32,
+    /// How many are from there on.
+    pub after: u32,
 }
 
 impl Bits {
@@ -53,6 +65,26 @@ impl Bits {
     /// type.
     pub fn bytes(self) -> u32 {
         (self.start + self.width).div_ceil(8)
+    }
+
+    /// The pieces in which a write to it takes its bytes, each as where it starts, counted from
+    /// the first byte, and its size. Every bit-field of a run gets the same ones. A load right
+    /// behind a store to a neighbour would otherwise be wider than the store, and wait until
+    /// that is in the cache.
+    pub fn units(self) -> impl Iterator<Item = (i32, u32)> {
+        let end = self.run.before + self.run.after;
+        let mut at = 0;
+        let units = std::iter::from_fn(move || {
+            let size = [8, 4, 2, 1]
+                .into_iter()
+                .find(|size| at + size <= end && at.is_multiple_of(*size))?;
+            at += size;
+            Some((at - size, size))
+        });
+        let first = self.run.before;
+        units
+            .filter(move |&(at, size)| at + size > first && at < first + self.bytes())
+            .map(move |(at, size)| (at as i32 - first as i32, size))
     }
 
     /// Ones for its bits, as the value holds them and not where they are in memory.
@@ -111,7 +143,9 @@ impl StructRegistry {
         }
         let mut seen = HashSet::new();
         let (mut bit, mut end, mut alignment) = (0u32, 0, asked.max(1));
-        let mut fields = Vec::new();
+        let mut fields: Vec<Field> = Vec::new();
+        // The first bit of the run of bit-fields so far, and the first of its fields.
+        let mut run: Option<(u32, usize)> = None;
         for member in members {
             let MemberDecl {
                 name: field,
@@ -156,11 +190,15 @@ impl StructRegistry {
             }
             let start = bit;
             bit += width.unwrap_or(size);
+            if is_union || width.is_none_or(|width| width == 0) {
+                run = None;
+            }
             end = end.max(bit);
             if width.is_some() && field.is_empty() {
                 continue;
             }
             alignment = alignment.max(align);
+            let (run_start, first) = *run.get_or_insert((start, fields.len()));
             fields.push(Field {
                 name: field,
                 ty,
@@ -168,8 +206,17 @@ impl StructRegistry {
                 bits: width.map(|width| Bits {
                     start: start % 8,
                     width,
+                    run: Run {
+                        before: (start - run_start) / 8,
+                        after: 0,
+                    },
                 }),
             });
+            for field in &mut fields[first..] {
+                if let Some(bits) = &mut field.bits {
+                    bits.run.after = bit.div_ceil(8) - field.offset;
+                }
+            }
         }
         if fields.is_empty() {
             return error(format!("struct '{name}' has no fields"));

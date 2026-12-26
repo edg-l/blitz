@@ -18,7 +18,7 @@ alias/load_to_load_forward.c	O0	27	115	7	9	2	2
 alias/load_to_load_forward.c	O1	2	6	0	0	0	0
 alias/store_to_load_forward.c	O0	38	164	10	11	4	4
 alias/store_to_load_forward.c	O1	2	6	0	0	0	0
-alias/struct_by_value.c	O0	727	3816	186	215	137	131
+alias/struct_by_value.c	O0	727	3800	186	215	141	135
 alias/struct_by_value.c	O1	115	419	0	0	50	14
 arithmetic/add_i32.c	O0	4	16	1	1	0	0
 arithmetic/add_i32.c	O1	2	6	0	0	0	0
@@ -316,8 +316,8 @@ csurface/arrays_2d.c	O0	420	1943	104	127	77	82
 csurface/arrays_2d.c	O1	76	322	0	0	16	6
 csurface/arrays_2d_elements.c	O0	821	3933	185	259	191	190
 csurface/arrays_2d_elements.c	O1	132	510	0	0	30	4
-csurface/bit_fields.c	O0	2314	13214	532	742	507	489
-csurface/bit_fields.c	O1	550	2148	4	4	162	71
+csurface/bit_fields.c	O0	2433	13909	561	771	537	519
+csurface/bit_fields.c	O1	577	2243	4	5	162	87
 csurface/bitwise.c	O0	180	874	45	44	35	33
 csurface/bitwise.c	O1	80	322	0	0	25	11
 csurface/block_scope.c	O0	151	603	33	49	22	25
@@ -515,13 +515,15 @@ functions/fibonacci.c	O1	34	174	0	0	12	3
 functions/fifteen_int_params.c	O0	300	1411	80	79	23	18
 functions/fifteen_int_params.c	O1	134	806	9	0	13	5
 functions/forward_decl.c	O0	86	365	21	26	11	11
-functions/forward_decl.c	O1	24	95	0	0	0	0
+functions/forward_decl.c	O1	24	86	0	0	0	0
 functions/fourteen_int_args.c	O0	280	1225	75	74	22	17
 functions/fourteen_int_args.c	O1	121	690	8	7	11	5
 functions/function_address.c	O0	71	322	18	20	11	9
 functions/function_address.c	O1	26	112	0	0	7	0
 functions/function_pointers.c	O0	991	5046	241	326	163	152
 functions/function_pointers.c	O1	294	1264	9	11	68	18
+functions/inline_in_cycle.c	O0	856	4187	195	274	156	152
+functions/inline_in_cycle.c	O1	210	876	0	0	40	8
 functions/inline_popcount.c	O0	366	1702	82	103	99	97
 functions/inline_popcount.c	O1	55	219	0	0	12	2
 functions/instructions.c	O0	153	615	34	43	29	23
@@ -559,7 +561,7 @@ functions/tail_call_frame_escape.c	O1	227	903	0	0	42	4
 functions/tail_call_other.c	O0	100	422	24	31	18	18
 functions/tail_call_other.c	O1	31	93	0	0	11	4
 functions/tail_cycle.c	O0	467	2026	112	145	91	90
-functions/tail_cycle.c	O1	123	431	0	0	39	10
+functions/tail_cycle.c	O1	122	426	0	0	39	10
 functions/tail_self_call.c	O0	115	480	26	35	23	23
 functions/tail_self_call.c	O1	47	151	0	0	15	5
 functions/tail_self_loop.c	O0	339	1438	80	103	68	69

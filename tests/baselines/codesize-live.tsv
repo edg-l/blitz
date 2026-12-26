@@ -8,6 +8,8 @@ best_position.c	O0	276	1252	78	90	44	47
 best_position.c	O1	181	821	0	0	27	2
 big_multiply.c	O0	507	2445	126	169	102	107
 big_multiply.c	O1	225	1100	1	1	26	1
+bit_field_run.c	O0	1148	6154	280	356	234	228
+bit_field_run.c	O1	209	846	0	0	53	18
 bitscan.c	O0	580	3006	179	213	88	95
 bitscan.c	O1	514	2062	0	0	111	0
 blend_pixels.c	O0	405	1978	100	125	83	86

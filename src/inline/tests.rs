@@ -105,7 +105,7 @@ fn test_recursive_detection_direct() {
     let rec_fn = b.finalize().expect("rec finalize");
 
     let graph = build_call_graph(&[rec_fn]);
-    assert!(CallFacts::new(&graph).is_recursive("rec"));
+    assert!(CallFacts::new(&graph, |_, _| false).is_recursive("rec"));
 }
 
 #[test]
@@ -124,8 +124,8 @@ fn test_recursive_detection_mutual() {
     let fn_b = bb.finalize().unwrap();
 
     let graph = build_call_graph(&[fn_a, fn_b]);
-    assert!(CallFacts::new(&graph).is_recursive("a"));
-    assert!(CallFacts::new(&graph).is_recursive("b"));
+    assert!(CallFacts::new(&graph, |_, _| false).is_recursive("a"));
+    assert!(CallFacts::new(&graph, |_, _| false).is_recursive("b"));
 }
 
 #[test]
@@ -172,8 +172,8 @@ fn test_non_recursive_not_detected() {
     let caller = build_caller_of_leaf();
     let leaf = build_leaf();
     let graph = build_call_graph(&[caller, leaf]);
-    assert!(!CallFacts::new(&graph).is_recursive("main"));
-    assert!(!CallFacts::new(&graph).is_recursive("leaf"));
+    assert!(!CallFacts::new(&graph, |_, _| false).is_recursive("main"));
+    assert!(!CallFacts::new(&graph, |_, _| false).is_recursive("leaf"));
 }
 
 // ── should_inline tests ──────────────────────────────────────────────────
@@ -457,7 +457,7 @@ fn test_count_callers_single() {
     let caller = build_caller_of_leaf();
     let leaf = build_leaf();
     let graph = build_call_graph(&[caller, leaf]);
-    assert_eq!(CallFacts::new(&graph).caller_count("leaf"), 1);
+    assert_eq!(CallFacts::new(&graph, |_, _| false).caller_count("leaf"), 1);
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn test_count_callers_multiple() {
     let caller2 = b.finalize().unwrap();
 
     let graph = build_call_graph(&[caller1, caller2, leaf]);
-    assert_eq!(CallFacts::new(&graph).caller_count("leaf"), 2);
+    assert_eq!(CallFacts::new(&graph, |_, _| false).caller_count("leaf"), 2);
 }
 
 #[test]

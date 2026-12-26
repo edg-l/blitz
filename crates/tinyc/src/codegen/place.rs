@@ -236,43 +236,57 @@ impl<'b> FnCtx<'b> {
         }
     }
 
-    /// The pieces of memory that hold `field`: the place of each, its first byte counted from
-    /// the field's, and its size in bytes. Together they are the bytes that hold a part of it
-    /// and no other, since those may be of another member, which another thread may write
-    /// (C17, section 3.14).
-    fn pieces(&mut self, field: &BitField) -> Vec<(Place, u32, u32)> {
+    /// The pieces of memory that hold `field`: the place of each, where it starts, counted from
+    /// the field's first byte, and its size in bytes. To read it, they are the bytes that hold a
+    /// part of it and no other. To write it, they are the units of the bit-fields around it, and
+    /// never a byte of another member, which another thread may write (C17, section 3.14).
+    fn pieces(&mut self, field: &BitField, write: bool) -> Vec<(Place, i32, u32)> {
+        let volatile = field.declared.is_volatile();
+        let mut parts: Vec<(i32, u32)> = Vec::new();
+        if write && !volatile {
+            parts.extend(field.bits.units());
+        } else {
+            let mut done = 0;
+            while done < field.bits.bytes() {
+                let left = field.bits.bytes() - done;
+                let size = [8, 4, 2]
+                    .into_iter()
+                    .find(|&size| size <= left)
+                    .unwrap_or(1);
+                parts.push((done as i32, size));
+                done += size;
+            }
+        }
         let mut pieces = Vec::new();
-        let mut done = 0;
-        while done < field.bits.bytes() {
-            let (ty, size) = match field.bits.bytes() - done {
-                8.. => (CType::ULong, 8),
-                4.. => (CType::UInt, 4),
-                2.. => (CType::UShort, 2),
-                _ => (CType::UChar, 1),
+        for (at, size) in parts {
+            let ty = match size {
+                8 => CType::ULong,
+                4 => CType::UInt,
+                2 => CType::UShort,
+                _ => CType::UChar,
             };
-            let offset = self.builder.iconst(done.into(), Type::I64);
+            let offset = self.builder.iconst(at.into(), Type::I64);
             let addr = self.builder.add(field.addr, offset);
-            let place = if field.declared.is_volatile() {
+            let place = if volatile {
                 Place::Volatile(addr, ty)
             } else {
                 let within = field.within.map(|within| Within {
-                    offset: within.offset + done,
+                    offset: within.offset.strict_add_signed(at),
                     ..within
                 });
                 Place::Memory(addr, ty, within)
             };
-            pieces.push((place, done, size));
-            done += size;
+            pieces.push((place, at, size));
         }
         pieces
     }
 
     fn read_bits(&mut self, field: &BitField) -> Value {
         let mut whole = self.builder.iconst(0, Type::I64);
-        for (piece, at, _) in self.pieces(field) {
+        for (piece, at, _) in self.pieces(field, false) {
             let val = self.read_scalar(&piece);
             let val = self.emit_convert(val, piece.ty(), &CType::ULong);
-            let val = self.shift_left(val, at * 8);
+            let val = self.shift_left(val, at as u32 * 8);
             whole = self.builder.or(whole, val);
         }
         let above = 64 - field.bits.start - field.bits.width;
@@ -303,12 +317,18 @@ impl<'b> FnCtx<'b> {
         let val = self.emit_convert(val, &field.ty, &CType::ULong);
         let mask = self.builder.iconst(field.bits.mask() as i64, Type::I64);
         let kept = self.builder.and(val, mask);
-        let shifted = self.shift_left(kept, field.bits.start);
-        for (piece, at, size) in self.pieces(field) {
-            let by = self.builder.iconst((at * 8).into(), Type::I64);
-            let mut new = self.builder.shr(shifted, by);
+        for (piece, at, size) in self.pieces(field, true) {
+            // How far up in the piece the field starts, or how much of it is in earlier ones.
+            let up = field.bits.start as i32 - at * 8;
+            let mut new = if up >= 0 {
+                self.shift_left(kept, up as u32)
+            } else {
+                let by = self.builder.iconst((-up).into(), Type::I64);
+                self.builder.shr(kept, by)
+            };
             let all = u64::MAX >> (64 - size * 8);
-            let taken = (field.bits.mask() << field.bits.start) >> (at * 8) & all;
+            let mask = field.bits.mask();
+            let taken = all & if up >= 0 { mask << up } else { mask >> -up };
             if taken != all {
                 let old = self.read_scalar(&piece);
                 let old = self.emit_convert(old, piece.ty(), &CType::ULong);
