@@ -49,6 +49,11 @@ impl AliasInfo {
         alias
     }
 
+    /// Whether `addr` is in a slot that only this function's own loads and stores reach.
+    pub(super) fn is_private(&self, addr: ClassId, egraph: &EGraph) -> bool {
+        matches!(self.classify(addr, egraph), AddrBase::StackSlot(slot) if self.private.contains(&slot))
+    }
+
     /// Classify the address base of `class`.
     ///
     /// Canonicalizes via union-find, checks the memo cache, and on a miss

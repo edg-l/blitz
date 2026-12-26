@@ -11,11 +11,10 @@ wrong.
 
 ## Next, in this order
 
-1. **The numeric programs: `tweetnacl`, `x1.30` of gcc, then what is left of `monocypher`, `x1.16`.** `tweetnacl` computes more addresses
-   (`lea` +203 for every 1000 instructions of gcc's) and loads more (+95)
-   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: its hot loops beside gcc's.
-   In `monocypher`, `fe_mul` is 712 instructions to gcc's 559, and 142 of the difference are `mov`.
-2. **`quickjs`, `x1.49` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
+1. **`car25519` in `tweetnacl`, `x1.17` of gcc.** Its one loop does `o[(i+1)*(i<15)] += c-1+37*(c-1)*(i==15)`, and blitz computes both
+   conditions on every round (two `cmov`, two `imul`). *First*: gcc's loop beside ours, and the price of the last round split off by hand.
+   Then `monocypher`, `x1.16`: `fe_mul` is 712 instructions to gcc's 559, and 142 of the difference are `mov`.
+2. **`quickjs`, `x1.46` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
    profile both builds and compare the hot opcodes of its interpreter loop side by side, as was done for Lua, and price the spills by hand
    before changing which values are spilled.
 

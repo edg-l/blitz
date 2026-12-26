@@ -1,8 +1,7 @@
 // RUN: %tinyc %s -o %t && %t
 // EXIT: 55
 
-// Effectful ops (loads) should NOT be hoisted out of the loop.
-// Each iteration loads from the pointer, which could change.
+// The address changes on every round, so the load stays in the loop.
 
 int main() {
     int arr[10];

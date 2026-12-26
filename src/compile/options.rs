@@ -59,6 +59,9 @@ pub struct CompileOptions {
     /// Keep a value a loop stores in a register for the next iteration's load
     /// of it, instead of reloading it (`compile::carry`).
     pub enable_carry: bool,
+    /// Make a load that every round of a loop repeats once, in front of it
+    /// (`compile::load_hoist`).
+    pub enable_load_hoist: bool,
     /// Eliminate dead loads. The CFG half of DCE -- constant branch folding and
     /// unreachable-block removal -- is not gated on this and runs at every level.
     pub enable_dce: bool,
@@ -230,6 +233,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("licm", |o| &mut o.enable_licm),
     ("lsr", |o| &mut o.enable_lsr),
     ("carry", |o| &mut o.enable_carry),
+    ("load-hoist", |o| &mut o.enable_load_hoist),
     ("dce", |o| &mut o.enable_dce),
     ("store-forwarding", |o| &mut o.enable_store_forwarding),
     ("dse", |o| &mut o.enable_dse),
@@ -361,6 +365,7 @@ impl CompileOptions {
             enable_licm: false,
             enable_lsr: false,
             enable_carry: false,
+            enable_load_hoist: false,
             enable_dce: false,
             enable_vectorize: false,
             enable_index_range: false,
@@ -418,6 +423,7 @@ impl CompileOptions {
             enable_licm: true,
             enable_lsr: true,
             enable_carry: true,
+            enable_load_hoist: true,
             enable_dce: true,
             enable_vectorize: true,
             enable_index_range: true,

@@ -12,7 +12,8 @@
 //! between them nothing may write memory or an address register, and the loaded
 //! value may have no other reader. The arithmetic's flag write moves too, so only
 //! instructions that neither read nor write EFLAGS may lie between it and the
-//! store; every reader after the store then sees the same flags.
+//! store; every reader after the store then sees the same flags. A sum made by `lea` writes none, and
+//! becomes an `add` only where none are read behind the store.
 //!
 //! **A load alone is not folded into the integer operation reading it.** `add d, [m]`
 //! saves one instruction and no cycles, and where `m` was just stored to it can
@@ -70,6 +71,7 @@ pub fn fold_memory_updates(
         };
         for at in block.range.clone() {
             block.fold_into_store(at);
+            block.fold_sum_into_store(at);
             block.fold_constant_into_store(at);
             block.fold_into_vector_load(at);
             block.fold_into_vector_store(at);
@@ -115,6 +117,80 @@ impl Block<'_> {
             }
         }
         !self.live_out.contains(reg)
+    }
+
+    /// The instruction that writes `value` before `at`, and what those between the two write and
+    /// read, if they are moves and address computations alone.
+    fn made_before(&self, at: usize, value: Reg) -> Option<(usize, Vec<Reg>, Vec<Reg>)> {
+        let (mut written, mut read) = (Vec::new(), Vec::new());
+        for (i, inst) in self.before(at) {
+            if inst.defs().contains(&value) {
+                return Some((i, written, read));
+            }
+            if !leaves_flags(inst) {
+                return None;
+            }
+            written.extend(inst.defs());
+            read.extend(inst.uses());
+        }
+        None
+    }
+
+    /// `mov a, [m]; lea r, [a + b]; mov [m], r` becomes `add [m], b`, where no one reads the
+    /// flags that the `lea` left alone.
+    ///
+    /// Only where `m` has an index. On Zen 4 a walk over an array then takes 1.08 cycles for each
+    /// element instead of 1.39. At a fixed place both forms take 1.02, and the `add` made
+    /// programs that keep a sum in the frame slower.
+    fn fold_sum_into_store(&mut self, at: usize) -> Option<()> {
+        if self.removed.contains(&at) {
+            return None;
+        }
+        let MachInst::MovMR {
+            size,
+            addr,
+            src: Operand::Reg(value),
+        } = self.insts[at].clone()
+        else {
+            return None;
+        };
+        if !foldable(size)
+            || addr.index.is_none()
+            || reads(&addr, value)
+            || !self.dead_after(at, value)
+        {
+            return None;
+        }
+        let (sum_at, written, read) = self.made_before(at, value)?;
+        let (sum_size, a, b) = sum(&self.insts[sum_at])?;
+        if sum_size != size
+            || a == b
+            || read.contains(&value)
+            || written.iter().any(|r| reads(&addr, *r))
+            || !flags_dead_after(&self.insts[..self.range.end], at)
+        {
+            return None;
+        }
+        let (load_at, src) = [(a, b), (b, a)].into_iter().find_map(|(loaded, other)| {
+            // Only the sum reads `loaded`, and `other` still is at the store what it was there.
+            let gone = |r| written.contains(&r) || self.dead_after(at, r);
+            if written.contains(&other)
+                || read.contains(&loaded)
+                || loaded != value && !gone(loaded)
+            {
+                return None;
+            }
+            let (load_at, from) = self.load_reaching(sum_at, loaded, size)?;
+            (from == addr).then_some((load_at, other))
+        })?;
+        self.insts[at] = MachInst::AluMR {
+            op: AluOp::Add,
+            size,
+            addr,
+            src: Operand::Reg(src),
+        };
+        self.removed.extend([load_at, sum_at]);
+        Some(())
     }
 
     /// The load `value = [addr]` of `size`, into a register of either file, that
@@ -316,21 +392,8 @@ impl Block<'_> {
 
         // The arithmetic that computed the stored value, with nothing between it
         // and the store that the flag write moving down would disturb.
-        let mut written: Vec<Reg> = Vec::new();
-        let mut read: Vec<Reg> = Vec::new();
-        let mut found = None;
-        for (i, inst) in self.before(at) {
-            if inst.defs().contains(&value) {
-                found = arithmetic(inst).map(|parts| (i, parts));
-                break;
-            }
-            if !leaves_flags(inst) {
-                return None;
-            }
-            written.extend(inst.defs());
-            read.extend(inst.uses());
-        }
-        let (op_at, (op, op_size, _, source)) = found?;
+        let (op_at, written, read) = self.made_before(at, value)?;
+        let (op, op_size, _, source) = arithmetic(&self.insts[op_at])?;
         if op_size != size
             || source == Source::Reg(value)
             || read.contains(&value)
@@ -465,6 +528,16 @@ fn leaves_flags(inst: &MachInst) -> bool {
             | MachInst::MovsxDR { .. }
             | MachInst::Lea { .. }
     )
+}
+
+/// The two registers whose sum a `lea` is.
+fn sum(inst: &MachInst) -> Option<(OpSize, Reg, Reg)> {
+    match inst {
+        MachInst::Lea { size, addr, .. } if addr.scale == 1 && addr.disp == 0 => {
+            Some((*size, addr.base?, addr.index?))
+        }
+        _ => None,
+    }
 }
 
 /// `dst = dst op source`, for the operations with memory forms.

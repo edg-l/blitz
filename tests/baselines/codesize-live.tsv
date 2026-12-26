@@ -29,7 +29,7 @@ crc_bits.c	O1	109	535	0	0	20	3
 early_exit.c	O0	422	2101	122	145	72	76
 early_exit.c	O1	131	586	0	0	17	0
 edit_distance.c	O0	570	2895	153	192	100	105
-edit_distance.c	O1	161	649	1	1	33	5
+edit_distance.c	O1	171	704	1	1	33	8
 float_convert.c	O0	236	1136	63	74	44	46
 float_convert.c	O1	60	262	0	0	12	0
 float_reduce.c	O0	426	2129	119	143	70	75

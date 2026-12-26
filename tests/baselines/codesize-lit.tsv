@@ -63,7 +63,7 @@ arithmetic/udiv_const_fold_width.c	O1	31	127	0	0	11	9
 arithmetic/urem_basic.c	O0	4	16	1	1	0	0
 arithmetic/urem_basic.c	O1	2	6	0	0	0	0
 arrays/array_in_struct.c	O0	115	523	29	36	17	18
-arrays/array_in_struct.c	O1	21	81	0	0	2	0
+arrays/array_in_struct.c	O1	53	258	0	0	2	0
 arrays/basic.c	O0	100	431	26	32	16	18
 arrays/basic.c	O1	43	160	0	0	2	0
 arrays/counter_at_the_end.c	O0	220	993	58	68	37	38
@@ -337,7 +337,7 @@ csurface/compound_literals.c	O1	126	503	0	0	32	10
 csurface/constant_member_address.c	O0	35	163	10	10	1	1
 csurface/constant_member_address.c	O1	13	58	0	0	0	0
 csurface/control_flow.c	O0	638	2928	164	208	109	113
-csurface/control_flow.c	O1	184	790	0	0	37	2
+csurface/control_flow.c	O1	189	724	0	0	39	2
 csurface/declarations.c	O0	339	1771	82	100	63	53
 csurface/declarations.c	O1	95	368	0	0	26	12
 csurface/division_pairs.c	O0	537	2672	125	158	140	129
@@ -353,7 +353,7 @@ csurface/float_conversions.c	O1	131	601	0	0	24	7
 csurface/float_edges.c	O0	440	2360	109	127	55	55
 csurface/float_edges.c	O1	178	820	0	0	23	11
 csurface/globals.c	O0	156	675	38	47	21	22
-csurface/globals.c	O1	40	158	0	0	5	3
+csurface/globals.c	O1	40	159	0	0	5	3
 csurface/gnu_forms.c	O0	388	1812	98	105	65	54
 csurface/gnu_forms.c	O1	138	514	0	0	32	10
 csurface/increment_compound.c	O0	235	1236	53	58	46	40
@@ -553,9 +553,9 @@ functions/stack_arg_alignment_odd.c	O1	111	418	2	4	38	6
 functions/stack_fp_args.c	O0	567	3256	146	158	104	94
 functions/stack_fp_args.c	O1	201	990	6	6	38	13
 functions/struct_values.c	O0	2548	14265	582	813	383	378
-functions/struct_values.c	O1	588	2879	3	3	91	31
+functions/struct_values.c	O1	606	3003	4	4	93	34
 functions/tail_call_frame_escape.c	O0	923	3989	230	283	174	180
-functions/tail_call_frame_escape.c	O1	228	904	0	0	42	4
+functions/tail_call_frame_escape.c	O1	227	903	0	0	42	4
 functions/tail_call_other.c	O0	100	422	24	31	18	18
 functions/tail_call_other.c	O1	31	93	0	0	11	4
 functions/tail_cycle.c	O0	467	2026	112	145	91	90
@@ -746,6 +746,8 @@ licm/no_hoist_load.c	O0	100	431	26	32	16	18
 licm/no_hoist_load.c	O1	47	192	0	0	4	0
 licm/no_hoist_loop_dep.c	O0	42	170	11	14	7	8
 licm/no_hoist_loop_dep.c	O1	2	6	0	0	0	0
+licm/repeated_load.c	O0	847	3941	212	271	147	153
+licm/repeated_load.c	O1	271	1215	3	3	61	13
 licm/simple_hoist.c	O0	46	190	13	14	7	8
 licm/simple_hoist.c	O1	2	6	0	0	0	0
 multifile/cross_file_uncalled_definition.c	O0	36	153	9	9	7	7
@@ -901,7 +903,7 @@ optimization/string_dedup.c	O1	9	36	0	0	3	0
 optimization/string_dedup_edge_cases.c	O0	24	117	7	5	4	4
 optimization/string_dedup_edge_cases.c	O1	12	51	0	0	4	0
 optimization/unroll_inner.c	O0	976	4294	247	305	187	196
-optimization/unroll_inner.c	O1	829	3546	0	0	146	9
+optimization/unroll_inner.c	O1	831	3534	0	0	149	9
 optimization/unroll_strides.c	O0	442	1912	121	143	76	81
 optimization/unroll_strides.c	O1	288	1298	0	0	35	4
 optimization/value_range.c	O0	595	2584	145	172	127	130
@@ -915,15 +917,15 @@ optimization/vectorize_copies.c	O1	277	1179	0	0	36	2
 optimization/vectorize_copies_step.c	O0	374	1690	87	118	75	78
 optimization/vectorize_copies_step.c	O1	328	1531	5	4	57	3
 optimization/vectorize_counter_past_the_end.c	O0	124	528	36	36	18	20
-optimization/vectorize_counter_past_the_end.c	O1	38	148	0	0	8	1
+optimization/vectorize_counter_past_the_end.c	O1	38	160	0	0	8	1
 optimization/vectorize_dependence.c	O0	426	1771	99	131	87	92
-optimization/vectorize_dependence.c	O1	289	1221	1	2	27	2
+optimization/vectorize_dependence.c	O1	287	1205	1	2	27	2
 optimization/vectorize_descending.c	O0	438	1989	111	137	79	86
 optimization/vectorize_descending.c	O1	237	1134	0	0	26	4
 optimization/vectorize_float.c	O0	1445	7413	370	471	240	244
 optimization/vectorize_float.c	O1	574	2490	1	1	79	16
 optimization/vectorize_gather.c	O0	1055	4703	264	326	201	208
-optimization/vectorize_gather.c	O1	590	2645	0	0	74	8
+optimization/vectorize_gather.c	O1	585	2613	0	0	75	8
 optimization/vectorize_int_to_float.c	O0	807	4074	200	252	140	142
 optimization/vectorize_int_to_float.c	O1	454	2053	1	1	42	5
 optimization/vectorize_lanes.c	O0	529	2389	131	167	102	110

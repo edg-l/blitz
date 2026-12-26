@@ -20,8 +20,8 @@ use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, availability, block_join, branch_cond,
     branch_facts, carry, closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm,
-    linear_loop, lsr, mask_sink, phi_removal, range_check, reassociate, sccp, specialize,
-    store_join, unroll, vectorize, xor_tables,
+    linear_loop, load_hoist, lsr, mask_sink, phi_removal, range_check, reassociate, sccp,
+    specialize, store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -354,6 +354,14 @@ pub(super) fn run_ir_passes(
     if opts.enable_closed_form && closed_form::run_closed_form(func, egraph) {
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("closed-form", func, egraph);
+    }
+
+    // Loads that every round repeats. Before the vectorizer and LICM, to which an address or a
+    // bound behind a pointer then is a value from outside the loop.
+    if opts.enable_load_hoist && load_hoist::run_load_hoist(func, egraph) {
+        crate::trace::fired("load-hoist");
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("load-hoist", func, egraph);
     }
 
     // Counted loops a vector at a time. Before LICM, so a splat of an

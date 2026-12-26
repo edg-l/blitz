@@ -44,6 +44,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
+- [Loads that a loop repeats: 9% on `tweetnacl`, 2% on `coremark`](#loads-that-a-loop-repeats-9-on-tweetnacl-2-on-coremark)
 - [The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`](#the-inliner-stopped-at-100-calls-12-on-monocypher-4-on-quickjs)
 - [A vector loop of one round is straight code: 19% on `minimp3`](#a-vector-loop-of-one-round-is-straight-code-19-on-minimp3)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
@@ -4320,6 +4321,31 @@ transform, the two calls took 1019M cycles and gcc's one 808M. Together with the
 
 What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
 said something else.
+
+## Loads that a loop repeats: 9% on `tweetnacl`, 2% on `coremark`
+
+LICM moves values and left every load where it was. `M` in `tweetnacl`, 97% of its cycles, does `t[i+j] += a[i]*b[j]` and loaded `a[i]` in the inner
+loop. `load_hoist` makes such a load once. Two changes were timed apart (5 runs):
+
+| | before | `add [m], r` | and `load_hoist` |
+|---|---|---|---|
+| `tweetnacl` | `x1.293` | `x1.216` | `x1.166` |
+| `coremark` | `x0.920` | `x0.920` | `x0.901` |
+| `monocypher` | `x1.158` | `x1.174` | `x1.174` |
+| `quickjs` | `x1.430` | `x1.442` | `x1.442` |
+
+`load_hoist` lost nowhere. The other change made `mov a, [m]; lea r, [a+b]; mov [m], r` an `add` in memory, and is kept only where the address has an index.
+In a loop of its own (cycles for each update):
+
+| | load, `lea`, store | `add [m], r` |
+|---|---|---|
+| one place again and again | 1.02 | 1.02 |
+| 16 elements in turn | 1.39 | 1.08 |
+
+`monocypher` lost 1.4% to one such `add` in each of `fe_mul` and `fe_sq`, on a spilled sum. Patched into the old binary with no code moved it still lost 0.7%. Why is
+not known: the chain above says the two forms are equal. With the limit `monocypher` is level.
+
+Over the 18, `x1.141` to `x1.135`. Compile time in instructions: `sqlite` +1.7%, `quickjs` -0.4%.
 
 ## The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`
 
