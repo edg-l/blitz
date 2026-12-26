@@ -11,11 +11,8 @@ wrong.
 
 ## Next, in this order
 
-1. **A total kept in memory through its loop.** `C[i*N+j] += A[i*N+k] * B[k*N+j]` loads and stores `C[i*N+j]` every round, where gcc
-  keeps it in a register: it takes a store of an `int` to leave a `short` alone, which the IR cannot say. Worth 167M cycles on
-  `coremark` by hand, 8% of what it takes now. *First*: in `compile::carry`, a load and store of one address the loop does not change
-  become a parameter, behind the comparison of ranges on entry that `vectorize/ranges.rs` makes.
-2. The rest of item 7: Lua's `trap`, then loops that become `memset` and `memmove`.
+1. **Lua's `trap`**, in item 7. *First*: find which of its interferences keeps its two slots apart, and count with `step`.
+2. The rest of item 7: loops that become `memset` and `memmove`.
 
 ## Where it stands
 
@@ -145,7 +142,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   ours". In order of what the profiles show:
   - `quickjs`, `x1.65`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
-  - `coremark`, `x1.00` of gcc and `x1.25` of clang: its matrix products are what is left, first in the list above. `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
+  - `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: loops that clear or copy become
     `memset` and `memmove` (lodepng 0 against 32), `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
@@ -216,9 +213,9 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
 - A 64-bit store of a small constant through a register (`tests/lit/asm/store_imm.c`).
 - A byte or word updated in place: `emit::mem_fold` leaves three instructions because
   the flags differ.
-- `compile::carry` proves its preheader load safe only inside a stack slot, so an array
-  behind a pointer keeps reloading what it stored. Guard the first load with the loop's
-  own entry test instead.
+- A first load that `compile::carry` puts behind the loop's test leaves the test twice on the way in, and the second is known.
+- A total behind a pointer is still stored every round. Moving the store behind the loop needs to know what the loop's loads
+  overlap, which C's rule on types would say. Worth 1.3% on CoreMark.
 - `and ecx, 1` followed by `test ecx, ecx`: a logic instruction sets every flag the `test` does, so the compare with
   zero is the pair's own flags.
 - `BLITZ_DEBUG=waste` lists what is left over the `live` kernels: mostly register copies

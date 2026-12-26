@@ -86,6 +86,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Floats in lanes: 3.5 times on `particles`](#floats-in-lanes-35-times-on-particles)
 - [A CRC's bit loop from two small tables: 2.2 times](#a-crcs-bit-loop-from-two-small-tables-22-times)
 - [A CRC step that carries its byte: 28.5% of CoreMark](#a-crc-step-that-carries-its-byte-285-of-coremark)
+- [A total kept behind a pointer: 7.7% of CoreMark, 4 times for doubles](#a-total-kept-behind-a-pointer-77-of-coremark-4-times-for-doubles)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
@@ -3262,6 +3263,35 @@ of the remainder contribute alike, so the two are xored first and two tables of 
 
 With both changes CoreMark takes 2164M cycles from 3525M: `x1.00` of gcc from `x1.64`, `x1.25` of clang from `x2.04`. The object of
 `core_util` goes from 1283 bytes of text to 899. No other outside program has the shape.
+
+## A total kept behind a pointer: 7.7% of CoreMark, 4 times for doubles
+
+`*at = *at + a[i]` loaded in each round what the round before had stored. `compile::carry` took only addresses that move with the
+loop, and only first loads inside a stack slot. It now takes an address that stays too, and puts the first load behind the
+loop's own test where nothing else shows it is safe.
+
+**Only the load has to go.** With the store left in the loop memory is right at every moment, so nothing has to be known about
+what else overlaps it. gcc removes the store as well in CoreMark's matrix products, by the rule that a store of an `int` leaves a `short` alone:
+
+| CoreMark by hand, Mcycles | |
+|---|---|
+| load and store every round | 2177 |
+| store every round | 1993 |
+| neither | 1967 |
+
+By the pass 2208 to 2037, `x0.92` of gcc. Twelve other outside programs were timed, most with a file that changes, and
+stay within 1%. None of the 40 kernels changes.
+
+**What the wait costs depends on the type.** 60 million rounds, Mcycles, by hand:
+
+| loop | load and store | store alone | gcc -O2 | clang -O2 |
+|---|---|---|---|---|
+| `*at += a[i]`, doubles | 721 | 181 | 181 | 181 |
+| `*at += a[i] ^ i`, an `int` from `short`s | 111 | 86 | 103 | 22, in lanes |
+| `g[i] = (g[i] + g[i - 1]) & 1023`, `int`s | 122 | 121 | 120 | 81 |
+
+A round with an integer load of what was just stored takes 1.8 to 2.0 cycles on Zen 4, less than one trip through the store queue, so the
+processor hands the value on without it. A double takes 12 cycles: 3 for the addition and 9 for the way through memory.
 
 ## Floats in lanes: 3.5 times on `particles`
 

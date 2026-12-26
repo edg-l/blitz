@@ -16,29 +16,37 @@
 //! - **The load's address is the store's, one iteration back.** Both are linear
 //!   in one counter over loop-invariant leaves ([`loop_linear_form`]), with the
 //!   same leaves and the load's constant short by exactly the store's step.
+//!   Or the loop leaves the address alone, as in `*sum = *sum + a[i]`, and the load comes
+//!   before the store. That one is taken in innermost loops, where the wait
+//!   for the store is the round.
 //! - **The store runs on every iteration**: its block dominates every back
 //!   edge. A conditional store leaves the location holding an older value.
 //! - **Nothing else in the loop writes the location**: no call, and no other
 //!   store that `AliasInfo::may_alias` the load. The store itself writes the
 //!   current iteration's address, never the one being read.
-//! - **The first iteration's load can run in the preheader**, where it runs
-//!   even when the loop does not. That is proved, not assumed: the address on
-//!   entry must evaluate to a constant offset inside one stack slot.
+//! - **The first iteration's value can be had on entry** ([`Seed`]). The preheader runs even
+//!   when the loop does not, so a load there has to be one the program makes
+//!   anyway, or one inside a stack slot. Where neither is known, the load goes behind a copy of
+//!   the loop's own test.
+//!
+//! The store stays in the loop. Memory then holds what it always did, and whatever else the loop
+//! reads may overlap it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::egraph::EGraph;
-use crate::ir::effectful::{EffOperand, EffectfulOp};
-use crate::ir::function::Function;
+use crate::ir::condcode::CondCode;
+use crate::ir::effectful::{BlockId, EffOperand, EffectfulOp, TermArgs};
+use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::source::Line;
 use crate::ir::types::Type;
 
 use super::alias::AliasInfo;
-use super::cfg::{compute_idom, compute_rpo, dominates};
+use super::cfg::{BlockList, compute_idom, compute_rpo, dominates, predecessor_indices};
 use super::indvar::{
-    Linear, entry_values, header_edges, induction_vars, linear_form, loop_linear_form,
-    push_header_arg, rebuild_at_entry, single_node,
+    Linear, entry_values, header_edges, induction_vars, is_invariant, linear_form,
+    loop_linear_form, push_header_arg, rebuild_at_entry, single_node,
 };
 use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 
@@ -47,15 +55,23 @@ use super::licm::{LoopInfo, collect_loop_defined_classes, detect_loops};
 pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
     let trace = crate::trace::enabled_for("carry", &func.name);
     let mut changed = false;
-    // Innermost first, as `detect_loops` orders headers outermost first.
-    let loops = detect_loops(func);
+    let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+    let mut loops = detect_loops(func);
     let mut idom = Vec::new();
-    for loop_info in loops.iter().rev() {
-        // Only a preheader put in front of a loop adds a block.
-        if idom.len() != func.blocks.len() {
+    // Innermost first, as `detect_loops` orders headers outermost first.
+    while let Some(loop_info) = loops
+        .iter()
+        .rfind(|l| !seen.contains(&func.blocks[l.header_idx].id))
+    {
+        seen.insert(func.blocks[loop_info.header_idx].id);
+        let blocks = func.blocks.len();
+        if idom.len() != blocks {
             idom = compute_idom(func, &compute_rpo(func));
         }
-        match carry_loop(func, egraph, loop_info, &idom, trace) {
+        let innermost = !loops.iter().any(|l| {
+            l.header_idx != loop_info.header_idx && loop_info.body.contains(&l.header_idx)
+        });
+        match carry_loop(func, egraph, loop_info, innermost, &idom, trace) {
             Ok(n) => {
                 changed |= n > 0;
                 if trace {
@@ -70,6 +86,10 @@ pub(super) fn run_carry(func: &mut Function, egraph: &mut EGraph) -> bool {
                 func.name, loop_info.header_idx
             ),
             Err(_) => {}
+        }
+        // The blocks put in front of a loop belong to the loops around it, whose turn is next.
+        if func.blocks.len() != blocks {
+            loops = detect_loops(func);
         }
     }
     changed
@@ -135,6 +155,7 @@ fn pairs_of(
     loop_defined: &BTreeSet<ClassId>,
     loads: &[Access],
     stores: &[Access],
+    innermost: bool,
     idom: &[Option<usize>],
 ) -> Vec<(Access, Access)> {
     let ivs = induction_vars(func, egraph, loop_info);
@@ -149,8 +170,42 @@ fn pairs_of(
             .all(|&latch| dominates(s.block, latch, idom))
     };
 
+    let others_clear = |store: &Access, load: &Access| {
+        stores.iter().all(|other| {
+            (other.block, other.op) == (store.block, store.op)
+                || !alias.may_alias(other.addr, load.addr, egraph)
+        })
+    };
+    let before = |load: &Access, store: &Access| {
+        if load.block == store.block {
+            load.op < store.op
+        } else {
+            dominates(load.block, store.block, idom)
+        }
+    };
+
     let mut pairs: Vec<(Access, Access)> = Vec::new();
     for load in loads {
+        let addr = egraph.find_immutable(load.addr);
+        if innermost
+            && is_invariant(
+                egraph,
+                addr,
+                &param_steps,
+                loop_defined,
+                &mut invariant_cache,
+            )
+            && let Some(store) = stores.iter().find(|store| {
+                egraph.find_immutable(store.addr) == addr
+                    && store.ty == load.ty
+                    && every_iteration(store)
+                    && before(load, store)
+                    && others_clear(store, load)
+            })
+        {
+            pairs.push((load.clone(), store.clone()));
+            continue;
+        }
         let paired = ivs.iter().filter(|iv| iv.step != 0).find_map(|iv| {
             let mut form = |c: ClassId| {
                 loop_linear_form(
@@ -172,11 +227,7 @@ fn pairs_of(
                 let one_back = written.constant.checked_sub(per_iteration)?;
                 let reads_previous =
                     per_iteration != 0 && read.terms == written.terms && read.constant == one_back;
-                let others_clear = stores.iter().all(|other| {
-                    (other.block, other.op) == (store.block, store.op)
-                        || !alias.may_alias(other.addr, load.addr, egraph)
-                });
-                (reads_previous && others_clear).then(|| store.clone())
+                (reads_previous && others_clear(store, load)).then(|| store.clone())
             })
         });
         if let Some(store) = paired {
@@ -190,6 +241,7 @@ fn carry_loop(
     func: &mut Function,
     egraph: &mut EGraph,
     loop_info: &LoopInfo,
+    innermost: bool,
     idom: &[Option<usize>],
     trace: bool,
 ) -> Result<usize, &'static str> {
@@ -210,6 +262,7 @@ fn carry_loop(
         &loop_defined,
         &loads,
         &stores,
+        innermost,
         idom,
     );
     if pairs.is_empty() {
@@ -220,50 +273,45 @@ fn carry_loop(
     let entry = entry_values(func, egraph, loop_info, &edges).ok_or("no entry values")?;
     let header_id = func.blocks[loop_info.header_idx].id;
 
-    let mut removed: Vec<(usize, usize)> = Vec::new();
+    let preds = predecessor_indices(func);
+    // Every seed's kind is settled before the first is made, since a test puts blocks in front
+    // of the header.
+    let mut seeded = Vec::new();
+    let test = entry_test(func, egraph, loop_info, &entry, &loop_defined);
     for (load, store) in pairs {
-        let Some(seed_addr) = rebuild_at_entry(
-            egraph,
-            load.addr,
-            &entry,
-            &loop_defined,
-            &mut HashMap::new(),
-        ) else {
-            if trace {
-                eprintln!(
-                    "[carry]   {:?} kept: its address is not computable on entry",
-                    load.addr
-                );
+        let mut memo = HashMap::new();
+        let addr = rebuild_at_entry(egraph, load.addr, &entry, &loop_defined, &mut memo);
+        let seed = addr.and_then(|addr| {
+            let after_test = test
+                .as_ref()
+                .is_some_and(|t| leads_to(func, t.inside, load.block));
+            let runs_first = leads_to(func, header_id, load.block);
+            if let Some(known) =
+                known_on_entry(func, egraph, &preds, edges.preheader_idx, addr, &load.ty)
+            {
+                Some(known)
+            } else if runs_first || inside_one_slot(func, egraph, addr, &load.ty) {
+                Some(Seed::Load(addr))
+            } else {
+                (after_test && zero(&load.ty).is_some()).then_some(Seed::LoadIfEntered(addr))
             }
-            continue;
-        };
-        if !inside_one_slot(func, egraph, seed_addr, &load.ty) {
-            if trace {
-                eprintln!(
-                    "[carry]   {:?} kept: the first iteration's address {seed_addr:?} is not \
-                     provably inside one stack slot",
-                    load.addr
-                );
-            }
-            continue;
+        });
+        match seed {
+            Some(seed) => seeded.push((load, store, seed)),
+            None if trace => eprintln!(
+                "[carry]   {:?} kept: its first value is not to be had on entry",
+                load.addr
+            ),
+            None => {}
         }
+    }
+    if seeded.is_empty() {
+        return Err("no first value to carry");
+    }
+    let (preheader_idx, seeds) = make_seeds(func, egraph, edges.preheader_idx, test, &seeded);
 
-        // The first iteration's value, read where the loop is entered.
-        let uid = egraph.fresh_effect_uid();
-        let seed = egraph.add_op(PseudoOp::LoadResult(uid, load.ty.clone()), &[]);
-        let preheader = &mut func.blocks[edges.preheader_idx].ops;
-        let at = preheader.len() - 1;
-        preheader.insert(
-            at,
-            EffectfulOp::Load {
-                addr: EffOperand::Class(seed_addr),
-                ty: load.ty.clone(),
-                result: EffOperand::Class(seed),
-                within: None,
-                line: load.line,
-            },
-        );
-
+    let mut removed: Vec<(usize, usize)> = Vec::new();
+    for ((load, store, _), seed) in seeded.into_iter().zip(seeds) {
         let param_idx = func.blocks[loop_info.header_idx].param_types.len() as u32;
         func.blocks[loop_info.header_idx]
             .param_types
@@ -272,7 +320,7 @@ fn carry_loop(
             PureOp::BlockParam(header_id, param_idx, load.ty.clone()),
             &[],
         );
-        push_header_arg(func, edges.preheader_idx, header_id, seed);
+        push_header_arg(func, preheader_idx, header_id, seed);
         for &latch in &edges.latch_indices {
             push_header_arg(func, latch, header_id, store.value);
         }
@@ -298,6 +346,217 @@ fn carry_loop(
         func.blocks[block].ops.remove(op);
     }
     Ok(removed.len())
+}
+
+/// Where the value a load reads in the first iteration comes from.
+enum Seed {
+    /// The block in front of the loop has it already.
+    Value(ClassId),
+    /// A load of this address in front of the loop.
+    Load(ClassId),
+    /// The same, made only when the loop runs.
+    LoadIfEntered(ClassId),
+}
+
+/// The value at `addr`, or the right to load it, from the last access of it before the end of
+/// `block`, in it or in the blocks that lead to it alone.
+///
+/// A load of what the block reads or writes itself reads mapped memory. A call in between
+/// could unmap it.
+fn known_on_entry(
+    func: &Function,
+    egraph: &EGraph,
+    preds: &[BlockList],
+    block: usize,
+    addr: ClassId,
+    ty: &Type,
+) -> Option<Seed> {
+    // A block of a loop that nothing enters leads back to itself.
+    let line = std::iter::successors(Some(block), |&b| match preds[b][..] {
+        [only] => Some(only),
+        _ => None,
+    })
+    .take(func.blocks.len());
+    let alias = AliasInfo::new();
+    let addr = egraph.find_immutable(addr);
+    let mut overwritten = false;
+    for op in line.flat_map(|b| func.blocks[b].ops.iter().rev()) {
+        let (at, value, of) = match op {
+            EffectfulOp::Load {
+                addr, result, ty, ..
+            } => (addr, result, ty),
+            EffectfulOp::Store { addr, val, ty, .. } => (addr, val, ty),
+            EffectfulOp::Call { .. } | EffectfulOp::Sync { .. } => return None,
+            _ => continue,
+        };
+        if egraph.find_immutable(at.class()) == addr && of == ty {
+            return Some(if overwritten {
+                Seed::Load(addr)
+            } else {
+                Seed::Value(value.class())
+            });
+        }
+        let writes = matches!(op, EffectfulOp::Store { .. });
+        overwritten |= writes && alias.may_alias(at.class(), addr, egraph);
+    }
+    None
+}
+
+/// The loop's test as it goes on entry.
+struct EntryTest {
+    /// The header's branch over the values the loop is entered with.
+    cond: ClassId,
+    cc: CondCode,
+    /// The block of the loop it goes on to.
+    inside: BlockId,
+    line: Line,
+}
+
+/// Whether whatever runs `from` goes on to run `block`: only jumps lie between.
+fn leads_to(func: &Function, from: BlockId, block: usize) -> bool {
+    let mut at = from;
+    for _ in 0..func.blocks.len() {
+        let Some(found) = func.blocks.iter().position(|b| b.id == at) else {
+            return false;
+        };
+        if found == block {
+            return true;
+        }
+        let Some(EffectfulOp::Jump { target, .. }) = func.blocks[found].ops.last() else {
+            return false;
+        };
+        at = *target;
+    }
+    false
+}
+
+/// The header's test on entry, or `None` where the header does more than test or both ways
+/// stay in the loop.
+fn entry_test(
+    func: &Function,
+    egraph: &mut EGraph,
+    loop_info: &LoopInfo,
+    entry: &BTreeMap<ClassId, ClassId>,
+    loop_defined: &BTreeSet<ClassId>,
+) -> Option<EntryTest> {
+    let [
+        EffectfulOp::Branch {
+            cond,
+            cc,
+            bb_true,
+            bb_false,
+            line,
+            ..
+        },
+    ] = func.blocks[loop_info.header_idx].ops.as_slice()
+    else {
+        return None;
+    };
+    let stays = |id: BlockId| loop_info.body.iter().any(|&b| func.blocks[b].id == id);
+    let (cc, inside) = match (stays(*bb_true), stays(*bb_false)) {
+        (true, false) => (*cc, *bb_true),
+        (false, true) => (cc.negated(), *bb_false),
+        _ => return None,
+    };
+    let mut memo = HashMap::new();
+    let cond = rebuild_at_entry(egraph, cond.class(), entry, loop_defined, &mut memo)?;
+    Some(EntryTest {
+        cond,
+        cc,
+        inside,
+        line: *line,
+    })
+}
+
+/// A constant to pass where the loop does not run and nothing reads the value.
+fn zero(ty: &Type) -> Option<PureOp> {
+    match ty {
+        Type::F32 | Type::F64 => Some(PureOp::Fconst(0, ty.clone())),
+        _ if ty.is_integer() && ty.bit_width() <= 64 => Some(PureOp::Iconst(0, ty.clone())),
+        _ => None,
+    }
+}
+
+/// Makes every seed's value in front of the loop. Returns the block that jumps to the header
+/// now, and the values.
+///
+/// ```text
+/// P: jump H(i0)   =>   P: branch test -> L, M(0);  L: v = load a; jump M(v);  M(v): jump H(i0)
+/// ```
+fn make_seeds(
+    func: &mut Function,
+    egraph: &mut EGraph,
+    preheader: usize,
+    test: Option<EntryTest>,
+    seeded: &[(Access, Access, Seed)],
+) -> (usize, Vec<ClassId>) {
+    let load = |egraph: &mut EGraph, addr: ClassId, access: &Access| {
+        let uid = egraph.fresh_effect_uid();
+        let value = egraph.add_op(PseudoOp::LoadResult(uid, access.ty.clone()), &[]);
+        let op = EffectfulOp::Load {
+            addr: EffOperand::Class(addr),
+            ty: access.ty.clone(),
+            result: EffOperand::Class(value),
+            within: None,
+            line: access.line,
+        };
+        (value, op)
+    };
+    let guarded = |seed: &Seed| matches!(seed, Seed::LoadIfEntered(_));
+    let test = test.filter(|_| seeded.iter().any(|(_, _, seed)| guarded(seed)));
+    let blocks = test.map(|test| {
+        let (loads, meet) = (func.fresh_block_id(), func.fresh_block_id());
+        (test, BasicBlock::new(loads, Vec::new()), meet)
+    });
+
+    let mut values = Vec::new();
+    let mut now = Vec::new();
+    let (mut later, mut passed, mut zeros, mut types) = (vec![], vec![], vec![], vec![]);
+    for (access, _, seed) in seeded {
+        values.push(match (seed, &blocks) {
+            (Seed::Value(value), _) => *value,
+            (Seed::LoadIfEntered(addr), Some((_, _, meet))) => {
+                let (value, op) = load(egraph, *addr, access);
+                later.push(op);
+                passed.push(value);
+                let nothing = zero(&access.ty).expect("a guarded seed's type has a zero");
+                zeros.push(egraph.add_op(nothing, &[]));
+                types.push(access.ty.clone());
+                let index = types.len() as u32 - 1;
+                egraph.add_op(PureOp::BlockParam(*meet, index, access.ty.clone()), &[])
+            }
+            (Seed::Load(addr) | Seed::LoadIfEntered(addr), _) => {
+                let (value, op) = load(egraph, *addr, access);
+                now.push(op);
+                value
+            }
+        });
+    }
+    let ops = &mut func.blocks[preheader].ops;
+    let end = ops.pop().expect("a preheader ends in a jump");
+    ops.extend(now);
+    let Some((test, mut loads, meet)) = blocks else {
+        ops.push(end);
+        return (preheader, values);
+    };
+    ops.push(EffectfulOp::Branch {
+        cond: EffOperand::Class(test.cond),
+        cc: test.cc,
+        bb_true: loads.id,
+        bb_false: meet,
+        true_args: TermArgs::default(),
+        false_args: TermArgs::classes(zeros),
+        line: test.line,
+    });
+    loads.ops = later;
+    loads.ops.push(EffectfulOp::Jump {
+        target: meet,
+        args: TermArgs::classes(passed),
+    });
+    let mut meet = BasicBlock::new(meet, types);
+    meet.ops.push(end);
+    func.blocks.extend([loads, meet]);
+    (func.blocks.len() - 1, values)
 }
 
 /// Whether `addr` is a constant offset into one stack slot, with a `ty`-wide

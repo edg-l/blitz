@@ -7,7 +7,8 @@ counters of three widths, signed and not, that go up or down until a comparison
 fails or they meet their limit, between ends that are constants or known only when
 the program runs, in place and between arrays, as copies and as
 reductions. Beside those, the loops other passes look for: one that reads what the
-previous iteration stored (`compile::carry`), and a loop around a loop with a total
+previous iteration stored (`compile::carry`), one that keeps a total behind a pointer, which may
+be an element of the array it reads, and a loop around a loop with a total
 of its own (`compile::vectorize::outer`), both lengths constants or known only when the
 program runs, over arrays or over pointers into one array a few elements apart
 (`compile::vectorize::ranges`), and a few rounds of a loop whose stride is
@@ -187,6 +188,48 @@ class Gen:
                 env[a][i] = (old + new if op == "+" else old ^ new) & mask
             if second is not None and i & bit == 0:
                 env[a][second[1](i)] = i
+
+    def kept(self, ty, arrays, env, out):
+        """`*at = (*at op x[i]) & mask` in a function that knows only the pointers.
+
+        `at` is often an element of `x`, so what is stored has to be there when the loop reads it.
+        Where the loop does not run `at` may be null. Now and then only some rounds store, another
+        store can hit the same place, or the total is read again after the store.
+        """
+        r = self.r
+        mask = WIDTH_MASK[ty]
+        x, home, there = r.choice(arrays), r.choice(arrays), r.randrange(N)
+        n = r.choice([0, 1, 2, 5, 9, N - 1, N])
+        once = r.random() < 0.25  # `do`, whose first round runs whatever `n` is
+        op, times = r.choice(["+", "+", "^"]), r.choice([1, 1, 3])
+        when = r.choice([None, None, None, None, 1, 3])
+        second = r.choice([None, None, None, None, "x[i]", "x[n - 1 - i]"]) if n and not once else None
+        again = r.random() < 0.25
+        total = "*at" if times == 1 else f"*at * {times}"
+        lines = [f"*at = ({total} {op} x[i]) & {mask};"]
+        if when is not None:
+            lines = [f"if ((x[i] & {when}) == 0) {{", "    " + lines[0], "}"]
+        if second:
+            lines.append(f"{second} = i;")
+        if again:
+            lines.append("s = (s * 3 + *at) & 65535;")
+        body = "".join(f"        {line}\n" for line in lines)
+        loop = (f"    int i = 0;\n    do {{\n{body}        i = i + 1;\n    }} while (i < n);\n" if once
+                else f"    for (int i = 0; i < n; i = i + 1) {{\n{body}    }}\n")
+        fn = f"h{len(self.helpers)}"
+        self.helpers.append(f"__attribute__((noinline)) int {fn}({ty}* at, {ty}* x, int n) {{\n    int s = 0;\n{loop}    return s;\n}}\n")
+        at = f"({ty}*)0" if n == 0 and not once else f"{home} + {there}"
+        out.append(f"    s = (s + {fn}({at}, {x}, {n})) & 65535;")
+        cells, s = env[home], 0
+        for i in range(max(n, 1) if once else n):
+            if when is None or env[x][i] & when == 0:
+                a, b = cells[there] * times, env[x][i]
+                cells[there] = (a + b if op == "+" else a ^ b) & mask
+            if second:
+                env[x][i if second == "x[i]" else n - 1 - i] = i
+            if again:
+                s = (s * 3 + cells[there]) & 65535
+        env["s"] = (env["s"] + s) & 65535
 
     def nest(self, ty, arrays, env, out):
         """`for j { t = ...; for k { t += x[..k..] * y[k * w + j]; } d[j] = t; }`."""
@@ -580,7 +623,7 @@ class Gen:
     def guarded(self, ty, arrays, env, out):
         """One statement, at times under a condition read back from a variable."""
         r = self.r
-        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3 + [self.paired])
+        kind = r.choice([self.statement] * 4 + [self.through_pointers] * 2 + [self.recurrence, self.nest] + [self.kept] * 2 + [self.pointer_nest] * 2 + [self.strides] * 2 + [self.columns] * 2 + [self.narrowed] * 3 + [self.paired])
         if r.random() < 0.8:
             kind(ty, arrays, env, out)
             return
