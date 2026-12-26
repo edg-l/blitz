@@ -261,7 +261,7 @@ control/for_loop_no_update.c	O1	2	6	0	0	0	0
 control/for_loop_pointer_update.c	O0	98	415	25	32	16	18
 control/for_loop_pointer_update.c	O1	47	192	0	0	4	0
 control/for_loop_struct_field.c	O0	40	162	10	12	5	6
-control/for_loop_struct_field.c	O1	14	32	0	0	1	0
+control/for_loop_struct_field.c	O1	13	30	0	0	2	0
 control/goto.c	O0	344	1475	92	106	60	59
 control/goto.c	O1	116	387	0	0	34	12
 control/guarded_division.c	O0	605	2619	156	190	109	99
@@ -283,7 +283,7 @@ control/main_falls_off_end.c	O1	10	67	0	0	0	0
 control/mixed_operators.c	O0	161	679	42	53	20	22
 control/mixed_operators.c	O1	58	228	0	0	11	2
 control/must_tail.c	O0	1653	8378	367	558	265	235
-control/must_tail.c	O1	522	2274	13	24	74	18
+control/must_tail.c	O1	527	2291	13	24	74	18
 control/nested_if.c	O0	4	16	1	1	0	0
 control/nested_if.c	O1	2	6	0	0	0	0
 control/nested_while_accum.c	O0	87	360	23	29	13	15
@@ -349,7 +349,7 @@ csurface/float_conversions.c	O1	131	602	0	0	24	7
 csurface/float_edges.c	O0	440	2373	109	127	55	55
 csurface/float_edges.c	O1	178	820	0	0	23	11
 csurface/globals.c	O0	156	675	38	47	21	22
-csurface/globals.c	O1	42	161	0	0	5	3
+csurface/globals.c	O1	42	158	0	0	5	3
 csurface/gnu_forms.c	O0	388	1812	98	105	65	54
 csurface/gnu_forms.c	O1	139	514	0	0	32	10
 csurface/increment_compound.c	O0	235	1237	53	58	46	40
@@ -365,7 +365,7 @@ csurface/libc_calls.c	O1	85	363	0	0	30	11
 csurface/linked_structs.c	O0	361	1656	91	114	58	63
 csurface/linked_structs.c	O1	124	463	0	0	19	4
 csurface/local_declarations.c	O0	158	660	39	49	26	25
-csurface/local_declarations.c	O1	41	174	0	0	8	5
+csurface/local_declarations.c	O1	42	168	0	0	8	5
 csurface/long_arithmetic.c	O0	125	632	29	27	26	26
 csurface/long_arithmetic.c	O1	69	291	0	0	26	12
 csurface/loops.c	O0	397	1845	96	142	63	73
@@ -521,7 +521,7 @@ functions/inline_popcount.c	O1	55	219	0	0	12	2
 functions/instructions.c	O0	153	615	34	43	29	23
 functions/instructions.c	O1	68	213	0	0	22	3
 functions/interrupt.c	O0	362	2252	95	112	46	50
-functions/interrupt.c	O1	124	1139	0	0	12	3
+functions/interrupt.c	O1	128	1151	0	0	12	3
 functions/linked_list.c	O0	257	1190	64	82	36	39
 functions/linked_list.c	O1	86	352	0	0	27	8
 functions/many_args.c	O0	77	321	21	20	18	14
@@ -597,7 +597,7 @@ globals/multiple_globals.c	O1	9	43	0	0	0	0
 globals/static_linkage.c	O0	172	762	46	47	29	26
 globals/static_linkage.c	O1	46	174	0	0	12	3
 globals/thread_local.c	O0	519	2730	125	160	81	66
-globals/thread_local.c	O1	150	724	0	0	41	12
+globals/thread_local.c	O1	156	742	0	0	42	12
 idiom/byte_copy.c	O0	177	797	45	57	30	33
 idiom/byte_copy.c	O1	111	561	0	0	8	2
 idiom/byte_copy_tail.c	O0	413	1879	106	136	63	71
@@ -790,6 +790,8 @@ optimization/branch_facts.c	O0	491	2145	122	145	98	94
 optimization/branch_facts.c	O1	190	742	3	5	64	20
 optimization/branch_on_materialized_condition.c	O0	77	330	20	21	13	13
 optimization/branch_on_materialized_condition.c	O1	29	109	0	0	11	4
+optimization/carry_behind_pointer.c	O0	1115	5080	272	366	210	210
+optimization/carry_behind_pointer.c	O1	288	1170	4	7	68	13
 optimization/carry_stored_value.c	O0	788	3731	182	263	160	169
 optimization/carry_stored_value.c	O1	259	1141	0	0	22	0
 optimization/closed_form.c	O0	337	1501	89	103	63	65
@@ -903,13 +905,13 @@ optimization/vectorize_copies_step.c	O1	325	1531	4	10	50	2
 optimization/vectorize_counter_past_the_end.c	O0	124	528	36	36	18	20
 optimization/vectorize_counter_past_the_end.c	O1	57	220	0	0	9	1
 optimization/vectorize_dependence.c	O0	426	1771	99	131	87	92
-optimization/vectorize_dependence.c	O1	288	1294	1	12	14	1
+optimization/vectorize_dependence.c	O1	286	1285	1	12	14	1
 optimization/vectorize_descending.c	O0	438	1989	111	137	79	86
 optimization/vectorize_descending.c	O1	237	1134	0	0	26	4
 optimization/vectorize_float.c	O0	1445	7426	370	471	240	244
 optimization/vectorize_float.c	O1	575	2495	1	2	79	16
 optimization/vectorize_gather.c	O0	1055	4703	264	326	201	208
-optimization/vectorize_gather.c	O1	619	2753	0	0	74	8
+optimization/vectorize_gather.c	O1	620	2752	0	0	75	8
 optimization/vectorize_int_to_float.c	O0	807	4079	200	252	140	142
 optimization/vectorize_int_to_float.c	O1	454	2053	1	1	42	5
 optimization/vectorize_lanes.c	O0	529	2389	131	167	102	110

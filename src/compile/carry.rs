@@ -107,11 +107,14 @@ struct Access {
     line: Line,
 }
 
+/// The loads and the stores of a loop, in the order of its blocks.
+struct Accesses {
+    loads: Vec<Access>,
+    stores: Vec<Access>,
+}
+
 /// Returns the loads and stores of the loop, or why it is not one to look at.
-fn accesses(
-    func: &Function,
-    loop_info: &LoopInfo,
-) -> Result<(Vec<Access>, Vec<Access>), &'static str> {
+fn accesses(func: &Function, loop_info: &LoopInfo) -> Result<Accesses, &'static str> {
     let mut loads: Vec<Access> = Vec::new();
     let mut stores: Vec<Access> = Vec::new();
     for &block in &loop_info.body {
@@ -143,7 +146,7 @@ fn accesses(
             }
         }
     }
-    Ok((loads, stores))
+    Ok(Accesses { loads, stores })
 }
 
 /// Pairs each load with the store whose previous iteration it reads, when no
@@ -153,8 +156,7 @@ fn pairs_of(
     egraph: &EGraph,
     loop_info: &LoopInfo,
     loop_defined: &BTreeSet<ClassId>,
-    loads: &[Access],
-    stores: &[Access],
+    Accesses { loads, stores }: &Accesses,
     innermost: bool,
     idom: &[Option<usize>],
 ) -> Vec<(Access, Access)> {
@@ -249,8 +251,8 @@ fn carry_loop(
         return Err("the entry block has no preheader to seed from");
     }
 
-    let (loads, stores) = accesses(func, loop_info)?;
-    if loads.is_empty() || stores.is_empty() {
+    let found = accesses(func, loop_info)?;
+    if found.loads.is_empty() || found.stores.is_empty() {
         return Err("no load and store to pair");
     }
 
@@ -260,8 +262,7 @@ fn carry_loop(
         egraph,
         loop_info,
         &loop_defined,
-        &loads,
-        &stores,
+        &found,
         innermost,
         idom,
     );
