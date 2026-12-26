@@ -9,6 +9,7 @@
 // OUTPUT: 301
 // EXIT: 0
 
+// RUN: %tinyc -O1 --emit-asm %s | %blitztest %s
 // CHECK-LABEL: # run
 // CHECK: call
 // CHECK: test   eax,eax
