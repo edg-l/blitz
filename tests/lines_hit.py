@@ -10,7 +10,7 @@ line 9 of `main`. A row that does not start on an instruction is an error.
 The calls are followed out to the first that has a stack frame of its own, or with ALL=1
 to `main`, each part of the way printed too. So what a build with inlined calls prints is
 to be found in what one without them prints under ALL=1. There a place is stopped at
-many times, since later ones can come through other calls.
+until it has shown nothing new for a while, since later stops can come through other calls.
 """
 
 import bisect
@@ -19,6 +19,7 @@ import os
 import gdb
 
 ALL = os.environ.get("ALL") == "1"
+# Stops in a row at one place that show no new call before it is left alone.
 HITS = 64 if ALL else 1
 # More than any build inlines, and a bound on what a recursive program prints.
 MAX_CALLS = 12
@@ -81,12 +82,15 @@ def main():
         stops.update(starts[i + 1 : i + 2])
     stops = {pc: gdb.Breakpoint(f"*{pc}", internal=True) for pc in stops}
     lines, chains = set(), set()
+    stale = dict.fromkeys(stops, 0)
     gdb.execute("run > /dev/null", to_string=True)
     while gdb.selected_inferior().pid:
         pc = gdb.newest_frame().pc()
         lines |= rows.get(pc, set())
-        chains |= call_chains()
-        if stops[pc].hit_count >= HITS:
+        shown = call_chains()
+        stale[pc] = stale[pc] + 1 if shown <= chains or not ALL else 0
+        chains |= shown
+        if stale[pc] >= HITS:
             stops[pc].enabled = False
         gdb.execute("continue", to_string=True)
     print("LINES", *sorted(lines))

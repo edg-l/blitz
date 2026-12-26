@@ -117,6 +117,9 @@ pub fn inline_module(
             }
             crate::trace::fired("inline");
         }
+        if let Some(egraph) = &mut functions[caller_idx].egraph {
+            egraph.rebuild();
+        }
         // Before its callers ask how large it is.
         if opts.enable_sccp && remove_dead_arms(&mut functions[caller_idx]) {
             crate::trace::fired("dead-arms");

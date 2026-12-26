@@ -34,11 +34,10 @@ impl RemapContext {
         call: Option<ScopeId>,
     ) -> Self {
         let slot_offset = caller.stack_slots.len() as u32;
-        let uid_offset = max_uid_in_function(caller) + 1;
+        let uid_offset = caller.egraph.as_ref().map_or(0, EGraph::fresh_effect_uid);
 
-        // Map callee block IDs to new IDs starting past the caller's max block ID.
-        // Using blocks.len() would collide when IDs are non-sequential (e.g. after LICM).
-        let block_base = caller.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        // `blocks.len()` would collide where ids are not sequential, as after LICM.
+        let block_base = caller.next_block_id;
         let mut block_map = BTreeMap::new();
         for (i, block) in callee.blocks.iter().enumerate() {
             block_map.insert(block.id, block_base + i as u32);
@@ -259,28 +258,4 @@ impl RemapContext {
             })
             .collect()
     }
-}
-
-/// Returns the highest UID a `LoadResult`, `SyncResult` or `CallResult` of `func` carries.
-fn max_uid_in_function(func: &Function) -> u32 {
-    let mut max_uid = 0u32;
-
-    // Scan e-graph nodes.
-    if let Some(egraph) = &func.egraph {
-        for eclass in &egraph.classes {
-            for enode in &eclass.nodes {
-                match &enode.op {
-                    Op::Pseudo(PseudoOp::LoadResult(uid, _))
-                    | Op::Pseudo(PseudoOp::SyncResult(uid, _, _))
-                    | Op::Pseudo(PseudoOp::SecondResult(uid, ..))
-                    | Op::Pseudo(PseudoOp::CallResult(uid, ..)) => {
-                        max_uid = max_uid.max(*uid);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    max_uid
 }

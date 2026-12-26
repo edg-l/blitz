@@ -4332,7 +4332,9 @@ two shifts and an `xor`; the function was 4202 instructions to gcc's 1532. Two c
   masked at run time, a count of 0 makes `x ^ x`, so `rotate_of_shifts` still takes `|` alone.
 
 By hand in the C: `|` for `^` alone `x1.318` to `x1.288`, and with every call expanded `x1.166`. Built: `monocypher` -12.3% (`x1.158`), `quickjs` -4.4%
-(`x1.491`), `sqlite` +0.3%, and the code of the other 15 is unchanged. Compile time in instructions: `monocypher` -74%, `quickjs` +9%, `sqlite` +3%. Code size:
+(`x1.491`), `sqlite` +0.3%, and the code of the other 15 is unchanged. Without the limit on calls, `explore_scaling.py` found the inliner quadratic: each call rebuilt the caller's e-graph, copied the rest of the
+block and looked for the highest block and effect ids. It rebuilds once per function now and does none of the others, with the same code out. Compile time in
+instructions, against the start: `monocypher` -77.1%, `quickjs` -1.9%, `sqlite` -2.4%, 400 static functions called once each -19%. Code size:
 `monocypher` -11%, the other two +0.4% at most.
 
 ## A vector loop of one round is straight code: 19% on `minimp3`

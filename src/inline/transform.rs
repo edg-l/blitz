@@ -123,7 +123,8 @@ pub fn inline_tail_call(caller: &mut Function, block_idx: usize, callee: &Functi
 /// Inline a single call site in the caller function.
 ///
 /// `block_idx` and `op_idx` identify the Call op within the caller's blocks.
-/// `callee` is a cloned copy of the function being inlined.
+/// `callee` is a cloned copy of the function being inlined. The caller's e-graph is to be
+/// rebuilt after the last call site, since a rebuild visits the whole of it.
 pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, callee: &Function) {
     let op_idx = make_copies(caller, block_idx, op_idx);
     // Extract the Call op details.
@@ -147,14 +148,13 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     let callee_entry_id = remapped_blocks[0].id;
 
     // Create continuation block ID.
-    let max_existing = caller.blocks.iter().map(|b| b.id).max().unwrap_or(0);
-    let max_remapped = remapped_blocks.iter().map(|b| b.id).max().unwrap_or(0);
-    let cont_id = max_existing.max(max_remapped) + 1;
+    let last = remapped_blocks.iter().map(|b| b.id).max();
+    let cont_id = last.map_or(caller.next_block_id, |last| last + 1);
 
     // Split caller block at call site.
-    let original_ops = &caller.blocks[block_idx].ops;
-    let ops_before: Vec<_> = original_ops[..op_idx].to_vec();
-    let ops_after: Vec<_> = original_ops[op_idx + 1..].to_vec();
+    let before = &mut caller.blocks[block_idx].ops;
+    let ops_after = before.split_off(op_idx + 1);
+    before.pop();
 
     // What was computed before the call is visible behind it, whose block only the callee's
     // returns lead to. As a parameter of that block, a constant would no longer be one.
@@ -162,7 +162,6 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     cont_block.ops = ops_after;
 
     // Original block: ops before + jump to callee entry.
-    caller.blocks[block_idx].ops = ops_before;
     caller.blocks[block_idx].ops.push(EffectfulOp::Jump {
         target: callee_entry_id,
         args: TermArgs::default(),
@@ -197,7 +196,6 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
             .expect("the class of a call's result holds its placeholder");
         caller_egraph.merge(result, param);
         caller_egraph.remove_result_placeholder(&placeholder);
-        caller_egraph.rebuild();
     }
 
     // Append remapped blocks and continuation block to caller.
