@@ -612,13 +612,10 @@ fn asm_i32_uses_32bit_regs() {
 /// A `V128` load and store move sixteen bytes through one XMM register.
 #[test]
 fn asm_v128_moves_sixteen_bytes() {
-    let mut b = FunctionBuilder::new("copy16", &[], &[]);
-    let src = b.create_stack_slot(16, 16);
-    let dst = b.create_stack_slot(16, 16);
-    let src_addr = b.stack_addr(src);
-    let dst_addr = b.stack_addr(dst);
-    let v = b.load(src_addr, Type::V128);
-    b.store(dst_addr, v);
+    let mut b = FunctionBuilder::new("copy16", &[Type::I64, Type::I64], &[]);
+    let params = b.params().to_vec();
+    let v = b.load(params[1], Type::V128);
+    b.store(params[0], v);
     b.ret(None);
 
     check_asm(
@@ -640,19 +637,20 @@ fn asm_v128_moves_sixteen_bytes() {
 /// a spill of one that lost the upper half.
 fn v128_pressure(opts: &CompileOptions) -> String {
     const LIVE: usize = 17;
-    let mut b = FunctionBuilder::new("spill16", &[], &[]);
-    let src: Vec<_> = (0..LIVE).map(|_| b.create_stack_slot(16, 16)).collect();
-    let dst: Vec<_> = (0..LIVE).map(|_| b.create_stack_slot(16, 16)).collect();
+    let mut b = FunctionBuilder::new("spill16", &[Type::I64, Type::I64], &[]);
+    let params = b.params().to_vec();
     // Every load before any store, so all seventeen values are live at once.
-    let vals: Vec<_> = src
-        .iter()
-        .map(|&s| {
-            let addr = b.stack_addr(s);
-            b.load(addr, Type::V128)
-        })
-        .collect();
-    for (&d, &v) in dst.iter().zip(&vals) {
-        let addr = b.stack_addr(d);
+    let at = |b: &mut FunctionBuilder, base, index: usize| {
+        let offset = b.iconst(16 * index as i64, Type::I64);
+        b.add(base, offset)
+    };
+    let mut vals = Vec::new();
+    for index in 0..LIVE {
+        let addr = at(&mut b, params[1], index);
+        vals.push(b.load(addr, Type::V128));
+    }
+    for (index, &v) in vals.iter().enumerate() {
+        let addr = at(&mut b, params[0], index);
         b.store(addr, v);
     }
     b.ret(None);

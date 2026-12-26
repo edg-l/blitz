@@ -1,4 +1,4 @@
-//! Intra-block dead store elimination.
+//! Dead store elimination: within a block, and of locals that nothing reads.
 //!
 //! Walks each block's `EffectfulOp` list forward, tracking stores that
 //! haven't yet been observed (by a may-aliasing load or call) or killed
@@ -12,10 +12,14 @@
 //! `I32` store at the same address: only the low 4 bytes are overwritten,
 //! so the upper 4 bytes of the earlier write are still observable.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
 use crate::compile::accesses::{Access, Accesses, Place};
 use crate::compile::alias::AliasInfo;
+use crate::compile::escape::private_slots;
 use crate::egraph::egraph::EGraph;
-use crate::ir::effectful::EffectfulOp;
+use crate::ir::effectful::{EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::types::Type;
 
@@ -62,7 +66,8 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
                     let canon = egraph.unionfind.find_immutable(addr.class());
                     // Any pending store whose value this load may read is now
                     // observed — keep it.
-                    pending.drop_overlapping(&Place::new(canon, ty, alias, egraph));
+                    let place = Place::new(canon, ty, alias, egraph);
+                    pending.drop_overlapping(&place, &BTreeSet::new());
                 }
 
                 // Calls may read any memory: all pending stores are live. A synchronizing
@@ -88,6 +93,56 @@ pub fn run_dse(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize
         total_eliminated += to_remove.len();
     }
     total_eliminated
+}
+
+fn place_of(addr: &EffOperand, ty: &Type, egraph: &EGraph, alias: &AliasInfo) -> Place {
+    Place::new(egraph.find_immutable(addr.class()), ty, alias, egraph)
+}
+
+/// Removes the stores to stack slots that only the function itself reaches where no load reads a
+/// byte of them. Returns how many.
+pub fn drop_unread_locals(func: &mut Function, egraph: &EGraph, alias: &AliasInfo) -> usize {
+    let private = private_slots(func, egraph, alias);
+    if private.is_empty() {
+        return 0;
+    }
+    // The bytes some load reads, and the slots read at a place that is not known.
+    let mut read: BTreeMap<u32, Vec<Range<i64>>> = BTreeMap::new();
+    let mut read_anywhere: BTreeSet<u32> = BTreeSet::new();
+    for op in func.blocks.iter().flat_map(|block| &block.ops) {
+        if let EffectfulOp::Load { addr, ty, .. } = op {
+            let place = place_of(addr, ty, egraph, alias);
+            match place.in_slot(egraph) {
+                Some((slot, bytes)) => read.entry(slot).or_default().push(bytes),
+                None => read_anywhere.extend(place.slot()),
+            }
+        }
+    }
+    let unread = |op: &EffectfulOp| {
+        let EffectfulOp::Store { addr, ty, .. } = op else {
+            return false;
+        };
+        let place = place_of(addr, ty, egraph, alias);
+        let Some(slot) = place.slot().filter(|slot| private.contains(slot)) else {
+            return false;
+        };
+        let reads = read.get(&slot).map_or(&[][..], Vec::as_slice);
+        !read_anywhere.contains(&slot)
+            && match place.in_slot(egraph) {
+                Some((_, bytes)) => {
+                    let meets = |r: &Range<i64>| r.start < bytes.end && bytes.start < r.end;
+                    !reads.iter().any(meets)
+                }
+                None => reads.is_empty(),
+            }
+    };
+    let mut removed = 0;
+    for block in &mut func.blocks {
+        let before = block.ops.len();
+        block.ops.retain(|op| !unread(op));
+        removed += before - block.ops.len();
+    }
+    removed
 }
 
 /// True if a later store of type `later` fully overwrites an earlier store of

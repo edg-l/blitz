@@ -226,7 +226,8 @@ pub(super) fn run_ir_passes(
     // fewer pending-store "observed by load" cancellations = more kills).
     if opts.enable_dse {
         let alias = AliasInfo::new();
-        if dse::run_dse(func, egraph, &alias) > 0 {
+        let unread = dse::drop_unread_locals(func, egraph, &alias);
+        if dse::run_dse(func, egraph, &alias) + unread > 0 {
             crate::trace::fired("dse");
         }
         crate::verify::verify_stage("dse", func, egraph);
@@ -269,6 +270,10 @@ pub(super) fn run_ir_passes(
         // address on each side of it until now.
         join_stores(func, egraph, opts, "store-join-sccp");
         forward_loads(func, egraph, opts, "forwarding-sccp");
+        if opts.enable_dse && dse::drop_unread_locals(func, egraph, &AliasInfo::new()) > 0 {
+            crate::trace::fired("dse");
+            crate::verify::verify_stage("dse-sccp", func, egraph);
+        }
     }
 
     // A short loop, once per value of its counter. After SCCP: until it runs, a

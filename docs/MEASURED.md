@@ -39,6 +39,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
+- [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
@@ -4249,6 +4250,20 @@ instructions and 0.3% of the cycles over the 18 (`x1.220`): lodepng -1.9%, quick
 
 **Timed beside a renderer, zstd showed -13.8% and -5.4% for one binary.** Its data does not fit the caches a neighbour uses. The counts
 of loads repeat to 0.1% on any machine, so they say whether a change like this works before the cycles do.
+
+## Pieces of a stored value: 2.8% over the outside programs, 27% in qbe
+
+`qbe` passes a struct of 4 bytes with two bit fields by value. It was stored whole, 8 bytes, and read back 4 or 1 at a time, and
+forwarding asked for a load as wide as the store. That kept each copy in memory: 30% of what `qbe` ran. A narrower load is now a
+shift and a truncation of the stored value, a narrower store replaces a part of it, and a slot whose address never leaves the function
+is known through calls and loses the stores that nothing reads (`compile::forward`, `dse::drop_unread_locals`).
+
+Cycles: qbe -27.4%, kissfft -10.2%, lz4 -3.5%, zstd -2.7%, quickjs -1.9%, the other thirteen between -0.9% and +0.4%. Over the 18, -2.8%, and
+`x1.184` of gcc. Loads from the stack for each 1000 instructions of gcc's went from 90 to 78, stores from 55 to 36. Of the 40 kernels
+none changed. Compile time in instructions: +2% on sqlite and quickjs, -9% on qbe's parser.
+
+`qbe` lost 12.4% of its instructions and 27.4% of its cycles. The likely reason, not checked, is that a byte stored into a wider value and then
+read back with it cannot be forwarded by the processor and waits until the store has reached the cache.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 

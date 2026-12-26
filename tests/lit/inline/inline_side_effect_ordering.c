@@ -6,7 +6,7 @@
 // CHECK: function main
 // CHECK-NOT: call
 // CHECK-NOT: load I32
-// CHECK: store I32
+// CHECK: ret
 
 int load_and_bump(int *p) {
     int old = *p;

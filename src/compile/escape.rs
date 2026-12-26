@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::alias::{AddrBase, AliasInfo};
 use super::barrier::terminator_edges;
 use crate::egraph::EGraph;
 use crate::ir::effectful::{EffOperand, EffectfulOp};
@@ -18,6 +19,42 @@ use crate::ir::op::{ClassId, Op, PseudoOp};
 /// there a second time.
 pub(super) fn frame_is_needed(func: &Function, egraph: &EGraph) -> bool {
     func.calls_returning_twice || func.moves_stack() || !escaped_slots(func, egraph).is_empty()
+}
+
+/// The slots that nothing but the function's own loads and stores reaches, each at an address
+/// that names the slot. What one holds is known through calls and through stores to anywhere
+/// else.
+pub(super) fn private_slots(func: &Function, egraph: &EGraph, alias: &AliasInfo) -> BTreeSet<u32> {
+    let mut private: BTreeSet<u32> = (0..func.stack_slots.len() as u32).collect();
+    if private.is_empty() || func.calls_returning_twice {
+        return BTreeSet::new();
+    }
+    for slot in escaped_slots(func, egraph) {
+        private.remove(&slot);
+    }
+    let origins = slot_origins(func, egraph);
+    for op in func.blocks.iter().flat_map(|block| &block.ops) {
+        let (class, named) = match op {
+            EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
+                let class = egraph.find_immutable(addr.class());
+                let named = match alias.classify(class, egraph) {
+                    AddrBase::StackSlot(slot) => Some(slot),
+                    _ => None,
+                };
+                (class, named)
+            }
+            EffectfulOp::Sync { op, args, .. } if op.has_address() => {
+                (egraph.find_immutable(args[0].class()), None)
+            }
+            _ => continue,
+        };
+        for slot in origins.get(&class).into_iter().flatten() {
+            if named != Some(*slot) {
+                private.remove(slot);
+            }
+        }
+    }
+    private
 }
 
 /// Every slot whose address other code may have.

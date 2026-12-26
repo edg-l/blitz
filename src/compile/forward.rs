@@ -4,14 +4,29 @@
 //! maintaining a `PendingMem` table of address→value mappings. A block starts with what
 //! every predecessor ends with. Forwarded loads are removed and their result classes are
 //! unioned with the stored value classes.
+//!
+//! **A load need not be as wide as the store.** C copies a small struct whole and reads its
+//! members one at a time. A narrower load is a piece of the stored value. A narrower store to a
+//! stack slot goes into the wider value known there, and a load of a slot takes its bytes from
+//! several stores. In other memory only the low piece of one value is taken: a load
+//! costs no more than the shift that would replace it.
+//!
+//! **What a slot holds before anything is stored** is undefined, and the choice here is zero.
+//!
+//! A slot that only the function reaches keeps what is known of it through calls and through
+//! stores to addresses that are not known ([`private_slots`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::compile::accesses::{Access, Accesses, Place};
 use crate::compile::alias::AliasInfo;
 use crate::compile::cfg::{compute_idom, compute_rpo, predecessor_indices};
+use crate::compile::escape::private_slots;
 use crate::egraph::egraph::EGraph;
 use crate::ir::effectful::EffectfulOp;
 use crate::ir::function::Function;
-use crate::ir::op::{ClassId, Op, PseudoOp};
+use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
 // ── PendingMem ────────────────────────────────────────────────────────────────
@@ -20,12 +35,71 @@ use crate::ir::types::Type;
 #[derive(Clone)]
 struct PendingMem {
     known: Accesses<ClassId>,
+    /// The bytes of each slot, one bit each, that nothing has been stored to on any way here.
+    /// Only the first [`TRACKED`] are followed.
+    unset: BTreeMap<u32, u64>,
+}
+
+/// How many bytes of a stack slot `PendingMem::unset` follows.
+const TRACKED: i64 = 64;
+
+/// The most stores a load is put together from.
+const MOST_PIECES: usize = 4;
+
+/// The bits of `PendingMem::unset` for `bytes`. Those it does not follow have none.
+fn byte_mask(bytes: &Range<i64>) -> u64 {
+    let below = |n: i64| match n.clamp(0, TRACKED) {
+        TRACKED => u64::MAX,
+        n => (1 << n) - 1,
+    };
+    below(bytes.end) & !below(bytes.start)
+}
+
+/// The constant `bits` cut to `ty`, in the form a constant of the type is kept in.
+fn constant(egraph: &mut EGraph, bits: u64, ty: &Type) -> ClassId {
+    let above = 64 - ty.bit_width();
+    let value = (bits << above) as i64 >> above;
+    egraph.add_op(PureOp::Iconst(value, ty.clone()), &[])
+}
+
+/// The integer `val` of type `from` shifted down by `down` bits, as a `to`, shifted up by `up`.
+fn piece(
+    egraph: &mut EGraph,
+    val: ClassId,
+    (from, to): (&Type, &Type),
+    (down, up): (i64, i64),
+) -> ClassId {
+    let mut val = val;
+    if down > 0 {
+        let by = constant(egraph, down as u64, from);
+        val = egraph.add_op(PureOp::Shr, &[val, by]);
+    }
+    if from.bit_width() > to.bit_width() {
+        val = egraph.add_op(PureOp::Trunc(to.clone()), &[val]);
+    } else if from.bit_width() < to.bit_width() {
+        val = egraph.add_op(PureOp::Zext(to.clone()), &[val]);
+    }
+    if up > 0 {
+        let by = constant(egraph, up as u64, to);
+        val = egraph.add_op(PureOp::Shl, &[val, by]);
+    }
+    val
 }
 
 impl PendingMem {
     fn new() -> Self {
         Self {
             known: Accesses::new(),
+            unset: BTreeMap::new(),
+        }
+    }
+
+    /// What memory holds where the function starts.
+    fn at_start(func: &Function) -> Self {
+        let slots = 0..func.stack_slots.len() as u32;
+        Self {
+            known: Accesses::new(),
+            unset: slots.map(|slot| (slot, u64::MAX)).collect(),
         }
     }
 
@@ -46,12 +120,123 @@ impl PendingMem {
                 return Self::new();
             };
             mem.known.keep_shared(&end.known);
+            for (slot, bytes) in &mut mem.unset {
+                *bytes &= end.unset.get(slot).copied().unwrap_or(0);
+            }
         }
         mem
     }
 
-    fn clear(&mut self) {
-        self.known.clear();
+    /// Forgets all that other code may have written.
+    fn clear_but(&mut self, private: &BTreeSet<u32>) {
+        self.known.clear_but(private);
+        self.unset.retain(|slot, _| private.contains(slot));
+    }
+
+    /// Records a store of `val`.
+    fn store(
+        &mut self,
+        (place, addr, ty): (&Place, ClassId, &Type),
+        val: ClassId,
+        private: &BTreeSet<u32>,
+        egraph: &mut EGraph,
+    ) {
+        let wider = self.wider_with(place, ty, val, egraph);
+        self.known.drop_overlapping(place, private);
+        self.record(place, addr, ty, val);
+        for (place, access) in wider {
+            self.record(&place, access.addr, &access.ty, access.held);
+        }
+        match (place.slot(), place.in_slot(egraph)) {
+            (Some(_), Some((slot, bytes))) => {
+                if let Some(unset) = self.unset.get_mut(&slot) {
+                    *unset &= !byte_mask(&bytes);
+                }
+            }
+            (Some(slot), None) => {
+                self.unset.remove(&slot);
+            }
+            (None, _) => self.unset.retain(|slot, _| private.contains(slot)),
+        }
+    }
+
+    /// The wider integers known of a stack slot that a store of `val` changes a part of, with
+    /// that part replaced.
+    fn wider_with(
+        &self,
+        place: &Place,
+        ty: &Type,
+        val: ClassId,
+        egraph: &mut EGraph,
+    ) -> Vec<(Place, Access<ClassId>)> {
+        if place.slot().is_none() || !ty.is_integer() {
+            return Vec::new();
+        }
+        let bytes = place.bytes();
+        let mut found = Vec::new();
+        for (offset, access) in self.known.overlapping(place) {
+            let width = access.ty.byte_size().map_or(0, |width| width as i64);
+            let holds = offset <= bytes.start && bytes.end <= offset + width;
+            if holds && access.ty.is_integer() && access.ty.bit_width() > ty.bit_width() {
+                found.push((place.moved_to(offset, width), access.clone()));
+            }
+        }
+        for (wide, access) in &mut found {
+            let up = 8 * (bytes.start - wide.bytes().start);
+            let replaced = (u64::MAX >> (64 - ty.bit_width())) << up;
+            let keep = constant(egraph, !replaced, &access.ty);
+            let kept = egraph.add_op(PureOp::And, &[access.held, keep]);
+            let part = piece(egraph, val, (ty, &access.ty), (0, up));
+            access.held = egraph.add_op(PureOp::Or, &[kept, part]);
+        }
+        found
+    }
+
+    /// What a load of the integer type `ty` at `place` reads, put together from what is known.
+    fn assemble(&self, place: &Place, ty: &Type, egraph: &mut EGraph) -> Option<ClassId> {
+        if !ty.is_integer() {
+            return None;
+        }
+        let bytes = place.bytes();
+        let slot = place.in_slot(egraph).map(|(slot, _)| slot);
+        let unset = slot.and_then(|slot| self.unset.get(&slot).copied());
+        let known: Vec<(Range<i64>, &Access<ClassId>)> = (self.known.overlapping(place))
+            .filter(|(_, access)| access.ty.is_integer())
+            .filter_map(|(offset, access)| {
+                Some((offset..offset + access.ty.byte_size()? as i64, access))
+            })
+            .collect();
+        // Each value the load takes bytes of, the byte of it they start at, and where in the
+        // load they go.
+        let mut pieces: Vec<(&Access<ClassId>, i64, i64)> = Vec::new();
+        let mut at = bytes.start;
+        while at < bytes.end {
+            let covering = known.iter().filter(|(range, _)| range.contains(&at));
+            // The one that reaches furthest, and of those the one that needs the least shift.
+            let best = covering.max_by_key(|(range, _)| (range.end.min(bytes.end), range.start));
+            if let Some((range, access)) = best {
+                pieces.push((access, at - range.start, at - bytes.start));
+                at = range.end;
+            } else if byte_mask(&(at..at + 1)) & unset.unwrap_or(0) != 0 {
+                at += 1;
+            } else {
+                return None;
+            }
+        }
+        let low_piece = matches!(pieces[..], [(_, 0, 0)]);
+        if pieces.len() > MOST_PIECES || (slot.is_none() && !low_piece) {
+            return None;
+        }
+        // A value ends where the next one starts, and is clear above that once it is widened.
+        let mut whole = None;
+        for (access, from, to) in pieces {
+            let part = piece(egraph, access.held, (&access.ty, ty), (8 * from, 8 * to));
+            whole = Some(match whole {
+                Some(whole) => egraph.add_op(PureOp::Or, &[whole, part]),
+                None => part,
+            });
+        }
+        Some(whole.unwrap_or_else(|| constant(egraph, 0, ty)))
     }
 
     /// Records that `place`, where the address is the canonical `addr`, holds `val`,
@@ -100,18 +285,22 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
     for block_preds in &mut preds {
         block_preds.retain(|p| *p == 0 || idom[*p].is_some());
     }
+    let private = private_slots(func, egraph, alias);
     let mut ends: Vec<Option<PendingMem>> = vec![None; func.blocks.len()];
     for b in rpo {
         let block = &func.blocks[b];
-        let mut mem = PendingMem::at_entry(&preds[b], &ends);
+        let mut mem = if b == 0 && preds[b].is_empty() {
+            PendingMem::at_start(func)
+        } else {
+            PendingMem::at_entry(&preds[b], &ends)
+        };
 
         for (i, op) in block.ops.iter().enumerate() {
             match op {
                 EffectfulOp::Store { addr, val, ty, .. } => {
                     let canon_addr = egraph.unionfind.find_immutable(addr.class());
                     let place = Place::new(canon_addr, ty, alias, egraph);
-                    mem.known.drop_overlapping(&place);
-                    mem.record(&place, canon_addr, ty, val.class());
+                    mem.store((&place, canon_addr, ty), val.class(), &private, egraph);
                 }
 
                 EffectfulOp::Load {
@@ -119,7 +308,10 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                 } => {
                     let canon_addr = egraph.unionfind.find_immutable(addr.class());
                     let place = Place::new(canon_addr, ty, alias, egraph);
-                    if let Some(fwd_val) = mem.lookup(&place, canon_addr, ty) {
+                    let known = mem.lookup(&place, canon_addr, ty);
+                    if let Some(fwd_val) = known.or_else(|| mem.assemble(&place, ty, egraph)) {
+                        // The next load of it finds the value and does not build it again.
+                        mem.record(&place, canon_addr, ty, fwd_val);
                         // Forward: union the load result with the stored value.
                         if crate::trace::enabled_for("alias", &func.name) {
                             eprintln!(
@@ -154,7 +346,7 @@ pub fn run_forwarding(func: &mut Function, egraph: &mut EGraph, alias: &AliasInf
                     if crate::trace::enabled_for("alias", &func.name) {
                         eprintln!("[alias] forward bb{b} call-barrier clears PendingMem");
                     }
-                    mem.clear();
+                    mem.clear_but(&private);
                 }
 
                 // Terminators end the block; no action needed.
@@ -318,9 +510,9 @@ mod tests {
         assert_eq!(func.blocks[0].ops.len(), 4, "no ops removed");
     }
 
-    /// Store(s0, i64_val); Load(s0) as I32 → no forward (type mismatch).
+    /// Store(s0, i64_val); Load(s0) as I32 → the low half of the value.
     #[test]
-    fn type_mismatch_prevents_forward() {
+    fn narrower_load_takes_a_piece() {
         let mut eg = EGraph::new();
         let s0 = stack_addr(&mut eg, 0);
         let val = iconst_i64(&mut eg, 99);
@@ -334,12 +526,8 @@ mod tests {
         let ai = AliasInfo::new();
         let count = run_forwarding(&mut func, &mut eg, &ai);
 
-        // I64 store vs I32 load: store_clobbers_load returns true (mismatched
-        // widths are conservative), so the store IS invalidated. But lookup
-        // requires exact type match, so the load won't find a match.
-        // The store was invalidated, entry removed — lookup returns None.
-        assert_eq!(count, 0, "type mismatch: no forwarding");
-        assert_eq!(func.blocks[0].ops.len(), 3, "no ops removed");
+        assert_eq!(count, 1, "the load is a truncation");
+        assert_eq!(func.blocks[0].ops.len(), 2, "the load is gone");
     }
 
     /// Two consecutive Load(s0) → second eliminated, unioned with first.

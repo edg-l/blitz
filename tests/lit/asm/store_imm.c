@@ -4,7 +4,7 @@
 
 struct P { int x; int y; long tag; };
 
-int store_consts(struct P *p, int n) {
+__attribute__((noinline)) int store_consts(struct P *p, int n) {
   p->x = 3;
   p->y = 7;
   p->tag = 11;
@@ -28,11 +28,11 @@ int main() {
   return store_consts(&q, 39);
 }
 
-// CHECK-LABEL: # mark
-// CHECK: mov    BYTE PTR [{{[^]]+}}],0x1
-// CHECK-LABEL: # main
+// CHECK-LABEL: # store_consts
 // CHECK: mov    DWORD PTR [{{[^]]+}}],0x3
 // CHECK: mov    DWORD PTR [{{[^]]+}}],0x7
 // CHECK-NOT: mov    {{e[a-z0-9]+}},0x7
+// CHECK-LABEL: # mark
+// CHECK: mov    BYTE PTR [{{[^]]+}}],0x1
 
 // EXIT: 42

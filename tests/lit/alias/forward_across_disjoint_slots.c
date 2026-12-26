@@ -3,22 +3,22 @@
 // PASSES: -inlining
 // EXIT: 9
 
-// A non-aliasing store to a different stack slot must NOT invalidate a
-// cached store for the first slot. Using two `int` locals (distinct
-// StackAddr(N) classes) lets the alias analyzer prove non-aliasing.
+// A store to one object must NOT invalidate what is known of another. The two are globals,
+// whose stores have to stay.
 
 int g(int x) { return x + 1; }
 
+int a[1];
+int b[1];
+
 int main() {
     // A single call produces a runtime value (so nothing constant-folds
-    // the whole sequence away). Two distinct stack-slot arrays with no
+    // the whole sequence away). Two distinct arrays with no
     // intervening call: the store to b[0] must NOT invalidate the cached
     // entry for a[0], so the load of a[0] can still be forwarded.
-    int a[1];
-    int b[1];
     int v = g(8);   // runtime value, v = 9
     a[0] = v;
-    b[0] = v + 100; // store to a different slot
+    b[0] = v + 100; // store to a different array
     return a[0];    // forward to v -> 9
 }
 

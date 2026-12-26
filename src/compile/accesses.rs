@@ -1,13 +1,14 @@
 //! Memory accesses grouped by address, so that those another access may touch are found
 //! without comparing it with each.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::compile::alias::{AddrBase, AliasInfo, split_offset};
 use crate::egraph::egraph::EGraph;
-use crate::ir::op::ClassId;
+use crate::ir::op::{ClassId, Op, PseudoOp};
 use crate::ir::types::Type;
 
 /// The width of the widest access, a `V256`.
@@ -25,6 +26,38 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// The stack slot the access is in and the bytes of it, where both are known.
+    pub(super) fn in_slot(&self, egraph: &EGraph) -> Option<(u32, Range<i64>)> {
+        let AddrBase::StackSlot(slot) = self.base else {
+            return None;
+        };
+        let nodes = &egraph.class(egraph.find_immutable(self.root?)).nodes;
+        let whole = Op::Pseudo(PseudoOp::StackAddr(slot));
+        let counted = nodes.iter().any(|node| node.op == whole);
+        counted.then_some((slot, self.offset..self.offset + self.width))
+    }
+
+    /// The slot the access is somewhere in.
+    pub(super) fn slot(&self) -> Option<u32> {
+        match self.base {
+            AddrBase::StackSlot(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// The place of `width` bytes at `offset` from the same expression.
+    pub(super) fn moved_to(&self, offset: i64, width: i64) -> Self {
+        Place {
+            offset,
+            width,
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn bytes(&self) -> Range<i64> {
+        self.offset..self.offset + self.width
+    }
+
     pub(super) fn new(addr: ClassId, ty: &Type, alias: &AliasInfo, egraph: &EGraph) -> Self {
         let base = alias.classify(addr, egraph);
         let split = ty.byte_size().zip(split_offset(addr, egraph, 0));
@@ -89,8 +122,37 @@ impl<T: Clone + PartialEq> Accesses<T> {
         }
     }
 
+    /// Drops every access but those of the slots in `private`.
+    pub(super) fn clear_but(&mut self, private: &BTreeSet<u32>) {
+        for shard in self.shards.iter_mut().filter(|shard| !shard.is_empty()) {
+            if shard.keys().any(|base| is_private(base, private)) {
+                Rc::make_mut(shard).retain(|base, _| is_private(base, private));
+            } else {
+                *shard = Rc::default();
+            }
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::new();
+    }
+
+    /// The accesses that share a byte with `place`, counted from the same expression, and the
+    /// offset of each.
+    pub(super) fn overlapping(&self, place: &Place) -> impl Iterator<Item = (i64, &Access<T>)> {
+        let offsets = place.root.and_then(|root| {
+            let roots = self.shards[shard_of(&place.base)].get(&place.base)?;
+            roots.get(&Some(root))
+        });
+        let end = place.offset.saturating_add(place.width);
+        let (first, reach) = (place.offset, place.offset.saturating_sub(WIDEST)..end);
+        let near = offsets
+            .into_iter()
+            .flat_map(move |o| o.range(reach.clone()));
+        near.flat_map(|(&offset, accesses)| accesses.iter().map(move |access| (offset, access)))
+            .filter(move |(offset, access)| {
+                (access.ty.byte_size()).is_some_and(|width| offset + width as i64 > first)
+            })
     }
 
     /// The accesses at the offset of `place`. Every one at the same address and as wide is
@@ -111,8 +173,9 @@ impl<T: Clone + PartialEq> Accesses<T> {
     }
 
     /// Drops each access that may share a byte with the one at `place`: what
-    /// [`AliasInfo::store_clobbers_load`] says of the two.
-    pub(super) fn drop_overlapping(&mut self, place: &Place) {
+    /// [`AliasInfo::store_clobbers_load`] says of the two. One whose base is not known is at none
+    /// of the slots in `private`.
+    pub(super) fn drop_overlapping(&mut self, place: &Place, private: &BTreeSet<u32>) {
         let drop_in = |roots: &mut Roots<T>| {
             roots.retain(|root, offsets| {
                 let comparable = root.is_some() && *root == place.root;
@@ -125,7 +188,8 @@ impl<T: Clone + PartialEq> Accesses<T> {
         };
         if place.base == AddrBase::Unknown {
             for shard in self.shards.iter_mut().filter(|shard| !shard.is_empty()) {
-                Rc::make_mut(shard).retain(|_, roots| drop_in(roots));
+                Rc::make_mut(shard)
+                    .retain(|base, roots| is_private(base, private) || drop_in(roots));
             }
             return;
         }
@@ -145,6 +209,10 @@ impl<T: Clone + PartialEq> Accesses<T> {
             }
         }
     }
+}
+
+fn is_private(base: &AddrBase, private: &BTreeSet<u32>) -> bool {
+    matches!(base, AddrBase::StackSlot(slot) if private.contains(slot))
 }
 
 fn keep_shared_in<T: PartialEq>(shard: &mut Shard<T>, other: &Shard<T>) {
@@ -187,7 +255,7 @@ fn drop_in_range<T>(offsets: &mut BTreeMap<i64, Vec<Access<T>>>, place: &Place) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::op::{PseudoOp, PureOp, SymbolModel};
+    use crate::ir::op::{PureOp, SymbolModel};
 
     /// Every pair of accesses off a few bases, judged by the table and by
     /// `store_clobbers_load`.
@@ -226,7 +294,7 @@ mod tests {
                     ty: a_ty.clone(),
                     held: (),
                 });
-                table.drop_overlapping(&Place::new(b, b_ty, &alias, &eg));
+                table.drop_overlapping(&Place::new(b, b_ty, &alias, &eg), &BTreeSet::new());
                 let dropped = table.at(&place).is_empty();
                 let clobbers = alias.store_clobbers_load(b, b_ty.clone(), a, a_ty.clone(), &eg);
                 assert_eq!(dropped, clobbers, "{a:?} {a_ty:?} against {b:?} {b_ty:?}");
