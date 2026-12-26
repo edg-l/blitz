@@ -139,14 +139,40 @@ fn store_in_block(st: &mut FnState, block_idx: usize, args: Vec<(i64, SlotArg)>)
     }
 }
 
-/// Removes the arguments whose slot holds their value already.
+/// Removes the arguments whose slot holds their value already, and the reloads that only they
+/// read.
 fn drop_filled_arguments(st: &mut FnState, dom: &DomOrder) {
     for block_idx in 0..st.func.blocks.len() {
         let mut args = slot_args(st, block_idx);
         let classes = terminator_arg_classes(terminator(st, block_idx));
-        args.retain(|arg| slot_already_filled(st, dom, block_idx, arg, &classes));
+        args.retain(|arg| {
+            slot_already_filled(st, dom, block_idx, arg, &classes)
+                || loaded_from(&st.schedules[block_idx], arg.vreg, arg.info.slot)
+        });
+        if args.is_empty() {
+            continue;
+        }
         remove_arguments(st, block_idx, args.iter());
+        let schedule = &mut st.schedules[block_idx];
+        let mut unread: BTreeSet<VReg> = args.iter().map(|arg| arg.vreg).collect();
+        for operand in schedule.iter().flat_map(|inst| &inst.operands) {
+            unread.remove(operand);
+        }
+        schedule.retain(|inst| !(is_reload(inst) && unread.contains(&inst.dst)));
     }
+}
+
+fn is_reload(inst: &ScheduledInst) -> bool {
+    inst.op.spill_slot().is_some() && !inst.op.is_spill_store()
+}
+
+/// Whether the block reads `vreg` out of `slot` and leaves the slot as it is.
+fn loaded_from(schedule: &[ScheduledInst], vreg: VReg, slot: i64) -> bool {
+    let mut of_slot = schedule.iter().filter(|i| i.op.spill_slot() == Some(slot));
+    of_slot
+        .clone()
+        .any(|inst| is_reload(inst) && inst.dst == vreg)
+        && of_slot.all(is_reload)
 }
 
 fn terminator<'a>(st: &FnState<'a>, block_idx: usize) -> &'a EffectfulOp {

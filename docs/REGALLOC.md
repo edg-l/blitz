@@ -85,6 +85,10 @@ triggers:
    spill loop could take there. That factor is a dial: 1 left programs that did not
    compile, 2 compiles all of them and costs size on register-starved ones.
 
+A parameter that leaves the register file across the function (`split_across_blocks`) is routed as well, never stored behind its
+marker. And one that is only passed on to a routed parameter takes the same slot (`route_feeders`), as long as its block does not
+read the old value.
+
 What has to hold, each from a miscompile:
 
 - Every use of a routed VReg sits where the edge's stores have run.

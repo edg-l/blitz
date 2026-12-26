@@ -212,6 +212,11 @@ impl<'a> PlanBuilder<'a> {
         self.plan.slot_params.contains_key(&position)
     }
 
+    /// The parameters the plan puts in slots.
+    pub(super) fn slot_params(&self) -> &BlockParamSlotMap {
+        &self.plan.slot_params
+    }
+
     pub(super) fn put_param_in_slot(
         &mut self,
         position: (BlockId, u32),

@@ -47,6 +47,7 @@ mod tests;
 pub(super) use plan::{BlockParamSlotMap, SlotSpilledParamInfo, SplitPlan, apply_plan_to};
 
 use liveness::{Count, Sweep, call_crossing_overshoot, pressure_of};
+use params::ParamGroup;
 use plan::PlanBuilder;
 use uses::{Uses, collect_uses};
 use victims::{BlockScan, Overshoot, SplitScope, relieve};
@@ -158,6 +159,8 @@ struct Round<'a> {
     xmm: ClassBudget,
     /// How each VReg is used, by its number.
     uses: Vec<Uses>,
+    /// The block parameters that still hold a register.
+    params: BTreeMap<VReg, ParamGroup>,
 }
 
 impl<'a> Round<'a> {
@@ -189,6 +192,7 @@ impl<'a> Round<'a> {
             xmm: class_budget(RegClass::XMM, req.xmm_budget),
             vreg_classes,
             uses: collect_uses(req, next_vreg as usize),
+            params: params::collect_params(req),
             req,
         }
     }
@@ -237,6 +241,7 @@ pub(super) fn plan_splits(
             relieve_block(&round, block_idx, &mut plan);
         }
     }
+    params::route_feeders(&round, &mut plan);
 
     let plan = plan.finish();
     if round.traced() {

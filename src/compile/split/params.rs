@@ -10,18 +10,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::compile::barrier::{terminator_arg_destinations, terminator_arg_operands};
+use crate::compile::barrier::{
+    terminator_arg_classes, terminator_arg_destinations, terminator_arg_operands,
+};
 use crate::compile::cfg::resolve_block_param_vreg;
 use crate::egraph::extract::VReg;
-use crate::ir::effectful::BlockId;
+use crate::ir::effectful::{BlockId, EffectfulOp};
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
 use crate::regalloc::VRegBitSet;
 use crate::regalloc::interference::clobbered_registers;
+use crate::trace;
 use crate::x86::reg::{Reg, RegClass};
 
 use super::liveness::{in_slots, live_before, pressures_only};
 use super::plan::{PlanBuilder, SlotSpilledParamInfo};
-use super::{ClassBudget, Round};
+use super::{ClassBudget, Round, SplitRequest};
 
 /// Plans a slot for every XMM parameter no register can hold across a call.
 pub(super) fn route_xmm_live_at_calls(round: &Round, plan: &mut PlanBuilder) {
@@ -40,21 +43,196 @@ pub(super) fn route_to_slots(round: &Round, plan: &mut PlanBuilder) {
     router.commit(plan);
 }
 
+/// Puts every parameter that only passes a value on to one the plan puts in a slot, in that slot.
+///
+/// A join of a loop whose variable lives in a slot has such a one: some ways into the join leave
+/// the variable alone, some write it, and the join hands it to the loop's own. In a register
+/// it would be loaded on the way in and stored to the same slot on the way out.
+pub(super) fn route_feeders(round: &Round, plan: &mut PlanBuilder) {
+    if plan.slot_params().is_empty() {
+        return;
+    }
+    let req = round.req;
+    let mut passed: BTreeMap<(BlockId, u32), Vec<ClassId>> = BTreeMap::new();
+    for block in &req.func.blocks {
+        let terminator = block.ops.last().expect("block must have terminator");
+        let dests = terminator_arg_destinations(terminator);
+        for (dest, class) in dests.into_iter().zip(terminator_arg_classes(terminator)) {
+            let class = req.egraph.find_immutable(class);
+            passed.entry(dest).or_default().push(class);
+        }
+    }
+    // One that moves can make a feeder of another, in a join ahead of it.
+    let mut again = true;
+    while again {
+        again = false;
+        for &vreg in round.params.keys() {
+            if plan.victims().contains(vreg) {
+                continue;
+            }
+            if let Some(slot) = slot_fed_by(round, plan, vreg, &passed) {
+                trace::fired("feeder-in-slot");
+                move_to_slot(round, vreg, slot, plan);
+                again = true;
+            }
+        }
+    }
+}
+
+/// Returns the slot that `vreg` can live in with the parameter it is passed on to.
+///
+/// Nothing may read `vreg` but the jump at the end of its block. From the edges that fill the
+/// slot for it, every path then leads to the other parameter's block, which fills the slot
+/// again, so the one thing that could still want the old value is the block itself.
+///
+/// It pays where the other parameter's value is among those that `vreg` gets, which `passed`
+/// has for each parameter. That edge then has nothing to do.
+fn slot_fed_by(
+    round: &Round,
+    plan: &PlanBuilder,
+    vreg: VReg,
+    passed: &BTreeMap<(BlockId, u32), Vec<ClassId>>,
+) -> Option<i64> {
+    let (req, uses) = (round.req, round.uses(vreg));
+    let [(block, pidx, block_idx)] = round.params[&vreg].positions[..] else {
+        return None;
+    };
+    if uses.def_block.is_some() || uses.blocks != [block_idx] {
+        return None;
+    }
+    let jump = req.func.blocks[block_idx].ops.last()?;
+    if !matches!(jump, EffectfulOp::Jump { .. }) {
+        return None;
+    }
+    let dests = terminator_arg_destinations(jump);
+    let fed: Vec<(BlockId, u32)> = terminator_arg_operands(&req.schedules[block_idx])
+        .into_iter()
+        .filter(|&(_, arg)| arg == vreg)
+        .map(|(arg_idx, _)| dests[arg_idx as usize])
+        .collect();
+    if fed.len() != uses.in_block(block_idx).count() {
+        return None;
+    }
+    let in_slots: Vec<i64> = fed
+        .iter()
+        .map(|dest| Some(plan.slot_params().get(dest)?.slot))
+        .collect::<Option<_>>()?;
+    let got = passed.get(&(block, pidx))?;
+    in_slots.into_iter().find(|&slot| {
+        let sharing = || plan.slot_params().iter().filter(|(_, p)| p.slot == slot);
+        let read_here =
+            |p: &SlotSpilledParamInfo| round.uses(p.vreg).in_block(block_idx).next().is_some();
+        let arrives = |position: &(BlockId, u32)| {
+            let class = req.block_param_map.get(position);
+            class.is_some_and(|&class| got.contains(&req.egraph.find_immutable(class)))
+        };
+        sharing().all(|(_, p)| !read_here(p)) && sharing().any(|(position, _)| arrives(position))
+    })
+}
+
 /// Every parameter position one VReg names.
 ///
 /// A VReg can name parameters of several blocks, and two parameters of one block
 /// can share an e-class. It is one value either way and gets one slot. With a slot
 /// per position, its reloads would read one while predecessors stored to another.
-struct ParamGroup {
+pub(super) struct ParamGroup {
     reg_class: RegClass,
     class: ClassId,
     /// Each block's id, the parameter index and the block's index.
     positions: Vec<(BlockId, u32, usize)>,
 }
 
+/// The parameters that are not in a slot yet, by the VReg that holds each.
+pub(super) fn collect_params(req: &SplitRequest) -> BTreeMap<VReg, ParamGroup> {
+    let mut groups: BTreeMap<VReg, ParamGroup> = BTreeMap::new();
+    for (block_idx, block) in req.func.blocks.iter().enumerate() {
+        for (pidx, ty) in (0u32..).zip(&block.param_types) {
+            if req.slot_params.contains_key(&(block.id, pidx)) {
+                continue;
+            }
+            let Some(&class) = req.block_param_map.get(&(block.id, pidx)) else {
+                continue;
+            };
+            // The VReg the block itself reads. Where one class names several, the
+            // class map alone can answer with another block's, and the reloads
+            // would then go to a VReg this block never mentions.
+            let Some(vreg) = resolve_block_param_vreg(
+                block,
+                pidx,
+                block_idx,
+                &req.schedules[block_idx],
+                req.egraph,
+                req.class_to_vreg,
+                req.block_param_map,
+            ) else {
+                continue;
+            };
+            let group = groups.entry(vreg).or_insert_with(|| ParamGroup {
+                reg_class: ty.reg_class(),
+                class: req.egraph.find_immutable(class),
+                positions: Vec::new(),
+            });
+            group.positions.push((block.id, pidx, block_idx));
+        }
+    }
+    groups
+}
+
+/// Whether `vreg` names parameters that can live in one slot without changing what the
+/// program computes.
+///
+/// All its positions have to be in one block. A shared e-class is one expression, and the
+/// parameters of two blocks can share one while holding different values at their entries.
+///
+/// And every use has to follow the stores that fill the slot, which are on the
+/// edges into the parameter's block. The block defining an aliased value is the
+/// exception, since it keeps the value in a register.
+pub(super) fn fits_a_slot(round: &Round, vreg: VReg) -> bool {
+    let Some(group) = round.params.get(&vreg) else {
+        return false;
+    };
+    let (block, _, block_idx) = group.positions[0];
+    let uses = round.uses(vreg);
+    group.positions.iter().all(|position| position.0 == block)
+        && uses
+            .blocks
+            .iter()
+            .all(|&used| uses.def_block == Some(used) || round.req.dom.dominates(block_idx, used))
+}
+
+/// Plans the reloads and the predecessors' stores of a parameter that [`fits_a_slot`], in `slot`.
+pub(super) fn move_to_slot(round: &Round, vreg: VReg, slot: i64, plan: &mut PlanBuilder) {
+    let group = &round.params[&vreg];
+    let uses = round.uses(vreg);
+    // Its uses there read the value before the edge, and reloading them would
+    // point the predecessor's own store at the slot it is about to fill.
+    debug_assert!(
+        !group.positions.iter().any(|p| uses.def_block == Some(p.2)),
+        "'{}': {vreg:?} is a parameter of the block that defines it",
+        round.req.func.name,
+    );
+    let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
+    for &block in &uses.blocks {
+        if uses.def_block != Some(block) {
+            let schedule = &round.req.schedules[block];
+            plan.reload_runs(vreg, Some(group.class), &load, (block, schedule), uses);
+        }
+    }
+    for &(block, pidx, block_idx) in &group.positions {
+        let info = SlotSpilledParamInfo {
+            vreg,
+            slot,
+            reg_class: group.reg_class,
+            block_idx,
+        };
+        plan.put_param_in_slot((block, pidx), info);
+    }
+    plan.claim(vreg);
+}
+
 struct ParamRouter<'a> {
     round: &'a Round<'a>,
-    groups: BTreeMap<VReg, ParamGroup>,
+    groups: &'a BTreeMap<VReg, ParamGroup>,
     /// The parameters of each block that still hold a register.
     block_params: Vec<BTreeSet<VReg>>,
     /// What the plan moves already.
@@ -69,83 +247,30 @@ impl<'a> ParamRouter<'a> {
     fn new(round: &'a Round<'a>, plan: &mut PlanBuilder) -> Self {
         let mut router = ParamRouter {
             round,
-            groups: BTreeMap::new(),
+            groups: &round.params,
             block_params: vec![BTreeSet::new(); round.req.func.blocks.len()],
             evicted: plan.victims().clone(),
             routed: BTreeMap::new(),
             in_slot: VRegBitSet::default(),
         };
-        router.collect_params(plan);
+        // Those hold no register, and must not be picked as a victim or given a second slot.
+        for info in round.req.slot_params.values() {
+            plan.claim(info.vreg);
+        }
+        for (&vreg, group) in &round.params {
+            for &(block, pidx, block_idx) in &group.positions {
+                if !plan.has_param_in_slot((block, pidx)) {
+                    router.block_params[block_idx].insert(vreg);
+                }
+            }
+        }
         router
     }
 
-    fn collect_params(&mut self, plan: &mut PlanBuilder) {
-        let req = self.round.req;
-        for (block_idx, block) in req.func.blocks.iter().enumerate() {
-            for (pidx, ty) in (0u32..).zip(&block.param_types) {
-                // Already in a slot, so it holds no register and must not be picked
-                // as a victim or given a second slot.
-                if let Some(info) = req.slot_params.get(&(block.id, pidx)) {
-                    plan.claim(info.vreg);
-                    continue;
-                }
-                if plan.has_param_in_slot((block.id, pidx)) {
-                    continue;
-                }
-                let Some(&class) = req.block_param_map.get(&(block.id, pidx)) else {
-                    continue;
-                };
-                // The VReg the block itself reads. Where one class names several, the
-                // class map alone can answer with another block's, and the reloads
-                // would then go to a VReg this block never mentions.
-                let Some(vreg) = resolve_block_param_vreg(
-                    block,
-                    pidx,
-                    block_idx,
-                    &req.schedules[block_idx],
-                    req.egraph,
-                    req.class_to_vreg,
-                    req.block_param_map,
-                ) else {
-                    continue;
-                };
-                self.groups
-                    .entry(vreg)
-                    .or_insert_with(|| ParamGroup {
-                        reg_class: ty.reg_class(),
-                        class: req.egraph.find_immutable(class),
-                        positions: Vec::new(),
-                    })
-                    .positions
-                    .push((block.id, pidx, block_idx));
-                self.block_params[block_idx].insert(vreg);
-            }
-        }
-    }
-
-    /// Whether `vreg` names parameters that can live in one slot without changing
-    /// what the program computes. Every rule asks this, and none decides it alone.
-    ///
-    /// The plan must not move it already. All its positions have to be in one block. A
-    /// shared e-class is one expression, and the parameters of two blocks can share one
-    /// while holding different values at their entries.
-    ///
-    /// And every use has to follow the stores that fill the slot, which are on the
-    /// edges into the parameter's block. The block defining an aliased value is the
-    /// exception, since it keeps the value in a register.
+    /// Whether `vreg` can move to a slot ([`fits_a_slot`]) and the plan does not move it
+    /// already. Every rule asks this, and none decides it alone.
     fn routable(&self, vreg: VReg) -> bool {
-        let Some(group) = self.groups.get(&vreg) else {
-            return false;
-        };
-        if self.evicted.contains(vreg) {
-            return false;
-        }
-        let (block, _, block_idx) = group.positions[0];
-        let uses = self.round.uses(vreg);
-        group.positions.iter().all(|position| position.0 == block)
-            && uses.blocks.iter().all(|&used| {
-                uses.def_block == Some(used) || self.round.req.dom.dominates(block_idx, used)
-            })
+        !self.evicted.contains(vreg) && fits_a_slot(self.round, vreg)
     }
 
     /// Routes `vreg`, and returns whether it was not routed already.
@@ -421,47 +546,18 @@ impl<'a> ParamRouter<'a> {
         }
     }
 
-    /// Plans the slot, the reloads and the predecessors' stores of every routed
-    /// parameter.
     fn commit(self, plan: &mut PlanBuilder) {
-        let func = self.round.req.func;
         for (&vreg, (rule, block_idx)) in &self.routed {
-            let group = &self.groups[&vreg];
             if self.round.traced() {
                 tracing::debug!(
                     target: "blitz::split",
                     "[{}] route {vreg:?} (param of block {}) through a slot: {rule} at block {block_idx}",
-                    func.name,
-                    group.positions[0].2,
+                    self.round.req.func.name,
+                    self.groups[&vreg].positions[0].2,
                 );
             }
             let slot = plan.slot_for(vreg);
-            let def_block = self.round.uses(vreg).def_block;
-            // Its uses there read the value before the edge, and reloading them would
-            // point the predecessor's own store at the slot it is about to fill.
-            debug_assert!(
-                !group.positions.iter().any(|p| def_block == Some(p.2)),
-                "'{}': {vreg:?} is a parameter of the block that defines it",
-                func.name,
-            );
-            let load = Op::Pseudo(PseudoOp::spill_load(slot, group.reg_class));
-            let uses = self.round.uses(vreg);
-            for &block in &uses.blocks {
-                if def_block != Some(block) {
-                    let schedule = &self.round.req.schedules[block];
-                    plan.reload_runs(vreg, Some(group.class), &load, (block, schedule), uses);
-                }
-            }
-            for &(block, pidx, block_idx) in &group.positions {
-                let info = SlotSpilledParamInfo {
-                    vreg,
-                    slot,
-                    reg_class: group.reg_class,
-                    block_idx,
-                };
-                plan.put_param_in_slot((block, pidx), info);
-            }
-            plan.claim(vreg);
+            move_to_slot(self.round, vreg, slot, plan);
         }
     }
 }

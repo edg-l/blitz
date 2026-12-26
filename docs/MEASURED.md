@@ -16,6 +16,8 @@ when a loop is slower than its instructions explain, and add to it.
   independent instruction took a loop from 3.73 cycles a round to 2.08: [The same instructions in another order: 3.73 or 2.08 cycles a round](#the-same-instructions-in-another-order-373-or-208-cycles-a-round)
 - A value just stored reaches a plain `mov` in about a cycle, and an `add` that reads memory in about 8: [A global's address inside its access, and what folding a load costs](#a-globals-address-inside-its-access-and-what-folding-a-load-costs)
 - Vector registers have no such shortcut, so a float operation loses nothing by reading memory: [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
+- The same bytes run 113 or 152 Mcycles by where in a 64-byte line they start, when a branch depends on data. `tests/placement.py`
+  tells that from slower code: [Where a function starts in its line](#where-a-function-starts-in-its-line-30-by-what-the-branch-predictor-can-tell-apart)
 - Dropping one instruction can make a loop slower, through how the rest fall into groups: [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
 - A loop of about 20 bytes that straddles two 64-byte lines runs 13% to 17% slower than in one, and more than 8 branches in a
   line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
@@ -142,6 +144,8 @@ when a loop is slower than its instructions explain, and add to it.
 - [The last capacity failure](#the-last-capacity-failure)
 - [The allocator's liveness disagrees with the emitted code's](#the-allocators-liveness-disagrees-with-the-emitted-codes)
 - [`goto *` in Lua, and ten instructions too many for every opcode](#goto--in-lua-and-ten-instructions-too-many-for-every-opcode)
+- [A spilled block parameter gets the slot itself: 1% to 2% on six outside programs](#a-spilled-block-parameter-gets-the-slot-itself-1-to-2-on-six-outside-programs)
+- [Where a function starts in its line: 30%, by what the branch predictor can tell apart](#where-a-function-starts-in-its-line-30-by-what-the-branch-predictor-can-tell-apart)
 - [`popcnt`, `lzcnt`, BMI1 and BMI2](#popcnt-lzcnt-bmi1-and-bmi2)
 - [SSE4.1, AVX2 and vectors of 32 bytes](#sse41-avx2-and-vectors-of-32-bytes)
 - [A plan that does not colour, made again for fewer registers](#a-plan-that-does-not-colour-made-again-for-fewer-registers)
@@ -1201,6 +1205,54 @@ extended already (1 or 2); an address computed for one store (1); a jump to a ju
 width from the type of its result, and merged values have one name and one type. As a preference in the colouring
 (`copies::two_address_hints`) it takes an instruction out of 27 test programs. Not for a parameter, whose upper bits are
 undefined: `movzx rax, dil` became `movzx rdi, dil; mov rax, rdi`.
+
+## A spilled block parameter gets the slot itself: 1% to 2% on six outside programs
+
+Lua's `trap` has no register. Each opcode loaded it to test it, loaded it again for the jump to the dispatch, and the dispatch
+stored it back to the slot it came from. Two causes, both in the splitter:
+
+- A value that leaves the register file across a call was stored behind its definition. For a block parameter that is its marker,
+  so every way into the block needed it in a register first. `split_across_blocks` now gives such a parameter the slot, as the
+  rules for pressure did already.
+- Each opcode ends in a join with a `trap` of its own, which is only passed on. `params::route_feeders` puts a parameter like that
+  in the slot of the one it feeds. In a slot of its own, joined later by `slot_sharing`, the copy still took a register while
+  colouring, and the opcode moved out of `rax` for it.
+
+| program | cycles | instructions |
+|---|---|---|
+| bzip2 | -2.2% | -2.9% |
+| wren | -2.2% | -2.7% |
+| miniz | -1.9% | -3.4% |
+| lz4 | -1.5% | -2.9% |
+| Lua, `goto *` | -1.4% | -1.0% |
+| sqlite | -1.2% | -4.1% |
+| quickjs | -0.7% | -3.1% |
+
+The others are within 0.7%. The price is code size: one store at the top of a block becomes one on each way into it, and as many
+run as before. `memory_calls.c` grows by 6%.
+
+**What is left in Lua**: an opcode with a slow path has a join in front of the test as well, whose `trap` is read by the test and so
+is no feeder. It is stored once for nothing. The rule for it weighs a set of parameters at once: loads and stores on the edges
+between them, against a reload for each read.
+
+## Where a function starts in its line: 30%, by what the branch predictor can tell apart
+
+`call_in_pressure` lost 14% to the change above with 9% fewer instructions. All of it was mispredictions, 0.3 million to 1.3, of
+one branch that depends on data and had not changed. The loop's closing jump had. Sliding that jump alone:
+
+| the 5-byte `jmp` starts at | Mcycles | million mispredictions |
+|---|---|---|
+| 0x1f7 to 0x1fb | 116 to 120 | 0.1 to 0.3 |
+| 0x1fc to 0x1ff | 150 to 152 | 1.3 |
+
+From 0x1fc on its last byte is in the next 64-byte line. An extra taken jump in the loop cures it too, and an extra branch never
+taken does not. That fits a predictor that remembers the path as the addresses of the taken jumps, mixed into few bits: two paths
+that mix to the same bits share one prediction. How Zen 4 mixes them is not published.
+
+Starting the function at each third byte of a line, both versions run from 113 to 152 Mcycles. The new one is ahead by 1.8% at the
+median. Addresses 64 bytes apart all agree with each other, so moving a function by whole lines shows nothing.
+
+Ruled out on the way: the number of stores between a store and its reload. Up to 14 cost nothing.
 
 ## `popcnt`, `lzcnt`, BMI1 and BMI2
 

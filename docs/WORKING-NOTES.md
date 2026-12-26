@@ -11,7 +11,8 @@ wrong.
 
 ## Next, in this order
 
-1. **Lua's `trap`**, in item 7. *First*: find which of its interferences keeps its two slots apart, and count with `step`.
+1. **`and ecx,0xf; test ecx,ecx`** in Lua's `OP_GETTABLE`, where one `test al,0xf` does. *First*: find why the flags of the `and` are
+   not used, in the smallest C that shows it, and count how often the outside programs have the pair.
 2. The rest of item 7: loops that become `memset` and `memmove`.
 
 ## Where it stands

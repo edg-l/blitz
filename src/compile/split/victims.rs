@@ -14,7 +14,7 @@ use crate::x86::reg::RegClass;
 
 use super::liveness::live_before;
 use super::plan::PlanBuilder;
-use super::{Round, ValueClass, call_args};
+use super::{Round, ValueClass, call_args, params};
 
 /// What recomputing a value may cost before a slot is preferred. The cost model
 /// prices the recomputation, times the loop-depth penalty.
@@ -333,7 +333,11 @@ pub(super) fn split_in_block(
 
 /// Splits `victim` at its uses in every block, the terminators' among them.
 ///
-/// Storing it ends its live range at the store. A value that recomputes from
+/// A block parameter gets the slot itself, which each predecessor fills. Stored behind its
+/// marker instead, it would need a register on every edge, and one that arrives from the
+/// same slot would be loaded for the jump and stored back.
+///
+/// Storing any other value ends its live range at the store. A value that recomputes from
 /// nothing is emitted again at each use instead, which costs no more than the
 /// reload and needs neither store nor slot.
 pub(super) fn split_across_blocks(
@@ -342,6 +346,11 @@ pub(super) fn split_across_blocks(
     reg_class: RegClass,
     plan: &mut PlanBuilder,
 ) {
+    if params::fits_a_slot(round, victim) {
+        let slot = plan.slot_for(victim);
+        params::move_to_slot(round, victim, slot, plan);
+        return;
+    }
     let schedules = round.req.schedules;
     let uses = round.uses(victim);
     let (def_block, def_at) = uses.first_def.unwrap_or_else(|| {

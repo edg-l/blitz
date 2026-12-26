@@ -259,6 +259,7 @@ Source (C via tinyc)
 |---|---|
 | `tests/gates.sh` | Every gate in one command, `--full` adds fuzz |
 | `tests/compare_perf.sh` | Cycles of two compilers, interleaved rounds, min per kernel |
+| `tests/placement.py` | Cycles of one program by two compilers at every third address of a cache line, which tells a slower one from an unlucky layout |
 | `tests/lib.sh` | What the shell harnesses share: finding the binaries, one job per file with verdicts in order, the generator of each program shape |
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
