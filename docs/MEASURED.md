@@ -4340,7 +4340,7 @@ free now, and a function may take in as many nodes as it has.
 | cycles of calls opened | `x1.391` | `x1.159` |
 | and the budget | `x1.295` | `x1.144` |
 
-`cjson`, `lz4`, `qbe`, `wren`, `yyjson` and `zstd` change by -1.0% to -0.1%, the other ten not at all. The price is code: `quickjs` +14% (gcc's is a third smaller),
+`cjson`, `lz4`, `qbe`, `wren`, `yyjson` and `zstd` change by -1.0% to -0.1%, the other ten not at all. The price is code: `quickjs` +14% (now 38% more than gcc's),
 `sqlite` +3%, and compile time in instructions, +24.7% on `quickjs` and +5.0% on `sqlite`.
 
 ### Loads that a store blocks, and a counter that does not count them
