@@ -11,13 +11,13 @@ wrong.
 
 ## Next, in this order
 
-1. **Values kept on the stack: twice gcc's loads from it and twice its stores**, over the 18 outside programs
-   ([measured](MEASURED.md#what-separates-the-outside-programs-from-gcc-the-stack)), after `emit::slot_registers` and the forwarding of
-   pieces take what they can. For every 1000 instructions of gcc's: `lz4` 302 loads against 70, `zstd` 205 against 113, `zlib` 109 against 14,
-   `quickjs` 87 against 26 and 96 stores against 20. *First*: the hot loop of `lz4`: which values the splitter spills there, against those gcc
-   spills (`~/.cache/blitz-perf/ablate/hot.py`). Then `quickjs`'s stores.
-2. **`quickjs`, `x1.56` of gcc**, the slowest of the outside programs. *First*: profile both builds and compare the hot opcodes of its
-   interpreter loop side by side, as was done for Lua.
+1. **The four numeric programs: `minimp3` `x1.47`, `kissfft` `x1.38`, `monocypher` `x1.33`, `tweetnacl` `x1.30` of gcc.** Their loops compute more
+   addresses (`lea` +53 to +203 for every 1000 instructions of gcc's) and `kissfft` and `tweetnacl` load more (+232, +95)
+   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: the hot loop of `kissfft` beside gcc's:
+   which loads repeat, and which of them need C's rule that a `float` store changes no pointer (`-fno-strict-aliasing` costs gcc 12% there).
+2. **`quickjs`, `x1.56` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
+   profile both builds and compare the hot opcodes of its interpreter loop side by side, as was done for Lua, and price the spills by hand
+   before changing which values are spilled.
 
 ## Where it stands
 

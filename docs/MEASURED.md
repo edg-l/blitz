@@ -40,6 +40,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
+- [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
@@ -4264,6 +4265,42 @@ none changed. Compile time in instructions: +2% on sqlite and quickjs, -9% on qb
 
 `qbe` lost 12.4% of its instructions and 27.4% of its cycles. The likely reason, not checked, is that a byte stored into a wider value and then
 read back with it cannot be forwarded by the processor and waits until the store has reached the cache.
+
+## What the extra instructions are, and why the stack is not the rest of it
+
+**In `lz4` the spills cost nothing.** It has the most stack loads left, 302 for every 1000 instructions of gcc's against 70. Its search
+loop stores and reloads three registers each round for the sake of a branch that is rarely taken. The usual way round was patched into the binary
+by hand, in the three hot copies of the loop (best of 7, with a renderer on the machine):
+
+| lz4 | M cycles | M instructions |
+|---|---|---|
+| blitz | 2712 | 8001 |
+| no spills on the usual way | 2721 | 7653 |
+| and no tests of a `matchLength` known to be 0 | 2654 | 6545 |
+| gcc -O2 | 2399 | 3951 |
+
+A second run had the first and third row equal. In both compilers' code well over half of the cycles are at one load, of a table that is not in
+the cache, and the mispredicted branches are the same (22M). Nothing the splitter does there can matter much.
+
+**The stack is not most of what is left.** Taking 60 stack loads out of every 1000 instructions was worth 2.2% over the 18 programs, and
+about 44 more than gcc's remain. What blitz runs beyond gcc, for every 1000 instructions of gcc's, mean of the 18
+(`~/.cache/blitz-perf/ablate/kinds.py`, samples spread over basic blocks):
+
+| kind | blitz | gcc | extra |
+|---|---|---|---|
+| copies between registers | 165 | 92 | 73 |
+| `lea` | 115 | 51 | 64 |
+| `cmp`, `test` without memory | 144 | 94 | 50 |
+| loads from the stack | 97 | 53 | 44 |
+| other loads | 218 | 185 | 33 |
+| extensions | 44 | 20 | 24 |
+| stores to the stack | 42 | 19 | 23 |
+| constants | 32 | 15 | 17 |
+| other stores | 66 | 49 | 17 |
+
+An instruction with a memory operand counts as a load or store, so part of the `cmp` row is gcc's comparing with memory directly. The largest
+row is the cheapest: pointing readers past the copies was worth 0.3%. The totals differ a little from those of `stack_traffic.py`, which counts
+the operands and not the instructions.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 
