@@ -85,6 +85,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [The largest and the smallest element: 2.2 times](#the-largest-and-the-smallest-element-22-times)
 - [Floats in lanes: 3.5 times on `particles`](#floats-in-lanes-35-times-on-particles)
 - [A CRC's bit loop from two small tables: 2.2 times](#a-crcs-bit-loop-from-two-small-tables-22-times)
+- [A CRC step that carries its byte: 28.5% of CoreMark](#a-crc-step-that-carries-its-byte-285-of-coremark)
 - [Unsigned counters and `!=` tests](#unsigned-counters-and--tests)
 - [Pointers that may overlap](#pointers-that-may-overlap)
 - [Outer-loop vectorization](#outer-loop-vectorization)
@@ -3244,6 +3245,23 @@ The table's address is an operand of the lookup before the rewrite, so that LICM
 **A narrowing is free.** The 16-bit CRC kept its branches, because if-conversion counted each `Trunc` as
 an operation it would have to run on every path. It reads the low part of a register. Uncounted, only
 `ternary_result_type.c` changes besides the CRCs.
+
+## A CRC step that carries its byte: 28.5% of CoreMark
+
+CoreMark's `crcu8` shifts the byte along beside the remainder, eight rounds with no loop around them, so
+the unroller left it and `xor_tables` had no single source. `compile::linear_loop` lays everything the loop carries side by
+side in one word. A round is then a map of that word's bits, and applied eight times it gives the result. The byte and the low half
+of the remainder contribute alike, so the two are xored first and two tables of 16 do.
+
+| CoreMark, whole program | Mcycles |
+|---|---|
+| copies per state only | 3003 |
+| the step by hand as gcc has it, eight rounds of shift, xor and mask | 14% less, before the copies per state |
+| **two tables, by hand** | 2138 |
+| two tables, by the pass | 2164 |
+
+With both changes CoreMark takes 2164M cycles from 3525M: `x1.00` of gcc from `x1.64`, `x1.25` of clang from `x2.04`. The object of
+`core_util` goes from 1283 bytes of text to 899. No other outside program has the shape.
 
 ## Floats in lanes: 3.5 times on `particles`
 

@@ -344,10 +344,10 @@ fn decides_a_branch(
 }
 
 /// The value `c` has when `env` holds. Follows what [`FunctionBuilder::switch`] computes an
-/// index with.
+/// index with, and the step of a counter in a type narrower than `int`.
 ///
 /// [`FunctionBuilder::switch`]: crate::ir::builder::FunctionBuilder::switch
-fn value_of(egraph: &EGraph, c: ClassId, env: &Env) -> Option<i64> {
+pub(super) fn value_of(egraph: &EGraph, c: ClassId, env: &BTreeMap<ClassId, i64>) -> Option<i64> {
     let c = egraph.find_immutable(c);
     let known = egraph.get_constant(c).map(|(k, _)| k);
     known.or_else(|| env.get(&c).copied()).or_else(|| {
@@ -358,6 +358,11 @@ fn value_of(egraph: &EGraph, c: ClassId, env: &Env) -> Option<i64> {
                 let difference = operand(0)?.wrapping_sub(operand(1)?);
                 Some(mask_to_type(difference, &egraph.class(c).ty))
             }
+            Op::Pure(PureOp::Add) => {
+                let sum = operand(0)?.wrapping_add(operand(1)?);
+                Some(mask_to_type(sum, &egraph.class(c).ty))
+            }
+            Op::Pure(PureOp::Trunc(to)) => Some(mask_to_type(operand(0)?, to)),
             Op::Pure(PureOp::Zext(_)) => {
                 let from = &egraph.class(node.children[0]).ty;
                 Some((operand(0)? as u64 & type_mask(from)) as i64)
@@ -368,7 +373,7 @@ fn value_of(egraph: &EGraph, c: ClassId, env: &Env) -> Option<i64> {
 }
 
 /// `term`, or the jump it comes to when `env` decides its condition.
-fn decided(egraph: &EGraph, term: &EffectfulOp, env: &Env) -> EffectfulOp {
+pub(super) fn decided(egraph: &EGraph, term: &EffectfulOp, env: &Env) -> EffectfulOp {
     if let EffectfulOp::Switch { index, targets, .. } = term
         && let Some(index) = value_of(egraph, index.class(), env)
         && let Some(&target) = targets.get(index as usize)

@@ -124,6 +124,9 @@ pub struct CompileOptions {
     /// Read a chain of shifts and xors, such as a CRC's, from small tables; see
     /// `compile::xor_tables`.
     pub enable_xor_tables: bool,
+    /// Compute what a loop that only shifts and xors would leave; see
+    /// `compile::linear_loop`.
+    pub enable_linear_loop: bool,
     /// Take the operand of a loop's sum that is ready last, last; see
     /// `compile::reassociate`.
     pub enable_reassociate: bool,
@@ -231,6 +234,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("mask-sink", |o| &mut o.enable_mask_sink),
     ("closed-form", |o| &mut o.enable_closed_form),
     ("xor-tables", |o| &mut o.enable_xor_tables),
+    ("linear-loop", |o| &mut o.enable_linear_loop),
     ("reassociate", |o| &mut o.enable_reassociate),
     ("branch-cond", |o| &mut o.enable_branch_cond),
     ("branch-facts", |o| &mut o.enable_branch_facts),
@@ -364,6 +368,7 @@ impl CompileOptions {
             enable_mask_sink: false,
             enable_closed_form: false,
             enable_xor_tables: false,
+            enable_linear_loop: false,
             enable_reassociate: false,
             enable_branch_cond: false,
             enable_branch_facts: false,
@@ -418,6 +423,7 @@ impl CompileOptions {
             enable_mask_sink: true,
             enable_closed_form: true,
             enable_xor_tables: true,
+            enable_linear_loop: true,
             enable_reassociate: true,
             enable_branch_cond: true,
             enable_branch_facts: true,

@@ -19,9 +19,9 @@ use super::cfg::{
 use super::linearize::{Linearized, linearize};
 use super::{
     CompileError, CompileOptions, DiagnosticSink, availability, block_join, branch_cond,
-    branch_facts, carry, closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm, lsr,
-    mask_sink, phi_removal, range_check, reassociate, sccp, specialize, store_join, unroll,
-    vectorize, xor_tables,
+    branch_facts, carry, closed_form, dce, dse, exit_edges, forward, ifconv, indvar, licm,
+    linear_loop, lsr, mask_sink, phi_removal, range_check, reassociate, sccp, specialize,
+    store_join, unroll, vectorize, xor_tables,
 };
 
 /// Which class names each block parameter, beside the chosen node per class.
@@ -318,6 +318,12 @@ pub(super) fn run_ir_passes(
         crate::trace::fired("xor-tables");
         canonicalize_class_refs(func, egraph);
         crate::verify::verify_stage("xor-tables", func, egraph);
+    }
+
+    // The same for a loop the unroller left, whatever number of values it carries.
+    if opts.enable_linear_loop && linear_loop::run_linear_loop(func, egraph) {
+        canonicalize_class_refs(func, egraph);
+        crate::verify::verify_stage("linear-loop", func, egraph);
     }
 
     // LICM: detect loops, insert preheaders, identify invariant classes.

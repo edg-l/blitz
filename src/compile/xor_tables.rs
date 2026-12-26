@@ -61,37 +61,34 @@ pub(super) fn run_xor_tables(func: &Function, egraph: &mut EGraph) -> bool {
         }
     }
 
-    let mut analysis = Analysis {
-        egraph,
-        memo: HashMap::new(),
-    };
+    let mut analysis = Analysis::new(egraph);
     let mut plans = Vec::new();
     for &value in &looped {
         let linear = analysis.linear(value);
         let Some(source) = linear.source.filter(|&s| s != value) else {
             continue;
         };
-        if let Some(plan) = Plan::new(egraph, &linear, source, value)
+        let [from, to] = [source, value].map(|c| &egraph.class(c).ty);
+        if let Some(plan) = Plan::new(&linear, from, to)
+            && !plan.tables.is_empty()
             && 2 * linear.depth >= 3 * plan.depth()
             && uses.only_from_within(egraph, value, source)
         {
-            plans.push((value, plan));
+            plans.push((value, source, plan));
         }
     }
     // A step near the end of a long chain qualifies as its end does. Nothing but the chain
     // reads it, so only the last one is wanted.
     let ends: Vec<_> = plans
         .iter()
-        .filter(|(value, plan)| {
-            !plans.iter().any(|(other, longer)| {
-                other != value
-                    && longer.source == plan.source
-                    && cone(egraph, *other, longer.source).contains(value)
+        .filter(|(value, source, _)| {
+            !plans.iter().any(|(other, start, _)| {
+                other != value && start == source && cone(egraph, *other, *start).contains(value)
             })
         })
         .collect();
-    for (value, plan) in &ends {
-        let lookup = plan.build(egraph);
+    for (value, source, plan) in &ends {
+        let lookup = plan.build(egraph, *source);
         egraph.merge(*value, lookup);
     }
     egraph.rebuild();
@@ -179,18 +176,18 @@ impl Uses {
 
 /// A value as the xor of a constant and one column for each set bit of a source.
 #[derive(Clone)]
-struct Linear {
+pub(super) struct Linear {
     /// `None` for a constant.
-    source: Option<ClassId>,
+    pub(super) source: Option<ClassId>,
     /// What bit `i` of the source contributes.
-    columns: [u64; 64],
-    constant: u64,
+    pub(super) columns: [u64; 64],
+    pub(super) constant: u64,
     /// The operations on the longest way from the source.
-    depth: u32,
+    pub(super) depth: u32,
 }
 
 impl Linear {
-    fn constant(value: u64) -> Self {
+    pub(super) fn constant(value: u64) -> Self {
         Linear {
             source: None,
             columns: [0; 64],
@@ -201,12 +198,17 @@ impl Linear {
 
     /// A value that is its own source.
     fn opaque(class: ClassId, width: u32) -> Self {
+        Self::bits_at(class, 0, width)
+    }
+
+    /// The `width` bits of `source` from bit `at` up.
+    pub(super) fn bits_at(source: ClassId, at: u32, width: u32) -> Self {
         let mut columns = [0; 64];
-        for (bit, column) in columns.iter_mut().enumerate().take(width as usize) {
-            *column = 1 << bit;
+        for bit in 0..width {
+            columns[(at + bit) as usize] = 1 << bit;
         }
         Linear {
-            source: Some(class),
+            source: Some(source),
             columns,
             constant: 0,
             depth: 0,
@@ -256,14 +258,27 @@ struct Condition {
     constant: bool,
 }
 
-struct Analysis<'a> {
+pub(super) struct Analysis<'a> {
     egraph: &'a EGraph,
     memo: HashMap<ClassId, Rc<Linear>>,
 }
 
-impl Analysis<'_> {
+impl<'a> Analysis<'a> {
+    pub(super) fn new(egraph: &'a EGraph) -> Self {
+        Analysis {
+            egraph,
+            memo: HashMap::new(),
+        }
+    }
+
+    /// Takes `class` to be `value`, whatever it is computed from.
+    pub(super) fn assume(&mut self, class: ClassId, value: Linear) {
+        let class = self.egraph.unionfind.find_immutable(class);
+        self.memo.insert(class, Rc::new(value));
+    }
+
     /// `class` over the deepest single source it is linear in, which can be itself.
-    fn linear(&mut self, class: ClassId) -> Rc<Linear> {
+    pub(super) fn linear(&mut self, class: ClassId) -> Rc<Linear> {
         let class = self.egraph.unionfind.find_immutable(class);
         if let Some(known) = self.memo.get(&class) {
             return known.clone();
@@ -430,8 +445,7 @@ fn sign_extended(v: u64, width: u32) -> i64 {
 }
 
 /// A linear value as a shift of its source, table lookups and a constant.
-struct Plan {
-    source: ClassId,
+pub(super) struct Plan {
     from: Type,
     to: Type,
     /// How far the source moves left, and right where negative. `None` where no shift
@@ -443,11 +457,9 @@ struct Plan {
 }
 
 impl Plan {
-    /// The plan with the fewest tables, or `None` where that is none or more than
-    /// [`MAX_TABLES`].
-    fn new(egraph: &EGraph, linear: &Linear, source: ClassId, value: ClassId) -> Option<Self> {
-        let from = egraph.class(source).ty.clone();
-        let to = egraph.class(value).ty.clone();
+    /// The plan with the fewest tables for a value of type `to` over a source of type `from`,
+    /// or `None` where that is more than [`MAX_TABLES`].
+    pub(super) fn new(linear: &Linear, from: &Type, to: &Type) -> Option<Self> {
         let width = from.bit_width();
         let shifts = (1 - width as i32..to.bit_width() as i32).map(Some);
         let mut best: Option<Plan> = None;
@@ -481,7 +493,6 @@ impl Plan {
             let fewer = best.as_ref().is_none_or(|b| tables.len() < b.tables.len());
             if tables.len() <= MAX_TABLES && fewer {
                 best = Some(Plan {
-                    source,
                     from: from.clone(),
                     to: to.clone(),
                     shift,
@@ -490,23 +501,24 @@ impl Plan {
                 });
             }
         }
-        best.filter(|plan| !plan.tables.is_empty())
+        best
     }
 
     /// The operations on the longest way through: a shift, a mask, a load and the xors.
-    fn depth(&self) -> u32 {
+    pub(super) fn depth(&self) -> u32 {
         const LOAD: u32 = 4;
         let parts = self.tables.len() + usize::from(self.shift.is_some());
         let joined = parts.next_power_of_two().trailing_zeros() + u32::from(self.constant != 0);
         2 + LOAD + joined
     }
 
-    fn build(&self, egraph: &mut EGraph) -> ClassId {
+    /// The value over `source`. The source has to reach it, by a shift or by a table.
+    pub(super) fn build(&self, egraph: &mut EGraph, source: ClassId) -> ClassId {
         let mut parts = Vec::new();
         // Extended before the shift and the mask, whose results would each need it.
-        let source = resized(egraph, self.source, &self.from, &Type::I64);
+        let extended = resized(egraph, source, &self.from, &Type::I64);
         for (bit, table) in &self.tables {
-            let low = shifted(egraph, source, &Type::I64, -(*bit as i32));
+            let low = shifted(egraph, extended, &Type::I64, -(*bit as i32));
             let last = (1 << XorTable::BITS) - 1;
             let mask = egraph.add_op(PureOp::Iconst(last, Type::I64), &[]);
             let index = egraph.add_op(PureOp::And, &[low, mask]);
@@ -523,7 +535,7 @@ impl Plan {
             } else {
                 &self.to
             };
-            let source = resized(egraph, self.source, &self.from, wide);
+            let source = resized(egraph, source, &self.from, wide);
             let moved = shifted(egraph, source, wide, by);
             parts.push(resized(egraph, moved, wide, &self.to));
         }
@@ -534,12 +546,12 @@ impl Plan {
         let joined = parts
             .into_iter()
             .reduce(|a, b| egraph.add_op(PureOp::Xor, &[a, b]));
-        joined.expect("a plan has a table")
+        joined.expect("a plan reads its source")
     }
 }
 
 /// `class` moved left by `by`, right where negative.
-fn shifted(egraph: &mut EGraph, class: ClassId, ty: &Type, by: i32) -> ClassId {
+pub(super) fn shifted(egraph: &mut EGraph, class: ClassId, ty: &Type, by: i32) -> ClassId {
     let op = match by {
         0 => return class,
         1.. => PureOp::Shl,
@@ -551,7 +563,7 @@ fn shifted(egraph: &mut EGraph, class: ClassId, ty: &Type, by: i32) -> ClassId {
 }
 
 /// `class` zero-extended or cut to `to`.
-fn resized(egraph: &mut EGraph, class: ClassId, from: &Type, to: &Type) -> ClassId {
+pub(super) fn resized(egraph: &mut EGraph, class: ClassId, from: &Type, to: &Type) -> ClassId {
     let op = match from.bit_width().cmp(&to.bit_width()) {
         std::cmp::Ordering::Less => PureOp::Zext(to.clone()),
         std::cmp::Ordering::Equal => return class,
@@ -580,10 +592,7 @@ mod tests {
         let mut func = b.finalize().expect("one block");
         let egraph = func.egraph.take().expect("builder attaches an e-graph");
         let root = collect_block_roots(&func.blocks[0], &egraph)[0];
-        let mut analysis = Analysis {
-            egraph: &egraph,
-            memo: HashMap::new(),
-        };
+        let mut analysis = Analysis::new(&egraph);
         let linear = analysis.linear(root);
         linear
             .source

@@ -71,7 +71,7 @@ pub(super) fn run_closed_form(func: &mut Function, egraph: &mut EGraph) -> bool 
 
 /// Whether the loop's one way out is its header's branch and no block of it has an
 /// effect.
-fn only_computes(func: &Function, loop_info: &LoopInfo) -> bool {
+pub(super) fn only_computes(func: &Function, loop_info: &LoopInfo) -> bool {
     loop_info.latches.len() == 1
         && loop_info.body.iter().all(|&b| {
             let is_header = b == loop_info.header_idx;

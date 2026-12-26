@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- `CompileOptions` has the new field `enable_linear_loop`.
+
+### Changed
+
+- A counted loop that only shifts and xors, over any number of values, is computed from two small tables: a CRC of one byte.
+- A state machine whose state is read behind several ways out of its loop gets a copy of the loop per state.
+
 ## 0.11.0 (2026-12-25)
 
 Faster code for programs that are not benchmarks: over 18 of them, 1.30 times the cycles of `gcc -O2`, from 1.48 in 0.10.0.

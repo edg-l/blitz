@@ -4,6 +4,7 @@
 // together: judged one at a time, each would be kept for the sake of the next.
 // `collatz` chooses a value its loop's exit tests, a branch that stays, and keeps its own.
 
+// PASSES: -linear-loop
 // RUN: %tinyc %s --emit-asm 2>&1
 // OUTPUT: 1996959894 0
 // OUTPUT: 2439277719 17

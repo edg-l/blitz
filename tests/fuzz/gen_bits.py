@@ -8,6 +8,9 @@ else reads a step in between. So the same step is written every way C has for it
 left and to the right, in every width; and some programs add a carry, a second varying value
 or a reader of the steps, which has to keep the chain as it is.
 
+Some programs shift the byte along beside the value in a function of its own, which
+`compile::linear_loop` computes at once where the two act alike.
+
 Free of undefined behavior by construction: every value is unsigned but where a sign bit is
 tested, every shift is by less than the width, and `short` and `char` are cast back after
 each step.
@@ -108,8 +111,70 @@ class Gen:
             ([f"if (c > {lit}) {{", f"    c = c ^ {lit};", "}"], lambda c: c ^ x if c > x else c),
         ])
 
+    def beside(self):
+        """A loop that carries two values, with no loop around it."""
+        r = self.r
+        w, vw = r.choice([8, 16, 16, 32, 32, 64]), r.choice([8, 8, 16, 32])
+        self.w, self.type, self.all = w, TYPES[w], (1 << w) - 1
+        T, V, vall = TYPES[w], TYPES[vw], (1 << vw) - 1
+        p, left = self.poly(), r.random() < 0.4
+        # Which bit of each decides: the one that leaves, or now and then another.
+        ends = (w - 1, vw - 1) if left else (0, 0)
+        a, b = [end if r.random() < 0.85 else r.randrange(size) for end, size in zip(ends, (w, vw))]
+        rounds = r.choice([1, 2, 3, 4, 5, 8, 8, 8, 8, 16])
+        other = self.poly() if r.random() < 0.2 else p  # what the bit of `v` adds
+        carry = r.random() < 0.12
+        flip = r.random() < 0.2
+        sign = "<<" if left else ">>"
+        one, two = f"(({T})(c >> {a}) & 1)", f"(({T})(v >> {b}) & 1)"
+        lit, zero = self.literal(p), self.literal(0)
+        join = "+" if carry else "^"
+        if other != p:
+            lines = [f"{T} x = ({T})(({zero} - {one}) & {lit});", f"{T} y = ({T})(({zero} - {two}) & {self.literal(other)});",
+                     f"c = ({T})(((c {sign} 1) {join} x) ^ y);"]
+            flip = False
+        elif r.random() < 0.5:
+            lines = [f"{T} bit = ({T})({one} ^ {two});", f"c = ({T})(c {sign} 1);",
+                     f"if (bit {'!=' if flip else '=='} 1) {{", f"    c = ({T})(c {join} {lit});", "}"]
+        else:
+            lines = [f"{T} bit = ({T})({one} ^ {two}{' ^ 1' if flip else ''});",
+                     f"c = ({T})((c {sign} 1) {join} (({zero} - bit) & {lit}));"]
+        step = f"v = ({V})(v {sign} 1);"
+        lines = [step.replace("v = ", f"{V} next = ")] + lines + ["v = next;"]
+        count = r.choice([f"unsigned char i = 0; i < {rounds}; i++", f"int i = 0; i < {rounds}; i = i + 1",
+                          f"int i = {rounds}; i > 0; i = i - 1", f"unsigned short i = 3; i != {3 + rounds}; i++"])
+        rest = r.random() < 0.4  # what is left of `v` counts too
+
+        def run(v, c):
+            for _ in range(rounds):
+                x, y = c >> a & 1, v >> b & 1
+                c = (c << 1 if left else c >> 1) & self.all
+                v = (v << 1 if left else v >> 1) & vall
+                if other != p:
+                    x, y = p if x else 0, other if y else 0
+                    c = ((c + x if carry else c ^ x) ^ y) & self.all
+                elif (x ^ y) != flip:
+                    c = (c + p if carry else c ^ p) & self.all
+            return c ^ v & self.all if rest else c
+
+        mul, start, n = r.getrandbits(31) | 1, r.getrandbits(w), r.randrange(1, 60)
+        c = start
+        for i in range(n):
+            c = run(i * mul & vall, (c + i) & self.all)
+        out = f"c ^ ({T})v" if rest else "c"
+        return "\n".join([
+            f"// OUTPUT: {c}", "// EXIT: 0", "", "extern int printf(char* fmt, ...);", "",
+            f"__attribute__((noinline)) {T} step({V} v, {T} c) {{", f"    for ({count}) {{",
+            *["        " + x for x in lines], "    }", f"    return ({T})({out});", "}", "",
+            "int main(int argc, char** argv) {", f"    {T} c = {self.literal(start)};",
+            f"    for (int k = 0; k < {n}; k = k + 1) {{",
+            f"        c = step(({V})((unsigned long)k * {mul}ul), ({T})(c + ({T})k));", "    }",
+            '    printf("%lu\\n", (unsigned long)c);', "    return 0;", "}"]) + "\n"
+
     def program(self):
         r = self.r
+        if r.random() < 0.3:
+            return self.beside()
         self.w = r.choice([8, 16, 16, 32, 32, 32, 64])
         self.type, self.all = TYPES[self.w], (1 << self.w) - 1
         body, runs = [], []

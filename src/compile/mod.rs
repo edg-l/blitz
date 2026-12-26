@@ -59,6 +59,7 @@ mod jumps;
 mod late_reads;
 mod latency;
 mod licm;
+mod linear_loop;
 mod linearize;
 mod list_schedule;
 pub(crate) mod lower;

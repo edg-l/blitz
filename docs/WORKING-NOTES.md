@@ -11,8 +11,10 @@ wrong.
 
 ## Next, in this order
 
-1. **`coremark`**, the first of item 7's programs with a cause that can be read in a small loop. *First*: profile
-  `core_state_transition` and `matrix_test` beside gcc's code.
+1. **A total kept in memory through its loop.** `C[i*N+j] += A[i*N+k] * B[k*N+j]` loads and stores `C[i*N+j]` every round, where gcc
+  keeps it in a register: it takes a store of an `int` to leave a `short` alone, which the IR cannot say. Worth 167M cycles on
+  `coremark` by hand, 8% of what it takes now. *First*: in `compile::carry`, a load and store of one address the loop does not change
+  become a parameter, behind the comparison of ranges on entry that `vectorize/ranges.rs` makes.
 2. The rest of item 7: Lua's `trap`, then loops that become `memset` and `memmove`.
 
 ## Where it stands
@@ -143,7 +145,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   ours". In order of what the profiles show:
   - `quickjs`, `x1.65`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
-  - `coremark`, `x1.63`: `core_state_transition` and `matrix_test`. `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
+  - `coremark`, `x1.00` of gcc and `x1.25` of clang: its matrix products are what is left, first in the list above. `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: loops that clear or copy become
     `memset` and `memmove` (lodepng 0 against 32), `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
@@ -199,7 +201,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
 - `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
   `test c, 1; jne` says it. Worth under 1% by hand on a CRC's bit loop, eight per byte
   (`docs/MEASURED.md`). *First*: find which use of `and` keeps its value alive beside the flags.
-- `compile::xor_tables` gives up where two tables of 16 do not do, as for 16 steps in one go. Cut
+- `compile::xor_tables` and `compile::linear_loop` give up where two tables of 16 do not do, as for 16 steps in one go. Cut
   into pieces of 8 steps, such a chain would share one pair of tables.
 - A formula's trip count reaches its uses as `lea r8d, [rdi]`, a copy that costs a register,
   where the count is the counter's own start (`tail_recursion`'s `main`).
