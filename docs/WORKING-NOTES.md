@@ -11,7 +11,7 @@ wrong.
 
 ## Next, in this order
 
-1. **`JS_CallInternal` in `quickjs`, `x1.30` of gcc**: the interpreter loop has 1.7 times gcc's instructions and is 57% of the gap left. *First*:
+1. **`JS_CallInternal` in `quickjs`, `x1.30` of gcc**: the interpreter loop has 1.4 times gcc's instructions and is 60% of the gap left. *First*:
    its hot opcodes beside gcc's, as was done for Lua (`perf record` with the arguments `1 2 12`, never `12` alone, which times the start),
    and price the spills by hand before changing which values are spilled.
 2. **`fe_mul` in `monocypher`, `x1.16` of gcc**: 712 instructions to gcc's 559, and 142 of the difference are `mov`. *First*: which values
