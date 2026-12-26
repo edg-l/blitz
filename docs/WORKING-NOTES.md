@@ -14,7 +14,9 @@ wrong.
 1. **Values kept on the stack: twice gcc's loads from it and three times its stores**, over the 18 outside programs
    ([measured](MEASURED.md#what-separates-the-outside-programs-from-gcc-the-stack)), after leftover registers take what they can
    (`emit::slot_registers`). *First*: `qbe`'s `rtype`, a struct of 4 bytes passed by value, which goes through memory four times and is 30%
-   of what `qbe` runs, all of it stack traffic. gcc keeps it in a register and inlines it. Then `lz4` (375 loads against 70) and
+   of what `qbe` runs, all of it stack traffic. gcc keeps it in a register and inlines it.
+   `compile::forward` forwards a store only to a load of its own width: here 8 bytes are stored and 4 or 1 are read back, which is a
+   truncation of the stored value (`Trunc`, behind a shift where the address is further in). A byte written over part of a wider value is the second half. Then `lz4` (375 loads against 70) and
    `monocypher`'s `fe_mul`: which values the splitter picks there, against those gcc spills.
 2. **`quickjs`, `x1.59` of gcc**, the slowest of the outside programs. *First*: profile both builds and compare the hot opcodes of its
    interpreter loop side by side, as was done for Lua.
