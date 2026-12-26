@@ -38,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 **E-graph, rules and cost**
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
+- [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
 - [`hash_mix`: the same instructions in 6.1 or 7.3 cycles](#hash_mix-the-same-instructions-in-61-or-73-cycles)
 - [What `sieve` still pays: an index extended every round](#what-sieve-still-pays-an-index-extended-every-round)
@@ -4203,6 +4204,16 @@ no other kernel changes.
 Keeping the constants needs the caller to know which registers `slot_of` leaves alone, as gcc does (`-fipa-ra`). It is
 worth 1.9% here, under the bar, and no other kernel calls a small function it does not inline from a hot loop with
 constants to keep.
+
+## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
+
+Priced by gcc itself: 18 outside programs with `gcc -O2`, and with `-fno-tree-loop-distribute-patterns`, which turns the rule
+off. It makes 41 copies and 5 clears into calls in lodepng, 16 clears in yyjson, and 1 to 11 in ten others. Four programs do not change.
+Cycles with the rule against without: `bzip2` -3.3%, `lodepng` -2.0%, `qbe` -1.5%, `coremark` +3.4%, `tweetnacl` +15.8%, the other
+nine that change within 0.5%. Over the 18, +0.7%.
+
+The likely reason, not checked, is that most of these loops are short and a call costs more than a short loop. Reopen it for a loop whose count is known to be
+large. This is gcc's rule on gcc's code, and it was not tried in blitz.
 
 ## A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`
 

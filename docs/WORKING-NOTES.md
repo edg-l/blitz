@@ -11,8 +11,8 @@ wrong.
 
 ## Next, in this order
 
-1. The rest of item 7: loops that become `memset` and `memmove`. *First*: count such loops in the 18 outside programs, and time
-   lodepng with its own written as calls by hand.
+1. **`quickjs`, `x1.61` of gcc**, the slowest of the outside programs. *First*: profile both builds and compare the hot opcodes of its
+   interpreter loop side by side, as was done for Lua.
 
 ## Where it stands
 
@@ -143,8 +143,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   - `quickjs`, `x1.61`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
   - `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
-  - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: loops that clear or copy become
-    `memset` and `memmove` (lodepng 0 against 32), `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
+  - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
   - A store to a local that nothing reads before the function returns stays (`word_at` in `tests/lit/pointers/memory_calls.c`).
   - Whether `inline` in the source should raise the inliner's limit, which it does not.
