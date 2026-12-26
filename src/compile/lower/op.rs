@@ -236,6 +236,12 @@ impl PlacedOp<'_> {
             MachOp::X86MulWide { signed } => self.multiply_wide(*signed),
 
             MachOp::X86CmpI { imm, ty } => self.compare_with(*imm, OpSize::from_int_type(ty)),
+            MachOp::X86Test { ty } => Ok(vec![MachInst::TestRR {
+                size: OpSize::from_int_type(ty),
+                dst: Operand::Reg(self.src(0)?),
+                src: Operand::Reg(self.src(1)?),
+            }]),
+            MachOp::X86TestI { imm, ty } => self.test_with(*imm, OpSize::from_int_type(ty)),
             MachOp::X86Cmov(cc) => self.cmov(*cc),
             MachOp::X86Setcc(cc) => self.setcc(*cc),
             MachOp::X86SbbSelf(ty) => Ok(vec![MachInst::SbbSelf {
@@ -476,6 +482,18 @@ impl PlacedOp<'_> {
         } else {
             MachInst::CmpRI { size, dst, imm }
         }])
+    }
+
+    /// Reads the least that a mask with a clear sign bit covers: the sign flag is then clear at
+    /// either width. A byte takes an immediate of one byte, and 32 bits need no prefix.
+    fn test_with(&self, imm: i32, size: OpSize) -> Lowered {
+        let size = match (imm, size) {
+            (0..=0x7F, _) => OpSize::S8,
+            (0.., OpSize::S64) => OpSize::S32,
+            _ => size,
+        };
+        let dst = Operand::Reg(self.src(0)?);
+        Ok(vec![MachInst::TestRI { size, dst, imm }])
     }
 
     /// Starts with one value in the result's register and moves the other over

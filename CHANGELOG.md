@@ -11,6 +11,7 @@
 - A counted loop that only shifts and xors, over any number of values, is computed from two small tables: a CRC of one byte.
 - A total kept behind a pointer, and an element made from the one before it, stay in a register through the loop.
 - A variable that has no register stays in one stack slot across the joins of a loop.
+- A masked value compared with zero is one `test`, also of a byte that was widened first.
 - A state machine whose state is read behind several ways out of its loop gets a copy of the loop per state.
 
 ## 0.11.0 (2026-12-25)

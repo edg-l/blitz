@@ -925,7 +925,58 @@ fn icmp(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
         if a_ty.is_integer() {
             let x86cmpi = egraph.add_op(MachOp::X86CmpI { imm, ty: a_ty }, &[a]);
             equal.push(x86cmpi);
+            if imm == 0 {
+                equal.extend(test_of_and(egraph, a));
+            }
         }
+    }
+    equal
+}
+
+/// The flags of `x & y` compared with zero, as `test x, y`.
+///
+/// Subtracting zero neither carries nor overflows, and `test` clears both flags. The others
+/// follow from the value, so every condition reads the same.
+///
+/// A mask that leaves the top bit of a narrower type out reads the same bits before a value was
+/// widened from it or cut down to it.
+fn test_of_and(egraph: &mut EGraph, class: ClassId) -> Equivalents {
+    let class = egraph.unionfind.find_immutable(class);
+    let ands: SmallVec<[(ClassId, ClassId); 2]> = (egraph.class(class).nodes.iter())
+        .filter(|node| node.op == Op::Pure(PureOp::And))
+        .map(|node| (node.children[0], node.children[1]))
+        .collect();
+    let mut equal = Equivalents::new();
+    for (x, y) in ands {
+        let (value, mask) = if egraph.get_constant(x).is_some() {
+            (y, x)
+        } else {
+            (x, y)
+        };
+        let ty = |egraph: &EGraph, v| egraph.class(egraph.unionfind.find_immutable(v)).ty.clone();
+        let of = ty(egraph, value);
+        let Some(imm) = immediate_of(egraph, mask) else {
+            equal.push(egraph.add_op(MachOp::X86Test { ty: of }, &[value, mask]));
+            continue;
+        };
+        let from = egraph.class(egraph.unionfind.find_immutable(value));
+        let sources: SmallVec<[ClassId; 2]> = (from.nodes.iter())
+            .filter(|node| {
+                matches!(
+                    node.op,
+                    Op::Pure(PureOp::Zext(_) | PureOp::Sext(_) | PureOp::Trunc(_))
+                )
+            })
+            .map(|node| node.children[0])
+            .collect();
+        for source in sources {
+            let narrow = ty(egraph, source).bit_width().min(of.bit_width());
+            if imm >= 0 && i64::from(imm) < 1 << (narrow - 1) {
+                let ty = ty(egraph, source);
+                equal.push(egraph.add_op(MachOp::X86TestI { imm, ty }, &[source]));
+            }
+        }
+        equal.push(egraph.add_op(MachOp::X86TestI { imm, ty: of }, &[value]));
     }
     equal
 }

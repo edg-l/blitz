@@ -11,9 +11,8 @@ wrong.
 
 ## Next, in this order
 
-1. **`and ecx,0xf; test ecx,ecx`** in Lua's `OP_GETTABLE`, where one `test al,0xf` does. *First*: find why the flags of the `and` are
-   not used, in the smallest C that shows it, and count how often the outside programs have the pair.
-2. The rest of item 7: loops that become `memset` and `memmove`.
+1. The rest of item 7: loops that become `memset` and `memmove`. *First*: count such loops in the 18 outside programs, and time
+   lodepng with its own written as calls by hand.
 
 ## Where it stands
 
@@ -30,7 +29,7 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.30` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.25` its cycles (item 7).
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
@@ -138,10 +137,10 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours: `x1.30` of `gcc -O2` and `x1.34` of `clang -O2`** over 18 of them, each slower than both
+7. **Programs that are not ours: `x1.25` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
   (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
-  - `quickjs`, `x1.65`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
+  - `quickjs`, `x1.61`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
   - `kissfft`, `x1.57`: gcc joins `sin` and `cos` of one angle.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: loops that clear or copy become
@@ -149,10 +148,9 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
     nothing else. `memcmp` of a constant size is rare in all 18.
   - A store to a local that nothing reads before the function returns stays (`word_at` in `tests/lit/pointers/memory_calls.c`).
   - Whether `inline` in the source should raise the inliner's limit, which it does not.
-  **Lua is 1.3 times slower than gcc's**: 54.2M cycles against 42.4M, with its `goto *` loop, and about ten instructions
-  more for nearly every opcode ("`goto *` in Lua" in `docs/MEASURED.md`). The largest is `trap`: each opcode loads it twice
-  and stores it back to the slot it came from, since it reaches the dispatch through the parameter of a join. `compile::slot_sharing`
-  leaves the two in slots of their own. *First*: find which of its interferences keeps them apart, and count with `step`. Then the address computed
+  **Lua is 1.2 times slower than gcc's**: 86.9M cycles against 71.3M, with its `goto *` loop ("`goto *` in Lua" in
+  `docs/MEASURED.md`). An opcode with a slow path has a join before the test that reads `trap`, so `trap` is stored once for nothing:
+  a rule would have to weigh a set of parameters at once. Then the address computed
   for one store, and the jump to a jump. In `~/.cache/blitz-perf/lua-goto/`, `tinyc lua-goto.c -O1 -c -o x.o &&
   gcc x.o -no-pie -o x -lm` builds it, timed with the arguments `$(seq 1 40)`. The script runs for about 10 ms, so
   `perf record` is throttled on it and its shares are wrong: `long/` has one that runs 60 times as long.
@@ -196,9 +194,6 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   `x - k` cannot wrap then. The test on the back edge appears only when `compile::rotate` copies it into finished machine code, where
   that is no longer known. *First*: rotate in the IR, before the rewrite, then let `branch_cond::run_zero_tests` take
   the signed conditions a dominating branch proves.
-- `if (c & 1)` compiles to `mov eax, c; and eax, 1; test eax, eax; jne` where
-  `test c, 1; jne` says it. Worth under 1% by hand on a CRC's bit loop, eight per byte
-  (`docs/MEASURED.md`). *First*: find which use of `and` keeps its value alive beside the flags.
 - `compile::xor_tables` and `compile::linear_loop` give up where two tables of 16 do not do, as for 16 steps in one go. Cut
   into pieces of 8 steps, such a chain would share one pair of tables.
 - A formula's trip count reaches its uses as `lea r8d, [rdi]`, a copy that costs a register,
@@ -217,8 +212,8 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
 - A first load that `compile::carry` puts behind the loop's test leaves the test twice on the way in, and the second is known.
 - A total behind a pointer is still stored every round. Moving the store behind the loop needs to know what the loop's loads
   overlap, which C's rule on types would say. Worth 1.3% on CoreMark.
-- `and ecx, 1` followed by `test ecx, ecx`: a logic instruction sets every flag the `test` does, so the compare with
-  zero is the pair's own flags.
+- An `or`, `xor`, `add` or shift followed by a `test` of its result. The peephole drops the `test` behind an `and` alone: `add`
+  sets carry and overflow otherwise, so only `==` and `!=` could read its flags. *First*: count the pairs in the outside programs.
 - `BLITZ_DEBUG=waste` lists what is left over the `live` kernels: mostly register copies
   whose value could have been computed in place, and loops closed by a `jmp`.
 - `BLITZ_VERIFY` does not check that loads and stores keep their order.

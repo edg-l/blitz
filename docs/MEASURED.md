@@ -18,6 +18,7 @@ when a loop is slower than its instructions explain, and add to it.
 - Vector registers have no such shortcut, so a float operation loses nothing by reading memory: [A scalar float operation takes its load, an integer one does not](#a-scalar-float-operation-takes-its-load-an-integer-one-does-not)
 - The same bytes run 113 or 152 Mcycles by where in a 64-byte line they start, when a branch depends on data. `tests/placement.py`
   tells that from slower code: [Where a function starts in its line](#where-a-function-starts-in-its-line-30-by-what-the-branch-predictor-can-tell-apart)
+- A redundant `test` made a loop 7% faster, and a `nop` in its place did not: [A masked value compared with zero](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
 - Dropping one instruction can make a loop slower, through how the rest fall into groups: [A memory update as one instruction, and why a load alone is not folded](#a-memory-update-as-one-instruction-and-why-a-load-alone-is-not-folded)
 - A loop of about 20 bytes that straddles two 64-byte lines runs 13% to 17% slower than in one, and more than 8 branches in a
   line push a loop out of the op cache (`emit::align`): [Aligning loop headers to 32 or 64 bytes](#aligning-loop-headers-to-32-or-64-bytes)
@@ -37,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 **E-graph, rules and cost**
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
+- [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
 - [`hash_mix`: the same instructions in 6.1 or 7.3 cycles](#hash_mix-the-same-instructions-in-61-or-73-cycles)
 - [What `sieve` still pays: an index extended every round](#what-sieve-still-pays-an-index-extended-every-round)
 - [Integers to floats takes both halves of the vector](#integers-to-floats-takes-both-halves-of-the-vector)
@@ -4201,6 +4203,35 @@ no other kernel changes.
 Keeping the constants needs the caller to know which registers `slot_of` leaves alone, as gcc does (`-fipa-ra`). It is
 worth 1.9% here, under the bar, and no other kernel calls a small function it does not inline from a hot loop with
 constants to keep.
+
+## A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`
+
+`if (x & 15)` was `mov; and; test; je`, since no rule made the flag-only form. The pair `and r, _; test r, r` was 1.9% of
+`yyjson`'s instructions, 0.7% of `sqlite`'s and 0.1% to 0.4% of most others'. `X86Test` and `X86TestI` are forms of the
+compare now (`egraph::isel::test_of_and`), and a mask that fits the narrower type reads the value before it was widened.
+
+Cycles: `sqlite` -1.5%, `quickjs` -1.4%, `zlib` and `zstd` -0.8%, `cjson` -0.6%, the other 13 within 0.5%. `yyjson` runs 0.9% fewer
+instructions in the same time. Over the 18, `x1.25` of gcc. In the code size rows that changed, 1.4% fewer instructions.
+
+**Offered without looking at other uses it cost copies.** Where the masked value is wanted too, `test x, 15` beside
+`and x, 15` keeps `x` alive for longer: a `mov` more in `tail_recursion` and `builtins.c`. Hence `compare_masks_in_use`.
+
+**`hash_mix` is 7% slower with two instructions fewer in its loop**, 19.0M to 20.4M cycles at all 22 addresses
+`tests/placement.py` tries. The seven bytes of `mov eax,ebx; and eax,1; test eax,eax`, replaced in the old binary with nothing else moved:
+
+| in their place | Mcycles |
+|---|---|
+| `mov; and; test` | 18.73 |
+| `mov; and; nop` | 20.04 |
+| `nop; test bl,1` | 20.04 |
+| `test bl,1; nop` | 20.04 |
+| `mov; test al,1; nop` | 20.04 |
+| `test bl,1; lea eax,[rax]; nop` | 19.41 |
+| the new compiler's loop | 20.04 |
+
+It is not the length, the count of instructions or the form of the `test`: an operation that does nothing, but takes a unit, made the
+loop faster, and a useless `lea` there wins half of it back. This is the position effect again ("`hash_mix`: the same instructions in 6.1
+or 7.3 cycles"). Kept as it is: code is not padded for it.
 
 ## `hash_mix`: the same instructions in 6.1 or 7.3 cycles
 

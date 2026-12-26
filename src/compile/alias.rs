@@ -257,8 +257,10 @@ impl AliasInfo {
             | Op::Mach(MachOp::X86BtrI(_))
             | Op::Mach(MachOp::X86BtcI(_)) => AddrBase::Unknown,
 
-            // x86 flag-only compare with immediate: produces Flags, not an address.
-            Op::Mach(MachOp::X86CmpI { .. }) => AddrBase::Unknown,
+            // x86 flag-only compares: they produce Flags, not an address.
+            Op::Mach(MachOp::X86CmpI { .. } | MachOp::X86Test { .. } | MachOp::X86TestI { .. }) => {
+                AddrBase::Unknown
+            }
 
             // x86 multiply/divide
             Op::Mach(MachOp::X86Imul3)

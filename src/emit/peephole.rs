@@ -335,6 +335,8 @@ fn push_inst(out: &mut Vec<LinedInst>, inst: MachInst, line: Line) {
 /// 9. `lea rX, [rY]` -> `mov rX, rY`.
 /// 10. `mov rD, rS; add rD, rT` -> `lea rD, [rS+rT]` when flags are dead, and
 ///     the same for `add rD, imm` / `sub rD, imm` / `add rD, rD` / `shl rD, 1`.
+/// 11. Drop `test rX, rX` right behind the `and` that computed `rX`. Both clear the carry and
+///     the overflow flag.
 ///
 /// `tail` is what the block's terminator lowered to, up to its first label: the
 /// phi copies on the outgoing edge and the branch itself. Only the forward scans
@@ -382,6 +384,14 @@ fn rewrite_pair(insts: &[MachInst], i: usize) -> Option<[Option<MachInst>; 2]> {
         } if a != b
             && matches!(second, MachInst::MovRR { size: OpSize::S64, dst, src }
                 if dst == b && src == a) =>
+        {
+            Some([Some(first.clone()), None])
+        }
+
+        // 11. The flags say the same of the result as the `test` would.
+        MachInst::AndRR { size, dst, .. } | MachInst::AndRI { size, dst, .. }
+            if matches!(second, MachInst::TestRR { size: s, dst: a, src: b }
+                if s == size && a == dst && b == dst) =>
         {
             Some([Some(first.clone()), None])
         }

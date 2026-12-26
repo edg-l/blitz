@@ -2029,6 +2029,17 @@ fn mach(op: &MachOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
         MachOp::X86BtrI(n) => bit(*n as u64, &clear),
         MachOp::X86BtcI(n) => bit(*n as u64, &flip),
         MachOp::X86Lookup(table) => table.entry(int(args, 1)?).map(Value::Int),
+        MachOp::X86Test { .. } | MachOp::X86TestI { .. } => {
+            let (b, ty) = match op {
+                MachOp::X86TestI { imm, ty } => (*imm as i64 as u64, ty),
+                MachOp::X86Test { ty } => (int(args, 1)?, ty),
+                _ => unreachable!("matched above"),
+            };
+            let w = ty.bit_width();
+            let both = mask(int(args, 0)? & b, w);
+            let flags = result_flags(both, w, Some(false), Some(false));
+            Some(Value::Flags(vec![flags]))
+        }
         MachOp::X86CmpI { imm, ty } => {
             let w = ty.bit_width();
             let b = mask(*imm as i64 as u64, w);

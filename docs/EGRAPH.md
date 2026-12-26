@@ -72,6 +72,9 @@ bytes; a rule needs the generator to build the shape it matches, and
   a register is charged `CostModel::const_materialization` for the `mov` that
   fills it; an immediate rides on the op (`X86AddI`, `X86CmpI`, `X86Lea4`).
   Charging that `mov` once per shared constant instead was tried and loses.
+- `x & y` compared with zero is `X86Test(x, y)`, which needs no `and`. Where the value of `x & y` is used as well,
+  `ExtractionResult::compare_masks_in_use` takes the compare of it back, since only the finished choices say what else
+  is computed. The peephole then drops that compare behind the `and`, whose flags are the same.
 - `extract_at` answers the splitter's question: the cheapest form of a class
   given what is live at one point, for rematerialization.
 

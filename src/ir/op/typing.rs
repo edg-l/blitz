@@ -285,7 +285,11 @@ fn mach(op: &MachOp, operands: &Operands) -> Type {
         }
         MachOp::X86Adc | MachOp::X86Sbb => with_flags(operands.behind_flags(2)),
         MachOp::X86AdcI(_) | MachOp::X86SbbI(_) => with_flags(operands.behind_flags(1)),
-        MachOp::X86CmpI { .. } => {
+        MachOp::X86Test { ty } => {
+            operands.all::<2>(ty);
+            Type::Flags
+        }
+        MachOp::X86CmpI { .. } | MachOp::X86TestI { .. } => {
             operands.integer();
             Type::Flags
         }

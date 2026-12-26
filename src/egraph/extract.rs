@@ -428,6 +428,67 @@ pub struct ExtractionResult {
     pub choices: BTreeMap<ClassId, ExtractedNode>,
 }
 
+impl ExtractionResult {
+    /// The classes the choices need for `roots`.
+    fn needed(&self, egraph: &EGraph, roots: &[ClassId]) -> BTreeSet<ClassId> {
+        let mut needed = BTreeSet::new();
+        let mut left: Vec<ClassId> = roots.to_vec();
+        while let Some(class) = left.pop() {
+            let class = egraph.unionfind.find_immutable(class);
+            if let Some(chosen) = self.choices.get(&class)
+                && needed.insert(class)
+            {
+                left.extend(&chosen.children);
+            }
+        }
+        needed
+    }
+
+    /// Compares `x & y` with zero where the function needs its value as well, instead of
+    /// testing `x` against `y` beside it.
+    ///
+    /// The `test` saves the `and`. Where that stays, it only keeps `x` in a register for longer,
+    /// and the flags of the `and` would have done. The cost of a node cannot say which case
+    /// it is, as it does not know what else reads its operands.
+    ///
+    /// `refused` is what extraction was not to choose.
+    pub fn compare_masks_in_use(
+        &mut self,
+        egraph: &EGraph,
+        roots: &[ClassId],
+        refused: &BTreeSet<(ClassId, usize)>,
+    ) {
+        let is_test = |chosen: &ExtractedNode| {
+            matches!(
+                chosen.op,
+                Op::Mach(MachOp::X86Test { .. } | MachOp::X86TestI { .. })
+            )
+        };
+        if !self.choices.values().any(is_test) {
+            return;
+        }
+        let needed = self.needed(egraph, roots);
+        for (&class, chosen) in &mut self.choices {
+            if !is_test(chosen) {
+                continue;
+            }
+            let nodes = egraph.class(class).nodes.iter().enumerate();
+            let mut compares = nodes.filter(|&(i, node)| {
+                matches!(node.op, Op::Mach(MachOp::X86CmpI { imm: 0, .. }))
+                    && !refused.contains(&(class, i))
+            });
+            let compare = compares.find_map(|(_, node)| {
+                let masked = egraph.unionfind.find_immutable(node.children[0]);
+                needed.contains(&masked).then_some((node, masked))
+            });
+            if let Some((node, masked)) = compare {
+                chosen.op = node.op.clone();
+                chosen.children = vec![masked];
+            }
+        }
+    }
+}
+
 // ── Bottom-up extractor ───────────────────────────────────────────────────────
 
 /// Which node extraction keeps when a class offers several legal ones.

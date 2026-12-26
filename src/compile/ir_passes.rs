@@ -123,8 +123,9 @@ fn extract_from_egraph(
         ExtractPolicy::FirstLegal
     };
     let refused = availability::too_late(func, egraph, &all_roots, &cost_model);
-    let extraction = extract_with_policy(egraph, &all_roots, &cost_model, policy, &refused)
+    let mut extraction = extract_with_policy(egraph, &all_roots, &cost_model, policy, &refused)
         .map_err(|e| CompileError::new("extraction", &func.name, e.to_string()))?;
+    extraction.compare_masks_in_use(egraph, &all_roots, &refused);
 
     // After the rewrite, which is the one point where every
     // alternative exists side by side and extraction has said which it wants.

@@ -107,6 +107,8 @@ pub fn fmt_op(op: &Op) -> String {
 
         // x86 flag-only compare with immediate
         Op::Mach(MachOp::X86CmpI { imm, ty }) => format!("x86_cmp_imm({imm}, {ty:?})"),
+        Op::Mach(MachOp::X86Test { ty }) => format!("x86_test({ty:?})"),
+        Op::Mach(MachOp::X86TestI { imm, ty }) => format!("x86_test_imm({imm}, {ty:?})"),
 
         // x86 LEA
         Op::Mach(MachOp::X86Lea2) => "x86_lea2".into(),

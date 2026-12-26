@@ -467,6 +467,15 @@ pub enum MachOp {
     /// A bit instruction of its children that the processor may lack; produces the type of the
     /// first one.
     X86Bits(BitInst),
+    /// `test a, b`: the flags of `a & b` and no result; 2 children of `ty`; produces `Flags`.
+    X86Test {
+        ty: Type,
+    },
+    /// The same with a baked-in second operand; 1 child.
+    X86TestI {
+        imm: i32,
+        ty: Type,
+    },
 }
 
 /// Schedule-level pseudo operations.
@@ -994,6 +1003,7 @@ impl Op {
             Op::Pure(PureOp::Icmp(_))
                 | Op::Pure(PureOp::Fcmp(_) | PureOp::ArithFlags(_))
                 | Op::Mach(MachOp::X86CmpI { .. })
+                | Op::Mach(MachOp::X86Test { .. } | MachOp::X86TestI { .. })
                 | Op::Mach(MachOp::X86Ucomisd)
                 | Op::Mach(MachOp::X86Ucomiss)
                 | Op::Mach(MachOp::X86UcomisdCc(_))

@@ -263,7 +263,16 @@ impl CostModel {
             //    cheaper than Proj1(X86Sub) since we don't pay for the sub's
             //    dst register write. imm=0 lowers to `test r, r` (2 bytes, even
             //    cheaper). imm!=0 lowers to `cmp r, imm8/imm32`.
-            Op::Mach(MachOp::X86CmpI { imm, .. }) => {
+            Op::Mach(MachOp::X86Test { .. }) => {
+                CostTuple {
+                    latency: 1.0,
+                    throughput: 0.25,
+                    size: 2.0,
+                }
+                .weighted()
+                    * 0.9
+            }
+            Op::Mach(MachOp::X86CmpI { imm, .. } | MachOp::X86TestI { imm, .. }) => {
                 let size = if *imm == 0 {
                     2.0
                 } else if (-128..=127).contains(imm) {

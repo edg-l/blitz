@@ -53,6 +53,8 @@ impl MachOp {
             | MachOp::X86AdcI(_)
             | MachOp::X86SbbI(_)
             | MachOp::X86CmpI { .. }
+            | MachOp::X86Test { .. }
+            | MachOp::X86TestI { .. }
             | MachOp::X86Lookup(_)
             | MachOp::X86AddI(_)
             | MachOp::X86SubI(_)
