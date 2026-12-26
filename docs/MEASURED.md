@@ -38,6 +38,7 @@ when a loop is slower than its instructions explain, and add to it.
 **E-graph, rules and cost**
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
+- [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
 - [`hash_mix`: the same instructions in 6.1 or 7.3 cycles](#hash_mix-the-same-instructions-in-61-or-73-cycles)
@@ -4204,6 +4205,31 @@ no other kernel changes.
 Keeping the constants needs the caller to know which registers `slot_of` leaves alone, as gcc does (`-fipa-ra`). It is
 worth 1.9% here, under the bar, and no other kernel calls a small function it does not inline from a hot loop with
 constants to keep.
+
+## What separates the outside programs from gcc: the stack
+
+Counted over the 18 outside programs, blitz `-O1` against `gcc -O2` 14.2: `x1.39` the instructions, `x1.59` the loads, `x1.45` the
+stores. By kind, for every 1000 instructions gcc runs (mean of the 18):
+
+| | blitz | gcc |
+|---|---|---|
+| loads from the stack | 150 | 40 |
+| other loads | 190 | 153 |
+| stores to the stack | 61 | 18 |
+| other stores | 65 | 56 |
+| push, pop, call, ret | 36 | 25 |
+
+So the stack accesses are about 150 of the 390 instructions blitz runs more. Most in `lz4` (547 loads against 69), `zstd`
+(318, 118), `monocypher` (297, 118), `zlib` (187, 14) and `quickjs` (174, 25). `tweetnacl` alone has fewer than gcc.
+The kinds are estimates: samples of `instructions:u`, each spread over its basic block. The totals are counted. "The stack" is any
+`[rsp...]`, so arrays and structs in the frame are in it with the spills. **What it costs in cycles is not known**:
+`lz4` runs `x2.06` the instructions in `x1.22` the cycles. Program: `~/.cache/blitz-perf/ablate/stack_traffic.py`.
+
+**No single optimization of gcc's explains the gap.** Six programs (bzip2, cjson, coremark, kissfft, lodepng, lz4), gcc
+with one thing changed at a time, cycles in geomean: no inlining +8.6%, no jump threading +5.9% (`coremark` +37.5%), no loop header copying
++5.5%, no builtins +4.7%, no if-conversion +4.5%, no strict aliasing +3.5% (`kissfft` +12.2%), no partial redundancy elimination +0.2%, no
+vectorizer -0.1%. `-fwrapv`, signed overflow defined as in blitz, +0.5%. `-funroll-loops` made it 2.1% slower. blitz has a form of
+each of the large ones but strict aliasing. All 522 builds are in `~/.cache/blitz-perf/ablate`, and `time.py` there times the other 12.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 

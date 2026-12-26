@@ -11,7 +11,11 @@ wrong.
 
 ## Next, in this order
 
-1. **`quickjs`, `x1.61` of gcc**, the slowest of the outside programs. *First*: profile both builds and compare the hot opcodes of its
+1. **Values kept on the stack: 3.7 times gcc's loads from it and 3.4 times its stores**, over the 18 outside programs
+   ([measured](MEASURED.md#what-separates-the-outside-programs-from-gcc-the-stack)). *First*: in the hottest function of `lz4`, `quickjs`, `zlib`
+   and `monocypher`, sort the stack accesses by cause: a value spilled that gcc keeps, one reloaded more than once, an
+   array or struct that never left memory. Then price the largest cause by hand before changing the allocator.
+2. **`quickjs`, `x1.61` of gcc**, the slowest of the outside programs. *First*: profile both builds and compare the hot opcodes of its
    interpreter loop side by side, as was done for Lua.
 
 ## Where it stands
