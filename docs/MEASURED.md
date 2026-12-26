@@ -44,6 +44,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
+- [The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`](#the-inliner-stopped-at-100-calls-12-on-monocypher-4-on-quickjs)
 - [A vector loop of one round is straight code: 19% on `minimp3`](#a-vector-loop-of-one-round-is-straight-code-19-on-minimp3)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
@@ -4319,6 +4320,20 @@ transform, the two calls took 1019M cycles and gcc's one 808M. Together with the
 
 What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
 said something else.
+
+## The inliner stopped at 100 calls: 12% on `monocypher`, 4% on `quickjs`
+
+`blake2b_compress` in `monocypher` rotates 384 times through `rotr64(x, n)`, `(x >> n) ^ (x << (64 - n))`. Of those, 284 were calls and 100 were
+two shifts and an `xor`; the function was 4202 instructions to gcc's 1532. Two causes:
+
+- The inliner took at most 100 calls into one function, whatever their size. The limit is now on nodes added, `max_inline_nodes * 100`: 100 callees
+  of the largest size as before, and more of the smaller ones.
+- `funnel_shift` read `|` only. The two halves share no bit, so `^` and `+` are the same value. This holds for constant counts. With counts
+  masked at run time, a count of 0 makes `x ^ x`, so `rotate_of_shifts` still takes `|` alone.
+
+By hand in the C: `|` for `^` alone `x1.318` to `x1.288`, and with every call expanded `x1.166`. Built: `monocypher` -12.3% (`x1.158`), `quickjs` -4.4%
+(`x1.491`), `sqlite` +0.3%, and the code of the other 15 is unchanged. Compile time in instructions: `monocypher` -74%, `quickjs` +9%, `sqlite` +3%. Code size:
+`monocypher` -11%, the other two +0.4% at most.
 
 ## A vector loop of one round is straight code: 19% on `minimp3`
 

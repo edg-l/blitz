@@ -623,7 +623,8 @@ fn shift_imm(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     equal
 }
 
-/// `Or(Shl(x, k), Shr(y, w - k))` on `w`-bit operands -> one funnel shift:
+/// `Or(Shl(x, k), Shr(y, w - k))` on `w`-bit operands -> one funnel shift. `Xor` and `Add` of the
+/// two are the same value, since no bit is set in both. The funnel shift is
 /// `Proj0(X86RolImm(k)(x))` where `x` and `y` are the same value, and
 /// `Proj0(X86ShldImm(k)(x, y))` where they differ.
 ///
@@ -638,7 +639,7 @@ fn shift_imm(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
 /// them.
 fn funnel_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     /// The two shifted values and the left shift amount, read off one operand
-    /// class pair of an `Or` taken in the order (shifted left, shifted right).
+    /// class pair taken in the order (shifted left, shifted right).
     fn funnel_parts(
         egraph: &EGraph,
         shl_class: ClassId,
@@ -681,7 +682,8 @@ fn funnel_shift(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     }
 
     let mut equal = Equivalents::new();
-    if snap.op != Op::Pure(PureOp::Or) || snap.children.len() != 2 {
+    let joins = matches!(snap.op, Op::Pure(PureOp::Or | PureOp::Xor | PureOp::Add));
+    if !joins || snap.children.len() != 2 {
         return equal;
     }
     let Some(ty) = infer_class_type(egraph, snap.class_id) else {

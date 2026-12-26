@@ -11,11 +11,11 @@ wrong.
 
 ## Next, in this order
 
-1. **The numeric programs: `monocypher` `x1.32`, `tweetnacl` `x1.30` of gcc.** Their loops compute more addresses (`lea` +163 and
-   +203 for every 1000 instructions of gcc's), and `tweetnacl` loads more (+95)
-   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: the hot loops of `monocypher`
-   (`fe_mul` and what calls it) beside gcc's.
-2. **`quickjs`, `x1.56` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
+1. **The numeric programs: `tweetnacl`, `x1.30` of gcc, then what is left of `monocypher`, `x1.16`.** `tweetnacl` computes more addresses
+   (`lea` +203 for every 1000 instructions of gcc's) and loads more (+95)
+   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: its hot loops beside gcc's.
+   In `monocypher`, `fe_mul` is 712 instructions to gcc's 559, and 142 of the difference are `mov`.
+2. **`quickjs`, `x1.49` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
    profile both builds and compare the hot opcodes of its interpreter loop side by side, as was done for Lua, and price the spills by hand
    before changing which values are spilled.
 
@@ -34,7 +34,7 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.16` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.14` its cycles (item 7).
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
@@ -142,7 +142,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours: `x1.16` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
+7. **Programs that are not ours: `x1.14` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
   (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`; builds against each other with `tests/compare_outside.py`). The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
   - `quickjs`, `x1.56`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the

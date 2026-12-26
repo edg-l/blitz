@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compile::CompileOptions;
 use crate::compile::dead_arms::remove_dead_arms;
+use crate::egraph::EGraph;
 use crate::ir::function::{Function, Inlining, Linkage};
 
 use callgraph::{CallFacts, addresses_taken, build_call_graph, should_inline, topological_order};
@@ -17,6 +18,10 @@ use direct::{agrees, name_callees};
 use transform::{inline_call_site, inline_tail_call};
 
 use crate::compile::tail_call::is_must_tail;
+
+/// How many callees of the largest size, `max_inline_nodes`, one function may take in. Smaller ones
+/// count by their nodes, so that a helper of a few instructions is inlined at every call.
+const MAX_FULL_SIZE_CALLEES: usize = 100;
 
 /// Inline function calls across a module, then eliminate dead functions.
 ///
@@ -50,9 +55,9 @@ pub fn inline_module(
             continue; // external, not defined
         };
 
-        // The most calls inlined in one function that did not ask for it.
-        let max_rescans = opts.max_inline_nodes * 2;
-        let mut rescan = 0;
+        // The nodes that inlining may still add to this function. What asked to be inlined is
+        // not counted.
+        let mut budget = opts.max_inline_nodes * MAX_FULL_SIZE_CALLEES;
 
         loop {
             // What was inlined last may be handed the function it is to call.
@@ -82,9 +87,7 @@ pub fn inline_module(
                         }
                         let caller_count = facts.caller_count(&callee.name);
                         let wanted = callee.inlining == Inlining::Always;
-                        if (wanted || rescan < max_rescans)
-                            && should_inline(callee, caller_count, opts)
-                        {
+                        if (wanted || budget > 0) && should_inline(callee, caller_count, opts) {
                             found = Some((block_idx, op_idx, callee_idx));
                             break;
                         }
@@ -99,8 +102,12 @@ pub fn inline_module(
                 break; // no more inlining opportunities
             };
 
-            rescan += usize::from(functions[callee_idx].inlining != Inlining::Always);
             let callee_clone = functions[callee_idx].clone();
+            if callee_clone.inlining != Inlining::Always {
+                let nodes = callee_clone.egraph.as_ref().map_or(0, EGraph::node_count);
+                // The only call to a function moves its code and adds none, whatever its size.
+                budget = budget.saturating_sub(nodes.clamp(1, opts.max_inline_nodes));
+            }
             let caller = &mut functions[caller_idx];
             // The tail calls of the callee then are the caller's, and stay ones.
             if is_must_tail(&caller.blocks[block_idx].ops[op_idx]) {

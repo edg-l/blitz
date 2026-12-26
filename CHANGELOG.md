@@ -12,6 +12,7 @@
 - A total kept behind a pointer, and an element made from the one before it, stay in a register through the loop.
 - A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A small struct passed or copied by value stays in registers while its members are read and written: 2.8% fewer cycles over 18 programs, 27% in qbe.
+- A small helper is inlined at every call, however many a function has, and a rotate written with `^` or `+` is one instruction: 12% fewer cycles in monocypher, 4% in quickjs.
 - A loop over as many elements as a vector has is straight code, and a local array that several of them fill stays in a register: 19% fewer cycles in minimp3.
 - `sin` and `cos` of one angle are one call of the C library's `sincos` (`BLITZ_PASSES=-sincos`): 17% fewer cycles in kissfft.
 - A copy of a scalar float between registers is `movaps`, which does not wait for the old value of its destination: 5% fewer cycles in minimp3.

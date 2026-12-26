@@ -612,6 +612,8 @@ idiom/byte_fill.c	O0	160	664	43	50	24	27
 idiom/byte_fill.c	O1	82	397	0	0	6	2
 idiom/negated_equality_beside_below.c	O0	193	849	43	66	32	25
 idiom/negated_equality_beside_below.c	O1	72	279	1	1	22	6
+idiom/rotate_xor_add.c	O0	164	694	39	45	40	37
+idiom/rotate_xor_add.c	O1	44	179	0	0	19	4
 inline/chain_three_deep.c	O0	84	363	21	24	11	11
 inline/chain_three_deep.c	O1	2	3	0	0	0	0
 inline/constfold_chain_block_param.c	O0	32	132	8	9	6	6
@@ -680,6 +682,8 @@ inline/inline_with_args.c	O0	20	89	6	6	2	2
 inline/inline_with_args.c	O1	2	6	0	0	0	0
 inline/inline_with_loop.c	O0	72	302	19	23	8	9
 inline/inline_with_loop.c	O1	8	24	0	0	0	0
+inline/many_small_calls.c	O0	1140	6519	235	336	333	333
+inline/many_small_calls.c	O1	332	1333	0	0	4	3
 inline/noinline_respected.c	O0	18	79	5	5	2	2
 inline/noinline_respected.c	O1	5	15	0	0	1	0
 inline/single_caller_eliminated.c	O0	18	79	5	5	2	2
