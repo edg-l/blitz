@@ -31,7 +31,7 @@ if [ "$1" = "--one" ]; then
     trap 'rm -rf "$dir"' EXIT
     name="${2#"$ROOT"/}"
     # At fixed addresses, which gdb reads before the program is loaded.
-    if ! "$CC" -w -g -O0 -no-pie "$2" -o "$dir/cc" 2> /dev/null; then
+    if ! "$CC" -w -g -O0 -no-pie "$2" -o "$dir/cc" -lm 2> /dev/null; then
         echo "skip $name: $CC does not compile it"
         exit 0
     fi

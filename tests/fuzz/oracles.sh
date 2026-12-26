@@ -47,7 +47,7 @@ check_program() {
     # that is how two nonterminating programs were chased as miscompiles.
     wantc=""
     if command -v "$CC" > /dev/null 2>&1 \
-        && "$CC" -w -O0 -ffp-contract=off -x c "$_src" -o "$WORK/ref" 2>/dev/null; then
+        && "$CC" -w -O0 -ffp-contract=off -x c "$_src" -o "$WORK/ref" -lm 2>/dev/null; then
         # `|| refst=$?` rather than a bare assignment: `set -e` is on and the
         # program under test may legitimately exit nonzero.
         refst=0

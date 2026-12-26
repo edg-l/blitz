@@ -4,7 +4,7 @@
 
 ### Breaking
 
-- `CompileOptions` has the new fields `enable_linear_loop` and `enable_slot_registers`.
+- `CompileOptions` has the new fields `enable_linear_loop`, `enable_slot_registers` and `enable_sincos`.
 
 ### Changed
 
@@ -12,6 +12,9 @@
 - A total kept behind a pointer, and an element made from the one before it, stay in a register through the loop.
 - A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A small struct passed or copied by value stays in registers while its members are read and written: 2.8% fewer cycles over 18 programs, 27% in qbe.
+- `sin` and `cos` of one angle are one call of the C library's `sincos` (`BLITZ_PASSES=-sincos`): 17% fewer cycles in kissfft.
+- A copy of a scalar float between registers is `movaps`, which does not wait for the old value of its destination: 5% fewer cycles in minimp3.
+- tinyc links the mathematics library where a program calls it.
 - A variable that has no register stays in one stack slot across the joins of a loop.
 - A masked value compared with zero is one `test`, also of a byte that was widened first.
 - A state machine whose state is read behind several ways out of its loop gets a copy of the loop per state.

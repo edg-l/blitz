@@ -179,6 +179,10 @@ pub struct CompileOptions {
     /// and `strlen` of a constant into its length;
     /// see `compile::memory_calls`.
     pub enable_memory_calls: bool,
+    /// Call the C library's `sincos` once instead of `sin` and `cos` of one angle
+    /// (`compile::sincos`). A program without a C library that gets `sin` and `cos` from elsewhere
+    /// has to turn this off or to have a `sincos` too.
+    pub enable_sincos: bool,
     /// Give the values that are spilled to the frame a slot in common where they are not
     /// needed at once (`compile::slot_sharing`).
     pub enable_slot_sharing: bool,
@@ -247,6 +251,7 @@ const PASSES: &[(&str, PassSwitch)] = &[
     ("sccp", |o| &mut o.enable_sccp),
     ("inlining", |o| &mut o.enable_inlining),
     ("memory-calls", |o| &mut o.enable_memory_calls),
+    ("sincos", |o| &mut o.enable_sincos),
     ("slot-sharing", |o| &mut o.enable_slot_sharing),
     ("slot-registers", |o| &mut o.enable_slot_registers),
     ("tail-calls", |o| &mut o.enable_tail_calls),
@@ -384,6 +389,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: false,
             enable_memory_calls: false,
+            enable_sincos: false,
             enable_slot_sharing: false,
             enable_slot_registers: false,
             enable_tail_loop: false,
@@ -440,6 +446,7 @@ impl CompileOptions {
             whole_program: false,
             enable_tail_calls: true,
             enable_memory_calls: true,
+            enable_sincos: true,
             enable_slot_sharing: true,
             enable_slot_registers: true,
             enable_tail_loop: true,

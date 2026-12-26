@@ -5,8 +5,8 @@ use crate::ir::function::Function;
 use crate::{inline, trace, verify};
 
 use super::{
-    CompileError, CompileOptions, check_abi, compile, dce, memory_calls, tail_cycle, tail_loop,
-    target,
+    CompileError, CompileOptions, check_abi, compile, dce, memory_calls, sincos, tail_cycle,
+    tail_loop, target,
 };
 
 /// Verify every function in the module at a module-level pass boundary.
@@ -59,6 +59,11 @@ pub(super) fn run_module_passes(
     if opts.enable_memory_calls && opts.enable_inlining {
         memory_calls::expand_memory_calls(functions, rodata);
         verify_all("memory-calls", functions);
+    }
+    // After inlining, which can bring the two calls together.
+    if opts.enable_sincos {
+        sincos::join_sin_and_cos(functions);
+        verify_all("sincos", functions);
     }
 
     // DCE1: remove unreachable blocks created by inlining. Unconditional, for

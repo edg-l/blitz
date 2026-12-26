@@ -136,7 +136,7 @@ def main():
 
     src = str(reduced)
     ref = work / "ref"
-    subprocess.run([cc, "-w", "-O0", src, "-o", ref], check=True)
+    subprocess.run([cc, "-w", "-O0", src, "-o", ref, "-lm"], check=True)
     answer = run([str(ref)])
     cures = curing_switches(src, level, (answer.returncode, answer.stdout), work)
     print(f"right with one pass switched: {' '.join(cures) or 'none'}")

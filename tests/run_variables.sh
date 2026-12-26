@@ -34,7 +34,7 @@ if [ "$1" = "--one" ]; then
         at=0x400000
         [ $init = zero ] || at=0x10000000
         if ! "$CC" -w -g -O0 -no-pie -Wl,-Ttext-segment=$at \
-            -ftrivial-auto-var-init=$init "$2" -o "$dir/$init" 2> /dev/null; then
+            -ftrivial-auto-var-init=$init "$2" -o "$dir/$init" -lm 2> /dev/null; then
             echo "skip $name: $CC does not compile it"
             exit 0
         fi

@@ -29,6 +29,8 @@ when a loop is slower than its instructions explain, and add to it.
 - Two copies cost nothing apart and 17% together, where the second is one more than the loop's groups hold: [An index costs no instruction: 15% on `histogram`, 7% on three others](#an-index-costs-no-instruction-15-on-histogram-7-on-three-others)
 - A run of compares over 4096 repeating cases was predicted perfectly and one jump through a table was not: 6.6 or
   23.5 cycles a round: [Jump tables](#jump-tables-and-what-a-switch-shares-36-on-lua)
+- `movss` between two registers is no copy to the processor: it keeps the upper lanes, so it waits for the last write of its
+  destination: [A float copy that waits for its destination](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
 - A register copy costs no unit and no latency, only its place among the instructions: [A two-address cost model](#a-two-address-cost-model)
 
 **Finding bugs**
@@ -41,6 +43,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
+- [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
 - [Registers left over after allocation: 2.2% over the outside programs, 7% in zlib and zstd](#registers-left-over-after-allocation-22-over-the-outside-programs-7-in-zlib-and-zstd)
 - [Loops that clear or copy as `memset` and `memmove`: worth nothing on average](#loops-that-clear-or-copy-as-memset-and-memmove-worth-nothing-on-average)
 - [A masked value compared with zero is one `test`: 1.5% on `sqlite`, and 7% lost on `hash_mix`](#a-masked-value-compared-with-zero-is-one-test-15-on-sqlite-and-7-lost-on-hash_mix)
@@ -4301,6 +4304,20 @@ about 44 more than gcc's remain. What blitz runs beyond gcc, for every 1000 inst
 An instruction with a memory operand counts as a load or store, so part of the `cmp` row is gcc's comparing with memory directly. The largest
 row is the cheapest: pointing readers past the copies was worth 0.3%. The totals differ a little from those of `stack_traffic.py`, which counts
 the operands and not the instructions.
+
+## A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`
+
+**`movss xmm6, xmm10` waits for whatever wrote `xmm6` last**, since it replaces the low lane and keeps the others. So does `movsd`. The copy in front of
+a two-address `addss` or `mulsd` was one of these, and tied the value to the last use of a register it has nothing to do with. `movaps` copies the whole
+register, waits for nothing, and is a byte shorter. With it `minimp3` runs the same number of instructions in 5.0% fewer cycles. The two forms are gone
+from `MachInst`.
+
+**`sin(x)` and `cos(x)` are one `sincos(x)`** (`compile::sincos`), as gcc has it. In `kissfft`, which computes its table of angles anew for every
+transform, the two calls took 1019M cycles and gcc's one 808M. Together with the copies, `kissfft` takes 16.6% fewer cycles: `x1.38` of gcc to
+`x1.15`. How much of that is the copies was not measured. None of the other 16 programs is changed by more than noise. Over the 18, -1.2%, and `x1.172` of gcc.
+
+What `kissfft` was thought to lack was C's rule that a store of a `float` changes no pointer, since `-fno-strict-aliasing` costs gcc 12% there. The profile
+said something else.
 
 ## Loops that clear or copy as `memset` and `memmove`: worth nothing on average
 

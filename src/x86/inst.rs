@@ -757,10 +757,6 @@ pub enum MachInst {
     },
 
     // ── SSE FP ────────────────────────────────────────────────────────────────
-    MovsdRR {
-        dst: Operand,
-        src: Operand,
-    },
     MovsdRM {
         dst: Operand,
         addr: Addr,
@@ -897,10 +893,6 @@ pub enum MachInst {
     },
     MovdquMR {
         addr: Addr,
-        src: Operand,
-    },
-    MovssRR {
-        dst: Operand,
         src: Operand,
     },
     MovssRM {
@@ -1248,7 +1240,6 @@ impl MachInst {
             MachInst::MovzxWR { dst, .. } => collect(&[dst]),
             MachInst::MovsxWR { dst, .. } => collect(&[dst]),
             MachInst::MovsxDR { dst, .. } => collect(&[dst]),
-            MachInst::MovsdRR { dst, .. } => collect(&[dst]),
             MachInst::MovdquRR { dst, .. } => collect(&[dst]),
             MachInst::MovapsRR { dst, .. } => collect(&[dst]),
             MachInst::PxorRR { dst, .. } => collect(&[dst]),
@@ -1271,7 +1262,6 @@ impl MachInst {
             | MachInst::MovdToXmm { dst, .. }
             | MachInst::MovdFromXmm { dst, .. }
             | MachInst::MovdquConst { dst, .. } => collect(&[dst]),
-            MachInst::MovssRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtsdRR { dst, .. } => collect(&[dst]),
             MachInst::SqrtssRR { dst, .. } => collect(&[dst]),
             MachInst::Cvttsd2siRR { dst, .. } => collect(&[dst]),
@@ -1435,7 +1425,6 @@ impl MachInst {
             MachInst::MovzxWR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovsxWR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovsxDR { dst: _, src, .. } => collect(&[src]),
-            MachInst::MovsdRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovdquRR { dst: _, src, .. } => collect(&[src]),
             MachInst::MovapsRR { dst: _, src } => collect(&[src]),
             MachInst::PxorRR { dst, src } => collect(&[dst, src]),
@@ -1461,7 +1450,6 @@ impl MachInst {
             | MachInst::MovdToXmm { src, .. }
             | MachInst::MovdFromXmm { src, .. } => collect(&[src]),
             MachInst::MovdquConst { .. } => Vec::new(),
-            MachInst::MovssRR { dst: _, src, .. } => collect(&[src]),
             MachInst::SqrtsdRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::SqrtssRR { dst, src, .. } => collect(&[dst, src]),
             MachInst::Cvttsd2siRR { dst: _, src, .. } => collect(&[src]),

@@ -637,7 +637,6 @@ impl Encoder {
             MachInst::MovdquConst { dst, bits } => {
                 self.encode_movdqu_rip(reg(dst), &crate::x86::inst::vconst_symbol(*bits))
             }
-            MachInst::MovsdRR { dst, src } => self.encode_movsd_rr(reg(dst), reg(src)),
             MachInst::MovsdRM { dst, addr } => self.encode_movsd_rm(reg(dst), addr),
             MachInst::FloatRM {
                 op,
@@ -646,7 +645,6 @@ impl Encoder {
                 addr,
             } => self.encode_float_rm(*op, *double, reg(dst), addr),
             MachInst::MovsdMR { addr, src } => self.encode_movsd_mr(addr, reg(src)),
-            MachInst::MovssRR { dst, src } => self.encode_movss_rr(reg(dst), reg(src)),
             MachInst::MovssRM { dst, addr } => self.encode_movss_rm(reg(dst), addr),
             MachInst::MovssMR { addr, src } => self.encode_movss_mr(addr, reg(src)),
             MachInst::AddsdRR { dst, src } => self.encode_addsd_rr(reg(dst), reg(src)),

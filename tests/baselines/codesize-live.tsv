@@ -30,9 +30,9 @@ early_exit.c	O0	422	2101	122	145	72	76
 early_exit.c	O1	131	586	0	0	17	0
 edit_distance.c	O0	570	2895	153	192	100	105
 edit_distance.c	O1	161	649	1	1	33	5
-float_convert.c	O0	236	1140	63	74	44	46
+float_convert.c	O0	236	1136	63	74	44	46
 float_convert.c	O1	60	262	0	0	12	0
-float_reduce.c	O0	426	2134	119	143	70	75
+float_reduce.c	O0	426	2129	119	143	70	75
 float_reduce.c	O1	169	856	0	0	19	0
 funnel_mix.c	O0	418	2090	117	144	81	85
 funnel_mix.c	O1	123	536	0	0	23	2
@@ -42,7 +42,7 @@ hash_mix.c	O0	422	2199	125	152	71	75
 hash_mix.c	O1	139	671	0	0	24	1
 hash_table.c	O0	421	1987	112	131	75	80
 hash_table.c	O1	113	543	3	2	14	4
-heat_grid.c	O0	502	2469	121	167	100	103
+heat_grid.c	O0	502	2464	121	167	100	103
 heat_grid.c	O1	237	1133	0	0	21	0
 histogram.c	O0	698	3612	209	245	106	114
 histogram.c	O1	281	1372	0	0	43	1
@@ -58,8 +58,8 @@ mixed_width.c	O0	507	2686	153	178	80	85
 mixed_width.c	O1	174	810	0	0	21	2
 nested_carried.c	O0	415	1961	110	139	79	84
 nested_carried.c	O1	133	581	0	0	11	0
-particles.c	O0	530	2729	140	170	92	95
-particles.c	O1	174	713	1	1	30	2
+particles.c	O0	530	2723	140	170	92	95
+particles.c	O1	174	710	1	1	30	2
 pointer_chase.c	O0	285	1272	75	90	55	58
 pointer_chase.c	O1	115	562	0	0	20	0
 queens.c	O0	267	1080	60	86	65	65

@@ -115,13 +115,7 @@ impl Library<'_> {
             _ => return None,
         };
         if let [result] = results.as_slice() {
-            let class = egraph.class(result.class());
-            let mut ops = class.nodes.iter().map(|node| &node.op);
-            let placeholder = ops.find(|op| op.is_call_result()).cloned();
-            let placeholder =
-                placeholder.expect("the class of a call's result holds its placeholder");
-            egraph.merge(result.class(), returned);
-            egraph.remove_result_placeholder(&placeholder);
+            replace_call_result(egraph, result.class(), returned);
             egraph.rebuild();
         }
         Some(steps)
@@ -149,6 +143,16 @@ impl Library<'_> {
         let rest = bytes.get(usize::try_from(offset).ok()?..)?;
         rest.iter().position(|&byte| byte == 0).map(|n| n as i64)
     }
+}
+
+/// Makes `value` what the class `result` of a call that is taken away stands for.
+pub(super) fn replace_call_result(egraph: &mut EGraph, result: ClassId, value: ClassId) {
+    let class = egraph.class(result);
+    let mut ops = class.nodes.iter().map(|node| &node.op);
+    let placeholder = ops.find(|op| op.is_call_result()).cloned();
+    let placeholder = placeholder.expect("the class of a call's result holds its placeholder");
+    egraph.merge(result, value);
+    egraph.remove_result_placeholder(&placeholder);
 }
 
 /// The number of bytes that `size` is, if it is known and small.
@@ -236,7 +240,7 @@ fn pieces(size: i64, widest: i64) -> Vec<(i64, Type)> {
     pieces
 }
 
-fn offset_from(egraph: &mut EGraph, base: ClassId, offset: i64) -> EffOperand {
+pub(super) fn offset_from(egraph: &mut EGraph, base: ClassId, offset: i64) -> EffOperand {
     if offset == 0 {
         return EffOperand::Class(base);
     }

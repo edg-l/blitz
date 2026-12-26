@@ -21,6 +21,16 @@ use tinyc::Options;
 use tinyc::error::TinyErr;
 use tinyc::link::Output;
 
+#[link(name = "m")]
+unsafe extern "C" {
+    fn sincos(angle: f64, sin: *mut f64, cos: *mut f64);
+}
+
+/// Has the mathematics library loaded with this process, where a program run from memory finds
+/// its functions.
+#[used]
+static MATHEMATICS: unsafe extern "C" fn(f64, *mut f64, *mut f64) = sincos;
+
 enum Mode {
     Compile,
     CompileOnly,

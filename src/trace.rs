@@ -72,7 +72,7 @@ const CATEGORIES: [&str; 27] = [
 
 /// Every transform `BLITZ_DEBUG=fired` counts. A fixed list, so that one that
 /// never ran is reported as zero.
-pub const TRANSFORMS: [&str; 98] = [
+pub const TRANSFORMS: [&str; 99] = [
     "const-mul",
     "tail-loop",
     "tail-cycle",
@@ -96,6 +96,7 @@ pub const TRANSFORMS: [&str; 98] = [
     "linear-loop",
     "reassociate",
     "memory-calls",
+    "sincos",
     "dead-arms",
     "licm",
     "carry",
@@ -555,14 +556,6 @@ pub fn classify_copies(
                 dst: Operand::Reg(d),
                 src: Operand::Reg(s),
                 ..
-            }
-            | MachInst::MovsdRR {
-                dst: Operand::Reg(d),
-                src: Operand::Reg(s),
-            }
-            | MachInst::MovssRR {
-                dst: Operand::Reg(d),
-                src: Operand::Reg(s),
             }
             | MachInst::MovapsRR {
                 dst: Operand::Reg(d),

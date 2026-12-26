@@ -11,10 +11,13 @@ wrong.
 
 ## Next, in this order
 
-1. **The four numeric programs: `minimp3` `x1.47`, `kissfft` `x1.38`, `monocypher` `x1.33`, `tweetnacl` `x1.30` of gcc.** Their loops compute more
-   addresses (`lea` +53 to +203 for every 1000 instructions of gcc's) and `kissfft` and `tweetnacl` load more (+232, +95)
-   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: the hot loop of `kissfft` beside gcc's:
-   which loads repeat, and which of them need C's rule that a `float` store changes no pointer (`-fno-strict-aliasing` costs gcc 12% there).
+1. **The numeric programs: `minimp3` `x1.39`, `tweetnacl` `x1.35`, `monocypher` `x1.32` of gcc.** Their loops compute more addresses (`lea` +103 to
+   +203 for every 1000 instructions of gcc's), and `tweetnacl` loads more (+95)
+   ([measured](MEASURED.md#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)). *First*: `mp3d_synth`, half of `minimp3`'s cycles.
+   It adds up `a[4]` and `b[4]` in eight loops of four rounds. Each becomes a vector loop of exactly one round that stays a loop, so both arrays go
+   through the stack between the eight, and each checks at run time that they do not overlap the input, though nothing else can reach them. gcc
+   has straight code and two registers. A vector loop of one round has to become straight code before the last forwarding, and
+   `escape::private_slots` has to answer the overlap check. Price it by hand first.
 2. **`quickjs`, `x1.56` of gcc**, the slowest of the outside programs, and with the most stores to the stack (96 against 20). *First*:
    profile both builds and compare the hot opcodes of its interpreter loop side by side, as was done for Lua, and price the spills by hand
    before changing which values are spilled.
@@ -34,7 +37,7 @@ wrong.
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.18` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.17` its cycles (item 7).
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
@@ -142,12 +145,12 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   (`docs/MEASURED.md`, "One block of 1000 statements"). What is left is five colourings a round where the first does
   not fit. *First*: count how often the four that undo coalescing fit where the first did not.
 
-7. **Programs that are not ours: `x1.18` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
+7. **Programs that are not ours: `x1.17` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
   (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`). The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
   - `quickjs`, `x1.56`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
     frame is worth 3% there, for a reason not found.
-  - `kissfft`, `x1.38`: gcc joins `sin` and `cos` of one angle.
+  - `kissfft`, `x1.15`: its loops load each `float` again for every product, and `sin` and `cos` in different blocks stay two calls.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
   - Whether `inline` in the source should raise the inliner's limit, which it does not.

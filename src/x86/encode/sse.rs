@@ -140,10 +140,6 @@ impl Encoder {
         self.emit_sse_memory(SseCode::new(prefix, opcode), src, addr);
     }
 
-    pub fn encode_movsd_rr(&mut self, dst: Reg, src: Reg) {
-        self.encode_sse_rr(0xF2, 0x10, dst, src);
-    }
-
     pub fn encode_movsd_rm(&mut self, dst: Reg, addr: &Addr) {
         self.encode_sse_rm(0xF2, 0x10, dst, addr);
     }
@@ -369,10 +365,6 @@ impl Encoder {
             ..SseCode::new(0x66, 0xEF).after(dst)
         };
         self.emit_sse_registers(code, dst.hw_enc(), src.hw_enc());
-    }
-
-    pub fn encode_movss_rr(&mut self, dst: Reg, src: Reg) {
-        self.encode_sse_rr(0xF3, 0x10, dst, src);
     }
 
     pub fn encode_movss_rm(&mut self, dst: Reg, addr: &Addr) {

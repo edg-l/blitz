@@ -33,6 +33,8 @@ pub fn link(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Result
         for obj in obj_paths {
             cmd.arg(obj);
         }
+        // The mathematics library, where the program calls any of it.
+        cmd.args(["--as-needed", "-lm", "--no-as-needed"]);
         cmd.arg("-lc").args(find_libgcc());
         cmd.arg(&crt.crtn).arg("-o").arg(output_path);
 
@@ -64,6 +66,7 @@ fn link_with_cc(obj_paths: &[PathBuf], output_path: &Path, output: Output) -> Re
     for obj in obj_paths {
         cmd.arg(obj);
     }
+    cmd.args(["-Wl,--as-needed", "-lm"]);
     cmd.arg("-o").arg(output_path);
 
     let status = cmd.status().map_err(|e| format!("cannot run cc: {e}"))?;

@@ -246,14 +246,6 @@ fn avoidable_copy(
     | MachInst::MovapsRR {
         dst: Operand::Reg(dst),
         src: Operand::Reg(src),
-    }
-    | MachInst::MovsdRR {
-        dst: Operand::Reg(dst),
-        src: Operand::Reg(src),
-    }
-    | MachInst::MovssRR {
-        dst: Operand::Reg(dst),
-        src: Operand::Reg(src),
     }) = &insts[i]
     else {
         return None;

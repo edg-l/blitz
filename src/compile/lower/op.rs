@@ -135,8 +135,6 @@ impl PlacedOp<'_> {
     #[expect(clippy::too_many_lines, reason = "an exhaustive table, one arm per op")]
     fn mach(&self, op: &MachOp) -> Lowered {
         let size = self.size;
-        let double = |dst, src| MachInst::MovsdRR { dst, src };
-        let single = |dst, src| MachInst::MovssRR { dst, src };
         match op {
             MachOp::X86Add => self.alu(|dst, src| MachInst::AddRR { size, dst, src }),
             MachOp::X86Sub => self.alu(|dst, src| MachInst::SubRR { size, dst, src }),
@@ -280,14 +278,14 @@ impl PlacedOp<'_> {
             MachOp::X86Sse(sse) if self.is_ymm => self.ymm(sse),
             MachOp::X86Sse(sse) => self.sse(sse),
 
-            MachOp::X86Addsd => self.float(double, |dst, src| MachInst::AddsdRR { dst, src }),
-            MachOp::X86Subsd => self.float(double, |dst, src| MachInst::SubsdRR { dst, src }),
-            MachOp::X86Mulsd => self.float(double, |dst, src| MachInst::MulsdRR { dst, src }),
-            MachOp::X86Divsd => self.float(double, |dst, src| MachInst::DivsdRR { dst, src }),
-            MachOp::X86Addss => self.float(single, |dst, src| MachInst::AddssRR { dst, src }),
-            MachOp::X86Subss => self.float(single, |dst, src| MachInst::SubssRR { dst, src }),
-            MachOp::X86Mulss => self.float(single, |dst, src| MachInst::MulssRR { dst, src }),
-            MachOp::X86Divss => self.float(single, |dst, src| MachInst::DivssRR { dst, src }),
+            MachOp::X86Addsd => self.float(|dst, src| MachInst::AddsdRR { dst, src }),
+            MachOp::X86Subsd => self.float(|dst, src| MachInst::SubsdRR { dst, src }),
+            MachOp::X86Mulsd => self.float(|dst, src| MachInst::MulsdRR { dst, src }),
+            MachOp::X86Divsd => self.float(|dst, src| MachInst::DivsdRR { dst, src }),
+            MachOp::X86Addss => self.float(|dst, src| MachInst::AddssRR { dst, src }),
+            MachOp::X86Subss => self.float(|dst, src| MachInst::SubssRR { dst, src }),
+            MachOp::X86Mulss => self.float(|dst, src| MachInst::MulssRR { dst, src }),
+            MachOp::X86Divss => self.float(|dst, src| MachInst::DivssRR { dst, src }),
 
             MachOp::X86Sqrtsd => self.merging(|dst, src| MachInst::SqrtsdRR { dst, src }),
             MachOp::X86Sqrtss => self.merging(|dst, src| MachInst::SqrtssRR { dst, src }),
@@ -598,26 +596,22 @@ impl PlacedOp<'_> {
             (true, false) => vec![MachInst::MovqFromXmm { dst, src }],
             _ if to_reg == from_reg => Vec::new(),
             (false, false) => vec![mov(self.size, to_reg, from_reg)],
-            (true, true) => vec![MachInst::MovsdRR { dst, src }],
+            (true, true) => vec![movaps(to_reg, from_reg)],
         })
     }
 
-    /// A two-address scalar float op. `copy` moves operand 0 into place.
+    /// A two-address scalar float op, behind a copy of operand 0 into place where it needs one.
     ///
     /// None of them trades its operands (`Op::swapped_two_address_src`), so the
     /// result can never be in operand 1's register.
-    fn float(
-        &self,
-        copy: impl FnOnce(Operand, Operand) -> MachInst,
-        make: impl FnOnce(Operand, Operand) -> MachInst,
-    ) -> Lowered {
+    fn float(&self, make: impl FnOnce(Operand, Operand) -> MachInst) -> Lowered {
         let (dst, a, b) = (self.dst()?, self.src(0)?, self.src(1)?);
         let mut insts = Vec::new();
         if dst != a {
             if dst == b {
                 return Err(clobbers_operand_1(b));
             }
-            insts.push(copy(Operand::Reg(dst), Operand::Reg(a)));
+            insts.push(movaps(dst, a));
         }
         insts.push(make(Operand::Reg(dst), Operand::Reg(b)));
         Ok(insts)

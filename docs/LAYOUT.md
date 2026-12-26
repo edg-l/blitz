@@ -198,6 +198,7 @@ Source (C via tinyc)
   - `edge_copies.rs` -- What each block parameter needs from the edge into it (a register copy, a slot store, nothing), and the order of the copies
   - `jumps.rs` -- After layout: jumps threaded through empty blocks, returns duplicated over jumps to them, jumps to the next instruction removed
   - `target.rs` -- Tells a function's graph what the processor has (`x86/features.rs`) and writes out as arithmetic what it has no instruction for. Module-level, first
+  - `sincos.rs` -- `sin` and `cos` of one angle in one block become one call of `sincos`. Module-level, after inlining. On at -O1 (`BLITZ_PASSES=-sincos`)
   - `memory_calls.rs` -- `memcpy`, `memmove` and `memset` of up to 64 bytes become loads and stores, `strlen` of a constant its length. Module-level, before inlining and after it. On at -O1 (`BLITZ_PASSES=-memory-calls`)
   - `tail_loop.rs` -- A self tail call becomes a jump to the top of the body, whose first block takes the parameters. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-loop`)
   - `tail_cycle.rs` -- Functions that call each other in tail position: one takes in the bodies of the rest, and `tail_loop.rs` makes the calls to itself that are left a loop. Module-level, before inlining. On at -O1 (`BLITZ_PASSES=-tail-cycle`)

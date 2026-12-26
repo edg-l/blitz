@@ -498,23 +498,6 @@ fn nop_3() {
 // 7.22 SSE FP ────────────────────────────────────────────────────────────
 
 #[test]
-fn movsd_rr() {
-    // movsd xmm0, xmm1  →  F2 0F 10 ModRM(mod11,reg0,rm1)
-    let mut e = enc();
-    e.encode_movsd_rr(Reg::XMM0, Reg::XMM1);
-    check(&e.buf, &[0xF2, 0x0F, 0x10, 0xC1]);
-}
-
-#[test]
-fn movsd_rr_xmm8_xmm15() {
-    // movsd xmm8, xmm15  →  F2 REX.RB(45) 0F 10 ModRM(mod11,reg0,rm7)
-    let mut e = enc();
-    e.encode_movsd_rr(Reg::XMM8, Reg::XMM15);
-    // REX: R=1(xmm8 hw=8), B=1(xmm15 hw=15) => 0x45
-    check(&e.buf, &[0xF2, 0x45, 0x0F, 0x10, 0xC7]);
-}
-
-#[test]
 fn punpcklqdq_rr() {
     // punpcklqdq xmm0, xmm0  ->  66 0F 6C ModRM(C0). One register named twice
     // is the broadcast: both lanes end up holding the low quadword.

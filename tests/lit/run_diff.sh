@@ -107,7 +107,7 @@ build_and_run() {
 build_and_run_cc() {
     _file="$1"
     _extras="$2"
-    if ! "$CC" -w -O0 -x c "$_file" $_extras -o "$WORK/bin.cc" > "$WORK/cc.ref" 2>&1; then
+    if ! "$CC" -w -O0 -x c "$_file" $_extras -o "$WORK/bin.cc" -lm > "$WORK/cc.ref" 2>&1; then
         return 1
     fi
     run_binary "$WORK/bin.cc" cc

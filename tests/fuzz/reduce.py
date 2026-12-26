@@ -101,7 +101,7 @@ class Oracle:
     def _is_clean(self, src, binary):
         """Whether the program runs to its end under the reference's sanitizers."""
         flags = ["-w", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-        built = run([self.cc, *flags, src, "-o", binary])
+        built = run([self.cc, *flags, src, "-o", binary, "-lm"])
         if built is None or built.returncode != 0:
             return False
         ran = run([binary])
@@ -140,10 +140,10 @@ class Oracle:
             return False
         ref0 = os.path.join(work, "ref0")
         ref2 = os.path.join(work, "ref2")
-        r0 = self._build_run([self.cc, "-w", "-O0", *self.ZEROED, src, "-o", ref0], ref0)
+        r0 = self._build_run([self.cc, "-w", "-O0", *self.ZEROED, src, "-o", ref0, "-lm"], ref0)
         if r0 is None:
             return False
-        r2 = self._build_run([self.cc, "-w", "-O2", *self.PATTERNED, src, "-o", ref2], ref2)
+        r2 = self._build_run([self.cc, "-w", "-O2", *self.PATTERNED, src, "-o", ref2, "-lm"], ref2)
         # Disagreement between the reference's own levels means the reduction
         # has introduced undefined behaviour; the program no longer has one
         # right answer to hold blitz to.

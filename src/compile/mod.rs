@@ -78,6 +78,7 @@ mod ranges;
 mod reassociate;
 mod rotate;
 mod sccp;
+mod sincos;
 mod slot_args;
 mod slot_sharing;
 mod specialize;

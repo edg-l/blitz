@@ -11,11 +11,14 @@ local copy of what they write, which nothing else can see. Some convert integers
 written by the same loop, and some read every second element, so that a kernel's pointers
 step differently.
 
+One in ten takes the sine and the cosine of a value.
+
 Free of undefined behavior by construction: every index stays inside the buffer, the bits
 of a float are read with `memcpy`, and nothing converts a float to an integer. Which NaN an
 operation returns is not C's to say, so the checksum counts them all as one.
 """
 import math
+import random
 import struct
 
 import swarm
@@ -37,12 +40,19 @@ def divide(a, b):
     return math.copysign(math.inf, math.copysign(1, a) * math.copysign(1, b))
 
 
+def turned(function, x):
+    """The C library's answer, which Python's is too, but for an infinity."""
+    return math.nan if math.isinf(x) else function(x)
+
+
 ARITHMETIC = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b, "/": divide}
 
 
 class Gen:
     def __init__(self, seed):
         self.r = swarm.source(seed)
+        # Whether the loop takes the sine and the cosine of something. Rolled apart from the rest.
+        self.turns = random.Random(f"turns {seed}").random() < 0.1
 
     def fit(self, x):
         """`x` rounded to the element type. Rounding a double's result to a float is the
@@ -196,6 +206,21 @@ class Gen:
             e["mark"][e["i"]] = yes if holds(e) else no
         return [f"if ({cond}) {{", f"    mark[i] = {yes};", "} else {", f"    mark[i] = {no};", "}"], run
 
+    def turn(self, names):
+        """The sine and the cosine, mostly of one angle, which are then one call of `sincos`."""
+        r = self.r
+        first = r.choice(names)
+        second = first if r.random() < 0.8 else r.choice(names)
+        kinds = [("sin", math.sin, first), ("cos", math.cos, second)]
+        if r.random() < 0.5:
+            kinds.reverse()
+
+        def run(e):
+            for name, function, angle in kinds:
+                e[f"{name}e"] = self.fit(turned(function, e[angle]))
+        lines = [f"{self.type} {name}e = ({self.type}){name}({angle});" for name, _, angle in kinds]
+        return lines, run
+
     def flat(self):
         r = self.r
         names, parts = [], []
@@ -207,6 +232,9 @@ class Gen:
                 e[name] = f(e)
             parts.append(([f"{self.type} {name} = {text};"], let))
             names.append(name)
+        if self.turns:
+            parts.append(self.turn(names))
+            names += ["sine", "cose"]
         for _ in range(r.randrange(0, 4)):
             parts.append(r.choice([self.clamp, self.clamp, self.choose])(names))
         parts += [self.store(names) for _ in range(r.randrange(1, 3))]
@@ -306,7 +334,8 @@ class Gen:
             chk = (chk * 31 + x) & mask
         T = self.type
         out = [f"// OUTPUT: {chk}", "// EXIT: 0", "", "extern int printf(char* fmt, ...);",
-               "extern void* memcpy(void* to, void* from, unsigned long bytes);", "",
+               "extern void* memcpy(void* to, void* from, unsigned long bytes);",
+               *(["extern double sin(double x);", "extern double cos(double x);"] if self.turns else []), "",
                f"__attribute__((noinline)) void kernel({T}* {'to' if self.own else 'a'}, {T}* b, {T}* c, {mark}* mark, int* g, int n, int rounds, {T} k, {T} m) {{"]
         out += ["    " + x for x in lines] + ["}", "",
                 f"__attribute__((noinline)) unsigned long bits({T} x) {{", f"    {word} w = 7;",
