@@ -40,7 +40,7 @@ struct BlitzDebugConfig {
 }
 
 /// Every valid `BLITZ_DEBUG` category. `all` enables the lot.
-const CATEGORIES: [&str; 26] = [
+const CATEGORIES: [&str; 27] = [
     "sched",
     "liveness",
     "regalloc",
@@ -51,6 +51,7 @@ const CATEGORIES: [&str; 26] = [
     "reassociate",
     "unroll",
     "closed-form",
+    "specialize",
     "carry",
     "egraph",
     "dce",

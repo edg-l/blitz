@@ -29,16 +29,18 @@
 //! in the same iteration, and a value a dominator defines is that copy's.
 //! Values cross iterations through the header's parameters, which every copy
 //! has. Only a value read after the loop has several definitions, and those
-//! meet in the parameters of a new block on each way out ([`Exit`]).
+//! meet in the parameters of a new block in front of the first block after the
+//! loop that every path to the read goes through ([`Exit`]).
 //!
 //! # What it refuses
 //!
 //! - A loop that is not innermost, or whose copies come to more than
-//!   [`MAX_COPIED_OPS`].
+//!   [`MAX_COPIED_OPS`] and to more than [`MAX_ADDED_OPS`] over the loop they replace.
 //! - A machine whose copies form an irreducible loop, one entered at two
 //!   places: every loop pass behind this one works on natural loops, so the
 //!   copies would lose more than the branches they save.
-//! - A value of the loop's read where two ways out have already met.
+//! - A value of the loop's read behind a `switch` after the loop, which passes
+//!   no arguments.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -58,6 +60,11 @@ use super::indvar::{rebuild_at_entry, single_node};
 use crate::egraph::algebraic::mask_to_type;
 use crate::egraph::known_bits::type_mask;
 
+/// How much larger than the loop its copies may be where they come to more than
+/// [`MAX_COPIED_OPS`]. A machine with a state per arm sheds nearly as many tests as it
+/// copies. A flag that decides one branch of a large body doubles it.
+const MAX_ADDED_OPS: usize = MAX_COPIED_OPS / 2;
+
 /// The value of every state parameter in scope at a point.
 type Env = BTreeMap<ClassId, i64>;
 
@@ -66,9 +73,15 @@ type Key = (usize, Env);
 
 /// Specialize every innermost loop that qualifies. Returns whether any did.
 pub(super) fn run_specialize(func: &mut Function, egraph: &mut EGraph) -> bool {
+    let func_name = func.name.clone();
     let mut cfg = Cfg::new(func);
     let headers: Vec<BlockId> = cfg.loops.keys().map(|&h| func.blocks[h].id).collect();
     let mut changed = false;
+    let refused = |id: BlockId, why: &str| {
+        if crate::trace::enabled_for("specialize", &func_name) {
+            tracing::debug!(target: "blitz::specialize", "block{id}: {why}");
+        }
+    };
     for id in headers {
         // Copying one loop renumbers the blocks, so the next is found by its id.
         let header = cfg.loops.keys().find(|&&h| func.blocks[h].id == id);
@@ -81,11 +94,24 @@ pub(super) fn run_specialize(func: &mut Function, egraph: &mut EGraph) -> bool {
         {
             continue;
         }
-        let Some(plan) = plan(func, egraph, &cfg, header) else {
-            continue;
+        let plan = match plan(func, egraph, &cfg, header) {
+            Ok(plan) => plan,
+            Err(why) => {
+                refused(id, &why);
+                continue;
+            }
         };
         let before = func.blocks.clone();
-        if apply(func, egraph, &plan).is_none() || !is_reducible(func) {
+        let applied = apply(func, egraph, &plan).is_some();
+        if !applied || !is_reducible(func) {
+            refused(
+                id,
+                if applied {
+                    "irreducible copies"
+                } else {
+                    "a value cannot be rebuilt"
+                },
+            );
             func.blocks = before;
             continue;
         }
@@ -124,7 +150,19 @@ struct Plan<'a> {
     copies: BTreeSet<Key>,
 }
 
-fn plan<'a>(func: &Function, egraph: &EGraph, cfg: &'a Cfg, header: usize) -> Option<Plan<'a>> {
+/// What a copy of `block` that ends in `term` counts towards the limit.
+fn copied_ops(block: &BasicBlock, term: &EffectfulOp) -> usize {
+    block.ops.len() - 1 + usize::from(matches!(term, EffectfulOp::Branch { .. }))
+}
+
+/// The copies to make of the loop at `header`, or why it is left alone.
+fn plan<'a>(
+    func: &Function,
+    egraph: &EGraph,
+    cfg: &'a Cfg,
+    header: usize,
+) -> Result<Plan<'a>, String> {
+    const UNKNOWN: &str = "a state that is no constant";
     let (body, preds) = (&cfg.loops[&header], &cfg.preds);
     // Where each class is a parameter of a block of the loop's.
     let mut positions: BTreeMap<ClassId, Vec<(usize, u32)>> = BTreeMap::new();
@@ -138,7 +176,8 @@ fn plan<'a>(func: &Function, egraph: &EGraph, cfg: &'a Cfg, header: usize) -> Op
         .find_map(|p| {
             state_params(func, egraph, &positions, preds, p)
                 .filter(|state| decides_a_branch(func, egraph, body, state))
-        })?;
+        })
+        .ok_or("no state that decides a branch")?;
     let mut plan = Plan {
         header,
         cfg,
@@ -150,36 +189,52 @@ fn plan<'a>(func: &Function, egraph: &EGraph, cfg: &'a Cfg, header: usize) -> Op
     let id_to_idx = &cfg.id_to_idx;
     let mut work: Vec<Key> = Vec::new();
     for &p in preds[header].iter().filter(|p| !body.contains(p)) {
-        for (target, args) in terminator_edges(func.blocks[p].ops.last()?) {
+        for (target, args) in
+            terminator_edges(func.blocks[p].ops.last().ok_or("an unfinished block")?)
+        {
             if id_to_idx[&target] == header {
-                work.push(plan.enter(func, egraph, &Env::new(), header, args)?);
+                work.push(
+                    plan.enter(func, egraph, &Env::new(), header, args)
+                        .ok_or(UNKNOWN)?,
+                );
             }
         }
     }
+    let original = body.iter().filter_map(|&b| {
+        let block = &func.blocks[b];
+        Some(copied_ops(block, block.ops.last()?))
+    });
+    let limit = MAX_COPIED_OPS.max(original.sum::<usize>() + MAX_ADDED_OPS);
     let mut ops = 0;
     while let Some(key) = work.pop() {
         if !plan.copies.insert(key.clone()) {
             continue;
         }
         let (block, env) = key;
-        let term = decided(egraph, func.blocks[block].ops.last()?, &env);
+        let term = decided(
+            egraph,
+            func.blocks[block].ops.last().ok_or("an unfinished block")?,
+            &env,
+        );
         // Copies for two states can go on to the same block, and only one may switch to it.
         if matches!(term, EffectfulOp::Switch { .. }) {
-            return None;
+            return Err("a switch no state decides".into());
         }
-        ops += func.blocks[block].ops.len() - 1;
-        ops += usize::from(matches!(term, EffectfulOp::Branch { .. }));
-        if ops > MAX_COPIED_OPS {
-            return None;
+        ops += copied_ops(&func.blocks[block], &term);
+        if ops > limit {
+            return Err(format!("the copies hold more than {limit} operations"));
         }
         for (target, args) in terminator_edges(&term) {
             let target = id_to_idx[&target];
             if body.contains(&target) {
-                work.push(plan.enter(func, egraph, &env, target, args)?);
+                work.push(
+                    plan.enter(func, egraph, &env, target, args)
+                        .ok_or(UNKNOWN)?,
+                );
             }
         }
     }
-    Some(plan)
+    Ok(plan)
 }
 
 impl Plan<'_> {
@@ -189,6 +244,22 @@ impl Plan<'_> {
             .filter(|(c, _)| dominates(self.state[c], block, &self.cfg.idom))
             .map(|(&c, &v)| (c, v))
             .collect()
+    }
+
+    /// The first block after the loop on every path to `b`, which is `b` or dominates it.
+    /// `None` when `b` can be reached without going through the loop.
+    fn first_after(&self, b: usize) -> Option<usize> {
+        let mut first = b;
+        loop {
+            let above = self.cfg.idom[first]?;
+            if self.body.contains(&above) {
+                return Some(first);
+            }
+            if above == first {
+                return None;
+            }
+            first = above;
+        }
     }
 
     /// The copy of `target` an edge passing `args` from state `env` reaches.
@@ -409,24 +480,32 @@ fn apply(func: &mut Function, egraph: &mut EGraph, plan: &Plan) -> Option<()> {
                 }
             })
             .collect::<Option<Vec<BlockId>>>()?;
-        for (target, args) in terminator_edges_mut(&mut term) {
-            if let Some(exit) = exits.get(&id_to_idx[&target]) {
-                args.expect_classes_mut().extend(exit.live.keys());
-            }
-        }
+        pass_live(&mut term, id_to_idx, &exits)?;
         rebuild_op(egraph, &mut term, &mut rebuild)?;
         retarget(&mut term, &targets);
         copy.ops.push(term);
         copies.push(copy);
     }
 
-    // After the loop, a value of the loop's is its exit's parameter for it.
-    for (&target, exit) in &exits {
-        let mut memo = HashMap::new();
-        for b in (0..func.blocks.len()).filter(|b| !plan.body.contains(b)) {
-            if !dominates(target, b, &plan.cfg.idom) {
-                continue;
-            }
+    // Outside the loop, an entry edge reaches the copy for the state it passes, an edge to an
+    // exit passes what is live there, and a value of the loop's is its exit's parameter for it.
+    for b in (0..func.blocks.len()).filter(|b| !plan.body.contains(b)) {
+        let term = func.blocks[b].ops.last()?;
+        let targets = terminator_edges(term)
+            .into_iter()
+            .map(|(target, args)| {
+                let t = id_to_idx[&target];
+                if t == plan.header {
+                    let entered = plan.enter(func, egraph, &Env::new(), t, args)?;
+                    return ids.get(&entered).copied();
+                }
+                Some(exits.get(&t).map_or(target, |exit| exit.block.id))
+            })
+            .collect::<Option<Vec<BlockId>>>()?;
+        let term = func.blocks[b].ops.last_mut()?;
+        pass_live(term, id_to_idx, &exits)?;
+        if let Some(exit) = plan.first_after(b).and_then(|first| exits.get(&first)) {
+            let mut memo = HashMap::new();
             for op in &mut func.blocks[b].ops {
                 rebuild_op(egraph, op, &mut |egraph, c| {
                     if !reaches(egraph, c, &exit.live) {
@@ -436,23 +515,6 @@ fn apply(func: &mut Function, egraph: &mut EGraph, plan: &Plan) -> Option<()> {
                 })?;
             }
         }
-    }
-    // Before it, an entry edge reaches the copy for the state it passes.
-    for b in 0..func.blocks.len() {
-        if plan.body.contains(&b) {
-            continue;
-        }
-        let term = func.blocks[b].ops.last()?;
-        let targets = terminator_edges(term)
-            .into_iter()
-            .map(|(target, args)| {
-                if id_to_idx[&target] != plan.header {
-                    return Some(target);
-                }
-                let entered = plan.enter(func, egraph, &Env::new(), plan.header, args)?;
-                ids.get(&entered).copied()
-            })
-            .collect::<Option<Vec<BlockId>>>()?;
         retarget(func.blocks[b].ops.last_mut()?, &targets);
     }
 
@@ -467,33 +529,25 @@ fn apply(func: &mut Function, egraph: &mut EGraph, plan: &Plan) -> Option<()> {
     Some(())
 }
 
-/// One way out of the loop: the block every copy leaves for it through, and
-/// what the loop's values are called from there on.
+/// Where the loop's values are renamed after it: a new block in front of one of the
+/// function's, which every edge to that one goes through.
 struct Exit {
     block: BasicBlock,
+    /// The new block's parameter for each of the loop's values read from there on.
     live: BTreeMap<ClassId, ClassId>,
 }
 
-/// The ways out behind which a value the loop defines is read, by the block
-/// each leaves for.
+/// The exits, by the block each stands in front of.
 ///
-/// `None` when one is read where no single way out dominates: the copies'
-/// definitions would have to meet again wherever the ways out do.
+/// `None` when a `switch` leads to one, since it passes no arguments.
 fn exits(
     func: &mut Function,
     egraph: &mut EGraph,
     plan: &Plan,
     defined: &BTreeSet<ClassId>,
 ) -> Option<BTreeMap<usize, Exit>> {
-    // Entered from the loop alone, so what the block's new parameters carry in
-    // is the whole of what reaches it.
-    let preds = &plan.cfg.preds;
-    let targets: Vec<usize> = (0..func.blocks.len())
-        .filter(|b| !plan.body.contains(b) && !preds[*b].is_empty())
-        .filter(|&b| preds[b].iter().all(|p| plan.body.contains(p)))
-        .collect();
-
     let mut live: BTreeMap<usize, BTreeSet<ClassId>> = BTreeMap::new();
+    let mut work: Vec<(usize, BTreeSet<ClassId>)> = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         if plan.body.contains(&b) {
             continue;
@@ -502,11 +556,26 @@ fn exits(
         for op in &block.ops {
             op.for_each_class_id(|c| collect_reached(egraph, c, defined, &mut read));
         }
-        if read.is_empty() {
+        if !read.is_empty() {
+            work.push((plan.first_after(b)?, read));
+        }
+    }
+    // A block that leads to an exit from outside the loop passes the values on, and so reads them.
+    while let Some((first, read)) = work.pop() {
+        let known = live.entry(first).or_default();
+        let new: BTreeSet<ClassId> = read.difference(known).copied().collect();
+        if new.is_empty() {
             continue;
         }
-        let &target = targets.iter().find(|&&t| dominates(t, b, &plan.cfg.idom))?;
-        live.entry(target).or_default().extend(read);
+        known.extend(&new);
+        for &pred in &plan.cfg.preds[first] {
+            if matches!(func.blocks[pred].ops.last()?, EffectfulOp::Switch { .. }) {
+                return None;
+            }
+            if !plan.body.contains(&pred) {
+                work.push((plan.first_after(pred)?, new.clone()));
+            }
+        }
     }
 
     let exits = live.into_iter().map(|(target, live)| {
@@ -529,6 +598,27 @@ fn exits(
         (target, Exit { block, live })
     });
     Some(exits.collect())
+}
+
+/// Adds what is live at each exit to the arguments `term` passes there. `None` when it is a
+/// `switch`, which passes none.
+fn pass_live(
+    term: &mut EffectfulOp,
+    id_to_idx: &BTreeMap<BlockId, usize>,
+    exits: &BTreeMap<usize, Exit>,
+) -> Option<()> {
+    if matches!(term, EffectfulOp::Switch { .. }) {
+        let leads_to_exit = terminator_edges(term)
+            .iter()
+            .any(|(target, _)| exits.contains_key(&id_to_idx[target]));
+        return (!leads_to_exit).then_some(());
+    }
+    for (target, args) in terminator_edges_mut(term) {
+        if let Some(exit) = exits.get(&id_to_idx[&target]) {
+            args.expect_classes_mut().extend(exit.live.keys());
+        }
+    }
+    Some(())
 }
 
 /// Add to `found` every class of `defined` that `c` is computed from.
@@ -610,12 +700,12 @@ mod tests {
     /// A loop of two states, each arm naming the other, returning its counter:
     ///
     /// ```text
-    /// H(s, i): branch i < p0 -> B, X;  B: branch s == 0 -> P, Q
-    /// P: <padding>; jump H(1, i + 1);  Q: jump H(0, i + 1);  X: ret i
+    /// H(s, i): branch i < p0 -> B, X;  B: <padding>; branch s == 0 -> P, Q
+    /// P: jump H(1, i + 1);  Q: jump H(0, i + 1);  X: ret i
     /// ```
     ///
     /// Entered in state 0, or in either state when `two_entries` is set.
-    /// `padding` counts the stores in `P`.
+    /// `padding` counts the stores in `B`, which every state runs.
     fn toggle(two_entries: bool, padding: usize) -> (Function, EGraph) {
         let mut b = FunctionBuilder::new("t", &[Type::I64, Type::I64], &[Type::I64]);
         let p = b.params().to_vec();
@@ -640,6 +730,9 @@ mod tests {
         let more = b.icmp(CondCode::Slt, hp[1], p[0]);
         b.branch(more, body, exit, &[], &[]);
         b.set_block(body);
+        for _ in 0..padding {
+            b.store(p[1], hp[1]);
+        }
         let is_even = b.icmp(CondCode::Eq, hp[0], zero);
         b.branch(is_even, even, odd, &[], &[]);
         let step = |b: &mut FunctionBuilder, state: Value| {
@@ -647,9 +740,6 @@ mod tests {
             b.jump(header, &[state, next]);
         };
         b.set_block(even);
-        for _ in 0..padding {
-            b.store(p[1], hp[1]);
-        }
         step(&mut b, one);
         b.set_block(odd);
         step(&mut b, zero);
@@ -697,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_body_over_the_size_limit_is_left_alone() {
-        let (mut func, mut egraph) = toggle(false, MAX_COPIED_OPS + 1);
+        let (mut func, mut egraph) = toggle(false, MAX_COPIED_OPS);
         assert!(!run_specialize(&mut func, &mut egraph));
     }
 }

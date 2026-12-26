@@ -3114,6 +3114,25 @@ O1 rows changed, totals (both changes): insts -2.04%  bytes -2.75%
             spills -17.65%  reloads -5.06%  copies -3.45%
 ```
 
+### CoreMark's machine: 14.8% of the whole program
+
+`core_state_transition` was refused twice over. It returns its state, which is read where two ways out
+have already met, and its copies come to 78 operations against a limit of 64. The loop's values now get
+their parameters in front of the first block after the loop that every path to the read goes through. The
+limit also accepts copies that add at most 32 operations to the loop they replace, which had 58 here.
+
+```
+coremark, whole program   3551M -> 3027M cycles   the source threaded by hand: 2952M
+text of core_state        1728 -> 2101 bytes
+```
+
+- Without any limit 28 loops of the outside programs are copied. Most hold a flag that decides one branch, and double:
+  qbe's `parserefl` 341 to 694 operations, SQLite's `constructAutomaticIndex` 61 to 116. With it, CoreMark's and one of
+  zstd's change (113 to 112).
+- A limit of half as much again as the loop fitted CoreMark and refused the same machine written with `&&` for `&`.
+- The digit test, `((c >= 48) & (c <= 57)) ? 1 : 0`, as one unsigned compare: 3% fewer instructions and no fewer cycles, measured
+  before the machine was copied.
+
 
 ## A step added in four parts hid the counter: 10.2% on `struct_fields`
 
