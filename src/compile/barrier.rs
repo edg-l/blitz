@@ -484,7 +484,7 @@ enum Carrier<'a> {
 /// The operands of an effectful op in the order of their roles, and what carries them.
 fn operands_and_carrier(op: &EffectfulOp) -> Option<(Vec<&EffOperand>, Carrier<'_>)> {
     let carrier =
-        |result: Option<_>, marker| result.map_or_else(|| Carrier::Marker(marker), Carrier::Result);
+        |result: Option<_>, marker| result.map_or(Carrier::Marker(marker), Carrier::Result);
     match op {
         EffectfulOp::Load { addr, result, .. } => Some((vec![addr], Carrier::Result(result))),
         EffectfulOp::Store { addr, val, .. } => {
