@@ -239,7 +239,8 @@ fn in_block<T>(
         }
     }
 
-    let is_described = ctx.source_types.is_some() && !shadowed.is_empty();
+    let has_static = stmts.iter().any(|stmt| matches!(stmt, Stmt::Static(..)));
+    let is_described = ctx.source_types.is_some() && (has_static || !shadowed.is_empty());
     if is_described {
         ctx.builder.open_scope();
     }
@@ -295,6 +296,10 @@ fn compile_stmt_on_its_line(ctx: &mut FnCtx, stmt: &Stmt) -> Result<(), TinyErr>
             ctx.compile_expr(expr)?;
         }
         Stmt::Asm(stmt, span) => ctx.compile_asm(stmt, *span)?,
+        Stmt::Static(symbol, _) if ctx.source_types.is_some() => {
+            ctx.builder.describe_static(symbol)
+        }
+        Stmt::Static(..) => {}
         Stmt::Block(stmts, _span) => {
             compile_block(ctx, stmts)?;
         }

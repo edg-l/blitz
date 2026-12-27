@@ -70,6 +70,15 @@ pub struct LocalVariable {
     pub is_parameter: bool,
 }
 
+/// Where one of the function's own [`GlobalVariable`]s is declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticVariable {
+    /// [`GlobalVariable::symbol`].
+    pub symbol: String,
+    /// The innermost scope around it, when that is not the function's own.
+    pub scope: Option<ScopeId>,
+}
+
 /// The source of a function.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FunctionSource {
@@ -77,6 +86,8 @@ pub struct FunctionSource {
     /// The scopes that a [`Line`] of its code can name.
     pub scopes: Vec<Scope>,
     pub variables: Vec<LocalVariable>,
+    /// Those of the module's variables with this for their function that are in a scope of it.
+    pub statics: Vec<StaticVariable>,
 }
 
 /// A type of the source language: an index into [`ModuleSource::types`].

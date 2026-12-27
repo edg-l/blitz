@@ -6,6 +6,7 @@
 
 - `CompileOptions` has the new fields `enable_linear_loop`, `enable_load_hoist`, `enable_split_rounds`, `enable_slot_registers` and `enable_sincos`.
 - `BasicBlock` has the new field `rare`, for a block that is not expected to run. It goes to the end of the function.
+- `FunctionSource` has the new field `statics`.
 - `Inlining` has the new variant `Hinted`, which lets a larger function be inlined.
 
 ### Changed
@@ -19,6 +20,7 @@
   earlier instruction. 0.10.0 and 0.11.0 have it.
 - Fixed a crash of the compiler with AVX2 allowed, on a function that ends in a sum of 32-byte vectors. 0.11.0 has it.
 - Functions of tens of thousands of lines compile in less time.
+- The debug info has a `static` variable of a block in that block, not in the whole function (`FunctionBuilder::describe_static`).
 - Fixed an overflow in the compiler on an access at the very end of the address space.
 - A small function is inlined even where it is part of a cycle of calls: 11% fewer cycles in quickjs.
 - A store is removed when later ones cover all its bytes, however the addresses are written.

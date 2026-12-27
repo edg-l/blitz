@@ -330,7 +330,7 @@ pub(super) fn debug_info(source: &ModuleSource, layout: &Layout) -> DebugInfo {
             ],
         );
         write_types(&mut entries, &source.types);
-        write_globals(&mut entries, source, layout, None);
+        write_globals(&mut entries, source, layout, None, None);
         write_functions(&mut entries, &mut lists, source, layout);
         entries.close();
         entries.fill_in_types();
@@ -448,12 +448,13 @@ fn encoding_code(encoding: Encoding) -> u32 {
     }
 }
 
-/// Writes the global variables declared in `function`, or outside of functions.
+/// Writes the global variables declared in a scope of `function`, or outside of functions.
 fn write_globals(
     entries: &mut Entries,
     source: &ModuleSource,
     layout: &Layout,
-    function: Option<&str>,
+    function: Option<&FunctionInfo>,
+    scope: Option<ScopeId>,
 ) {
     let named = |holds: fn(&GlobalInfo) -> bool| -> HashSet<&str> {
         let globals = layout.globals.iter().map(|placed| placed.item);
@@ -462,7 +463,15 @@ fn write_globals(
     };
     let thread_local = named(|global| global.thread_local);
     let local = named(|global| global.linkage == Linkage::Local);
-    let declared = |global: &&GlobalVariable| global.function.as_deref() == function;
+    let declared = |global: &&GlobalVariable| {
+        let Some(func) = function else {
+            return global.function.is_none();
+        };
+        let mut statics = func.source.source.statics.iter();
+        let within = statics.find(|variable| variable.symbol == global.symbol);
+        global.function.as_ref() == Some(&func.name)
+            && within.and_then(|variable| variable.scope) == scope
+    };
     for global in source.globals.iter().filter(declared) {
         let location = if thread_local.contains(global.symbol.as_str()) {
             Value::ThreadLocalAddress(&global.symbol)
@@ -532,11 +541,12 @@ fn write_functions(
             ),
         ]);
         entries.open(DW_TAG_SUBPROGRAM, attributes);
-        write_globals(entries, module, layout, Some(&func.name));
         let mut writer = ScopeWriter {
             entries: &mut *entries,
             lists: &mut *lists,
-            source: &func.source,
+            module,
+            layout,
+            func,
             section: placed.section,
             ranges,
             origins: &origins,
@@ -563,7 +573,9 @@ fn declaration<'a>(name: &'a str, header: &Header, external: bool) -> Attributes
 struct ScopeWriter<'a> {
     entries: &'a mut Entries,
     lists: &'a mut RangeLists,
-    source: &'a SourceMap,
+    module: &'a ModuleSource,
+    layout: &'a Layout<'a>,
+    func: &'a FunctionInfo,
     /// The section the function is in.
     section: usize,
     /// The code of each scope.
@@ -574,11 +586,18 @@ struct ScopeWriter<'a> {
 impl ScopeWriter<'_> {
     /// Writes the variables of `scope`, or of the function itself, and the scopes in it.
     fn contents(&mut self, scope: Option<ScopeId>) {
+        write_globals(
+            self.entries,
+            self.module,
+            self.layout,
+            Some(self.func),
+            scope,
+        );
         let SourceMap {
             source,
             variable_offsets,
             ..
-        } = self.source;
+        } = &self.func.source;
         for (variable, &offset) in source.variables.iter().zip(variable_offsets) {
             if variable.declared.scope != scope {
                 continue;

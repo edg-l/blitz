@@ -16,7 +16,7 @@ use crate::ir::layout::Layout;
 use crate::ir::machine_code::{AsmOp, MachineCode};
 use crate::ir::op::{Arith, BitEnd, ClassId, MachOp, Op, PseudoOp, PureOp, SymbolModel, TlsModel};
 use crate::ir::source::{
-    FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId,
+    FunctionSource, Line, LocalVariable, Scope, ScopeId, ScopeKind, SourceTypeId, StaticVariable,
 };
 use crate::ir::types::Type;
 use crate::x86::abi::STACK_ALIGN;
@@ -985,6 +985,15 @@ impl FunctionBuilder {
             slot,
             declared: self.egraph.line,
             is_parameter,
+        });
+    }
+
+    /// Tells debuggers that the module's variable `symbol` is one of the current scope. It has
+    /// to have this function for its own.
+    pub fn describe_static(&mut self, symbol: &str) {
+        self.source.statics.push(StaticVariable {
+            symbol: symbol.to_string(),
+            scope: self.egraph.line.scope,
         });
     }
 

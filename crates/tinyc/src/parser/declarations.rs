@@ -870,6 +870,7 @@ impl Parser {
                         };
                         self.jumps.tables.insert(global.clone(), table);
                     }
+                    decls.push(Stmt::Static(global.clone(), span));
                     self.program.global_vars.push(GlobalVar {
                         name: global,
                         declared_in: Some((self.function.clone(), name)),

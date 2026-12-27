@@ -517,6 +517,8 @@ pub enum Stmt {
     Continue(Span),
     ExprStmt(SpannedExpr, Span),
     Asm(AsmStmt, Span),
+    /// Where the variable of the program with this name is declared in a function.
+    Static(String, Span),
     /// A bare compound statement, `{ ... }`. Its own scope, so a declaration
     /// inside it shadows for the block and no longer.
     Block(Vec<Stmt>, Span),
@@ -584,6 +586,7 @@ impl Stmt {
             | Stmt::Continue(span)
             | Stmt::ExprStmt(_, span)
             | Stmt::Asm(_, span)
+            | Stmt::Static(_, span)
             | Stmt::Block(_, span) => *span,
         }
     }

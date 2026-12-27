@@ -173,7 +173,8 @@ fn walk_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
                 walk_stmt(s, set);
             }
         }
-        Stmt::Break(_)
+        Stmt::Static(..)
+        | Stmt::Break(_)
         | Stmt::Continue(_)
         | Stmt::Case(..)
         | Stmt::Default(_)
