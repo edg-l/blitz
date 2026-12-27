@@ -1,5 +1,6 @@
 //! Calls of the C library's `memcpy`, `memmove` and `memset` for a few bytes become loads and
-//! stores, and `strlen` of a constant string becomes its length.
+//! stores, and `strlen` of a constant string becomes its length. `abs`, `labs`, `llabs`, `fabs` and
+//! `fabsf` become the instruction or three that they are.
 //!
 //! C reads a word from any address with `memcpy(&word, p, 4)`. As a call that costs every
 //! register a callee may write, and it keeps `word` in memory. As a load and a store, the
@@ -13,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::egraph::EGraph;
 use crate::emit::object::GlobalInfo;
 use crate::ir::call_conv::{ArgType, CallConv};
+use crate::ir::condcode::CondCode;
 use crate::ir::effectful::{Callee, EffOperand, EffectfulOp};
 use crate::ir::function::Function;
 use crate::ir::op::{ClassId, Op, PseudoOp, PureOp};
@@ -36,7 +38,9 @@ struct Library<'a> {
 /// Expands the calls in all of `functions`. `rodata` is the module's constant data.
 pub(super) fn expand_memory_calls(functions: &mut [Function], rodata: &[GlobalInfo]) {
     let defined: BTreeSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
-    let names = ["memcpy", "memmove", "memset", "strlen"];
+    let names = [
+        "memcpy", "memmove", "memset", "strlen", "abs", "labs", "llabs", "fabs", "fabsf",
+    ];
     let constants = rodata.iter().filter(|data| data.addresses.is_empty());
     let library = Library {
         functions: names.into_iter().filter(|n| !defined.contains(n)).collect(),
@@ -84,9 +88,7 @@ impl Library<'_> {
         else {
             return None;
         };
-        if !self.functions.contains(&name.as_str())
-            || !matches!(ret_tys.as_slice(), [] | [Type::I64])
-        {
+        if !self.functions.contains(&name.as_str()) || ret_tys.len() > 1 {
             return None;
         }
         egraph.line = *line;
@@ -95,22 +97,39 @@ impl Library<'_> {
             let types = types.iter().cloned().map(ArgType::Value);
             arg_tys.iter().cloned().eq(types)
         };
+        let returns = |ty: Type| ret_tys.is_empty() || *ret_tys == [ty];
         let (steps, returned) = match (name.as_str(), args.as_slice()) {
-            ("strlen", &[of]) if takes(&[Type::I64]) => {
+            ("strlen", &[of]) if takes(&[Type::I64]) && returns(Type::I64) => {
                 let length = self.length_at(egraph, of)?;
                 let length = egraph.add_op(PureOp::Iconst(length, Type::I64), &[]);
                 (Vec::new(), length)
             }
-            ("memset", &[to, value, size]) if takes(&[Type::I64, Type::I32, Type::I64]) => {
+            ("memset", &[to, value, size])
+                if takes(&[Type::I64, Type::I32, Type::I64]) && returns(Type::I64) =>
+            {
                 let size = few_bytes(egraph, size)?;
                 let (value, _) = egraph.get_constant(value)?;
                 (set(egraph, to, value as u8, size, *line), to)
             }
             ("memcpy" | "memmove", &[to, from, size])
-                if takes(&[Type::I64, Type::I64, Type::I64]) =>
+                if takes(&[Type::I64, Type::I64, Type::I64]) && returns(Type::I64) =>
             {
                 let size = few_bytes(egraph, size)?;
                 (copy(egraph, to, from, size, *line), to)
+            }
+            ("abs", &[of]) if takes(&[Type::I32]) && returns(Type::I32) => {
+                (Vec::new(), distance_from_zero(egraph, of, &Type::I32))
+            }
+            ("labs" | "llabs", &[of]) if takes(&[Type::I64]) && returns(Type::I64) => {
+                (Vec::new(), distance_from_zero(egraph, of, &Type::I64))
+            }
+            ("fabs", &[of]) if takes(&[Type::F64]) && returns(Type::F64) => {
+                let bits = (Type::I64, i64::MAX);
+                (Vec::new(), without_sign(egraph, of, Type::F64, bits))
+            }
+            ("fabsf", &[of]) if takes(&[Type::F32]) && returns(Type::F32) => {
+                let bits = (Type::I32, i64::from(i32::MAX));
+                (Vec::new(), without_sign(egraph, of, Type::F32, bits))
             }
             _ => return None,
         };
@@ -153,6 +172,26 @@ pub(super) fn replace_call_result(egraph: &mut EGraph, result: ClassId, value: C
     let placeholder = placeholder.expect("the class of a call's result holds its placeholder");
     egraph.merge(result, value);
     egraph.remove_result_placeholder(&placeholder);
+}
+
+/// The absolute value of an integer. The least one stays as it is, which C leaves undefined.
+fn distance_from_zero(egraph: &mut EGraph, value: ClassId, ty: &Type) -> ClassId {
+    let zero = egraph.add_op(PureOp::Iconst(0, ty.clone()), &[]);
+    let negated = egraph.add_op(PureOp::Sub, &[zero, value]);
+    let is_negative = egraph.add_op(PureOp::Icmp(CondCode::Slt), &[value, zero]);
+    egraph.add_op(
+        PureOp::Select(CondCode::Slt),
+        &[is_negative, negated, value],
+    )
+}
+
+/// A float with its sign bit cleared. `bits` is the integer type as wide and the other bits.
+fn without_sign(egraph: &mut EGraph, value: ClassId, ty: Type, bits: (Type, i64)) -> ClassId {
+    let (integer, rest) = bits;
+    let rest = egraph.add_op(PureOp::Iconst(rest, integer.clone()), &[]);
+    let value = egraph.add_op(PureOp::Bitcast(integer), &[value]);
+    let cleared = egraph.add_op(PureOp::And, &[value, rest]);
+    egraph.add_op(PureOp::Bitcast(ty), &[cleared])
 }
 
 /// The number of bytes that `size` is, if it is known and small.
