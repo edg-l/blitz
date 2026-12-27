@@ -60,7 +60,9 @@ const STACK_BYTES: usize = 1 << 30;
 
 // Three regions no two of which an in-range offset connects, all inside the
 // 47-bit user address space.
-const SLOT_REGION: u64 = 1 << 44;
+// The slots do not start at a round number. A call that is given a shifted bit would seem to be
+// given the first slot's address.
+const SLOT_REGION: u64 = 0x1230_0000_0000;
 const PARAM_REGION: u64 = 1 << 46;
 const GLOBAL_REGION: u64 = PARAM_REGION + (1 << 45);
 const REGION_END: u64 = 1 << 47;
@@ -2178,6 +2180,27 @@ mod tests {
         };
         change(&mut egraph, vals[0].class());
         compare(&Shape::new(func, &egraph, &pointers), &runs)
+    }
+
+    /// The store is seen by no one: a call that gets a single set bit does not get the slot.
+    #[test]
+    fn no_single_bit_is_the_address_of_a_slot() {
+        for bit in 32..63 {
+            let mut func = binary(|b| {
+                let slot = b.create_stack_slot(8, 8);
+                let at = b.stack_addr(slot);
+                let value = b.iconst(7, Type::I64);
+                b.store(at, value);
+                let number = b.iconst(1 << bit, Type::I64);
+                b.call("callee", &[number], &[Type::I32])[0]
+            });
+            let egraph = func.egraph.take().expect("a built function has a graph");
+            let pointers = pointer_params(&func, &egraph);
+            let runs = record(&Shape::new(&func, &egraph, &pointers)).expect("inputs");
+            func.blocks[0].ops.remove(0);
+            let unread = compare(&Shape::new(&func, &egraph, &pointers), &runs);
+            assert_eq!(unread, Ok(()), "bit {bit}");
+        }
     }
 
     /// `Bitcast(-1)` folds to a constant with all bits set, a NaN unlike the one arithmetic makes.
