@@ -352,4 +352,17 @@ mod tests {
         }
         assert!(both.iter().all(|&n| n > 100), "{both:?}");
     }
+
+    /// The last byte there is has no byte behind it, and where such an access ends has no number.
+    #[test]
+    fn an_access_at_the_end_of_all_addresses_has_no_known_place() {
+        let mut eg = EGraph::new();
+        let base = eg.add_op(PureOp::Param(0, Type::I64), &[]);
+        for end in [i64::MAX, i64::MIN] {
+            let end = eg.add_op(PureOp::Iconst(end, Type::I64), &[]);
+            let addr = eg.add_op(PureOp::Add, &[base, end]);
+            let place = Place::new(addr, &Type::I8, &AliasInfo::new(), &eg);
+            assert_eq!(place.root, None);
+        }
+    }
 }

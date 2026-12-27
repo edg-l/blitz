@@ -446,6 +446,12 @@ pub(super) fn ranges_disjoint(
     a_off + aw as i64 <= b_off || b_off + bw as i64 <= a_off
 }
 
+/// `offset` where it is so far from either end of an `i64` that the width of an access, and
+/// another such offset, can be added to it.
+fn near(offset: i64) -> Option<i64> {
+    (offset.unsigned_abs() < 1 << 61).then_some(offset)
+}
+
 /// An address as one opaque base expression plus a constant byte displacement.
 ///
 /// `None` where any term other than the base is not a constant: an unknown
@@ -473,10 +479,10 @@ pub(super) fn split_offset(class: ClassId, egraph: &EGraph, depth: u32) -> Optio
             // Exactly one side may be the base; the other has to be constant.
             if let Some((k, _)) = egraph.get_constant(b) {
                 let (base, off) = split_offset(a, egraph, depth + 1)?;
-                Some((base, off.checked_add(k)?))
+                Some((base, near(off.checked_add(k)?)?))
             } else if let Some((k, _)) = egraph.get_constant(a) {
                 let (base, off) = split_offset(b, egraph, depth + 1)?;
-                Some((base, off.checked_add(k)?))
+                Some((base, near(off.checked_add(k)?)?))
             } else {
                 opaque
             }
