@@ -258,7 +258,8 @@ fn find_slots(insts: &[MachInst], blocks: &[Range<usize>], area: SpillArea) -> O
                             accesses: Vec::new(),
                         });
                         if slot.kind != kind {
-                            unknown.insert(cell);
+                            // The wider of the two reaches into the cells behind.
+                            unknown.extend(cell..cell + slot.kind.cells().max(kind.cells()));
                         }
                         slot.accesses.push(Access {
                             at,
@@ -838,5 +839,27 @@ mod tests {
             copy.is_some() && taken.is_some() && copy < taken,
             "{behind:?}"
         );
+    }
+
+    /// A vector put together from two words is loaded whole. Both stores stay, though the only
+    /// load of the second word alone reads it from a register.
+    #[test]
+    fn a_word_that_a_vector_load_covers_stays_stored() {
+        let mut insts = vec![
+            store(0, Reg::RDI),
+            store(1, Reg::RSI),
+            load(Reg::RCX, 1),
+            Kind::Vector.load(Reg::XMM0, slot(0)),
+            MachInst::Ret,
+        ];
+        let limits = Limits {
+            area: SLOTS,
+            usable: RegSet::of(&[Reg::RSI, Reg::RCX]),
+            exit: Exit::returning(Reg::RCX),
+            weights: &[1; 5],
+        };
+        let edits = read_slots_from_registers(&mut insts, &BTreeMap::new(), &limits);
+        assert_eq!(edits.removed, BTreeSet::new());
+        assert_eq!(insts[2], load(Reg::RCX, 1));
     }
 }
