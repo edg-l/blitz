@@ -42,6 +42,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [The bits of a float went through memory: wren -1%, quickjs nothing](#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)
 - [A spill store costs nothing: 20% fewer stores in quickjs, no cycles](#a-spill-store-costs-nothing-20-fewer-stores-in-quickjs-no-cycles)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
@@ -4287,6 +4288,27 @@ a renderer: cycles and slots lost to fetching are worth nothing unless the machi
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## The bits of a float went through memory: wren -1%, quickjs nothing
+
+A union written as an integer and read as a double was a store and a load, in 321 places of quickjs and 166 of wren, where gcc has 15 and
+2. Store forwarding took only integers. It takes the bits of floats now, and a `movq` moves them. 4 and 0 are left.
+
+wren: 8528M to 8431M cycles, the mean over five addresses, builds taking turns. quickjs: 2660M to 2671M, the median over 13 addresses in 64 KB, which is
+level. qbe, sqlite and yyjson within 0.4%, and the other 13 have the same code.
+
+**A negative float constant was a subtraction.** `-2.5` is built as `-0.0 - 2.5`, which nothing folded. It is a constant now. In the 113
+programs of the size check that changed at `-O1`, 5% fewer instructions and 24% fewer spills, most of them generated. In the outside programs seven
+changed, none by more than the noise.
+
+**quickjs has unlucky addresses that cost 8%.** At 2 of those 13 addresses, and at all five of the first test, the same instructions took 2.85 to 2.90G
+cycles: 7.9M jumps were mispredicted, not 2.4M, about 42 cycles each. Of the indirect ones 3.7M and not 0.7M. The build before had none in 13. The misses are
+spread over dozens of targets, so no one jump is to blame. Shifts of 16 to 80 bytes did not leave the bad place, so a test of positions
+has to go further: 64 KB in steps of 64 bytes.
+
+**By opcode**, with line information in both builds, `JS_CallInternal` holds 60% of the gap to gcc and no opcode more than a tenth of
+that. The five arithmetic ones (`mul`, `add`, `div`, `sub`, `mod`) are 29% of it together. The code before the first opcode seems to be a
+fifth, but most of that is the dispatch all opcodes share, which gcc copies into each.
 
 ## A spill store costs nothing: 20% fewer stores in quickjs, no cycles
 

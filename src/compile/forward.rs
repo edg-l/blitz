@@ -11,6 +11,10 @@
 //! several stores. In other memory only the low piece of one value is taken: a load
 //! costs no more than the shift that would replace it.
 //!
+//! **Nor of the same kind.** A union moves the bits of a float into an integer and back. The
+//! bits then go from one register file to the other and not through memory, where the load
+//! would wait for the store.
+//!
 //! **What a slot holds before anything is stored** is undefined, and the choice here is zero.
 //!
 //! A slot that only the function reaches keeps what is known of it through calls and through
@@ -84,6 +88,23 @@ fn piece(
         val = egraph.add_op(PureOp::Shl, &[val, by]);
     }
     val
+}
+
+/// The integer type with the bits of the scalar `ty`, `ty` itself for an integer.
+fn bits_type(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::F32 => Some(Type::I32),
+        Type::F64 => Some(Type::I64),
+        ty => ty.is_integer().then(|| ty.clone()),
+    }
+}
+
+/// The bits of `val` as a `to`, for two types of one width.
+fn bitcast(egraph: &mut EGraph, val: ClassId, from: &Type, to: &Type) -> ClassId {
+    if from == to {
+        return val;
+    }
+    egraph.add_op(PureOp::Bitcast(to.clone()), &[val])
 }
 
 impl PendingMem {
@@ -160,7 +181,7 @@ impl PendingMem {
         }
     }
 
-    /// The wider integers known of a stack slot that a store of `val` changes a part of, with
+    /// The wider scalars known of a stack slot that a store of `val` changes a part of, with
     /// that part replaced.
     fn wider_with(
         &self,
@@ -169,39 +190,41 @@ impl PendingMem {
         val: ClassId,
         egraph: &mut EGraph,
     ) -> Vec<(Place, Access<ClassId>)> {
-        if place.slot().is_none() || !ty.is_integer() {
+        let Some(bits) = bits_type(ty).filter(|_| place.slot().is_some()) else {
             return Vec::new();
-        }
+        };
         let bytes = place.bytes();
         let mut found = Vec::new();
         for (offset, access) in self.known.overlapping(place) {
             let width = access.ty.byte_size().map_or(0, |width| width as i64);
             let holds = offset <= bytes.start && bytes.end <= offset + width;
-            if holds && access.ty.is_integer() && access.ty.bit_width() > ty.bit_width() {
+            if holds && bits_type(&access.ty).is_some() && access.ty.bit_width() > ty.bit_width() {
                 found.push((place.moved_to(offset, width), access.clone()));
             }
         }
         for (wide, access) in &mut found {
             let up = 8 * (bytes.start - wide.bytes().start);
             let replaced = (u64::MAX >> (64 - ty.bit_width())) << up;
-            let keep = constant(egraph, !replaced, &access.ty);
-            let kept = egraph.add_op(PureOp::And, &[access.held, keep]);
-            let part = piece(egraph, val, (ty, &access.ty), (0, up));
-            access.held = egraph.add_op(PureOp::Or, &[kept, part]);
+            let wide_bits = bits_type(&access.ty).expect("only scalars were found");
+            let keep = constant(egraph, !replaced, &wide_bits);
+            let held = bitcast(egraph, access.held, &access.ty, &wide_bits);
+            let kept = egraph.add_op(PureOp::And, &[held, keep]);
+            let val = bitcast(egraph, val, ty, &bits);
+            let part = piece(egraph, val, (&bits, &wide_bits), (0, up));
+            let whole = egraph.add_op(PureOp::Or, &[kept, part]);
+            access.held = bitcast(egraph, whole, &wide_bits, &access.ty);
         }
         found
     }
 
-    /// What a load of the integer type `ty` at `place` reads, put together from what is known.
+    /// What a load of the scalar type `ty` at `place` reads, put together from what is known.
     fn assemble(&self, place: &Place, ty: &Type, egraph: &mut EGraph) -> Option<ClassId> {
-        if !ty.is_integer() {
-            return None;
-        }
+        let bits = bits_type(ty)?;
         let bytes = place.bytes();
         let slot = place.in_slot(egraph).map(|(slot, _)| slot);
         let unset = slot.and_then(|slot| self.unset.get(&slot).copied());
         let known: Vec<(Range<i64>, &Access<ClassId>)> = (self.known.overlapping(place))
-            .filter(|(_, access)| access.ty.is_integer())
+            .filter(|(_, access)| bits_type(&access.ty).is_some())
             .filter_map(|(offset, access)| {
                 Some((offset..offset + access.ty.byte_size()? as i64, access))
             })
@@ -227,16 +250,22 @@ impl PendingMem {
         if pieces.len() > MOST_PIECES || (slot.is_none() && !low_piece) {
             return None;
         }
+        if (pieces.iter()).any(|(access, ..)| access.ty.is_float() != ty.is_float()) {
+            crate::trace::fired("float-bits-forwarded");
+        }
         // A value ends where the next one starts, and is clear above that once it is widened.
         let mut whole = None;
         for (access, from, to) in pieces {
-            let part = piece(egraph, access.held, (&access.ty, ty), (8 * from, 8 * to));
+            let held_bits = bits_type(&access.ty).expect("only scalars are known here");
+            let held = bitcast(egraph, access.held, &access.ty, &held_bits);
+            let part = piece(egraph, held, (&held_bits, &bits), (8 * from, 8 * to));
             whole = Some(match whole {
                 Some(whole) => egraph.add_op(PureOp::Or, &[whole, part]),
                 None => part,
             });
         }
-        Some(whole.unwrap_or_else(|| constant(egraph, 0, ty)))
+        let whole = whole.unwrap_or_else(|| constant(egraph, 0, &bits));
+        Some(bitcast(egraph, whole, &bits, ty))
     }
 
     /// Records that `place`, where the address is the canonical `addr`, holds `val`,

@@ -11,9 +11,10 @@ wrong.
 
 ## Next, in this order
 
-1. **What `quickjs` waits for, `x1.24` of gcc**: not fetching, copies or spill stores, which were each taken out and measured. *First*: count
-   by function where its cycles exceed gcc's, then look in the worst for chains of dependent instructions and not for their number. Time it
-   with the arguments `1 2 12`, never `12` alone, which times the start.
+1. **The arithmetic opcodes of `quickjs`, `x1.24` of gcc**: `JS_CallInternal` has 60% of the gap, and `mul`, `add`, `div`, `sub` and `mod` are 29% of that.
+   Fetching, copies, spill stores and float bits through memory were each taken out and moved nothing. *First*: put `OP_mul` beside gcc's, whose samples
+   may be counted under another opcode where it shares code, and price a hand-made form. Compare builds at a dozen addresses over 64 KB, since some cost
+   8% ([measured](MEASURED.md#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)). Use the arguments `1 2 12`, never `12` alone, which times the start.
 2. **`fe_mul` in `monocypher`, `x1.16` of gcc**: 712 instructions to gcc's 559, and 142 of the difference are `mov`. *First*: which values
    gcc keeps where ours are copied.
 

@@ -49,6 +49,8 @@ pub(crate) const RULES: &[(&str, NodeRule)] = &[
     ("double_negation", double_negation),
     ("constant_folding", constant_folding),
     ("float_constant_conversion", float_constant_conversion),
+    ("float_constant_negation", float_constant_negation),
+    ("bitcast_folding", bitcast_folding),
     ("commutativity", commutativity),
     ("reassociation", reassociation),
     ("shift_combining", shift_combining),
@@ -771,6 +773,63 @@ fn extension_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
     equal
 }
 
+/// `-0.0 - c` is `c` with the other sign, whichever way the processor rounds. A NaN is left to the instruction.
+fn float_constant_negation(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    if !matches!(snap.op, Op::Pure(PureOp::Fsub)) {
+        return smallvec![];
+    }
+    let constant = |class| {
+        let class = egraph.unionfind.find_immutable(class);
+        (egraph.class(class).nodes.iter()).find_map(|n| match &n.op {
+            Op::Pure(PureOp::Fconst(bits, ty)) => Some((*bits, ty.clone())),
+            _ => None,
+        })
+    };
+    let (Some((zero, _)), Some((bits, ty))) =
+        (constant(snap.children[0]), constant(snap.children[1]))
+    else {
+        return smallvec![];
+    };
+    let (sign, is_nan) = match ty {
+        Type::F32 => (1 << 31, f32::from_bits(bits as u32).is_nan()),
+        _ => (1 << 63, f64::from_bits(bits).is_nan()),
+    };
+    if zero != sign || is_nan {
+        return smallvec![];
+    }
+    smallvec![egraph.add_op(PureOp::Fconst(bits ^ sign, ty), &[])]
+}
+
+/// The bits of a constant are a constant, and `Bitcast(Bitcast(a))` has the bits of `a`.
+fn bitcast_folding(egraph: &mut EGraph, snap: &NodeSnap) -> Equivalents {
+    let Op::Pure(PureOp::Bitcast(to)) = &snap.op else {
+        return smallvec![];
+    };
+    let mut equal = Equivalents::new();
+    for inner in class_nodes(egraph, snap.children[0]) {
+        match inner.op {
+            Op::Pure(PureOp::Fconst(bits, _)) if to.is_integer() => {
+                let value = mask_to_type(bits as i64, to);
+                equal.push(make_iconst(egraph, value, to.clone()));
+            }
+            Op::Pure(PureOp::Iconst(value, from)) if to.is_float() => {
+                let bits = value as u64 & type_mask(&from);
+                equal.push(egraph.add_op(PureOp::Fconst(bits, to.clone()), &[]));
+            }
+            Op::Pure(PureOp::Bitcast(_)) => {
+                let a = egraph.unionfind.find_immutable(inner.children[0]);
+                equal.push(if egraph.class(a).ty == *to {
+                    a
+                } else {
+                    egraph.add_op(snap.op.clone(), &[a])
+                });
+            }
+            _ => {}
+        }
+    }
+    equal
+}
+
 // ── Bitwise complement rules ─────────────────────────────────────────────────
 
 /// `Or(a, Not(a)) = -1`, `And(a, Not(a)) = 0`, where `Not(x)` is `Xor(x, -1)`;
@@ -1372,6 +1431,45 @@ mod tests {
         g.rebuild();
         let direct = g.add_op(PureOp::Zext(Type::I64), &[a]);
         assert_eq!(g.find(outer), g.find(direct));
+    }
+
+    #[test]
+    fn bits_moved_there_and_back_are_the_value() {
+        let mut g = EGraph::with_rules();
+        let x = g.add_op(PureOp::Param(0, Type::F64), &[]);
+        let bits = g.add_op(PureOp::Bitcast(Type::I64), &[x]);
+        let back = g.add_op(PureOp::Bitcast(Type::F64), &[bits]);
+        g.rebuild();
+        assert_eq!(g.find(back), g.find(x));
+    }
+
+    #[test]
+    fn a_constant_taken_from_minus_zero_is_negated() {
+        let mut g = EGraph::with_rules();
+        let real = |g: &mut EGraph, x: f64| g.add_op(PureOp::Fconst(x.to_bits(), Type::F64), &[]);
+        let (zero, minus_zero) = (real(&mut g, 0.0), real(&mut g, -0.0));
+        let (x, minus_x) = (real(&mut g, 2.5), real(&mut g, -2.5));
+        let of_x = g.add_op(PureOp::Fsub, &[minus_zero, x]);
+        let of_zero = g.add_op(PureOp::Fsub, &[minus_zero, zero]);
+        // `0.0 - 0.0` is `0.0`, or `-0.0` where the processor rounds down.
+        let other = g.add_op(PureOp::Fsub, &[zero, zero]);
+        g.rebuild();
+        assert_eq!(g.find(of_x), g.find(minus_x));
+        assert_eq!(g.find(of_zero), g.find(minus_zero));
+        assert_ne!(g.find(other), g.find(minus_zero));
+    }
+
+    #[test]
+    fn the_bits_of_a_constant_are_a_constant() {
+        let mut g = EGraph::with_rules();
+        let real = g.add_op(PureOp::Fconst(0xBF80_0000, Type::F32), &[]);
+        let bits = g.add_op(PureOp::Bitcast(Type::I32), &[real]);
+        let back = g.add_op(PureOp::Bitcast(Type::F32), &[bits]);
+        g.rebuild();
+        // A constant of a narrow type is kept sign-extended.
+        let value = i64::from(0xBF80_0000_u32 as i32);
+        assert_eq!(g.get_constant(bits), Some((value, Type::I32)));
+        assert_eq!(g.find(back), g.find(real));
     }
 
     #[test]

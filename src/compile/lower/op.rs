@@ -586,12 +586,15 @@ impl PlacedOp<'_> {
         }])
     }
 
-    /// `movq` between the register files, a copy inside one.
+    /// `movd` or `movq` between the register files, a copy inside one.
     fn bitcast(&self, from: &Type, to: &Type) -> Lowered {
         let (to_reg, from_reg) = (self.dst()?, self.src(0)?);
         let (dst, src) = (Operand::Reg(to_reg), Operand::Reg(from_reg));
         let in_xmm = |ty: &Type| ty.reg_class() == RegClass::XMM;
+        let word = to.bit_width() == 32;
         Ok(match (in_xmm(from), in_xmm(to)) {
+            (false, true) if word => vec![MachInst::MovdToXmm { dst, src }],
+            (true, false) if word => vec![MachInst::MovdFromXmm { dst, src }],
             (false, true) => vec![MachInst::MovqToXmm { dst, src }],
             (true, false) => vec![MachInst::MovqFromXmm { dst, src }],
             _ if to_reg == from_reg => Vec::new(),

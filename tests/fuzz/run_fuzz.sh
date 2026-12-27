@@ -12,7 +12,7 @@
 #   bash tests/fuzz/run_fuzz.sh [count] [shape]
 #
 #   count   number of programs per shape (default 400)
-#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | guard | chain | jump | fields | carried | exact | abi | all  (default all)
+#   shape   mixed | args | pressure | state | index | mask | tail | sum | cond | pick | float | bits | divide | guard | chain | jump | fields | pun | carried | exact | abi | all  (default all)
 #
 # `abi` is the odd one out and deliberately so: it is an enumeration, not a
 # sample, so it ignores `count` and emits the same programs every run (see
@@ -72,6 +72,9 @@
 #
 # `jump` comes from gen_jump.py: `switch`, `goto` and initializers, whose blocks are entered
 # from several places and do not nest.
+#
+# `pun` comes from gen_pun.py: unions of floats and integers, written through one member and
+# read through another.
 #
 # `fields` comes from gen_fields.py: structs with bit-fields, whose reads and writes share
 # bytes. It has no predicted answer, so only cc and the other level judge it.
@@ -177,7 +180,7 @@ if [ -n "$RESULTS" ]; then
 fi
 
 if [ "$SHAPE" = all ]; then
-    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide guard chain jump fields carried exact"
+    SHAPES="abi mixed args pressure state index mask tail sum cond pick float bits divide guard chain jump fields pun carried exact"
 else
     SHAPES="$SHAPE"
 fi
