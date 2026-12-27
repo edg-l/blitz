@@ -1290,8 +1290,8 @@ fn to_bits(v: &Value) -> u128 {
     }
 }
 
-/// Every NaN is one NaN: which operand's payload survives depends on an operand
-/// order the IR does not fix.
+/// The result of arithmetic, where every NaN is one NaN: which operand's payload survives
+/// depends on an operand order the IR does not fix. A constant and a `Bitcast` keep their bits.
 fn f64_value(x: f64) -> Value {
     Value::F64(if x.is_nan() { f64::NAN } else { x }.to_bits())
 }
@@ -1785,8 +1785,8 @@ fn pure(op: &PureOp, args: &[Value], widths: &[u32], ty: &Type) -> Option<Value>
     };
     match op {
         PureOp::Iconst(v, t) => Some(Value::Int(mask(*v as u64, t.bit_width()))),
-        PureOp::Fconst(bits, Type::F32) => Some(f32_value(f32::from_bits(*bits as u32))),
-        PureOp::Fconst(bits, _) => Some(f64_value(f64::from_bits(*bits))),
+        PureOp::Fconst(bits, Type::F32) => Some(Value::F32(*bits as u32)),
+        PureOp::Fconst(bits, _) => Some(Value::F64(*bits)),
         PureOp::Add => binary(&u64::wrapping_add),
         PureOp::Sub => binary(&u64::wrapping_sub),
         PureOp::Mul => binary(&u64::wrapping_mul),
@@ -2178,6 +2178,23 @@ mod tests {
         };
         change(&mut egraph, vals[0].class());
         compare(&Shape::new(func, &egraph, &pointers), &runs)
+    }
+
+    /// `Bitcast(-1)` folds to a constant with all bits set, a NaN unlike the one arithmetic makes.
+    #[test]
+    fn a_nan_constant_has_the_bits_it_was_made_from() {
+        let mut func = binary(|b| {
+            let bits = b.iconst(-1, Type::I64);
+            let float = b.bitcast(bits, Type::F64);
+            b.bitcast(float, Type::I64)
+        });
+        let right = judge(&mut func, |egraph, _| {
+            let ones = egraph.add_op(PureOp::Iconst(-1, Type::I64), &[]);
+            let float = egraph.add_op(PureOp::Bitcast(Type::F64), &[ones]);
+            let folded = egraph.add_op(PureOp::Fconst(u64::MAX, Type::F64), &[]);
+            egraph.merge(float, folded);
+        });
+        assert_eq!(right, Ok(()));
     }
 
     /// Adding a node to a class claims it equal to the others there.
