@@ -42,6 +42,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [No queue is fuller than gcc's: extra instructions go with the gap, and no kind of them explains it](#no-queue-is-fuller-than-gccs-extra-instructions-go-with-the-gap-and-no-kind-of-them-explains-it)
 - [Multiplications that wait keep everything else out: monocypher -7.5%](#multiplications-that-wait-keep-everything-else-out-monocypher--75)
 - [The bits of a float went through memory: wren -1%, quickjs nothing](#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)
 - [A spill store costs nothing: 20% fewer stores in quickjs, no cycles](#a-spill-store-costs-nothing-20-fewer-stores-in-quickjs-no-cycles)
@@ -4289,6 +4290,34 @@ a renderer: cycles and slots lost to fetching are worth nothing unless the machi
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## No queue is fuller than gcc's: extra instructions go with the gap, and no kind of them explains it
+
+The 18 outside programs, blitz beside gcc, with the counters of the dispatcher. Programs in `~/.cache/blitz-perf/slots` and `ablate`.
+
+**The queues in front of the units are not it.** Together they are full for less time in blitz's code than in gcc's in most programs where blitz is slower, quickjs most of all.
+minimp3 and kissfft wait for vector registers, and gcc's code waits longer. `fe_mul` was the one case of its kind.
+
+**The gap has the size of the extra instructions.** blitz runs 1.27 times gcc's operations. Extra cycles against a sixth of the extra operations, the most
+that go in per cycle, over the 18: slope 0.99, correlation 0.78, and 2.6% ahead of gcc where there are none.
+
+| | extra Mcycles | extra operations / 6 |
+|---|---|---|
+| quickjs | 825 | 899 |
+| wren | 887 | 734 |
+| sqlite | 289 | 241 |
+| zstd | 122 | 123 |
+| qbe | 61 | 54 |
+
+**It is not a price per instruction.** Taking 3% of them out as copies gave 0.3%, and 3% of quickjs's as spill stores gave nothing. By kind, for 1000 of gcc's: copies +63, spill loads and
+stores +63, `cmp` and `test` +47, sums and shifts +30, other loads and stores +42, extensions +21, constants +15, calls, `push` and `pop` +10. Which kind goes with lost cycles cannot be told from
+18 programs: the best, calls with their pushes and sums with shifts, correlate at 0.5.
+
+Two kinds were priced and are out:
+
+- **`cmp r, [m]`.** blitz never makes one and gcc runs 28 in 1000 instructions. It saves no operation on Zen 4: a `cmp` of two registers is one with its jump, and a `cmp` with memory
+  and its jump are two, as many as the `mov` and the pair. With an immediate, an index and a displacement they are three. It is a matter of size.
+- **Saving registers only on the ways that need them** (shrink wrapping). gcc without it, over the six programs where blitz pushes most: +0.3% cycles, wren the most with +1.0%.
 
 ## Multiplications that wait keep everything else out: monocypher -7.5%
 
