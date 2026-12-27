@@ -87,6 +87,8 @@ pub struct BasicBlock {
     pub param_vregs: Vec<Option<VReg>>,
     /// Effectful operations, including the terminator as the final element.
     pub ops: Vec<EffectfulOp>,
+    /// Whether the source says that control hardly ever gets here.
+    pub rare: bool,
 }
 
 impl BasicBlock {
@@ -97,6 +99,7 @@ impl BasicBlock {
             param_types,
             param_vregs: Vec::new(),
             ops: Vec::new(),
+            rare: false,
         }
     }
 

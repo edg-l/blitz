@@ -11,6 +11,7 @@ use crate::constant::{Constant, evaluate};
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
+use super::asm::constant;
 use super::{FnCtx, err};
 
 /// What a built-in computes of the bits of its one operand.
@@ -118,6 +119,18 @@ pub(crate) fn builtin_type(name: &str) -> Option<CType> {
         return Some(CType::Int);
     }
     bit_builtin(name).map(|(_, _, ret)| ret)
+}
+
+/// Whether `expr` is `__builtin_expect(e, c)` with a constant `c`, and whether `c` is true.
+pub(super) fn expected_truth(expr: &Expr) -> Option<bool> {
+    let Expr::Call { callee, args } = expr else {
+        return None;
+    };
+    let is_expect = matches!(&callee.expr, Expr::Var(name) if name == "__builtin_expect");
+    match args.as_slice() {
+        [_, expected] if is_expect => constant(expected).map(|c| c != 0),
+        _ => None,
+    }
 }
 
 /// What `__builtin_expect(e, c)` has for `e`, where a test of the whole is a test of `e`.

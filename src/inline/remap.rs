@@ -254,6 +254,7 @@ impl RemapContext {
                     .collect();
                 let mut new_block = BasicBlock::new(new_id, block.param_types.clone());
                 new_block.ops = new_ops;
+                new_block.rare = block.rare;
                 new_block
             })
             .collect()

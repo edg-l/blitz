@@ -41,6 +41,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
+- [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
@@ -4259,6 +4260,32 @@ instructions and 0.3% of the cycles over the 18 (`x1.220`): lodepng -1.9%, quick
 
 **Timed beside a renderer, zstd showed -13.8% and -5.4% for one binary.** Its data does not fit the caches a neighbour uses. The counts
 of loads repeat to 0.1% on any machine, so they say whether a change like this works before the cycles do.
+
+## An interpreter's dispatch had every register free: quickjs -4%
+
+At the dispatch of quickjs's interpreter loop, which 236 ways lead to, blitz had no value in a register and all 14 free. `sp`, `pc` and
+the opcode crossed it in the stack. `emit::slot_registers` took a register only where every way in held the slot, and 116 of the 236 did
+for `sp`. Now the ways that lack it load it, where a third of the weight coming in has it.
+
+quickjs, best of 4 in millions of cycles, with the code moved by 0, 16, 32, 48 and 80 bytes:
+
+| | | | | | |
+|---|---|---|---|---|---|
+| before | 2821 | 2755 | 2743 | 2729 | 2759 |
+| after | 2677 | 2664 | 2650 | 2656 | 2674 |
+
+It is `x1.24` of gcc from `x1.30`, with 7% fewer loads. Loads fell in all ten programs counted, by 0.4% to 4%
+elsewhere, and cycles over the other 17 did not move (`x1.083` both). Compile time in instructions: +1.3% on quickjs, +1.9% on sqlite.
+
+**wren reads 3% to 5% slower and is not.** Moved by the same five steps it took 8620, 10042, 8528, 9160 and 8963 before, and 8425, 8407,
+8357, 8374 and 8425 after. The old build varies by 18% with its address, and the unmoved one is a lucky place.
+
+**Fetching is not what quickjs waits for.** gcc 2103M cycles and 8981M instructions, blitz 2796M and 12984M: at six a cycle the
+instructions are the gap, and slots lost to fetching are 97M cycles of it. A first reading said four times that. Its core was shared with
+a renderer: cycles and slots lost to fetching are worth nothing unless the machine is quiet.
+
+`__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
+the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
 
 ## Pieces of a stored value: 2.8% over the outside programs, 27% in qbe
 

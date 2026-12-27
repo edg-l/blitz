@@ -160,6 +160,7 @@ pub fn inline_call_site(caller: &mut Function, block_idx: usize, op_idx: usize, 
     // returns lead to. As a parameter of that block, a constant would no longer be one.
     let mut cont_block = BasicBlock::new(cont_id, ret_tys.clone());
     cont_block.ops = ops_after;
+    cont_block.rare = caller.blocks[block_idx].rare;
 
     // Original block: ops before + jump to callee entry.
     caller.blocks[block_idx].ops.push(EffectfulOp::Jump {

@@ -9,7 +9,7 @@ use crate::ast::{BinOp, CType, Expr, FunctionType, IntConst, SpannedExpr, UnaryO
 use crate::error::TinyErr;
 use crate::lexer::Span;
 
-use super::builtins::expected_condition;
+use super::builtins::{expected_condition, expected_truth};
 use super::convention::{Convention, Passing, Returning};
 use super::instructions::library_builtin;
 use super::stmts::compile_block_expr;
@@ -106,6 +106,18 @@ impl<'b> FnCtx<'b> {
         then_block: BlockId,
         else_block: BlockId,
     ) -> Result<(), TinyErr> {
+        self.compile_likely_branch(sexpr, then_block, else_block, None)
+    }
+
+    /// [`Self::compile_cond_branch`], where `likely` is how the test nearly always comes out.
+    fn compile_likely_branch(
+        &mut self,
+        sexpr: &SpannedExpr,
+        then_block: BlockId,
+        else_block: BlockId,
+        likely: Option<bool>,
+    ) -> Result<(), TinyErr> {
+        let likely = expected_truth(&sexpr.expr).or(likely);
         match &sexpr.expr {
             Expr::BinOp {
                 op: op @ (BinOp::And | BinOp::Or),
@@ -113,25 +125,33 @@ impl<'b> FnCtx<'b> {
                 rhs,
             } => {
                 let rhs_block = self.builder.create_block();
-                if matches!(op, BinOp::And) {
-                    self.compile_cond_branch(lhs, rhs_block, else_block)?;
+                // A true `&&` and a false `||` say how both operands come out. The other way
+                // round, either one may be the reason.
+                let is_and = matches!(op, BinOp::And);
+                let lhs_likely = likely.filter(|&truth| truth == is_and);
+                if is_and {
+                    self.compile_likely_branch(lhs, rhs_block, else_block, lhs_likely)?;
                 } else {
-                    self.compile_cond_branch(lhs, then_block, rhs_block)?;
+                    self.compile_likely_branch(lhs, then_block, rhs_block, lhs_likely)?;
                 }
                 self.builder.seal_block(rhs_block);
                 self.builder.set_block(rhs_block);
-                self.compile_cond_branch(rhs, then_block, else_block)
+                self.compile_likely_branch(rhs, then_block, else_block, likely)
             }
             Expr::UnaryOp {
                 op: UnaryOp::Not,
                 expr: inner,
-            } => self.compile_cond_branch(inner, else_block, then_block),
+            } => self.compile_likely_branch(inner, else_block, then_block, likely.map(|l| !l)),
             expr if let Some(condition) = expected_condition(expr) => {
-                self.compile_cond_branch(condition, then_block, else_block)
+                self.compile_likely_branch(condition, then_block, else_block, likely)
             }
             _ => {
                 let flags = self.compile_cond(sexpr)?;
                 self.builder.branch(flags, then_block, else_block, &[], &[]);
+                if let Some(truth) = likely {
+                    self.builder
+                        .mark_rare(if truth { else_block } else { then_block });
+                }
                 Ok(())
             }
         }

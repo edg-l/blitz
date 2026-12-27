@@ -466,6 +466,7 @@ fn apply(func: &mut Function, egraph: &mut EGraph, plan: &Plan) -> Option<()> {
         let source = &func.blocks[*block];
         let (term, effects) = source.ops.split_last()?;
         let mut copy = BasicBlock::new(ids[key], source.param_types.clone());
+        copy.rare = source.rare;
         for op in effects {
             let mut op = op.clone();
             rebuild_op(egraph, &mut op, &mut rebuild)?;

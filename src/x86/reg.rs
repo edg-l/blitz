@@ -127,7 +127,12 @@ impl RegSet {
     }
 
     pub(crate) fn of_class(self, class: RegClass) -> Self {
-        self.iter().filter(|r| r.reg_class() == class).collect()
+        const GPRS: u32 = 0xffff;
+        match class {
+            RegClass::GPR => Self(self.0 & GPRS),
+            RegClass::XMM => Self(self.0 & !GPRS),
+            RegClass::Flags => Self::EMPTY,
+        }
     }
 
     pub fn contains(self, reg: Reg) -> bool {

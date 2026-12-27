@@ -68,6 +68,8 @@ pointer_chase.c	O0	285	1272	75	90	55	58
 pointer_chase.c	O1	115	562	0	0	20	0
 queens.c	O0	267	1080	60	86	65	65
 queens.c	O1	68	301	0	0	18	1
+rare_code_last.c	O0	314	1453	81	98	55	53
+rare_code_last.c	O1	104	453	0	0	32	8
 read_numbers.c	O0	620	2828	168	199	104	111
 read_numbers.c	O1	131	455	0	0	19	1
 sieve.c	O0	259	1103	71	88	41	45

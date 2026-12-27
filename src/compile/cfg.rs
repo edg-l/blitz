@@ -12,6 +12,7 @@ use crate::ir::function::{BasicBlock, Function};
 use crate::ir::op::{ClassId, Op, PureOp};
 use crate::regalloc::interference::division_results;
 use crate::schedule::scheduler::ScheduledInst;
+use crate::trace;
 
 use super::barrier::terminator_edges_mut;
 use super::linearize::{AddrFold, FoldBase};
@@ -149,6 +150,19 @@ pub(super) fn compute_rpo(func: &Function) -> Vec<usize> {
     rpo
 }
 
+/// The blocks marked rare and those only rare ones lead to.
+pub(super) fn rare_blocks(func: &Function) -> Vec<bool> {
+    let mut rare: Vec<bool> = func.blocks.iter().map(|block| block.rare).collect();
+    if rare.contains(&true) {
+        let preds = predecessor_indices(func);
+        for &b in &compute_rpo(func)[1..] {
+            rare[b] |= !preds[b].is_empty() && preds[b].iter().all(|&p| rare[p]);
+        }
+    }
+    rare[0] = false;
+    rare
+}
+
 /// The order blocks are laid out in memory.
 ///
 /// **RPO is a dominance order and says nothing about what should follow a block
@@ -182,12 +196,20 @@ pub(super) fn compute_rpo(func: &Function) -> Vec<usize> {
 ///
 /// The entry block stays first, since it seeds the first trace and is first in
 /// RPO. Blocks no path reaches are last, for the same reason.
+///
+/// Rare blocks come behind the others, so the bytes that run are fetched together. No trace
+/// goes from a common block into a rare one.
 pub(super) fn block_layout_order(func: &Function) -> Vec<usize> {
     let n = func.blocks.len();
     if n == 0 {
         return vec![];
     }
-    let rpo = compute_rpo(func);
+    let mut rpo = compute_rpo(func);
+    let rare = rare_blocks(func);
+    if rare.contains(&true) {
+        trace::fired("rare-code-last");
+        rpo.sort_by_key(|&b| rare[b]);
+    }
     let mut rpo_pos = vec![usize::MAX; n];
     for (pos, &b) in rpo.iter().enumerate() {
         rpo_pos[b] = pos;
@@ -226,7 +248,7 @@ pub(super) fn block_layout_order(func: &Function) -> Vec<usize> {
             let mut candidates: Vec<usize> = succ[block]
                 .iter()
                 .copied()
-                .filter(|&s| !visited[s])
+                .filter(|&s| !visited[s] && rare[s] == rare[block])
                 .collect();
             candidates.sort_by_key(|&s| (depths[s], std::cmp::Reverse(rpo_pos[s])));
             match candidates.pop() {
@@ -1292,6 +1314,7 @@ mod tests {
                 id: i as BlockId,
                 param_types: vec![],
                 param_vregs: vec![],
+                rare: false,
                 ops: vec![t],
             })
             .collect::<Vec<_>>();
@@ -1540,6 +1563,7 @@ mod tests {
             id,
             param_types: vec![Type::I64; vregs.len()],
             param_vregs: vregs,
+            rare: false,
             ops: vec![term],
         }
     }

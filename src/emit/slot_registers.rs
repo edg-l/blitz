@@ -8,6 +8,7 @@
 //! slot, stored to it or copied beside such an access, and neither was written since. A load
 //! where some register holds the slot is a copy of that register, or nothing where it is the
 //! very one. In front of a loop the slot is loaded once more where that spares loads inside.
+//! Where ways meet and only some of them bring the slot in a register, the others load it.
 //! Memory stays right all along, as every store is still made. Those that nothing reads any
 //! more go at the end.
 //!
@@ -21,6 +22,7 @@ use std::ops::Range;
 
 use crate::emit::dead_inst::{Exit, live_out_sets};
 use crate::regalloc::slots::CELL_BYTES;
+use crate::trace;
 use crate::verify::{block_leaders, build_cfg};
 use crate::x86::addr::Addr;
 use crate::x86::inst::{LabelId, MachInst, OpSize, Operand};
@@ -130,13 +132,16 @@ struct Slot {
     accesses: Vec<Access>,
 }
 
-/// The way from the end of a block into a loop header behind it.
+/// A way from the end of one block into another where an instruction can be put that runs on no
+/// other way.
 #[derive(Clone, Copy)]
 struct Entry {
     from: usize,
-    header: usize,
+    to: usize,
     /// Whether the jump at the end of `from` is what takes it.
     jumps: bool,
+    /// Whether it leads into a loop from in front of it.
+    into_loop: bool,
 }
 
 /// Which registers hold one slot at each block's borders, and whose hold is used.
@@ -157,7 +162,7 @@ struct Code<'a> {
     defs: Vec<RegSet>,
     block_defs: Vec<RegSet>,
     entries: Vec<Entry>,
-    /// The registers written on the way into a header, by `entries`.
+    /// The registers written on the way, by `entries`.
     entry_defs: Vec<RegSet>,
 }
 
@@ -360,9 +365,9 @@ impl<'a> Code<'a> {
             .iter()
             .map(|block| union(&defs[block.clone()]))
             .collect();
-        let entries = loop_entries(insts, &blocks, &succs, &preds);
+        let entries = find_entries(insts, &blocks, &succs, &preds);
         let entry_at: BTreeMap<(usize, usize), usize> = (entries.iter().enumerate())
-            .map(|(i, entry)| ((entry.from, entry.header), i))
+            .map(|(i, entry)| ((entry.from, entry.to), i))
             .collect();
         let preds = (preds.into_iter().enumerate())
             .map(|(block, preds)| {
@@ -392,22 +397,72 @@ impl<'a> Code<'a> {
     }
 
     /// The registers that hold the slot in front of a block, where `held_out` hold it behind each
-    /// block. One loaded on the way into a loop counts.
-    fn held_in(&self, kind: Kind, block: usize, held_out: &[RegSet]) -> RegSet {
-        if block == 0 || self.preds[block].is_empty() {
+    /// block. One loaded on the way in counts: into a loop any that is free there, and elsewhere
+    /// one of `joined`.
+    fn held_in(&self, kind: Kind, block: usize, held_out: &[RegSet], joined: RegSet) -> RegSet {
+        if block == 0 {
             return RegSet::EMPTY;
         }
+        // Everything holds where control never gets.
         let mut held = RegSet::ALL;
         for &(pred, entry) in &self.preds[block] {
             let mut from = held_out[pred];
             if let Some(entry) = entry {
-                from = from
-                    .difference(self.entry_defs[entry])
-                    .union(self.free(kind, self.live_in[block]));
+                let mut loaded = self.free(kind, self.live_in[block]);
+                if !self.entries[entry].into_loop {
+                    loaded = loaded.intersection(joined);
+                }
+                from = from.difference(self.entry_defs[entry]).union(loaded);
             }
             held = held.intersection(from);
         }
         held
+    }
+
+    /// How often the way `entry` is taken, as a guess.
+    fn entry_weight(&self, entry: &Entry) -> i64 {
+        let weights = self.limits.weights;
+        weights[self.blocks[entry.from].end - 1].min(weights[self.blocks[entry.to].start])
+    }
+
+    /// Takes out of `joined`, by block, each register that too few of the ways in bring the slot
+    /// in for the others to load it, and marks the block `stale`. Returns whether there was one.
+    fn leave_apart(
+        &self,
+        held_in: &[RegSet],
+        held_out: &[RegSet],
+        joined: &mut [RegSet],
+        stale: &mut [bool],
+    ) -> bool {
+        /// How many loads are added at most for each way that needs none.
+        const LOADS: i64 = 2;
+        let mut left = false;
+        for (block, preds) in self.preds.iter().enumerate() {
+            let asked = held_in[block].intersection(joined[block]);
+            if preds.len() < 2 || asked == RegSet::EMPTY {
+                continue;
+            }
+            for reg in asked.iter() {
+                let (mut brought, mut loaded) = (0, 0);
+                for &(pred, entry) in preds {
+                    let Some(entry) = entry.map(|entry| &self.entries[entry]) else {
+                        brought += self.limits.weights[self.blocks[pred].end - 1];
+                        continue;
+                    };
+                    if held_out[pred].contains(reg) {
+                        brought += self.entry_weight(entry);
+                    } else if !entry.into_loop {
+                        loaded += self.entry_weight(entry);
+                    }
+                }
+                if loaded > LOADS * brought {
+                    joined[block].remove(reg);
+                    stale[block] = true;
+                    left = true;
+                }
+            }
+        }
+        left
     }
 
     /// Finds which registers hold the slot, and where one is used in place of it.
@@ -426,11 +481,17 @@ impl<'a> Code<'a> {
         let all = self.limits.usable.of_class(slot.kind.class());
         let mut held_in = vec![RegSet::EMPTY; blocks];
         let mut held_out = vec![RegSet::ALL; blocks];
+        let mut joined = vec![all; blocks];
+        // The blocks with something new in front of them.
+        let mut stale = vec![true; blocks];
         let mut changed = true;
         while changed {
             changed = false;
             for block in 0..blocks {
-                let mut held = self.held_in(slot.kind, block, &held_out);
+                if !std::mem::take(&mut stale[block]) {
+                    continue;
+                }
+                let mut held = self.held_in(slot.kind, block, &held_out, joined[block]);
                 held_in[block] = held;
                 if spans[block].is_empty() {
                     held = held.difference(self.block_defs[block]);
@@ -445,8 +506,16 @@ impl<'a> Code<'a> {
                     }
                     held = held.difference(union(&self.defs[at..self.blocks[block].end]));
                 }
-                changed |= held != held_out[block];
-                held_out[block] = held;
+                if held != held_out[block] {
+                    changed = true;
+                    held_out[block] = held;
+                    for &succ in &self.succs[block] {
+                        stale[succ] = true;
+                    }
+                }
+            }
+            if !changed {
+                changed = self.leave_apart(&held_in, &held_out, &mut joined, &mut stale);
             }
         }
         // Only registers this may write are worth asking about.
@@ -513,7 +582,8 @@ impl<'a> Code<'a> {
                     if other != reg && access.wanted.contains(reg) =>
                 {
                     let copy = slot.kind.copy(reg, other);
-                    edits.after.entry(at).or_default().push(copy);
+                    // In front of a load on the way out of the block, which may write `other`.
+                    edits.after.entry(at).or_default().insert(0, copy);
                     self.defs[at].extend([reg]);
                 }
                 _ => {}
@@ -522,6 +592,9 @@ impl<'a> Code<'a> {
         for (i, entry) in self.entries.iter().enumerate() {
             if !needs_load(&holds, entry, reg) {
                 continue;
+            }
+            if !entry.into_loop {
+                trace::fired("slot-loaded-at-join");
             }
             let last = self.blocks[entry.from].end - 1;
             let load = slot.kind.load(reg, slot.addr.clone());
@@ -545,7 +618,6 @@ impl<'a> Code<'a> {
         const LOAD: i64 = 10;
         /// A copy takes a place among the instructions and no unit.
         const COPY: i64 = 3;
-        let weights = self.limits.weights;
         let accesses = slot.accesses.iter().map(|access| {
             let gain = match access.what {
                 Move::Load(dst) if access.held.contains(reg) => {
@@ -558,13 +630,11 @@ impl<'a> Code<'a> {
                 }
                 _ => 0,
             };
-            gain * weights[access.at]
+            gain * self.limits.weights[access.at]
         });
         let entries = self.entries.iter().map(|entry| {
-            let weight = weights[self.blocks[entry.from].end - 1]
-                .min(weights[self.blocks[entry.header].start]);
             let loads = i64::from(needs_load(holds, entry, reg));
-            -LOAD * loads * weight
+            -LOAD * loads * self.entry_weight(entry)
         });
         accesses.sum::<i64>() + entries.sum::<i64>()
     }
@@ -643,8 +713,8 @@ impl<'a> Code<'a> {
 
 /// Whether the slot has to be loaded into `reg` on the way in.
 fn needs_load(holds: &Holds, entry: &Entry, reg: Reg) -> bool {
-    holds.wanted_in[entry.header].contains(reg)
-        && holds.held_in[entry.header].contains(reg)
+    holds.wanted_in[entry.to].contains(reg)
+        && holds.held_in[entry.to].contains(reg)
         && !holds.held_out[entry.from].contains(reg)
 }
 
@@ -652,41 +722,121 @@ fn union(sets: &[RegSet]) -> RegSet {
     sets.iter().fold(RegSet::EMPTY, |all, &set| all.union(set))
 }
 
-/// The ways into each loop where an instruction can be put that runs on no other way.
+/// The ways into each block that has several where an instruction can be put that runs on no
+/// other way.
 ///
-/// A header is a block that some later one jumps back to. That finds more than loops, and
+/// A loop's header is a block that some later one jumps back to. That finds more than loops, and
 /// an extra load is right anywhere: only its price depends on the guess.
-fn loop_entries(
+fn find_entries(
     insts: &[MachInst],
     blocks: &[Range<usize>],
     succs: &[Vec<usize>],
     preds: &[Vec<usize>],
 ) -> Vec<Entry> {
     let mut entries = Vec::new();
-    for (header, from) in preds.iter().enumerate() {
-        if !from.iter().any(|&pred| pred >= header) {
-            continue;
-        }
-        for &from in from.iter().filter(|&&pred| pred < header) {
+    for (to, from) in preds.iter().enumerate().filter(|(_, from)| from.len() > 1) {
+        let is_header = from.iter().any(|&pred| pred >= to);
+        for &from in from {
             let Some(last) = blocks[from].clone().last() else {
                 continue;
             };
             let jumps = matches!(insts[last], MachInst::Jmp { .. });
-            let falls = from + 1 == header
+            let falls = from + 1 == to
                 && !matches!(
                     insts[last],
                     MachInst::Jmp { .. } | MachInst::TableJmp { .. }
                 );
-            // Both ways of a conditional jump may lead to the header.
-            let once = succs[from].iter().filter(|&&succ| succ == header).count() == 1;
+            // Both ways of a conditional jump may lead to the block.
+            let once = succs[from].iter().filter(|&&succ| succ == to).count() == 1;
             if once && (jumps || falls) {
                 entries.push(Entry {
                     from,
-                    header,
+                    to,
                     jumps,
+                    into_loop: is_header && from < to,
                 });
             }
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::condcode::CondCode;
+
+    const SLOTS: SpillArea = SpillArea {
+        base: Reg::RSP,
+        offset: 0,
+        cells: 2,
+    };
+
+    fn slot(cell: i32) -> Addr {
+        Addr {
+            base: Some(Reg::RSP),
+            index: None,
+            scale: 1,
+            disp: 8 * cell,
+        }
+    }
+
+    fn load(dst: Reg, cell: i32) -> MachInst {
+        Kind::Word.load(dst, slot(cell))
+    }
+
+    fn store(cell: i32, src: Reg) -> MachInst {
+        MachInst::MovMR {
+            size: OpSize::S64,
+            addr: slot(cell),
+            src: Operand::Reg(src),
+        }
+    }
+
+    fn add(dst: Reg, src: Reg) -> MachInst {
+        MachInst::AddRR {
+            size: OpSize::S64,
+            dst: Operand::Reg(dst),
+            src: Operand::Reg(src),
+        }
+    }
+
+    /// A block that ends in a store and falls into a loop gets a load of another slot and a copy
+    /// of what it stored. The load may write the register the copy reads.
+    #[test]
+    fn a_stored_value_is_copied_before_a_load_takes_its_register() {
+        let header = 0;
+        let mut insts = vec![
+            store(0, Reg::RDI),
+            add(Reg::RDX, Reg::RSI),
+            store(1, Reg::RAX),
+            load(Reg::RCX, 0),
+            add(Reg::RDX, Reg::RCX),
+            load(Reg::RCX, 1),
+            add(Reg::RDX, Reg::RCX),
+            MachInst::Jcc {
+                cc: CondCode::Ne,
+                target: header,
+            },
+            MachInst::Ret,
+        ];
+        let labels = BTreeMap::from([(header, 3)]);
+        let weights = [1, 1, 1, 8, 8, 8, 8, 8, 1];
+        let limits = Limits {
+            area: SLOTS,
+            usable: RegSet::of(&[Reg::RAX, Reg::RSI]),
+            exit: Exit::returning(Reg::RDX),
+            weights: &weights,
+        };
+        let edits = read_slots_from_registers(&mut insts, &labels, &limits);
+        let behind = &edits.after[&2];
+        let writes = |inst: &MachInst| inst.defs().contains(&Reg::RAX);
+        let reads = |inst: &MachInst| inst.uses().contains(&Reg::RAX);
+        let copy = behind.iter().position(reads);
+        let taken = behind.iter().position(writes);
+        assert!(
+            copy.is_some() && taken.is_some() && copy < taken,
+            "{behind:?}"
+        );
+    }
 }

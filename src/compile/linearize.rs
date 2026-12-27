@@ -858,6 +858,7 @@ mod tests {
                 id: i as BlockId,
                 param_types: vec![],
                 param_vregs: vec![],
+                rare: false,
                 ops,
             })
             .collect::<Vec<_>>();

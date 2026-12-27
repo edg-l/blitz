@@ -175,6 +175,34 @@ pub struct FunctionBuilder {
     pub(crate) sealed_blocks: HashSet<BlockId>,
     pub(crate) incomplete_phis: HashMap<BlockId, Vec<(Variable, Value)>>,
     pub(crate) predecessors: HashMap<BlockId, Vec<(BlockId, PredEdge)>>,
+    /// The ways from one block to another that are hardly ever taken.
+    rare_edges: HashSet<(BlockId, BlockId)>,
+}
+
+/// Which blocks are reached by nothing but rare edges and rare blocks.
+fn rare_blocks(
+    predecessors: &HashMap<BlockId, Vec<(BlockId, PredEdge)>>,
+    rare_edges: &HashSet<(BlockId, BlockId)>,
+    blocks: usize,
+) -> Vec<bool> {
+    let mut rare = vec![false; blocks];
+    if rare_edges.is_empty() {
+        return rare;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (&block, preds) in predecessors {
+            let all = |&(from, _): &(BlockId, PredEdge)| {
+                rare[from as usize] || rare_edges.contains(&(from, block))
+            };
+            if !rare[block as usize] && !preds.is_empty() && preds.iter().all(all) {
+                rare[block as usize] = true;
+                changed = true;
+            }
+        }
+    }
+    rare
 }
 
 impl FunctionBuilder {
@@ -239,6 +267,7 @@ impl FunctionBuilder {
             sealed_blocks,
             incomplete_phis: HashMap::new(),
             predecessors,
+            rare_edges: HashSet::new(),
         }
     }
 
@@ -1300,6 +1329,14 @@ impl FunctionBuilder {
             .push((current, PredEdge::Jump));
     }
 
+    /// Says that the current block, which has ended, hardly ever goes on to `target`.
+    ///
+    /// A block that is reached in no other way is laid out behind all the others.
+    pub fn mark_rare(&mut self, target: BlockId) {
+        let from = self.current_block.expect("no current block set");
+        self.rare_edges.insert((from, target));
+    }
+
     /// Emit a return with an optional value.
     ///
     /// Panics if the block is already terminated.
@@ -1436,6 +1473,7 @@ impl FunctionBuilder {
         debug_assert!(self.blocks[0].param_types.is_empty());
 
         // Convert BlockData -> BasicBlock.
+        let rare = rare_blocks(&self.predecessors, &self.rare_edges, self.blocks.len());
         let basic_blocks: Vec<BasicBlock> = self
             .blocks
             .into_iter()
@@ -1443,6 +1481,7 @@ impl FunctionBuilder {
                 id: bd.id,
                 param_types: bd.param_types,
                 param_vregs: Vec::new(),
+                rare: rare[bd.id as usize],
                 ops: bd.ops,
             })
             .collect();

@@ -130,6 +130,9 @@ and takes the one that spares the most. What has to hold:
 - **Every store is still made**, until no load of the slot is left behind it. So memory is right for the loads that stay.
 - **A slot is touched only by whole moves of one kind.** Any other access to its cells, or one made while arguments are being
   pushed, leaves it alone.
+- **Where ways meet, those that lack the slot load it**, where a third of what comes in, by weight, brings it in a register. In front
+  of a loop one load is always worth asking about.
+- **A copy of what was stored goes in front of a load on the way out**, which may write the register the copy reads.
 - **Nothing moves in a function that a call returns to twice.**
 - **A rotated loop's header is outside its loop**: it runs once, as the guard. Counted as inside, a load there looks as
   dear as the one it spares, and no loop gets one.

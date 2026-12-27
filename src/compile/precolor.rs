@@ -254,6 +254,7 @@ mod tests {
             id: 0,
             param_types: vec![],
             param_vregs: vec![],
+            rare: false,
             ops,
         }
     }

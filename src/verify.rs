@@ -574,6 +574,7 @@ mod tests {
             id,
             param_types: vec![],
             param_vregs: vec![],
+            rare: false,
             ops: vec![op],
         };
         func.blocks = vec![

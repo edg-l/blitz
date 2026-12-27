@@ -34,6 +34,7 @@ use crate::{trace, verify};
 use super::blocks::LoweredBlocks;
 use super::cfg::{
     DomOrder, block_loop_depths, compute_idom, compute_rpo, natural_loops, predecessor_indices,
+    rare_blocks,
 };
 use super::jumps::{duplicate_return_tails, remove_fallthrough_jumps, thread_branches};
 use super::lower::slot_addr_in;
@@ -157,12 +158,14 @@ impl<'a> Body<'a> {
         }
         let mut flat = self.flatten();
         let depths = block_loop_depths(self.func);
+        let rare = rare_blocks(self.func);
         let weight = |&block: &usize| {
             // A rotated loop's header runs once, as the guard in front of it.
             let guards = self
                 .rotated_headers
                 .contains_key(&self.func.blocks[block].id);
-            8i64.pow((depths[block] - u32::from(guards)).min(8))
+            let common = u32::from(!rare[block]);
+            8i64.pow((depths[block] - u32::from(guards) + common).min(8))
         };
         let block_weights: Vec<i64> = self.layout_order.iter().map(weight).collect();
         let weights: Vec<i64> = flat

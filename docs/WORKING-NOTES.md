@@ -11,9 +11,9 @@ wrong.
 
 ## Next, in this order
 
-1. **`JS_CallInternal` in `quickjs`, `x1.30` of gcc**: the interpreter loop has 1.4 times gcc's instructions and is 60% of the gap left. *First*:
-   its hot opcodes beside gcc's, as was done for Lua (`perf record` with the arguments `1 2 12`, never `12` alone, which times the start),
-   and price the spills by hand before changing which values are spilled.
+1. **Stores at the dispatch of `JS_CallInternal` in `quickjs`, `x1.24` of gcc**: each opcode writes `sp`, `pc` and its own number to the
+   stack, and most of what is written is read only on slow ways. The opcode's slot has 7 stores for each load. *First*: price it by hand, by moving
+   those stores to the ways that read them. Time it with the arguments `1 2 12`, never `12` alone, which times the start.
 2. **`fe_mul` in `monocypher`, `x1.16` of gcc**: 712 instructions to gcc's 559, and 142 of the difference are `mov`. *First*: which values
    gcc keeps where ours are copied.
 
@@ -143,7 +143,7 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
 7. **Programs that are not ours: `x1.14` of `gcc -O2`** over 18 of them, each but `coremark` slower than it
   (`bash tests/run_outside_perf.sh build`, then `cpu-turn --alone bash tests/run_outside_perf.sh time`; builds against each other with `tests/compare_outside.py`). The tables and the profiles are in `docs/MEASURED.md`, "Eighteen programs that are not
   ours". In order of what the profiles show:
-  - `quickjs`, `x1.56`: half is its interpreter loop, and gcc splits the function into hot and cold. The order of the slots in the
+  - `quickjs`, `x1.24`: half is its interpreter loop. The order of the slots in the
     frame is worth 3% there, for a reason not found.
   - `minimp3`, `x1.13`: what one lane of a vector on the stack holds is read back from memory.
   - `kissfft`, `x1.15`: its loops load each `float` again for every product, and `sin` and `cos` in different blocks stay two calls.

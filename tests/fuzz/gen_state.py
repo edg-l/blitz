@@ -37,7 +37,10 @@ class Gen:
         self.py.append("    " * depth + (py if py is not None else c.rstrip(";")))
 
     def block(self, depth, cond, body, orelse=None):
-        self.c.append("    " * depth + f"if ({cond}) {{")
+        # What is expected changes where the code goes, never what it computes.
+        expected = self.r.choice([None, None, 0, 1])
+        test = cond if expected is None else f"__builtin_expect({cond}, {expected})"
+        self.c.append("    " * depth + f"if ({test}) {{")
         self.py.append("    " * depth + f"if {cond}:")
         self.py.append("    " * (depth + 1) + "pass")
         body(depth + 1)

@@ -308,6 +308,7 @@ fn copy_front(
     for &b in &blocks {
         let source = &func.blocks[b];
         let mut copy = BasicBlock::new(ids[&source.id], source.param_types.clone());
+        copy.rare = source.rare;
         for op in &source.ops {
             let decided = (b != header).then(|| decided_branch(egraph, plan, op, &rounds));
             let mut op = decided.flatten().unwrap_or_else(|| op.clone());

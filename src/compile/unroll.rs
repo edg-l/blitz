@@ -490,6 +490,7 @@ fn replace(func: &mut Function, egraph: &mut EGraph, outer: &LoopInfo, plan: &Pl
         for &b in &body {
             let source = &func.blocks[b];
             let mut copy = BasicBlock::new(ids[&source.id], source.param_types.clone());
+            copy.rare = source.rare;
             for op in &source.ops {
                 let mut op = op.clone();
                 rebuild_op(egraph, &mut op, &mut rebuild)?;
