@@ -46,8 +46,9 @@ check_program() {
     # because it means the generator emitted something it should not have --
     # that is how two nonterminating programs were chased as miscompiles.
     wantc=""
+    # gcc 14 makes -0 of `0.0 - fabs(0.0)`, unless `fabs` is a function like any other.
     if command -v "$CC" > /dev/null 2>&1 \
-        && "$CC" -w -O0 -ffp-contract=off -x c "$_src" -o "$WORK/ref" -lm 2>/dev/null; then
+        && "$CC" -w -O0 -ffp-contract=off -fno-builtin-fabs -fno-builtin-fabsf -x c "$_src" -o "$WORK/ref" -lm 2>/dev/null; then
         # `|| refst=$?` rather than a bare assignment: `set -e` is on and the
         # program under test may legitimately exit nonzero.
         refst=0

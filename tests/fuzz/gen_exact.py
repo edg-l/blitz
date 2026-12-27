@@ -14,6 +14,7 @@ than the width, divisors have a bit set, a signed division is by a positive numb
 get a value with a bit set, and lengths, indices and rounds are masked into bounds. The bytes copied lie in one array, and
 only `memmove` is given two places in it.
 """
+import random
 import swarm
 
 from gen_main import main
@@ -40,6 +41,8 @@ def wrap(value, ty):
 class Gen:
     def __init__(self, seed):
         self.r = swarm.source(seed)
+        # Rolled apart from the rest.
+        self.library = random.Random(f"library {seed}")
         self.count = 0
 
     def literal(self, value):
@@ -173,9 +176,14 @@ class Gen:
         width, suffix = TYPES[ty][1], "l" if ty == "u64" else ""
         a, x = self.operand(ty)
         kind = r.choice(["ctz", "clz", "popcount", "parity", "ffs", "bswap", "rotl", "rotr"])
+        kind = "abs" if self.library.random() < 0.1 else kind
         if kind in ("ctz", "clz"):
             text = f"__builtin_{kind}{suffix}({a} | {1 if kind == 'clz' else 1 << width - 1}u{suffix})"
             run = (lambda e: width - (x(e) | 1).bit_length()) if kind == "clz" else (lambda e: next(i for i in range(width) if (x(e) | 1 << width - 1) >> i & 1))
+        elif kind == "abs":
+            # The least number has none.
+            text = f"{'l' if suffix else ''}abs(({'s' + ty[1:]}){a} | 1)"
+            run = lambda e: abs(wrap(x(e) | 1, "s" + ty[1:]))
         elif kind == "popcount":
             text, run = f"__builtin_popcount{suffix}({a})", lambda e: x(e).bit_count()
         elif kind == "parity":
@@ -299,7 +307,7 @@ class Gen:
             answers.append(env["h"])
         out = ["// OUTPUT: " + " ".join(map(str, answers)), "// EXIT: 0", "", "extern int printf(char* fmt, ...);", "void *memcpy(void *, const void *, unsigned long);",
                "void *memmove(void *, const void *, unsigned long);", "void *memset(void *, int, unsigned long);",
-               "unsigned long strlen(const char *);", "",
+               "unsigned long strlen(const char *);", "int abs(int);", "long labs(long);", "",
                *[f"typedef {c} {name};" for name, (c, _, _) in TYPES.items()], "",
                "__attribute__((noinline)) u64 mix(u64 h, u128 v) {",
                "    h = (h ^ (u64)v) * 0x9e3779b97f4a7c15ul;", "    h = (h ^ (u64)(v >> 64)) * 0x9e3779b97f4a7c15ul;", "    return h ^ h >> 29;", "}", "",

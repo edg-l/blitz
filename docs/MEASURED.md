@@ -206,6 +206,7 @@ when a loop is slower than its instructions explain, and add to it.
 
 - [Twelve kernels nobody tuned for: slower than gcc](#twelve-kernels-nobody-tuned-for-slower-than-gcc)
 - [Finish the `-O0` allocator](#finish-the--o0-allocator)
+- [What clang has that blitz has not: 45 builds of four programs](#what-clang-has-that-blitz-has-not-45-builds-of-four-programs)
 - [Array loops hid four defects that every other gate passed](#array-loops-hid-four-defects-that-every-other-gate-passed)
 - [Whole-function tables rebuilt per loop](#whole-function-tables-rebuilt-per-loop)
 - [`-O0` compile time against `-O1`](#-o0-compile-time-against--o1)
@@ -3505,6 +3506,33 @@ O1 rows changed, totals: bytes -13.80% over 28 rows, 26 smaller and 2 larger
 The two larger rows are `arrays/param_decay*.c`, which used to tail-call with a
 pointer into the frame they had just freed.
 
+
+## What clang has that blitz has not: 45 builds of four programs
+
+`clang -O2` 23.1 with one pass left out at a time (`-mllvm -opt-disable=<pass>`), on Zen 4. `stb_image`, `lodepng`, `tweetnacl` and `quickjs` are
+where it was furthest ahead: 31%, 19%, 28% and 35%.
+
+| clang without | stb_image | lodepng | tweetnacl | quickjs |
+|---|---|---|---|---|
+| inlining | +19.2% | +11.3% | +1.4% | +112% |
+| loops written out in full | -3.2% | +1.5% | +67% | |
+| knowing the C library's functions | +11.9% | +1.3% | -2.8% | +1.9% |
+| the test at a loop's end | +4.7% | +11.2% | +78% | -0.4% |
+| strict aliasing | +0.2% | -0.4% | 0 | -0.8% |
+
+**Unrolling is worth 1.1% over all 18 programs**, and `tweetnacl` is nearly all of that (+85% without any). It makes minimp3 26%, zstd 6% and bzip2 6%
+slower in clang's own code.
+
+**`abs` and `fabs` were calls.** blitz left 27 calls of `fabs` in quickjs and 11 of `abs` in stb_image, and clang none. `compile::memory_calls`
+now writes out `abs`, `labs`, `llabs`, `fabs` and `fabsf`: stb_image -7.5%, kissfft -2.9%, cjson -2.6%, quickjs -0.9%, wren +0.5% (noise).
+
+Sums that clang puts in vectors and blitz does not, 20000 times 3900 bytes, in millions of cycles:
+
+| loop | blitz | clang | gcc |
+|---|---|---|---|
+| `sum += (signed char) p[i]` | 79 | 27 | 79 |
+| the same of the absolute value | 169 | 31 | 151 |
+| `l[i] = z[i] - ((z[i - n] + z[i - s]) >> 1)` | 22 | 12 | 172 |
 
 ## Array loops hid four defects that every other gate passed
 

@@ -53,6 +53,8 @@ class Gen:
         self.r = swarm.source(seed)
         # Whether the loop takes the sine and the cosine of something. Rolled apart from the rest.
         self.turns = random.Random(f"turns {seed}").random() < 0.1
+        # Which values lose their sign, rolled apart too.
+        self.unsigned = random.Random(f"unsigned {seed}")
 
     def fit(self, x):
         """`x` rounded to the element type. Rounding a double's result to a float is the
@@ -74,6 +76,12 @@ class Gen:
         return f"{x}{'' if self.type == 'double' else 'f'}"
 
     def leaf(self, names):
+        text, run = self.plain_leaf(names)
+        if self.unsigned.random() < 0.06:
+            return f"fabs{'' if self.type == 'double' else 'f'}({text})", lambda e: abs(run(e))
+        return text, run
+
+    def plain_leaf(self, names):
         """A value: mostly one already computed where there is one, since lanes load
         nothing under a branch."""
         r = self.r
@@ -335,6 +343,7 @@ class Gen:
         T = self.type
         out = [f"// OUTPUT: {chk}", "// EXIT: 0", "", "extern int printf(char* fmt, ...);",
                "extern void* memcpy(void* to, void* from, unsigned long bytes);",
+               "extern double fabs(double x);", "extern float fabsf(float x);",
                *(["extern double sin(double x);", "extern double cos(double x);"] if self.turns else []), "",
                f"__attribute__((noinline)) void kernel({T}* {'to' if self.own else 'a'}, {T}* b, {T}* c, {mark}* mark, int* g, int n, int rounds, {T} k, {T} m) {{"]
         out += ["    " + x for x in lines] + ["}", "",

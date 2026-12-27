@@ -11,9 +11,12 @@ wrong.
 
 ## Next, in this order
 
-1. **What clang does better**, on `stb_image`, `lodepng`, `tweetnacl` and `quickjs`, where it is furthest ahead of us (the numbers are under
-   "Where it stands"). The target for each program is whichever of gcc and clang is faster. *First*: switch clang's optimizations off one at a
-   time on those four, and give `tests/function_gaps.py` clang's version of single functions to swap in.
+1. **What clang does better** ([measured](MEASURED.md#what-clang-has-that-blitz-has-not-45-builds-of-four-programs)). The target for each program is
+   whichever of gcc and clang is faster. In this order:
+   - **Inlining.** clang puts `stbiw__jpg_writeBits` (6% of `stb_image`), `stbi__get8` (4%), `inflateHuffmanBlock`, `__js_free` and `js_free_shape` in their callers and
+     blitz calls them. *First*: find which rule refuses each, and time the 18 programs with that rule lifted before choosing a new one.
+   - **Sums of signed bytes, of absolute values, and the Paeth filter in vectors**: 3 to 5 times slower than clang's. `vectorize` gives up with "a value that is not lane-wise".
+   - `tweetnacl`'s `M`, 28% of that program: a 16 by 16 nest that clang writes out in full. It waits for the decision on unrolling below.
 2. **The functions that lose most, one at a time** (`tests/function_gaps.py`). What a program gains with gcc's version of one function:
    `BZ2_decompress` 6.2% of `bzip2`, which is then faster than gcc's, `encodeLZ77` 5.6% of `lodepng`, `stbi_write_png_to_mem` 4.3% of `stb_image`, `ZSTD_compressBlock_opt2` 4.1% of `zstd`.
    *First*: `BZ2_decompress`, where ours runs 149M more instructions. Its bit reader loads `s->strm` again for each of three updates, copies `zn` before each use and keeps `zvec` in a slot.
