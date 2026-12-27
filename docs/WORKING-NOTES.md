@@ -41,7 +41,7 @@ wrong.
   `kissfft` and `bzip2` (`x0.96`). It loses most on `quickjs` (`x1.40`, at an address that is unlucky for ours), `stb_image` (`x1.32`), `tweetnacl` (`x1.28`), `lodepng` (`x1.18`) and `qbe` (`x1.15`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
-- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.14` its cycles (item 7).
+- **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.08` its cycles.
   The kernels are small, they are ours, and most mask their totals to stay clear of overflow, which blitz optimizes
   and gcc does not. That alone is worth 5.9% here.
 - **The e-graph earns its place as the instruction selector**, not yet as a source of
