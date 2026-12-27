@@ -42,6 +42,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [Multiplications that wait keep everything else out: monocypher -7.5%](#multiplications-that-wait-keep-everything-else-out-monocypher--75)
 - [The bits of a float went through memory: wren -1%, quickjs nothing](#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)
 - [A spill store costs nothing: 20% fewer stores in quickjs, no cycles](#a-spill-store-costs-nothing-20-fewer-stores-in-quickjs-no-cycles)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
@@ -4288,6 +4289,31 @@ a renderer: cycles and slots lost to fetching are worth nothing unless the machi
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## Multiplications that wait keep everything else out: monocypher -7.5%
+
+`fe_mul` multiplies two numbers of ten digits: 110 multiplications, then twelve carries. It took 161 cycles a call to gcc's 141. Cycles a call,
+independent ones, with one thing changed at a time in the assembly, and what a model of three rules gives:
+
+```text
+             blitz   x*19 by lea   33 fewer copies   both    in the order given   gcc   clang
+measured     161.3   164.1         159.1             159.5   140.2                140.9 142.9
+model        161     160           160               157     142                  139   145
+```
+
+The model: five instructions go in per cycle, one multiplication starts per cycle, and with six waiting for the multiplier **nothing goes in**. The two
+numbers were picked from 72 combinations to fit these seven. The counters agree on the last rule: the scheduler queue that the multiplier takes from is
+full for 31 to 35 cycles a call, in gcc's code too, and no other is.
+
+So copies between the products are free, since the products take 110 cycles anyway. Instructions with no product near them are not. `compile::list_schedule` puts a sum
+off while it would start holding its inputs, which put all the carries behind all the products: 150 instructions during which the multiplier did nothing. The block as it
+came in has the carries between the products, and stores each digit as soon as it is done.
+
+`list_schedule::through` counts an order by the three rules. Where multiplications pile up, the order given is counted too and taken if it is 5% shorter. `fe_mul`: 133
+cycles a call in a chain and 141 independent, from 160 and 161, where gcc has 147 and 141. monocypher `x1.158` to `x1.071`. In the 18 outside programs only `fe_mul` and `fe_sq` change.
+
+**The order given everywhere is worse**: +2.1% over the 18 (kissfft +11.6%, zstd +8.6%, bzip2 +4.5%). **By registers it cannot be chosen**: added up over the block, the slow order
+is short of fewer (5053 to 5849), and both read and write the stack 180 times.
 
 ## The bits of a float went through memory: wren -1%, quickjs nothing
 

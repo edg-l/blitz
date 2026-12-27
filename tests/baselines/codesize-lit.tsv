@@ -882,6 +882,8 @@ optimization/one_compare_two_values.c	O0	199	863	58	65	28	31
 optimization/one_compare_two_values.c	O1	74	304	0	0	12	2
 optimization/one_vector_each.c	O0	707	3621	174	229	113	120
 optimization/one_vector_each.c	O1	106	445	0	0	16	3
+optimization/products_and_carries.c	O0	1601	8663	301	527	462	466
+optimization/products_and_carries.c	O1	444	2025	26	87	53	14
 optimization/range_check.c	O0	827	3864	206	251	140	143
 optimization/range_check.c	O1	176	750	0	0	30	12
 optimization/reassociate_chain.c	O0	802	3423	199	254	158	163

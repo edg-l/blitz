@@ -113,7 +113,7 @@ Source (C via tinyc)
   - `ir_passes.rs` -- The order of the IR passes, the rewrite, extraction, and `linearize_function`
   - `state.rs` -- `FnState`, the function between linearization and allocation; `LowerCtx`, the allocated function lowering reads
   - `order.rs` -- Each block's instruction order: `list_schedule` or, at `-O0`, barrier groups; then flags, and the operands of effectful ops
-  - `list_schedule.rs` -- The order at `-O1`, decided from the block's last instruction backwards with loads, stores and calls as nodes, by how many registers are held
+  - `list_schedule.rs` -- The order at `-O1`, decided from the block's last instruction backwards with loads, stores and calls as nodes, by how many registers are held, or the order the block came in where that keeps the multiplier busier
   - `allocate.rs` -- The split-and-recolour loop around the allocator, and the checks on what it returns
   - `blocks.rs` -- Lowers each block: entry parameter moves, runs of pure ops, effectful ops, the terminator
   - `body.rs` -- `Body`, the machine code of all blocks: jump cleanup, dead instructions, loop padding, encoding, and the `stats`, `waste`, `slots` and `asm` reports

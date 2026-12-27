@@ -10,13 +10,18 @@
 //! That one rule keeps a sum next to its products, puts a value only a later block reads
 //! after the calls it would have to survive, and leaves a loop's counter to step after
 //! its last reader.
+//!
+//! The rule does not see the multiplier. In a long block of sums of products it puts off every
+//! sum, since each would start holding its inputs. What combines the sums ends up behind all of
+//! them, where the multiplier has nothing to do. So where multiplications pile up, the block is
+//! also ordered as it came in, and the order that is through sooner is taken ([`through`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::egraph::extract::VReg;
 use crate::ir::effectful::EffectfulOp;
-use crate::ir::op::{Op, PseudoOp, PureOp};
+use crate::ir::op::{MachOp, Op, PseudoOp, PureOp};
 use crate::schedule::scheduler::ScheduledInst;
 use crate::stress::mix;
 use crate::trace;
@@ -39,6 +44,41 @@ pub(super) struct Block<'a> {
     pub(super) branch_cond: Option<VReg>,
     /// The values held in EFLAGS and in no register.
     pub(super) flags: &'a BTreeSet<VReg>,
+}
+
+/// What decides between units that could go next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    /// The registers held.
+    Held,
+    /// The order the block came in.
+    AsGiven,
+}
+
+/// How many instructions go in per cycle. Zen 4 takes six, and on products and sums five go in.
+const PER_CYCLE: usize = 5;
+
+/// How many multiplications can wait for the multiplier before nothing else goes in.
+const WAITING: usize = 6;
+
+/// When the last instruction of a block goes in, in units of `1 / PER_CYCLE` cycles, and whether
+/// multiplications piled up on the way. `multiplies` says of each instruction if it is one.
+///
+/// One multiplication starts per cycle. The two constants are fitted to seven versions of a
+/// product of ten-digit numbers on Zen 4, whose times they give within 3%.
+fn through(multiplies: impl Iterator<Item = bool>) -> (usize, bool) {
+    let (mut now, mut free, mut piled_up) = (0, 0, false);
+    for multiplies in multiplies {
+        now += 1;
+        if multiplies {
+            let start = now.max(free);
+            free = start + PER_CYCLE;
+            let earliest = start.saturating_sub(WAITING * PER_CYCLE);
+            piled_up |= earliest > now;
+            now = now.max(earliest);
+        }
+    }
+    (now.max(free), piled_up)
 }
 
 /// What is placed as one: an instruction with its projections, or an effectful op with
@@ -74,7 +114,26 @@ enum Turn {
 pub(super) fn order(block: &Block) -> (Vec<ScheduledInst>, BlockGroups) {
     let mut units = Units::of(block);
     units.read_before_overwritten(block);
-    let order = Placement::new(block, &units).run();
+    let mut order = Placement::new(block, &units, Policy::Held).run();
+    let (time, piled_up) = through(units.multiplies(block, &order));
+    if piled_up {
+        let given = Placement::new(block, &units, Policy::AsGiven).run();
+        let (as_given, _) = through(units.multiplies(block, &given));
+        if trace::is_enabled("sched") {
+            tracing::debug!(
+                target: "blitz::sched",
+                "{} instructions through in {}, as given in {} cycles",
+                block.insts.len(),
+                time / PER_CYCLE,
+                as_given / PER_CYCLE,
+            );
+        }
+        // The times are good to 3%.
+        if as_given * 20 < time * 19 {
+            trace::fired("order-as-given");
+            order = given;
+        }
+    }
 
     let mut groups = BlockGroups::new();
     let mut out = Vec::with_capacity(block.insts.len());
@@ -157,6 +216,28 @@ impl Units {
         }
         units.trap_after_calls(block);
         units
+    }
+
+    /// Whether each instruction of the block is a multiplication, for units placed in `order`, the
+    /// last one first.
+    fn multiplies<'a>(
+        &'a self,
+        block: &'a Block,
+        order: &'a [usize],
+    ) -> impl Iterator<Item = bool> + 'a {
+        order.iter().rev().flat_map(|&u| {
+            let unit = &self.all[u];
+            let access = unit.effect.map(|_| false);
+            let ops = unit.insts.iter().map(|&i| &block.insts[i].op);
+            access.into_iter().chain(ops.filter_map(|op| match op {
+                Op::Mach(MachOp::X86Imul3 | MachOp::X86ImulI(_) | MachOp::X86MulWide { .. }) => {
+                    Some(true)
+                }
+                Op::Mach(MachOp::X86Trunc { .. }) => None,
+                Op::Mach(_) | Op::Pure(PureOp::Addr { .. }) => Some(false),
+                _ => None,
+            }))
+        })
     }
 
     /// Puts each division that may trap behind the last call in front of the first effectful op
@@ -311,6 +392,7 @@ impl Units {
 
 /// The state of the walk from the block's end.
 struct Placement<'a> {
+    policy: Policy,
     units: &'a Units,
     effectful: &'a [EffectfulOp],
     /// The values that take a register for as long as they are live: not the flags, and
@@ -333,7 +415,7 @@ struct Placement<'a> {
 }
 
 impl<'a> Placement<'a> {
-    fn new(block: &Block<'a>, units: &'a Units) -> Self {
+    fn new(block: &Block<'a>, units: &'a Units, policy: Policy) -> Self {
         // A projection's read of its pair is within a unit, and in no unit's `reads`.
         let by_units = units.all.iter().flat_map(|u| &u.reads);
         let by_insts = block.insts.iter().flat_map(|i| &i.operands);
@@ -344,6 +426,7 @@ impl<'a> Placement<'a> {
         let after = block.insts.iter().map(|i| i.dst);
         let after = after.filter(|v| !read_here.contains(v));
         Self {
+            policy,
             units,
             effectful: block.effectful,
             in_register: kept
@@ -376,7 +459,8 @@ impl<'a> Placement<'a> {
 
     fn next(&self) -> Option<usize> {
         let key = |&u: &usize| {
-            let (access, position) = (self.last_access[u], self.position(u));
+            let access = self.last_access[u].filter(|_| self.policy == Policy::Held);
+            let position = self.position(u);
             let last = (Reverse(access), Reverse(position));
             (self.loses_flags(u), self.turn(u), last)
         };
@@ -386,7 +470,13 @@ impl<'a> Placement<'a> {
     /// Where the unit stood in the order the block came in, which settles what nothing
     /// else does. `BLITZ_ORDER` moves it by a few places.
     fn position(&self, u: usize) -> usize {
-        let at = self.units.all[u].insts.first().copied();
+        let first = |u: usize| self.units.all[u].insts.first().copied();
+        let at = first(u).or_else(|| {
+            // A store comes behind what it stores.
+            let preds = self.units.all[u].preds.iter();
+            let as_given = self.policy == Policy::AsGiven;
+            preds.filter_map(|&p| first(p)).max().filter(|_| as_given)
+        });
         let at = at.unwrap_or(usize::MAX);
         trace::order_seed().map_or(at, |seed| {
             at.saturating_add((mix(seed, u as u64) % 8) as usize)
@@ -451,6 +541,9 @@ impl<'a> Placement<'a> {
         if self.wanted == Some(u) {
             return Turn::WantedFlags;
         }
+        if self.policy == Policy::AsGiven {
+            return Turn::Holds;
+        }
         let unit = &self.units.all[u];
         match unit.effect.map(|k| &self.effectful[k]) {
             Some(EffectfulOp::Load { .. }) => Turn::Load,
@@ -507,7 +600,7 @@ mod tests {
     use super::*;
     use crate::ir::condcode::CondCode;
     use crate::ir::effectful::EffOperand;
-    use crate::ir::op::{ClassId, MachOp, PseudoOp};
+    use crate::ir::op::ClassId;
     use crate::ir::types::Type;
     use crate::test_utils::{add_inst, iconst_inst, inst, load};
 
@@ -546,6 +639,18 @@ mod tests {
             (*a, *r) = (committed(addr), committed(result));
         }
         op
+    }
+
+    /// The same forty multiplications and 160 other instructions in two orders.
+    #[test]
+    fn multiplications_that_pile_up_are_spread_out() {
+        let spread = [true, false, false, false, false].repeat(40);
+        let packed = [vec![true; 40], vec![false; 160]].concat();
+        assert_eq!(through(spread.into_iter()), (200 + 1, false));
+        // Six wait and the seventh keeps all behind it out: the last goes in when the
+        // multiplier gets to the one six in front of it.
+        let (time, piled_up) = through(packed.into_iter());
+        assert!(piled_up && time > 300, "{time}");
     }
 
     /// Two running sums over two pairs of loads, as an unrolled loop has them: both take

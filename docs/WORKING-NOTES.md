@@ -11,12 +11,13 @@ wrong.
 
 ## Next, in this order
 
-1. **The arithmetic opcodes of `quickjs`, `x1.24` of gcc**: `JS_CallInternal` has 60% of the gap, and `mul`, `add`, `div`, `sub` and `mod` are 29% of that.
+1. **The queue in front of a unit, for the other units**: with six multiplications waiting nothing else goes in, and orders that spread them won 15% on `fe_mul`
+   ([measured](MEASURED.md#multiplications-that-wait-keep-everything-else-out-monocypher--75)). Float multiplications and additions have two units each, loads three. *First*: read the counters
+   `de_dis_dispatch_token_stalls1.fp_sch_rsrc_stall` and `stalls2.int_sch*` over the 18 outside programs, blitz beside gcc, and name the programs where a queue is full more often in ours.
+2. **The arithmetic opcodes of `quickjs`, `x1.24` of gcc**: `JS_CallInternal` has 60% of the gap, and `mul`, `add`, `div`, `sub` and `mod` are 29% of that.
    Fetching, copies, spill stores and float bits through memory were each taken out and moved nothing. *First*: put `OP_mul` beside gcc's, whose samples
    may be counted under another opcode where it shares code, and price a hand-made form. Compare builds at a dozen addresses over 64 KB, since some cost
    8% ([measured](MEASURED.md#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)). Use the arguments `1 2 12`, never `12` alone, which times the start.
-2. **`fe_mul` in `monocypher`, `x1.16` of gcc**: 712 instructions to gcc's 559, and 142 of the difference are `mov`. *First*: which values
-   gcc keeps where ours are copied.
 
 ## Where it stands
 
