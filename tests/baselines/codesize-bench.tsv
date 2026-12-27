@@ -21,12 +21,12 @@ nbody_step.c	O1	184	924	2	1	21	3
 queens.c	O0	390	1861	102	142	57	58
 queens.c	O1	125	509	5	5	20	4
 sieve.c	O0	247	1086	61	84	40	44
-sieve.c	O1	69	328	0	0	9	1
+sieve.c	O1	68	328	0	0	8	1
 sort_insert.c	O0	428	2077	102	140	85	89
-sort_insert.c	O1	92	410	0	0	18	3
-sort_quick.c	O0	485	2229	120	170	83	85
-sort_quick.c	O1	118	449	0	0	29	3
+sort_insert.c	O1	92	407	0	0	18	3
+sort_quick.c	O0	484	2226	120	169	83	85
+sort_quick.c	O1	117	446	0	0	28	3
 strops.c	O0	556	2455	135	177	105	111
 strops.c	O1	136	602	0	0	16	2
 struct_walk.c	O0	393	1825	91	124	79	83
-struct_walk.c	O1	229	1047	0	0	37	5
+struct_walk.c	O1	228	1049	0	0	36	5

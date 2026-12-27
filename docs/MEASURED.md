@@ -42,6 +42,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [A field reached from its struct in every block, and a `movzx` on a chain: 1.1% on 18 programs](#a-field-reached-from-its-struct-in-every-block-and-a-movzx-on-a-chain-11-on-18-programs)
 - [The word `inline`: 4% on `lodepng`, 1% on three others](#the-word-inline-4-on-lodepng-1-on-three-others)
 - [A value that ways into a join leave in a slot: worth nothing](#a-value-that-ways-into-a-join-leave-in-a-slot-worth-nothing)
 - [No queue is fuller than gcc's: extra instructions go with the gap, and no kind of them explains it](#no-queue-is-fuller-than-gccs-extra-instructions-go-with-the-gap-and-no-kind-of-them-explains-it)
@@ -2738,6 +2739,7 @@ emits base and index, the barrier's roles are those components, and lowering
 builds the memory operand from them. Only an address this block computes and
 nothing else in it names is folded; one available from a dominating block stays
 a register, since folding it keeps two values live across the gap instead of one.
+One without an index is [folded everywhere](#a-field-reached-from-its-struct-in-every-block-and-a-movzx-on-a-chain-11-on-18-programs).
 
 ```
 cycles  geomean -8.02%  21 faster, 3 slower of 24 (vs the binary before)
@@ -4292,6 +4294,35 @@ a renderer: cycles and slots lost to fetching are worth nothing unless the machi
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## A field reached from its struct in every block, and a `movzx` on a chain: 1.1% on 18 programs
+
+An address that several blocks used was computed once above them all and kept in a register: `lea r9,[r12+0x24]`, then `[r9]` in each. Every field of a struct took a register so, and spilled
+others. An address that is a register or the frame plus a constant is now encoded in every access (`linearize::field_addresses`). The base takes no more registers than the address
+did. One with an index still folds only in the block that computes it.
+
+16 of the 18 programs run fewer instructions: `lz4` 3.7%, `sqlite` 3.1%, `minimp3` 3.0%, `zlib` 2.5%, `zstd` 2.4%. Our own kernels compile to the same code but for six, which are level or
+faster. O1 spills over the test programs that changed: -16%.
+
+**`miniz` got 2.5% slower by it, at each of seven addresses**, with fewer instructions. Its hot loop walks a chain of 16-bit links: `movzx rax,WORD PTR [r12+rcx*2]`, then `movzx rdi,ax`. The
+second clears bits that are clear. It is an operation of one cycle, on the one chain the loop waits for. It was dropped only where both registers happened to be the same, and the new allocation gave
+two different ones twice more. A `mov` of 32 bits between registers is done while renaming and takes no time, so such an extension is now a `mov` where it cannot go
+(`emit::copies`): `miniz` -3.6%, with the same number of instructions.
+
+| cycles of gcc's | before | after |
+|---|---|---|
+| `sqlite` | 1.150 | 1.109 |
+| `bzip2` | 1.065 | 1.030 |
+| `zstd` | 1.147 | 1.113 |
+| `wren` | 1.127 | 1.099 |
+| `cjson` | 1.092 | 1.066 |
+| `zlib` | 1.092 | 1.068 |
+| `qbe` | 1.111 | 1.091 |
+| `stb_image` | 1.195 | 1.171 |
+| all 18 | 1.087 | 1.075 |
+
+`quickjs` read 5.7% slower in that run. Over seven addresses it is between 5.7% faster and 6.9% slower, 0.9% slower on average, so it is not known to change. Compiling takes 2.3% more
+instructions on `sqlite` and 0.9% on `quickjs`, spread over all passes.
 
 ## The word `inline`: 4% on `lodepng`, 1% on three others
 

@@ -34,7 +34,8 @@ So the CFG states registers, and nothing downstream reconstructs them:
   the splitter's rewriting see them.
 - **A foldable address is committed folded** (`EffOperand::Folded`): the barrier
   names its base and index, and `barrier::address_role_count` says how many roles
-  come before a store's value.
+  come before a store's value. Without an index it is folded in every block, else
+  only in the one that computes it (`linearize::fold_addresses`).
 
 `cfg::resolve_block_param_vreg` is the only place that asks which VReg a
 parameter is. It tries the target block's `Op::BlockParam` (122223 of 123595

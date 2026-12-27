@@ -6,7 +6,8 @@
 //! allocator sees a new value there and not a copy.
 //!
 //! The same goes for a byte extended again after a `movzx` loaded it. That one costs an
-//! arithmetic operation, where a processor removes a plain copy as it renames registers.
+//! arithmetic operation, where a processor removes a plain copy as it renames registers. One that
+//! has to stay is made a plain copy.
 //!
 //! **What must hold**, all within the block: no reader writes the copy or needs it in that
 //! very register, and the register copied is not written while the copy is still read.
@@ -54,6 +55,11 @@ pub fn forward_copies(
                     renaming.apply(&mut insts[i]);
                 }
                 removed.insert(at);
+            } else if let MachInst::MovzxBR { dst, src } | MachInst::MovzxWR { dst, src } =
+                insts[at].clone()
+            {
+                let size = OpSize::S32;
+                insts[at] = MachInst::MovRR { size, dst, src };
             }
         }
     }
@@ -223,6 +229,17 @@ mod tests {
         };
         let insts = [extend, compare(RCX)];
         assert_eq!(forward(&insts, true), [compare(RDX)]);
+        assert_eq!(forward(&insts, false), insts);
+    }
+
+    #[test]
+    fn a_word_extended_twice_that_is_written_is_a_plain_copy() {
+        let extend = MachInst::MovzxWR {
+            dst: Operand::Reg(RCX),
+            src: Operand::Reg(RDX),
+        };
+        let insts = [extend, step(RCX)];
+        assert_eq!(forward(&insts, true), [copy(), step(RCX)]);
         assert_eq!(forward(&insts, false), insts);
     }
 

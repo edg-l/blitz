@@ -12,10 +12,10 @@ wrong.
 ## Next, in this order
 
 1. **The functions that lose most, one at a time** (`tests/function_gaps.py`). What a program gains with gcc's version of one function:
-   `BZ2_decompress` 6.3% of `bzip2`, which is then faster than gcc's, `ZSTD_compressBlock_opt2` 6.1% of `zstd`, `encodeLZ77` 5.4% of `lodepng`, `stbi_write_png_to_mem` 4.4% of `stb_image`.
-   In the first two ours runs 160M and 420M more instructions. *First*: `BZ2_decompress`. Its bit reader copies `zn` before each use (`mov rax,r10; cmp eax,20`), keeps
-   `&s->bsLive` in a register that `[s+0x24]` would save, and keeps `zvec` in a slot. Edit those in its assembly one at a time and then all at once, since no flaw may show alone. Do not
-   go by where samples pile up ([measured](MEASURED.md#a-value-that-ways-into-a-join-leave-in-a-slot-worth-nothing)).
+   `BZ2_decompress` 6.2% of `bzip2`, which is then faster than gcc's, `encodeLZ77` 5.6% of `lodepng`, `stbi_write_png_to_mem` 4.3% of `stb_image`, `ZSTD_compressBlock_opt2` 4.1% of `zstd`.
+   *First*: `BZ2_decompress`, where ours runs 149M more instructions. Its bit reader loads `s->strm` again for each of three updates, copies `zn` before each use and keeps `zvec` in a slot.
+   Edit those in its assembly one at a time and then all at once, since no flaw may show alone. `stbi_write_png_to_mem` runs only 1% more instructions than gcc's,
+   so its 4% is in their order or in what they wait for. Do not go by where samples pile up ([measured](MEASURED.md#a-value-that-ways-into-a-join-leave-in-a-slot-worth-nothing)).
 2. **The arithmetic opcodes of `quickjs`, `x1.24` of gcc**: `JS_CallInternal` has 60% of the gap, and `mul`, `add`, `div`, `sub` and `mod` are 29% of that.
    Fetching, copies, spill stores and float bits through memory were each taken out and moved nothing. *First*: put `OP_mul` beside gcc's, whose samples
    may be counted under another opcode where it shares code, and price a hand-made form. Compare builds at a dozen addresses over 64 KB, since some cost

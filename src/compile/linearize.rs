@@ -122,6 +122,29 @@ fn addr_fold(extraction: &ExtractionResult, class: ClassId) -> Option<AddrFold> 
     })
 }
 
+/// The addresses that every access in the function encodes itself: a register or the frame, plus
+/// a constant.
+///
+/// The base takes no more registers than the address would, and one base reaches every field of
+/// a struct.
+fn field_addresses(
+    func: &Function,
+    egraph: &EGraph,
+    extraction: &ExtractionResult,
+) -> BTreeSet<ClassId> {
+    let accesses = func.blocks.iter().flat_map(|block| &block.ops);
+    let mut fields: BTreeSet<ClassId> = accesses
+        .filter_map(|op| match op {
+            EffectfulOp::Load { addr, .. } | EffectfulOp::Store { addr, .. } => {
+                Some(egraph.unionfind.find_immutable(addr.class()))
+            }
+            _ => None,
+        })
+        .collect();
+    fields.retain(|&class| addr_fold(extraction, class).is_some_and(|fold| fold.index.is_none()));
+    fields
+}
+
 /// The values `block` passes to a parameter that are that same parameter plus a
 /// constant: the next round's pointer, for a loop that steps one.
 fn own_steps(
@@ -374,6 +397,7 @@ pub(super) fn linearize(
     let mut block_snapshots = vec![ClassVRegMap::new(); func.blocks.len()];
     // VReg -> type, accumulated as each VReg is minted.
     let mut vreg_types: BTreeMap<VReg, Type> = BTreeMap::new();
+    let fields = field_addresses(func, egraph, extraction);
     let mut folded_addrs: Vec<BTreeMap<ClassId, AddrFold>> =
         vec![BTreeMap::new(); func.blocks.len()];
     for &block_idx in &rpo_order {
@@ -388,6 +412,7 @@ pub(super) fn linearize(
             .collect();
         roots.extend(extra_roots.get(&block_idx).into_iter().flatten());
         roots.extend(placement.get(&block_idx).into_iter().flatten());
+        roots.retain(|&c| !fields.contains(&egraph.unionfind.find_immutable(c)));
         // Every parameter is a root of the entry block, whether or not the entry
         // block uses it.
         //
@@ -404,7 +429,7 @@ pub(super) fn linearize(
             roots.extend(params.map(|&cid| egraph.unionfind.find_immutable(cid)));
         }
         let steps = own_steps(block, egraph, extraction, block_param_map);
-        let folds = fold_addresses(block, egraph, extraction, &scope, &roots, &steps);
+        let folds = fold_addresses(block, egraph, extraction, &scope, &roots, (&steps, &fields));
         roots.extend(collect_block_roots(block, egraph));
         roots.retain(|c| !folds.contains_key(c) || steps.contains(c));
         for fold in folds.values() {
@@ -523,22 +548,23 @@ pub(super) fn linearize(
 ///
 /// An address only this block's loads and stores name, which the block
 /// computes itself, is encoded in the accesses: the block emits its base
-/// and index and never the address. One available from a dominating block
-/// stays a register -- folding it would keep two values live across
-/// whatever separates the two instead of one.
+/// and index and never the address. One with an index that is available from a
+/// dominating block stays a register -- folding it would keep two values live
+/// across whatever separates the two instead of one. One of `fields` has one
+/// value at most and is folded in every block.
 fn fold_addresses(
     block: &BasicBlock,
     egraph: &EGraph,
     extraction: &ExtractionResult,
     scope: &Scope,
     other_roots: &[ClassId],
-    steps: &BTreeSet<ClassId>,
+    (steps, fields): (&BTreeSet<ClassId>, &BTreeSet<ClassId>),
 ) -> BTreeMap<ClassId, AddrFold> {
     let canon = |&c: &ClassId| egraph.unionfind.find_immutable(c);
     let other_roots: BTreeSet<ClassId> = other_roots.iter().map(canon).collect();
     fold_candidates(block, egraph, &other_roots, steps)
         .into_iter()
-        .filter(|&class| !scope.has(class))
+        .filter(|class| fields.contains(class) || !scope.has(*class))
         .filter_map(|class| Some((class, addr_fold(extraction, class)?)))
         .collect()
 }

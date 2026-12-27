@@ -2,7 +2,7 @@
 // RUN: %tinyc %s -o %t --emit-asm | %blitztest %s
 // CHECK-LABEL: # main
 // index assign in update clause
-// CHECK: lea
+// CHECK: add
 // CHECK: jl
 
 // use arr[0] as the loop counter via index-assign update
