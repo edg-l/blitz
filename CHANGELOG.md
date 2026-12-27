@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-27)
+
+Faster code for programs that are not benchmarks: over 18 of them, 1.08 times the cycles of `gcc -O2`, from 1.30 in 0.11.0.
 
 ### Breaking
 
