@@ -15,6 +15,8 @@
 - A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A small struct passed or copied by value stays in registers while its members are read and written: 2.8% fewer cycles over 18 programs, 27% in qbe.
 - **Fixed a wrong answer**: a loop that stores with a step shorter than the store's width, and loads what the round before stored, read a value that the store of the same round had partly overwritten. 0.11.0 has it.
+- Fixed a wrong answer with BMI2 allowed: a carry or overflow read past a `shlx`, `shrx` or `sarx` could come from an
+  earlier instruction. 0.10.0 and 0.11.0 have it.
 - Fixed a crash of the compiler with AVX2 allowed, on a function that ends in a sum of 32-byte vectors. 0.11.0 has it.
 - Functions of tens of thousands of lines compile in less time.
 - Fixed an overflow in the compiler on an access at the very end of the address space.

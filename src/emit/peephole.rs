@@ -54,7 +54,6 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::Imul2RR { .. }
             | MachInst::Imul3RRI { .. }
             | MachInst::BitScan { .. }
-            | MachInst::Bits { .. }
             | MachInst::CmpRR { .. }
             | MachInst::CmpRI { .. }
             | MachInst::UcomisdRR { .. }
@@ -64,7 +63,7 @@ fn writes_flags(inst: &MachInst) -> bool {
             | MachInst::Neg { .. }
             | MachInst::Inc { .. }
             | MachInst::Dec { .. }
-    )
+    ) || matches!(inst, MachInst::Bits { op, .. } if op.writes_flags())
 }
 
 /// Check whether the flags are dead (not read) after instruction at `idx`.
@@ -472,6 +471,7 @@ fn rewrite_one(insts: &[MachInst], i: usize) -> Option<MachInst> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::bits::BitInst;
     use crate::ir::call_conv::CallConv;
     use crate::ir::condcode::CondCode;
     use crate::x86::inst::{LabelId, Operand};
@@ -680,6 +680,38 @@ mod tests {
             },
         ];
         assert!(flags_dead_after(&insts, 0));
+    }
+
+    /// `shlx` leaves the flags to what is behind it.
+    #[test]
+    fn a_doubling_whose_carry_is_read_past_a_shlx_stays_an_add() {
+        let shift = MachInst::Bits {
+            op: BitInst::Shlx,
+            size: OpSize::S64,
+            dst: reg(Reg::RSI),
+            src: reg(Reg::RAX),
+            second: Some(reg(Reg::RCX)),
+        };
+        let insts = vec![
+            MachInst::MovRR {
+                size: OpSize::S32,
+                dst: reg(Reg::RAX),
+                src: reg(Reg::R8),
+            },
+            MachInst::AddRR {
+                size: OpSize::S32,
+                dst: reg(Reg::RAX),
+                src: reg(Reg::R8),
+            },
+            shift,
+            MachInst::Jcc {
+                cc: CondCode::Ult,
+                target: 0,
+            },
+        ];
+        assert!(!flags_dead_after(&insts, 1));
+        let out = peephole(insts.clone(), &[]);
+        assert_eq!(out, insts);
     }
 
     #[test]
