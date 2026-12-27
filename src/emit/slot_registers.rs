@@ -145,10 +145,22 @@ struct Entry {
 }
 
 /// Which registers hold one slot at each block's borders, and whose hold is used.
+///
+/// Only the blocks of the slot's [`Region`] say anything. `wanted_in` is empty elsewhere.
+#[derive(Default)]
 struct Holds {
     held_in: Vec<RegSet>,
     held_out: Vec<RegSet>,
     wanted_in: Vec<RegSet>,
+}
+
+/// The blocks that matter to one slot: those with an access, and those in front of which it holds
+/// something that is read later. Every block in front of one of the latter is in it too.
+struct Region {
+    /// Ascending, each with its part of the slot's accesses.
+    blocks: Vec<(usize, Range<usize>)>,
+    /// Those with something in the slot that is read later.
+    read_in: BTreeSet<usize>,
 }
 
 struct Code<'a> {
@@ -164,6 +176,8 @@ struct Code<'a> {
     entries: Vec<Entry>,
     /// The registers written on the way, by `entries`.
     entry_defs: Vec<RegSet>,
+    /// Room for the holds of one slot after another.
+    holds: Holds,
 }
 
 /// Rewrites the loads from spill slots in `insts` that a register can stand in for, and returns
@@ -378,8 +392,14 @@ impl<'a> Code<'a> {
                     .collect()
             })
             .collect();
+        let none = || vec![RegSet::EMPTY; blocks.len()];
         Code {
             entry_defs: vec![RegSet::EMPTY; entries.len()],
+            holds: Holds {
+                held_in: none(),
+                held_out: none(),
+                wanted_in: none(),
+            },
             limits,
             blocks,
             succs,
@@ -389,6 +409,45 @@ impl<'a> Code<'a> {
             defs,
             block_defs,
             entries,
+        }
+    }
+
+    /// Finds the blocks that matter to the slot, where it is also read at the end of those in
+    /// `entered`.
+    fn region(&self, slot: &Slot, entered: &BTreeSet<usize>) -> Region {
+        let mut spans: BTreeMap<usize, Range<usize>> = BTreeMap::new();
+        for (i, access) in slot.accesses.iter().enumerate() {
+            let block = self.blocks.partition_point(|block| block.end <= access.at);
+            spans.entry(block).or_insert(i..i).end = i + 1;
+        }
+        // Whether the block reads what is in the slot in front of it, or writes over it.
+        let reads_first = |block: usize| {
+            let mut accesses = slot.accesses[spans.get(&block)?.clone()].iter();
+            accesses.find_map(|access| match access.what {
+                Move::Load(_) => Some(true),
+                Move::Store(_) => Some(false),
+                Move::Copied(_) => None,
+            })
+        };
+        let of_loads = spans.keys().copied();
+        let mut left: Vec<usize> = of_loads
+            .filter(|&block| reads_first(block) == Some(true))
+            .collect();
+        left.extend((entered.iter().copied()).filter(|&block| reads_first(block).is_none()));
+        let mut read_in: BTreeSet<usize> = left.iter().copied().collect();
+        while let Some(block) = left.pop() {
+            for &(pred, _) in &self.preds[block] {
+                if reads_first(pred) != Some(false) && read_in.insert(pred) {
+                    left.push(pred);
+                }
+            }
+        }
+        for &block in &read_in {
+            spans.entry(block).or_insert(0..0);
+        }
+        Region {
+            blocks: spans.into_iter().collect(),
+            read_in,
         }
     }
 
@@ -430,16 +489,20 @@ impl<'a> Code<'a> {
     /// in for the others to load it, and marks the block `stale`. Returns whether there was one.
     fn leave_apart(
         &self,
-        held_in: &[RegSet],
-        held_out: &[RegSet],
-        joined: &mut [RegSet],
-        stale: &mut [bool],
+        region: &Region,
+        holds: &Holds,
+        joined: &mut BTreeMap<usize, RegSet>,
+        stale: &mut BTreeSet<usize>,
     ) -> bool {
         /// How many loads are added at most for each way that needs none.
         const LOADS: i64 = 2;
         let mut left = false;
-        for (block, preds) in self.preds.iter().enumerate() {
-            let asked = held_in[block].intersection(joined[block]);
+        for &block in &region.read_in {
+            let preds = &self.preds[block];
+            let Some(joined) = joined.get_mut(&block) else {
+                continue;
+            };
+            let asked = holds.held_in[block].intersection(*joined);
             if preds.len() < 2 || asked == RegSet::EMPTY {
                 continue;
             }
@@ -450,15 +513,15 @@ impl<'a> Code<'a> {
                         brought += self.limits.weights[self.blocks[pred].end - 1];
                         continue;
                     };
-                    if held_out[pred].contains(reg) {
+                    if holds.held_out[pred].contains(reg) {
                         brought += self.entry_weight(entry);
                     } else if !entry.into_loop {
                         loaded += self.entry_weight(entry);
                     }
                 }
                 if loaded > LOADS * brought {
-                    joined[block].remove(reg);
-                    stale[block] = true;
+                    joined.remove(reg);
+                    stale.insert(block);
                     left = true;
                 }
             }
@@ -467,38 +530,39 @@ impl<'a> Code<'a> {
     }
 
     /// Finds which registers hold the slot, and where one is used in place of it.
-    fn holds(&self, slot: &mut Slot) -> Holds {
-        let blocks = self.blocks.len();
-        // The accesses of each block.
-        let mut spans = Vec::with_capacity(blocks);
-        let mut next = 0;
-        for block in &self.blocks {
-            let first = next;
-            while next < slot.accesses.len() && slot.accesses[next].at < block.end {
-                next += 1;
-            }
-            spans.push(first..next);
-        }
+    fn find_holds(&self, slot: &mut Slot, region: &Region, holds: &mut Holds) {
         let all = self.limits.usable.of_class(slot.kind.class());
-        let mut held_in = vec![RegSet::EMPTY; blocks];
-        let mut held_out = vec![RegSet::ALL; blocks];
-        let mut joined = vec![all; blocks];
+        for &(block, _) in &region.blocks {
+            holds.held_in[block] = RegSet::EMPTY;
+            holds.held_out[block] = RegSet::ALL;
+        }
+        let mut joined: BTreeMap<usize, RegSet> = region
+            .read_in
+            .iter()
+            .filter(|&&block| self.preds[block].len() > 1)
+            .map(|&block| (block, all))
+            .collect();
         // The blocks with something new in front of them.
-        let mut stale = vec![true; blocks];
+        let mut stale: BTreeSet<usize> = region.blocks.iter().map(|&(block, _)| block).collect();
         let mut changed = true;
         while changed {
             changed = false;
-            for block in 0..blocks {
-                if !std::mem::take(&mut stale[block]) {
+            for (block, span) in &region.blocks {
+                let block = *block;
+                if !stale.remove(&block) {
                     continue;
                 }
-                let mut held = self.held_in(slot.kind, block, &held_out, joined[block]);
-                held_in[block] = held;
-                if spans[block].is_empty() {
+                let mut held = RegSet::EMPTY;
+                if region.read_in.contains(&block) {
+                    let joined = joined.get(&block).copied().unwrap_or(all);
+                    held = self.held_in(slot.kind, block, &holds.held_out, joined);
+                }
+                holds.held_in[block] = held;
+                if span.is_empty() {
                     held = held.difference(self.block_defs[block]);
                 } else {
                     let mut at = self.blocks[block].start;
-                    for access in &mut slot.accesses[spans[block].clone()] {
+                    for access in &mut slot.accesses[span.clone()] {
                         held = held.difference(union(&self.defs[at..access.at]));
                         access.held = held;
                         let free = self.free(slot.kind, self.live_after[access.at]);
@@ -507,44 +571,43 @@ impl<'a> Code<'a> {
                     }
                     held = held.difference(union(&self.defs[at..self.blocks[block].end]));
                 }
-                if held != held_out[block] {
+                if held != holds.held_out[block] {
                     changed = true;
-                    held_out[block] = held;
-                    for &succ in &self.succs[block] {
-                        stale[succ] = true;
-                    }
+                    holds.held_out[block] = held;
+                    let succs = self.succs[block].iter();
+                    stale.extend(succs.filter(|&succ| region.read_in.contains(succ)));
                 }
             }
             if !changed {
-                changed = self.leave_apart(&held_in, &held_out, &mut joined, &mut stale);
+                changed = self.leave_apart(region, holds, &mut joined, &mut stale);
             }
         }
         // Only registers this may write are worth asking about.
         for access in &mut slot.accesses {
             access.held = access.held.intersection(all);
         }
-        let mut wanted_in = vec![RegSet::EMPTY; blocks];
         changed = true;
         while changed {
             changed = false;
-            for block in (0..blocks).rev() {
-                let succs = self.succs[block].iter();
+            for (block, span) in region.blocks.iter().rev() {
+                let succs = self.succs[*block].iter();
                 let mut wanted = succs
-                    .fold(RegSet::EMPTY, |set, &succ| set.union(wanted_in[succ]))
-                    .intersection(held_out[block]);
-                for access in slot.accesses[spans[block].clone()].iter_mut().rev() {
+                    .fold(RegSet::EMPTY, |set, &succ| set.union(holds.wanted_in[succ]))
+                    .intersection(holds.held_out[*block]);
+                for access in slot.accesses[span.clone()].iter_mut().rev() {
                     access.wanted = wanted;
                     wanted = access.wanted_before(wanted);
                 }
-                changed |= wanted != wanted_in[block];
-                wanted_in[block] = wanted;
+                changed |= wanted != holds.wanted_in[*block];
+                holds.wanted_in[*block] = wanted;
             }
         }
-        Holds {
-            held_in,
-            held_out,
-            wanted_in,
-        }
+    }
+
+    /// The ways into the blocks of the region, by their position in `entries`.
+    fn entries_into<'r>(&'r self, region: &'r Region) -> impl Iterator<Item = usize> + 'r {
+        let blocks = region.read_in.iter();
+        blocks.flat_map(|&block| self.preds[block].iter().filter_map(|&(_, entry)| entry))
     }
 
     /// Reads the slot from the one register that spares the most, if one does.
@@ -558,17 +621,50 @@ impl<'a> Code<'a> {
         if !slot.accesses.iter().any(Access::is_load) {
             return false;
         }
-        let holds = self.holds(slot);
+        let region = self.region(slot, &BTreeSet::new());
+        let mut holds = std::mem::take(&mut self.holds);
+        self.find_holds(slot, &region, &mut holds);
+        let reg = self.best(slot, &region, &holds);
+        if let Some(reg) = reg {
+            self.claim(slot, &region, &holds, reg);
+            self.rewrite(slot, &region, &holds, reg, insts, edits, entered);
+        }
+        for &(block, _) in &region.blocks {
+            holds.wanted_in[block] = RegSet::EMPTY;
+        }
+        self.holds = holds;
+        reg.is_some()
+    }
+
+    /// The register that spares the most, if one does.
+    fn best(&self, slot: &Slot, region: &Region, holds: &Holds) -> Option<Reg> {
         let candidates = self.limits.usable.of_class(slot.kind.class());
         let gains = candidates
             .iter()
-            .map(|reg| (self.gain(slot, &holds, reg), reg));
+            .map(|reg| (self.gain(slot, region, holds, reg), reg));
         let best = gains.max_by_key(|&(gain, reg)| (gain, Reverse(reg)));
-        let Some((1.., reg)) = best else {
-            return false;
-        };
-        self.claim(slot, &holds, reg);
-        for access in &mut slot.accesses {
+        best.filter(|&(gain, _)| gain > 0).map(|(_, reg)| reg)
+    }
+
+    /// Puts `reg` in place of the slot wherever it holds it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what `hold` found and what it changes"
+    )]
+    fn rewrite(
+        &mut self,
+        slot: &mut Slot,
+        region: &Region,
+        holds: &Holds,
+        reg: Reg,
+        insts: &mut [MachInst],
+        edits: &mut Edits,
+        entered: &mut BTreeSet<usize>,
+    ) {
+        let of_block = region.blocks.iter();
+        let of_access = of_block.flat_map(|(block, span)| span.clone().map(move |i| (*block, i)));
+        for (block, i) in of_access {
+            let access = &mut slot.accesses[i];
             let at = access.at;
             match access.what {
                 Move::Load(dst) if access.held.contains(reg) => {
@@ -586,14 +682,16 @@ impl<'a> Code<'a> {
                     // In front of a load on the way out of the block, which may write `other`.
                     edits.after.entry(at).or_default().insert(0, copy);
                     self.defs[at].extend([reg]);
+                    self.block_defs[block].extend([reg]);
                 }
                 _ => {}
             }
         }
-        for (i, entry) in self.entries.iter().enumerate() {
-            if !needs_load(&holds, entry, reg) {
-                continue;
-            }
+        let needed: Vec<usize> = (self.entries_into(region))
+            .filter(|&i| needs_load(holds, &self.entries[i], reg))
+            .collect();
+        for i in needed {
+            let entry = &self.entries[i];
             if !entry.into_loop {
                 trace::fired("slot-loaded-at-join");
             }
@@ -608,14 +706,10 @@ impl<'a> Code<'a> {
             self.entry_defs[i].extend([reg]);
             entered.insert(entry.from);
         }
-        for (block, range) in self.blocks.iter().enumerate() {
-            self.block_defs[block] = union(&self.defs[range.clone()]);
-        }
-        true
     }
 
     /// What reading the slot from `reg` spares, in tenths of an instruction.
-    fn gain(&self, slot: &Slot, holds: &Holds, reg: Reg) -> i64 {
+    fn gain(&self, slot: &Slot, region: &Region, holds: &Holds, reg: Reg) -> i64 {
         const LOAD: i64 = 10;
         /// A copy takes a place among the instructions and no unit.
         const COPY: i64 = 3;
@@ -633,7 +727,8 @@ impl<'a> Code<'a> {
             };
             gain * self.limits.weights[access.at]
         });
-        let entries = self.entries.iter().map(|entry| {
+        let entries = self.entries_into(region).map(|entry| {
+            let entry = &self.entries[entry];
             let loads = i64::from(needs_load(holds, entry, reg));
             -LOAD * loads * self.entry_weight(entry)
         });
@@ -641,14 +736,15 @@ impl<'a> Code<'a> {
     }
 
     /// Marks `reg` as live wherever its hold on the slot is used later.
-    fn claim(&mut self, slot: &Slot, holds: &Holds, reg: Reg) {
-        let mut accesses = slot.accesses.iter().peekable();
-        for (block, range) in self.blocks.iter().enumerate() {
+    fn claim(&mut self, slot: &Slot, region: &Region, holds: &Holds, reg: Reg) {
+        for (block, span) in &region.blocks {
+            let block = *block;
+            let mut accesses = slot.accesses[span.clone()].iter().peekable();
             let mut wanted = holds.wanted_in[block].contains(reg);
             if wanted {
                 self.live_in[block].extend([reg]);
             }
-            for at in range.clone() {
+            for at in self.blocks[block].clone() {
                 if let Some(access) = accesses.next_if(|access| access.at == at) {
                     wanted = access.wanted.contains(reg);
                 }
@@ -657,46 +753,25 @@ impl<'a> Code<'a> {
                 }
             }
         }
-        for entry in &self.entries {
-            if entry.jumps && needs_load(holds, entry, reg) {
-                self.live_after[self.blocks[entry.from].end - 1].extend([reg]);
-            }
+        let into = self.entries_into(region).map(|entry| &self.entries[entry]);
+        let ends: Vec<usize> = into
+            .filter(|entry| entry.jumps && needs_load(holds, entry, reg))
+            .map(|entry| self.blocks[entry.from].end - 1)
+            .collect();
+        for at in ends {
+            self.live_after[at].extend([reg]);
         }
     }
 
     /// Removes the stores to the slot that no load reads any more. `entered` are the blocks at
     /// whose end the slot is loaded.
     fn drop_dead_stores(&self, slot: &Slot, entered: &BTreeSet<usize>, edits: &mut Edits) {
-        let blocks = self.blocks.len();
-        let mut spans: Vec<&[Access]> = Vec::with_capacity(blocks);
-        let mut rest = slot.accesses.as_slice();
-        for block in &self.blocks {
-            let (here, behind) = rest.split_at(rest.partition_point(|a| a.at < block.end));
-            spans.push(here);
-            rest = behind;
-        }
-        let mut read_in = vec![false; blocks];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for block in (0..blocks).rev() {
-                let mut read =
-                    entered.contains(&block) || self.succs[block].iter().any(|&succ| read_in[succ]);
-                for access in spans[block].iter().rev() {
-                    match access.what {
-                        Move::Load(_) => read = true,
-                        Move::Copied(_) => {}
-                        Move::Store(_) => read = false,
-                    }
-                }
-                changed |= read != read_in[block];
-                read_in[block] = read;
-            }
-        }
-        for block in 0..blocks {
+        let region = self.region(slot, entered);
+        for (block, span) in &region.blocks {
+            let mut succs = self.succs[*block].iter();
             let mut read =
-                entered.contains(&block) || self.succs[block].iter().any(|&succ| read_in[succ]);
-            for access in spans[block].iter().rev() {
+                entered.contains(block) || succs.any(|succ| region.read_in.contains(succ));
+            for access in slot.accesses[span.clone()].iter().rev() {
                 match access.what {
                     Move::Load(_) => read = true,
                     Move::Copied(_) => {}

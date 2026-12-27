@@ -296,14 +296,45 @@ impl SlotLiveness {
             live.live_in.push(read);
             writes.push(written);
         }
+        // What the way into each successor or the block itself writes, for each edge.
+        let mut covered: Vec<Vec<VRegBitSet>> = Vec::with_capacity(count);
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (block_idx, written) in writes.into_iter().enumerate() {
+            let of_edge = |edge: &Edge| {
+                let mut covered = written.clone();
+                covered.extend(edge.writes.iter().map(|&(_, slot)| slot_key(slot)));
+                covered
+            };
+            covered.push(live.edges[block_idx].iter().map(of_edge).collect());
+            for edge in &live.edges[block_idx] {
+                preds[edge.target].push(block_idx);
+                let read = edge.reads.iter().map(|&slot| slot_key(slot));
+                live.live_in[block_idx].extend(read.filter(|&slot| !written.contains(slot)));
+            }
+        }
+        let mut stale = vec![true; count];
         let mut changed = true;
         while changed {
             changed = false;
             for block_idx in (0..count).rev() {
-                let mut slots = live.live_in[block_idx].clone();
-                slots.extend(live.live_out(block_idx).without(&writes[block_idx]));
-                changed |= slots != live.live_in[block_idx];
+                if !std::mem::take(&mut stale[block_idx]) {
+                    continue;
+                }
+                let mut slots = std::mem::take(&mut live.live_in[block_idx]);
+                let mut grown = false;
+                for (edge, covered) in live.edges[block_idx].iter().zip(&covered[block_idx]) {
+                    // A block that leads to itself gains nothing by that edge.
+                    if edge.target != block_idx {
+                        grown |= slots.union_without(&live.live_in[edge.target], covered);
+                    }
+                }
                 live.live_in[block_idx] = slots;
+                if grown {
+                    changed = true;
+                    for &pred in &preds[block_idx] {
+                        stale[pred] = true;
+                    }
+                }
             }
         }
         live

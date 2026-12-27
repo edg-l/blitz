@@ -123,6 +123,25 @@ impl VRegBitSet {
         }
     }
 
+    /// Adds every member of `other` that is not in `except`. Returns whether there was a new one.
+    pub fn union_without(&mut self, other: &VRegBitSet, except: &VRegBitSet) -> bool {
+        let mut grown = false;
+        for w in other.live_words() {
+            let added = other.words[w] & !except.words.get(w).copied().unwrap_or(0);
+            let had = self.words.get(w).copied().unwrap_or(0);
+            if added & !had == 0 {
+                continue;
+            }
+            if w >= self.words.len() {
+                self.words.resize(other.words.len(), 0);
+            }
+            self.words[w] |= added;
+            self.mark(w);
+            grown = true;
+        }
+        grown
+    }
+
     /// How many members are also in `mask`. This is the pressure query: `mask`
     /// holds the VRegs of one register class.
     pub fn count_in(&self, mask: &VRegBitSet) -> u32 {
@@ -208,6 +227,14 @@ mod tests {
             assert!(!s.contains(VReg(v)), "v{v} must not be a member");
         }
         assert_eq!(s.len(), 5);
+    }
+
+    #[test]
+    fn a_union_without_says_whether_the_set_grew() {
+        let mut s = set(&[1]);
+        assert!(s.union_without(&set(&[1, 70, 200]), &set(&[200])));
+        assert_eq!(s, set(&[1, 70]));
+        assert!(!s.union_without(&set(&[70, 200]), &set(&[200])));
     }
 
     #[test]
