@@ -42,6 +42,7 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [A spill store costs nothing: 20% fewer stores in quickjs, no cycles](#a-spill-store-costs-nothing-20-fewer-stores-in-quickjs-no-cycles)
 - [Pieces of a stored value: 2.8% over the outside programs, 27% in qbe](#pieces-of-a-stored-value-28-over-the-outside-programs-27-in-qbe)
 - [What the extra instructions are, and why the stack is not the rest of it](#what-the-extra-instructions-are-and-why-the-stack-is-not-the-rest-of-it)
 - [A float copy that waits for its destination: 5% on `minimp3`, 17% on `kissfft` with one `sincos`](#a-float-copy-that-waits-for-its-destination-5-on-minimp3-17-on-kissfft-with-one-sincos)
@@ -4280,12 +4281,28 @@ elsewhere, and cycles over the other 17 did not move (`x1.083` both). Compile ti
 **wren reads 3% to 5% slower and is not.** Moved by the same five steps it took 8620, 10042, 8528, 9160 and 8963 before, and 8425, 8407,
 8357, 8374 and 8425 after. The old build varies by 18% with its address, and the unmoved one is a lucky place.
 
-**Fetching is not what quickjs waits for.** gcc 2103M cycles and 8981M instructions, blitz 2796M and 12984M: at six a cycle the
-instructions are the gap, and slots lost to fetching are 97M cycles of it. A first reading said four times that. Its core was shared with
+**Fetching is not what quickjs waits for.** gcc 2103M cycles and 8981M instructions, blitz 2796M and 12984M: slots lost to fetching are
+97M cycles of the gap. The number of instructions is not the whole of the rest either: see the next section. A first reading said four times that. Its core was shared with
 a renderer: cycles and slots lost to fetching are worth nothing unless the machine is quiet.
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## A spill store costs nothing: 20% fewer stores in quickjs, no cycles
+
+quickjs's loop writes `sp`, `pc` and the opcode to the stack at each dispatch, and mostly slow ways read them. A pass on the final code
+let each store wait while a register held its value, and made it only on the ways that read the slot. It was right (every gate but
+two style warnings) and is not kept. quickjs lost 20% of its stores and 3% of its instructions. Best of 4, at five addresses, twice, in
+millions of cycles: 2621 to 2691 before, 2646 to 2735 after. By slot: the opcode's alone nothing, `pc`'s alone nothing, both 1%.
+
+lz4 lost 7% of its stores and 0.1% of its cycles, wren 4% and 0.8% at all five addresses. The other 15 programs were within 1.4% either
+way, and the 18 `x1.094` before and after. Compile time in instructions: +1.5% on quickjs and sqlite.
+
+**The price by hand misled.** Without the variable in the C, quickjs took 3% fewer cycles at four addresses. That edit also
+changed what else was spilled, so it priced more than the stores.
+
+So neither copies nor stores are what quickjs pays for. Both go away by the hundred million and leave the cycles where they are. The
+patch and the edited C are in `~/.cache/blitz-perf/store-sink`.
 
 ## Pieces of a stored value: 2.8% over the outside programs, 27% in qbe
 

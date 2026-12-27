@@ -11,9 +11,9 @@ wrong.
 
 ## Next, in this order
 
-1. **Stores at the dispatch of `JS_CallInternal` in `quickjs`, `x1.24` of gcc**: each opcode writes `sp`, `pc` and its own number to the
-   stack, and most of what is written is read only on slow ways. The opcode's slot has 7 stores for each load. *First*: price it by hand, by moving
-   those stores to the ways that read them. Time it with the arguments `1 2 12`, never `12` alone, which times the start.
+1. **What `quickjs` waits for, `x1.24` of gcc**: not fetching, copies or spill stores, which were each taken out and measured. *First*: count
+   by function where its cycles exceed gcc's, then look in the worst for chains of dependent instructions and not for their number. Time it
+   with the arguments `1 2 12`, never `12` alone, which times the start.
 2. **`fe_mul` in `monocypher`, `x1.16` of gcc**: 712 instructions to gcc's 559, and 142 of the difference are `mov`. *First*: which values
    gcc keeps where ours are copied.
 
@@ -50,6 +50,7 @@ wrong.
 
 ## Waiting for Edgar
 
+- **Release 0.11.1** waits until there is more to put in it. It has the fix of a wrong answer in 0.11.0 (`carry`, a store wider than the step).
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.
