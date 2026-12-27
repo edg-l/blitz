@@ -34,6 +34,8 @@ wrong.
   gcc 16.2 averaged the same as 14.2 over the first 24 (`PERF_CC="gcc gcc-16 clang"`, before blocks were joined), but
   beat blitz where 14.2 did not: `float_convert` (`x1.13`), `call_in_pressure` (`x1.09`), `state_machine` (`x1.06`).
   `byte_copy`'s `x0.63` against gcc is partly where its loop landed (`docs/MEASURED.md`).
+- **`x1.08` against `gcc -O2`, `x1.10` against `clang -O2` (23.1), over the 18 programs that are not ours.** clang is `x0.98` of gcc there. blitz beats it on `minimp3` (`x0.83`),
+  `kissfft` and `bzip2` (`x0.96`). It loses most on `quickjs` (`x1.40`, at an address that is unlucky for ours), `stb_image` (`x1.32`), `tweetnacl` (`x1.28`), `lodepng` (`x1.18`) and `qbe` (`x1.15`).
   Most of `docs/MEASURED.md` is from a Zen 3 Ryzen 5 5600 and clang 21: compare
   a new timing only with one from the same machine.
 - **Faster than gcc on these kernels is not faster than gcc**: 18 programs that are not ours take `x1.14` its cycles (item 7).
@@ -54,7 +56,7 @@ wrong.
 
 ## Waiting for Edgar
 
-- **Release 0.11.1** waits until there is more to put in it. It has the fix of a wrong answer in 0.11.0 (`carry`, a store wider than the step).
+- **Release 0.12.0** is wanted, and the changelog is ready. It is not 0.11.1, since public types have new fields. Before it: the hunt, if Edgar orders one.
 - **Unrolling scalar loops**, which makes code larger. `clang -O2` does it where the count is known, and it is
   what is left on `nested_carried`: 18.1M cycles with everything else done by hand, 15.0M in clang's code,
   which runs three rounds at a time. On `early_exit` it is all of the gap: 49.7M cycles, 36.2M with four rounds a jump, by hand.

@@ -4,7 +4,9 @@
 
 ### Breaking
 
-- `CompileOptions` has the new fields `enable_linear_loop`, `enable_slot_registers` and `enable_sincos`.
+- `CompileOptions` has the new fields `enable_linear_loop`, `enable_load_hoist`, `enable_split_rounds`, `enable_slot_registers` and `enable_sincos`.
+- `BasicBlock` has the new field `rare`, for a block that is not expected to run. It goes to the end of the function.
+- `Inlining` has the new variant `Hinted`, which lets a larger function be inlined.
 
 ### Changed
 
@@ -24,6 +26,11 @@
 - tinyc links the mathematics library where a program calls it.
 - A variable that has no register stays in one stack slot across the joins of a loop.
 - A masked value compared with zero is one `test`, also of a byte that was widened first.
+- The address of a struct's field is part of each access and takes no register of its own: 1.1% fewer cycles over 18 programs, 3% in sqlite, bzip2 and zstd.
+- A block with many multiplications is ordered so that they do not hold up the rest: 7.5% fewer cycles in monocypher.
+- A value that most ways into a block have in a register is loaded on the others: 4% fewer cycles in quickjs.
+- The bits of a float read as an integer, and the other way round, go from register to register and not through memory.
+- tinyc uses `__builtin_expect`, and `inline` makes room for a larger function: 4% fewer cycles in lodepng.
 - A state machine whose state is read behind several ways out of its loop gets a copy of the loop per state.
 
 ## 0.11.0 (2026-12-25)
