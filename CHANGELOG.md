@@ -15,6 +15,8 @@
 - A spilled value is read from a register wherever one is free once the code is final: 2.2% fewer cycles over 18 programs, 7% in zlib and zstd.
 - A small struct passed or copied by value stays in registers while its members are read and written: 2.8% fewer cycles over 18 programs, 27% in qbe.
 - **Fixed a wrong answer**: a loop that stores with a step shorter than the store's width, and loads what the round before stored, read a value that the store of the same round had partly overwritten. 0.11.0 has it.
+- Fixed a crash of the compiler with AVX2 allowed, on a function that ends in a sum of 32-byte vectors. 0.11.0 has it.
+- Fixed an overflow in the compiler on an access at the very end of the address space.
 - A small function is inlined even where it is part of a cycle of calls: 11% fewer cycles in quickjs.
 - A store is removed when later ones cover all its bytes, however the addresses are written.
 - A loop that treats its first or last round differently runs that round apart, and a value stored for the next round stays in a register beside other stores: 32% fewer cycles in tweetnacl, 5% in kissfft.

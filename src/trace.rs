@@ -323,6 +323,7 @@ pub fn disasm_one(inst: &crate::x86::inst::MachInst) -> String {
         return format!("jmp L{target}");
     }
     let mut encoder = crate::x86::encode::Encoder::new();
+    encoder.has_ymm = matches!(inst, MachInst::YmmLow { .. });
     encoder.encode_inst(inst);
     crate::disasm::objdump_disasm(&encoder.buf)
         .and_then(|text| {

@@ -698,8 +698,12 @@ impl Default for Encoder {
 ///
 /// For `Jmp`/`Jcc` this returns the **near** (rel32) size; callers that need
 /// the short size should use the constants in `emit::relax` directly.
-pub fn inst_size(inst: &MachInst) -> usize {
+///
+/// `has_ymm` is whether the function has 32-byte vectors ([`Encoder::has_ymm`]), which changes how
+/// its 16-byte ones are encoded.
+pub fn inst_size(inst: &MachInst, has_ymm: bool) -> usize {
     let mut scratch = Encoder::new();
+    scratch.has_ymm = has_ymm;
     scratch.encode_inst(inst);
     scratch.buf.len()
 }

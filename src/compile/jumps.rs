@@ -104,12 +104,13 @@ const MAX_RETURN_TAIL_BYTES: usize = 16;
 /// path and each arm's `ret` follows straight from its own code.
 ///
 /// `epilogue_size` is what a `Ret` comes to in this function, frame teardown
-/// and callee-saved restores included.
+/// and callee-saved restores included. `has_ymm` is as for [`inst_size`].
 pub(super) fn duplicate_return_tails(
     block_items: &mut [Vec<BlockItem>],
     func: &Function,
     layout_order: &[usize],
     epilogue_size: usize,
+    has_ymm: bool,
 ) {
     let mut tails: BTreeMap<LabelId, Vec<LinedInst>> = BTreeMap::new();
     for (items, &block) in block_items.iter().zip(layout_order) {
@@ -125,7 +126,11 @@ pub(super) fn duplicate_return_tails(
         let Some(((MachInst::Ret, _), body)) = insts.split_last() else {
             continue;
         };
-        let size = body.iter().map(|(inst, _)| inst_size(inst)).sum::<usize>() + epilogue_size;
+        let size = body
+            .iter()
+            .map(|(inst, _)| inst_size(inst, has_ymm))
+            .sum::<usize>()
+            + epilogue_size;
         if size <= MAX_RETURN_TAIL_BYTES {
             tails.insert(func.blocks[block].id as LabelId, insts);
         }
@@ -261,7 +266,7 @@ mod tests {
     fn duplicated(mut items: Vec<Vec<BlockItem>>, epilogue_size: usize) -> Vec<usize> {
         let func = func_of(items.len());
         let layout: Vec<usize> = (0..items.len()).collect();
-        duplicate_return_tails(&mut items, &func, &layout, epilogue_size);
+        duplicate_return_tails(&mut items, &func, &layout, epilogue_size, true);
         items.iter().map(Vec::len).collect()
     }
 
@@ -273,6 +278,21 @@ mod tests {
     #[test]
     fn a_jump_to_a_short_return_becomes_the_return() {
         assert_eq!(duplicated(jump_to_a_return(), 1), [3, 2]);
+    }
+
+    /// Its size is known only for a function with 32-byte vectors.
+    #[test]
+    fn a_tail_that_takes_the_lower_half_of_a_vector_is_copied() {
+        let low = MachInst::YmmLow {
+            dst: Operand::Reg(Reg::XMM0),
+            src: Operand::Reg(Reg::XMM1),
+        };
+        let ret = BlockItem::Inst(MachInst::Ret, Line::NONE);
+        let items = vec![
+            vec![mov(), jmp(1)],
+            vec![BlockItem::Inst(low, Line::NONE), ret],
+        ];
+        assert_eq!(duplicated(items, 1), [3, 2]);
     }
 
     #[test]

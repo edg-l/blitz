@@ -650,19 +650,19 @@ fn inst_size_mov_rr() {
         dst: Operand::Reg(Reg::RAX),
         src: Operand::Reg(Reg::RCX),
     };
-    assert_eq!(inst_size(&inst), 3);
+    assert_eq!(inst_size(&inst, false), 3);
 }
 
 #[test]
 fn inst_size_ret() {
-    assert_eq!(inst_size(&MachInst::Ret), 1);
+    assert_eq!(inst_size(&MachInst::Ret, false), 1);
 }
 
 #[test]
 fn inst_size_jmp_near() {
     // Near JMP: E9 + rel32 = 5 bytes
     let inst = MachInst::Jmp { target: 0 };
-    assert_eq!(inst_size(&inst), 5);
+    assert_eq!(inst_size(&inst, false), 5);
 }
 
 #[test]
@@ -672,7 +672,7 @@ fn inst_size_jcc_near() {
         cc: CondCode::Eq,
         target: 0,
     };
-    assert_eq!(inst_size(&inst), 6);
+    assert_eq!(inst_size(&inst, false), 6);
 }
 
 #[test]
@@ -683,7 +683,7 @@ fn inst_size_add_ri_small() {
         dst: Operand::Reg(Reg::RAX),
         imm: 1,
     };
-    assert_eq!(inst_size(&inst), 4);
+    assert_eq!(inst_size(&inst, false), 4);
 }
 
 // ── short-form jumps ─────────────────────────────────────────────────────

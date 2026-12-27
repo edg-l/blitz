@@ -26,7 +26,7 @@ use crate::ir::types::Type;
 use crate::regalloc::SlotAllocator;
 use crate::schedule::scheduler::ScheduledInst;
 use crate::x86::abi::{FrameLayout, frame_teardown, prologue, return_regs};
-use crate::x86::encode::Encoder;
+use crate::x86::encode::{Encoder, inst_size};
 use crate::x86::inst::{LabelId, MachInst, vconst_symbol};
 use crate::x86::reg::{Reg, RegSet};
 use crate::{trace, verify};
@@ -105,7 +105,13 @@ impl<'a> Body<'a> {
         if body.opts.enable_tail_dup {
             // After rotation, which reads the jumps the blocks end in.
             let epilogue_size = body.inst_size(&MachInst::Ret);
-            duplicate_return_tails(&mut body.items, func, layout_order, epilogue_size);
+            duplicate_return_tails(
+                &mut body.items,
+                func,
+                layout_order,
+                epilogue_size,
+                body.has_ymm,
+            );
         }
         // Behind the last block, which ends in a `ret` or a `jmp`. Last, because
         // the passes above read a block's shape and must not see these.
@@ -611,12 +617,7 @@ impl<'a> Body<'a> {
 
 /// The bytes `insts` take, with every jump in its long form.
 fn encoded_size(insts: &[MachInst], has_ymm: bool) -> usize {
-    let mut scratch = Encoder::new();
-    scratch.has_ymm = has_ymm;
-    for inst in insts {
-        scratch.encode_inst(inst);
-    }
-    scratch.buf.len()
+    insts.iter().map(|inst| inst_size(inst, has_ymm)).sum()
 }
 
 /// What the function's frame needs in front of `inst`: both ways of leaving the
