@@ -267,6 +267,7 @@ Source (C via tinyc)
 | `tests/placement.py` | Cycles of one program by two compilers at every third address of a cache line, which tells a slower one from an unlucky layout |
 | `tests/lib.sh` | What the shell harnesses share: finding the binaries, one job per file with verdicts in order, the generator of each program shape |
 | `tests/cycles.py` | The timer under the harnesses: quiet core, disturbed runs repeated, hung programs stopped |
+| `tests/function_gaps.py` | The functions of the outside programs that lose most to gcc's, and with `--swap` what a program gains with gcc's version of one |
 | `tests/explore_forms.py` | What better instruction forms and orders would be worth, per kernel |
 | `tests/run_perf.sh` | Cycles against `gcc -O2` and `clang -O2` over `live` |
 | `tests/run_lines.sh` | Runs programs in gdb (`lines_hit.py`) and checks that the source lines blitz says ran, and the inlined calls gdb shows there, are among those of the C compiler's build, and that `-g` leaves the `-O1` code alone |
