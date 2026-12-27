@@ -42,6 +42,8 @@ when a loop is slower than its instructions explain, and add to it.
 - [64-bit integers beside 32-bit ones: 3.8% on `hash_table`](#64-bit-integers-beside-32-bit-ones-38-on-hash_table)
 - [What separates the outside programs from gcc: the stack](#what-separates-the-outside-programs-from-gcc-the-stack)
 - [An interpreter's dispatch had every register free: quickjs -4%](#an-interpreters-dispatch-had-every-register-free-quickjs--4)
+- [The word `inline`: 4% on `lodepng`, 1% on three others](#the-word-inline-4-on-lodepng-1-on-three-others)
+- [A value that ways into a join leave in a slot: worth nothing](#a-value-that-ways-into-a-join-leave-in-a-slot-worth-nothing)
 - [No queue is fuller than gcc's: extra instructions go with the gap, and no kind of them explains it](#no-queue-is-fuller-than-gccs-extra-instructions-go-with-the-gap-and-no-kind-of-them-explains-it)
 - [Multiplications that wait keep everything else out: monocypher -7.5%](#multiplications-that-wait-keep-everything-else-out-monocypher--75)
 - [The bits of a float went through memory: wren -1%, quickjs nothing](#the-bits-of-a-float-went-through-memory-wren--1-quickjs-nothing)
@@ -4290,6 +4292,30 @@ a renderer: cycles and slots lost to fetching are worth nothing unless the machi
 
 `__builtin_expect` now marks blocks as rare, which go behind the rest of the function and count for an eighth in the weights above. On its own
 the order gave quickjs -1.0%, yyjson -0.5%, lz4 and zstd nothing.
+
+## The word `inline`: 4% on `lodepng`, 1% on three others
+
+tinyc dropped the word. gcc lets a function that has it be 70 of its units large at `-O2` and any other 15, and libraries put it on what they call in their hot loops: `ZSTD_count` was
+called from 496 places. `Inlining::Hinted` multiplies the inliner's limits. Instructions run, and cycles (4 runs):
+
+| factor | `qbe` | `wren` | `lodepng` | `zstd` |
+|---|---|---|---|---|
+| 2 | -3.1% | -1.7% | -1.2% | 0 |
+| 5 | -3.1% | -1.7% | -1.2% | -2.3% |
+| 20 | -3.1% | -1.7% | -1.2% | -2.3% |
+| cycles at 5 | -1.0% | -1.1% | -3.6% | -1.4% |
+
+It is 5, near gcc's 4.7. Code grows by 21% in `zstd`, 1.2% in `quickjs`, and at most 0.3% in the others. `quickjs` changes by less than its addresses do. The other 13 programs compile to the same code.
+
+## A value that ways into a join leave in a slot: worth nothing
+
+`ZSTD_newRep` copies three `int`s as 8 and 4 bytes, writes them again one by one on some ways, and copies them out as 8 and 4. A load that takes bytes of two stores waits until both
+are in the cache, and 7.6% of `zstd`'s samples were on that load, 3.2% in gcc's code. `compile::forward` keeps what a slot holds only where all ways into a join agree. With
+a parameter for what they do not agree on, the load is gone and so are the samples, and the program takes as long as before: 846M cycles and 846M, best of 12.
+
+The load was waiting for `opt[prev]` anyway. **Samples say where the processor waits to retire, not what it would save.** Only the program with the thing taken out says that.
+
+Over the seven programs whose times could change: -0.5% to +0.1%, for 1.3% more compile time on `sqlite`. Out. The patch is in `~/.cache/blitz-perf/slot-params`.
 
 ## No queue is fuller than gcc's: extra instructions go with the gap, and no kind of them explains it
 

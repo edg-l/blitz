@@ -146,6 +146,7 @@ impl Parser {
             | Token::Enum
             | Token::Volatile
             | Token::Ignored
+            | Token::Inline
             | Token::Static
             | Token::Extern
             | Token::Typedef => true,
@@ -184,6 +185,10 @@ impl Parser {
             let is_first = named.is_none() && arithmetic.is_empty();
             match self.peek().clone() {
                 Token::Ignored => {}
+                Token::Inline if attributes.inlining == Inlining::ByCost => {
+                    attributes.inlining = Inlining::Hinted;
+                }
+                Token::Inline => {}
                 Token::Volatile => volatile = true,
                 Token::Typedef => storage = Storage::Typedef,
                 Token::Extern => storage = Storage::Extern,

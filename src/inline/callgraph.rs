@@ -362,6 +362,18 @@ pub fn topological_order(
 /// The most bytes of memory passed by copy that inlining turns into loads and stores.
 const MAX_INLINE_COPY: u32 = 128;
 
+/// How many times the limits on its size apply to a function that the source calls `inline`. gcc's two
+/// limits at `-O2`, `max-inline-insns-single` and `max-inline-insns-auto`, are 70 and 15.
+const ROOM_OF_A_HINT: usize = 5;
+
+/// What the limits on the size of `callee` are multiplied by.
+pub fn room(callee: &Function) -> usize {
+    match callee.inlining {
+        Inlining::Hinted => ROOM_OF_A_HINT,
+        _ => 1,
+    }
+}
+
 /// Decide whether a callee should be inlined.
 pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptions) -> bool {
     if !callee.can_be_inlined() {
@@ -391,17 +403,18 @@ pub fn should_inline(callee: &Function, caller_count: usize, opts: &CompileOptio
     }
 
     let node_count = callee.egraph.as_ref().map_or(0, |eg| eg.node_count());
+    let room = room(callee);
 
     // Single-caller functions are always inlined (unless extremely large).
     if caller_count == 1 {
-        return node_count <= opts.max_inline_nodes * 4;
+        return node_count <= opts.max_inline_nodes * 4.max(room);
     }
 
     // Hard cap on node count (safety valve).
-    if node_count > opts.max_inline_nodes {
+    if node_count > opts.max_inline_nodes * room {
         return false;
     }
 
     // Cost-based check.
-    inline_cost(callee) <= opts.inline_cost_threshold
+    inline_cost(callee) <= opts.inline_cost_threshold * room as u32
 }

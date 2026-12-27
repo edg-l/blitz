@@ -125,7 +125,9 @@ pub fn inline_module(
             let nodes = callee_clone.egraph.as_ref().map_or(0, EGraph::node_count);
             if callee_clone.inlining != Inlining::Always && nodes > NODES_OF_A_CALL {
                 // The only call to a function moves its code and adds none, whatever its size.
-                budget = budget.saturating_sub(nodes.min(opts.max_inline_nodes));
+                budget = budget.saturating_sub(
+                    nodes.min(opts.max_inline_nodes * callgraph::room(&callee_clone)),
+                );
             }
             let caller = &mut functions[caller_idx];
             // The tail calls of the callee then are the caller's, and stay ones.

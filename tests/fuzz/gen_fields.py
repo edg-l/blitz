@@ -124,7 +124,7 @@ class Gen:
         head = "(struct S* p, unsigned long x, unsigned long y, unsigned long sum) {"
 
         def function(name, lines, inline=False):
-            kind = "" if inline else "__attribute__((noinline)) "
+            kind = "static inline " if inline else "__attribute__((noinline)) "
             return [f"{kind}unsigned long {name}{head}", *("    " + x for x in lines), "    return sum;", "}", ""]
         # A union's initializer in a list with others may set members that overlap, in an
         # order compilers do not agree on.

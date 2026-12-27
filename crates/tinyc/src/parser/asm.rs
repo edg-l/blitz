@@ -39,7 +39,10 @@ impl Parser {
     pub(super) fn parse_asm(&mut self) -> Result<AsmStmt, TinyErr> {
         self.advance();
         // None is ever dropped or moved, whether it says so or not.
-        while matches!(self.peek(), Token::Volatile | Token::Ignored) {
+        while matches!(
+            self.peek(),
+            Token::Volatile | Token::Ignored | Token::Inline
+        ) {
             self.advance();
         }
         self.expect(Token::LParen)?;

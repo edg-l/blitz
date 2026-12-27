@@ -648,6 +648,8 @@ inline/inline_in_loop_body.c	O0	65	262	16	22	10	11
 inline/inline_in_loop_body.c	O1	7	19	0	0	0	0
 inline/inline_into_loop.c	O0	56	224	15	18	9	10
 inline/inline_into_loop.c	O1	3	9	0	0	0	0
+inline/inline_keyword.c	O0	928	4538	242	284	179	183
+inline/inline_keyword.c	O1	270	1135	0	0	36	2
 inline/inline_large_body.c	O0	114	469	25	35	24	20
 inline/inline_large_body.c	O1	2	3	0	0	0	0
 inline/inline_many_args.c	O0	131	574	34	37	23	13

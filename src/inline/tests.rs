@@ -11,7 +11,7 @@ use crate::inline::transform::inline_call_site;
 use crate::ir::builder::{Arg, FunctionBuilder};
 use crate::ir::call_conv::CallConv;
 use crate::ir::effectful::{Callee, EffectfulOp};
-use crate::ir::function::{Function, Linkage};
+use crate::ir::function::{Function, Inlining, Linkage};
 use crate::ir::op::{Op, PseudoOp, PureOp};
 use crate::ir::types::Type;
 
@@ -516,6 +516,26 @@ fn test_single_caller_always_inlined() {
     assert!(should_inline(&callee, 1, &opts));
     // With multiple callers, should NOT inline (exceeds both thresholds)
     assert!(!should_inline(&callee, 2, &opts));
+}
+
+#[test]
+fn a_hint_makes_room_for_a_larger_body() {
+    let mut callee = build_with_slots();
+    let opts = CompileOptions {
+        enable_inlining: true,
+        max_inline_nodes: 200,
+        inline_cost_threshold: inline_cost(&callee) - 1,
+        ..Default::default()
+    };
+    assert!(!should_inline(&callee, 2, &opts));
+    callee.inlining = Inlining::Hinted;
+    assert!(should_inline(&callee, 2, &opts));
+    // The hint has a limit of its own.
+    let little = CompileOptions {
+        inline_cost_threshold: inline_cost(&callee) / 6,
+        ..opts
+    };
+    assert!(!should_inline(&callee, 2, &little));
 }
 
 /// A caller of the address of `callee`, which passes one argument of type `arg`.

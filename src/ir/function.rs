@@ -163,6 +163,8 @@ pub enum Inlining {
     /// Where the body is small for what the call costs.
     #[default]
     ByCost,
+    /// As by cost, with room for a larger body: the source says `inline`.
+    Hinted,
     /// Whatever its size, unless it is recursive or [`Function::can_be_inlined`] says no.
     Always,
     Never,

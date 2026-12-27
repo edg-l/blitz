@@ -11,9 +11,11 @@ wrong.
 
 ## Next, in this order
 
-1. **The functions that lose most, one at a time**: no queue and no one kind of instruction explains the gap ([measured](MEASURED.md#no-queue-is-fuller-than-gccs-extra-instructions-go-with-the-gap-and-no-kind-of-them-explains-it)), and what worked last was a small function
-   that alone lost 18M cycles. *First*: sample cycles of the 18 outside programs in both builds, list the functions by cycles lost to gcc's as a share of their program, and put gcc's object of the best small one into our
-   build to see what it can give, before looking for the cause.
+1. **The functions that lose most, one at a time** (`tests/function_gaps.py`). What a program gains with gcc's version of one function:
+   `BZ2_decompress` 6.3% of `bzip2`, which is then faster than gcc's, `ZSTD_compressBlock_opt2` 6.1% of `zstd`, `encodeLZ77` 5.4% of `lodepng`, `stbi_write_png_to_mem` 4.4% of `stb_image`.
+   In the first two ours runs 160M and 420M more instructions. *First*: `BZ2_decompress`. Its bit reader copies `zn` before each use (`mov rax,r10; cmp eax,20`), keeps
+   `&s->bsLive` in a register that `[s+0x24]` would save, and keeps `zvec` in a slot. Edit those in its assembly one at a time and then all at once, since no flaw may show alone. Do not
+   go by where samples pile up ([measured](MEASURED.md#a-value-that-ways-into-a-join-leave-in-a-slot-worth-nothing)).
 2. **The arithmetic opcodes of `quickjs`, `x1.24` of gcc**: `JS_CallInternal` has 60% of the gap, and `mul`, `add`, `div`, `sub` and `mod` are 29% of that.
    Fetching, copies, spill stores and float bits through memory were each taken out and moved nothing. *First*: put `OP_mul` beside gcc's, whose samples
    may be counted under another opcode where it shares code, and price a hand-made form. Compare builds at a dozen addresses over 64 KB, since some cost
@@ -152,7 +154,6 @@ where one target and one e-graph can do what gcc and clang do not. Item 7 comes 
   - `kissfft`, `x1.15`: its loops load each `float` again for every product, and `sin` and `cos` in different blocks stay two calls.
   - **More of what the C library's functions are known to do**, by calls in blitz's code against gcc's: `strlen` elsewhere (SQLite 219 against 160), the result of `malloc` overlaps
     nothing else. `memcmp` of a constant size is rare in all 18.
-  - Whether `inline` in the source should raise the inliner's limit, which it does not.
   **Lua is 1.2 times slower than gcc's**: 86.9M cycles against 71.3M, with its `goto *` loop ("`goto *` in Lua" in
   `docs/MEASURED.md`). An opcode with a slow path has a join before the test that reads `trap`, so `trap` is stored once for nothing:
   a rule would have to weigh a set of parameters at once. Then the address computed

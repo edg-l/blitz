@@ -33,6 +33,13 @@ SAMPLES = 4000
 # `kernel.perf_event_max_sample_rate`, which is about 10000 per second. Odd, so as not to fall in step with
 # a loop.
 PERIOD = 600_001
+# Zen 4's names, no more in a group than there are counters.
+COUNTED = [
+    {"instructions": "instructions:u", "operations": "ex_ret_ops:u", "loads": "ls_dispatch.ld_dispatch:u",
+     "stores": "ls_dispatch.store_dispatch:u", "taken jumps": "ex_ret_brn_tkn:u"},
+    {"mispredicted": "ex_ret_brn_misp:u", "blocked loads": "ls_bad_status2.stli_other:u",
+     "forwarded loads": "ls_stlf:u", "L1 misses": "ls_any_fills_from_sys.all:u"},
+]
 # Of gcc's optimizations across functions, those that let a function rely on how gcc compiled another
 # one, or that change its parameters.
 ALONE = ["-fno-ipa-ra", "-fno-ipa-sra", "-fno-ipa-cp", "-fno-ipa-icf", "-fno-ipa-stack-alignment", "-fno-partial-inlining"]
@@ -229,6 +236,17 @@ def swapped(folder, function, work, unit=""):
     return base, swap
 
 
+def counts(exe, args):
+    """What says why one program is slower than another and does not need a quiet machine."""
+    found = {}
+    for events in COUNTED:
+        text = subprocess.run(["perf", "stat", "-x,", "-e", ",".join(events.values()), exe, *args],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True).stderr
+        lines = [line.split(",") for line in text.splitlines() if line.count(",") > 3]
+        found |= {name: int(line[0]) if line[0].isdigit() else 0 for name, line in zip(events, lines)}
+    return found
+
+
 def price(build, runs, program, function, unit=""):
     folder = f"{build}/{program}"
     args = ["1", "2", rounds_of(folder)]
@@ -236,11 +254,13 @@ def price(build, runs, program, function, unit=""):
         base, swap = swapped(folder, function, work, unit)
         if output(base, args) != output(swap, args):
             sys.exit(f"{program} prints something else with gcc's {function}")
+        before, after = counts(base, args), counts(swap, args)
         ours, theirs, gcc = measure([base, swap, f"{folder}/gcc"], args, runs)
     gain, gap = ours[0] - theirs[0], ours[0] - gcc[0]
     note = "  disturbed" if any(r[-1] for r in (ours, theirs, gcc)) else ""
     print(f"{program}:{function}: ours {ours[0] / 1e6:.1f}, with gcc's {theirs[0] / 1e6:.1f} ({-100 * gain / ours[0]:+.1f}%), "
-          f"gcc {gcc[0] / 1e6:.1f} Mcycles; {100 * gain / gap:.0f}% of the gap{note}", flush=True)
+          f"gcc {gcc[0] / 1e6:.1f} Mcycles; {100 * gain / gap:.0f}% of the gap{note}")
+    print("    with gcc's, in millions: " + ", ".join(f"{name} {before[name] / 1e6:.1f} to {after[name] / 1e6:.1f}" for name in before), flush=True)
 
 
 def main():

@@ -32,6 +32,7 @@ pub enum Token {
     Typedef,
     /// A word that changes nothing here, such as `const`.
     Ignored,
+    Inline,
     // Literals and names
     /// An integer or character constant, already given its C type.
     IntLit(IntConst),
@@ -194,7 +195,8 @@ fn keyword(word: &str) -> Option<Token> {
         "enum" => Token::Enum,
         "volatile" | "__volatile__" => Token::Volatile,
         "const" | "__const" | "__const__" | "restrict" | "__restrict" | "__restrict__"
-        | "inline" | "__inline" | "__inline__" | "register" | "auto" => Token::Ignored,
+        | "register" | "auto" => Token::Ignored,
+        "inline" | "__inline" | "__inline__" => Token::Inline,
         _ => return None,
     })
 }
